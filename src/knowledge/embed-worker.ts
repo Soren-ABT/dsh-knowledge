@@ -19,6 +19,7 @@ import { parentPort } from 'node:worker_threads'
 import { join } from 'node:path'
 import { readdir, stat } from 'node:fs/promises'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
+import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
   isLocalEmbedRequest,
@@ -167,13 +168,14 @@ async function createRunner(
         // "Unsupported pipeline"). Download through the primitive loaders
         // instead — AutoModel/AutoTokenizer exist in every version — then
         // run the cross-encoder manually below.
-        const downloadedModel = await tf.AutoModel.from_pretrained(modelId, { dtype: 'q8', progress_callback: progressCallback })
+        const downloadedModel = await tf.AutoModel.from_pretrained(modelId, { dtype: 'q8', progress_callback: progressCallback, session_options: LOCAL_SESSION_OPTIONS })
         try { await tf.AutoTokenizer.from_pretrained(modelId, { progress_callback: progressCallback }) }
         finally { await downloadedModel.dispose?.() }
       } else {
         const downloadedPipeline = await tf.pipeline(task, modelId, {
           dtype: 'q8',
           progress_callback: progressCallback,
+          session_options: LOCAL_SESSION_OPTIONS,
         })
         await downloadedPipeline.dispose?.()
       }
@@ -202,7 +204,7 @@ async function createRunner(
   loadStartedAt = Date.now()
   post({ type: 'progress', modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   if (task === 'reranking') {
-    const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { dtype: 'q8' })
+    const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { dtype: 'q8', session_options: LOCAL_SESSION_OPTIONS })
     const tokenizer = await tf.AutoTokenizer.from_pretrained(join(cacheDir, modelId))
     post({ type: 'progress', modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
     return {
@@ -242,7 +244,7 @@ async function createRunner(
       dispose: async (): Promise<void> => { await model.dispose?.() },
     }
   }
-  const pipeline = await tf.pipeline(task, join(cacheDir, modelId), { dtype: 'q8' }) as
+  const pipeline = await tf.pipeline(task, join(cacheDir, modelId), { dtype: 'q8', session_options: LOCAL_SESSION_OPTIONS }) as
     | (((text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>) & { dispose?(): Promise<void> })
     | (((query: string, texts: string[], options?: Record<string, unknown>) => Promise<Array<{ score: number }>>) & { dispose?(): Promise<void> })
   const embed = pipeline as (text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>
