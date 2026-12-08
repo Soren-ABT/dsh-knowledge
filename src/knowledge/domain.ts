@@ -233,7 +233,7 @@ export const knowledgeDomainSpec = defineDomain({
       overrides: configOverridesSchema,
       groups: z.array(z.string()).optional(),
       enabled: z.boolean().optional(),
-      enabledBaseIds: z.array(z.string()).optional(),
+      enabledBaseIds: z.array(z.string()).optional().nullable(),
     }),
     initial: { overrides: {} as ConfigOverrides, enabled: true, enabledBaseIds: [] as string[] },
   },

@@ -595,11 +595,11 @@ export class KnowledgeApi {
     return this.call('DELETE', '/groups', { name })
   }
 
-  getKnowledgeToggle(): Promise<{ enabled: boolean; enabledBaseIds: string[] }> {
+  getKnowledgeToggle(): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
     return this.call('GET', '/knowledge-toggle')
   }
 
-  setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<{ enabled: boolean; enabledBaseIds: string[] }> {
+  setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
     return this.call('PUT', '/knowledge-toggle', patch)
   }
 

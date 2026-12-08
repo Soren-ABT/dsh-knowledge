@@ -350,6 +350,7 @@ export type KnowledgeKey =
   | 'kbOn'
   | 'kbOff'
   | 'kbAll'
+  | 'kbNone'
   | 'kbScopeHint'
   | 'dragResize'
   | 'loadMoreChunks'
@@ -775,6 +776,7 @@ export const zh: Record<KnowledgeKey, string> = {
   kbOn: '开',
   kbOff: '关',
   kbAll: '全部',
+  kbNone: '全不选',
   kbScopeHint: '留空 = 全部库可用',
   dragResize: '拖动调整宽度',
   loadMoreChunks: '加载更多分块',
@@ -1181,6 +1183,7 @@ export const en: Record<KnowledgeKey, string> = {
   kbOn: 'on',
   kbOff: 'off',
   kbAll: 'All',
+  kbNone: 'None',
   kbScopeHint: 'Empty = all bases',
   dragResize: 'Drag to resize',
   loadMoreChunks: 'Load more chunks',

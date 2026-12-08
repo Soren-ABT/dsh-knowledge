@@ -743,19 +743,21 @@ export class KnowledgeService extends Service {
     await this.setInvocationSettings({ enabled })
   }
 
-  getEnabledBaseIds(): string[] {
+  getEnabledBaseIds(): string[] | null {
     return this.requireStore().getEnabledBaseIds()
   }
 
-  async setEnabledBaseIds(ids: readonly string[]): Promise<void> {
+  async setEnabledBaseIds(ids: readonly string[] | null): Promise<void> {
     await this.setInvocationSettings({ enabledBaseIds: ids })
   }
 
-  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: readonly string[] }): Promise<void> {
+  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: readonly string[] | null }): Promise<void> {
     if (patch.enabled === undefined && patch.enabledBaseIds === undefined) return
     await this.requireStore().setInvocationSettings({
       ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-      ...(patch.enabledBaseIds !== undefined ? { enabledBaseIds: [...new Set(patch.enabledBaseIds)] } : {}),
+      ...(patch.enabledBaseIds !== undefined
+        ? { enabledBaseIds: patch.enabledBaseIds === null ? null : [...new Set(patch.enabledBaseIds)] }
+        : {}),
     })
   }
 
@@ -763,11 +765,15 @@ export class KnowledgeService extends Service {
    * Intersect a caller's requested ids with the saved selection and live bases.
    * An absent request inherits the selection. An explicit empty request or an
    * entirely stale selection matches nothing.
+   *
+   * Persisted scope encodes three states: `[]`/absent = every base, `null` =
+   * explicitly none, a non-empty array = an allow-list.
    */
   resolveInvocationScope(requestedBaseIds?: readonly string[]): InvocationScope {
     const store = this.requireStore()
     const all = store.listBases().map(({ id, name }) => ({ id, name }))
     const saved = store.getEnabledBaseIds()
+    if (saved === null) return { all, enabled: [], baseIds: [] }
     if (saved.length === 0 && requestedBaseIds === undefined) return { all, enabled: all, baseIds: undefined }
     const existing = new Set(all.map(base => base.id))
     const requested = requestedBaseIds === undefined ? undefined : new Set(requestedBaseIds)

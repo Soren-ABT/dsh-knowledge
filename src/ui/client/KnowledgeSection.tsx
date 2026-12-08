@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
 import { serializeContextWindow } from '../../knowledge/context.js'
 import { KnowledgeApi } from './api.js'
+import { nextBaseScope } from './base-scope.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import type {
@@ -209,7 +210,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
   const [globalConfig, setGlobalConfig] = useState<KnowledgeConfig | null>(null)
-  const [toggle, setToggle] = useState<{ enabled: boolean; enabledBaseIds: string[] } | null>(null)
+  const [toggle, setToggle] = useState<{ enabled: boolean; enabledBaseIds: string[] | null } | null>(null)
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [hits, setHits] = useState<SearchHit[]>([])
@@ -295,7 +296,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
   useEffect(() => { void run(refreshBases) }, [run, refreshBases])
 
-  const updateToggle = useCallback(async (patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> => {
+  const updateToggle = useCallback(async (patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> => {
     const next = await api.setKnowledgeToggle(patch)
     setToggle(next)
     notify('success', t('save'))
@@ -2494,15 +2495,26 @@ function StatChip(props: { value: string | number; label: string; title?: string
 /** Master on/off switch plus per-base scope, mirroring Cherry's composer KB toggle. */
 function KnowledgeToggle(props: {
   enabled: boolean
-  enabledBaseIds: string[]
+  enabledBaseIds: string[] | null
   bases: BaseSummary[]
   t: Translate
-  onChange: (enabled: boolean, ids: string[]) => void
+  onChange: (enabled: boolean, ids: string[] | null) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const scopeRef = useRef<HTMLDivElement>(null)
+  const allRef = useRef<HTMLInputElement>(null)
+
+  const ids = props.enabledBaseIds
+  // `[]`/absent = every base; `null` = explicitly none; a non-empty array = allow-list.
+  const allChecked = ids !== null && ids.length === 0
+  const noneChecked = ids === null
+  const someChecked = ids !== null && ids.length > 0
+
   useEffect(() => listenForEscape(scopeRef.current, () => setOpen(false)), [open])
+  useEffect(() => {
+    if (allRef.current) allRef.current.indeterminate = someChecked
+  }, [someChecked])
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent): void => {
@@ -2513,19 +2525,15 @@ function KnowledgeToggle(props: {
   }, [open])
 
   const toggleBase = (id: string): void => {
-    let ids: string[]
-    if (props.enabledBaseIds.length === 0) {
-      ids = props.bases.map(b => b.id).filter(x => x !== id)
-    } else if (props.enabledBaseIds.includes(id)) {
-      ids = props.enabledBaseIds.filter(x => x !== id)
-    } else {
-      ids = [...props.enabledBaseIds, id]
-    }
-    props.onChange(props.enabled, ids)
+    props.onChange(props.enabled, nextBaseScope(ids, props.bases.map(b => b.id), id))
   }
 
-  const allChecked = props.enabledBaseIds.length === 0
-  const baseChecked = (id: string): boolean => allChecked || props.enabledBaseIds.includes(id)
+  // All -> none; none/some -> all.
+  const toggleAll = (): void => {
+    props.onChange(props.enabled, allChecked ? null : [])
+  }
+
+  const baseChecked = (id: string): boolean => allChecked || (ids !== null && ids.includes(id))
 
   return (
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -2553,7 +2561,7 @@ function KnowledgeToggle(props: {
             padding: '3px 8px', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap',
           }}
         >
-          {allChecked ? props.t('kbAll') : `${props.enabledBaseIds.length} ${props.t('kbInvocation')}`} ▾
+          {allChecked ? props.t('kbAll') : noneChecked ? props.t('kbNone') : `${(ids ?? []).length} ${props.t('kbInvocation')}`} ▾
         </button>
       )}
       {open && (
@@ -2564,7 +2572,7 @@ function KnowledgeToggle(props: {
         }}>
           <div style={{ fontSize: 11, color: C.muted, padding: '4px 8px' }}>{props.t('kbScopeHint')}</div>
           <label className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-            <input type="checkbox" checked={allChecked} onChange={() => props.onChange(props.enabled, [])} />
+            <input ref={allRef} type="checkbox" checked={allChecked} onChange={toggleAll} />
             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{props.t('kbAll')}</span>
           </label>
           {props.bases.map(base => (

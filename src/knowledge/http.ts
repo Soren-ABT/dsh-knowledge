@@ -570,8 +570,8 @@ export class InvalidRequestError extends Error {
   }
 }
 
-function optionalStringList(value: unknown, name: string): string[] | undefined {
-  if (value === undefined) return undefined
+function optionalStringList(value: unknown, name: string): string[] | null | undefined {
+  if (value === undefined || value === null) return value
   if (!Array.isArray(value) || !value.every(entry => typeof entry === 'string')) {
     throw new InvalidRequestError(`${name} must be an array of strings`)
   }
