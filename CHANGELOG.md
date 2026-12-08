@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix #93: rank keyword-style short CJK queries by term coverage. The LIKE fallback ORs its patterns and orders by matched terms before chunk length, so `发票 审批` returns both chunks instead of nothing. A chunk holding every term is still found by one AND scan first, which is both cheaper and exactly the head of the coverage ranking, so the common query keeps its previous cost. Coverage is scored for up to 8 terms; a longer keyword list still returns its partial matches, ordered by density alone rather than by a scan that grows with every term. A glued run such as `发票审批` is one token whose trigram windows straddle the word boundary, so it now retries on its bigrams when the index finds nothing. The coverage factor multiplies the existing density score, and fully covered candidates keep their previous ranking. No storage migration or reindex is required.
+
 ## 0.6.0-beta.1 — 2026-11-19 — Markdown sources and scoped retrieval
 
 - Import raw Markdown URLs from the panel, HTTP API or agent tool. Bound downloads to 8 MiB and 30 seconds. Concurrent refreshes share one request and publish through the existing generation journal. A failed candidate preserves the previous snapshot and index. Scheduled refreshes use the current settings for each base (#57).

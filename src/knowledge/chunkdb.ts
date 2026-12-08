@@ -78,6 +78,11 @@ function throwIfDeadlineExpired(deadlineAt: number | undefined): void {
  * than a rare word sitting at the end of the question (Cherry's ftsQuery.ts).
  */
 const MAX_MATCH_TERMS = 64
+/** Terms the fallback lane scores by coverage. Past this the ratio stops
+ *  distinguishing chunks while each extra term costs a full predicate pass:
+ *  64 short terms over a 50k-chunk base measured about a second, against
+ *  70ms for ordering by density alone. */
+const COVERAGE_TERM_LIMIT = 8
 
 /** Extract word/number tokens (Unicode letters, numbers, underscore) from free user text. */
 function extractFtsTokens(query: string): string[] {
@@ -111,6 +116,28 @@ function extractMatchTerms(query: string): string[] {
   return distinct.slice(0, MAX_MATCH_TERMS)
 }
 
+/**
+ * Two-character windows of a single glued CJK run ('发票审批' → 发票, 票审, 审批).
+ * A user who types several two-character keywords without spaces gets a token
+ * the trigram index cannot answer: the windows straddle the word boundary
+ * ('发票审', '票审批'), so nothing matches unless the exact phrase is present.
+ * Bigrams cover every boundary, and a chunk that really holds the phrase
+ * matches all of them, so coverage still ranks it first.
+ *
+ * Empty unless the whole query is one unsegmented token of 4+ characters.
+ */
+function extractGluedBigrams(query: string): string[] {
+  const tokens = extractFtsTokens(query.trim())
+  if (tokens.length !== 1) return []
+  const chars = [...tokens[0]]
+  if (chars.length < 4 || !chars.every(char => UNSEGMENTED_SCRIPT.test(char))) return []
+  const bigrams: string[] = []
+  for (let start = 0; start + 2 <= chars.length; start += 1) {
+    bigrams.push(chars.slice(start, start + 2).join(''))
+  }
+  return [...new Set(bigrams)]
+}
+
 /** Terms of 1–2 characters: no trigram, applied as LIKE filters (Cherry's approach). */
 function extractShortTerms(query: string): string[] {
   return [...new Set(extractFtsTokens(query).filter(token => [...token].length < 3))]
@@ -142,6 +169,11 @@ const UNSEGMENTED_SCRIPT = /[\p{Script_Extensions=Han}\p{Script_Extensions=Hirag
 /** `%`-wrapped LIKE pattern matching `token` as a literal substring. */
 function toLikePattern(token: string): string {
   return `%${token.replace(/[\\%_]/g, ch => `\\${ch}`)}%`
+}
+
+/** The length-based relevance proxy this lane has always used for LIKE rows. */
+function densityOf(row: { search_text: string }): number {
+  return 1024 / (1024 + Math.max(1, row.search_text.length))
 }
 
 /**
@@ -995,32 +1027,48 @@ export class ChunkDatabase implements RetrievalLane {
     const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
     if (needsLikeFallback(query)) {
       // Cherry's bm25LikeSearch: nothing trigram-indexable (e.g. a bare
-      // two-character CJK term) — a pure LIKE scan with one AND-ed filter per
-      // token (a single whole-query pattern would demand a verbatim contiguous
-      // substring), ordered by text length (dense chunks first) with a
-      // length-based score as the relevance proxy.
-      const tokens = extractFtsTokens(query)
-      if (tokens.length === 0) return { total, hits: [] }
-      const filters = tokens
-        .map(() => `(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`)
-        .join(' AND ')
-      const sql = `
-        SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text FROM chunk c
-        WHERE ${scopeSql} AND ${filters}
-        ORDER BY length(c.search_text) ASC, c.chunk_id ASC
-        LIMIT ?
-      `
-      for (const token of tokens) {
-        const pattern = toLikePattern(token)
-        params.push(pattern, pattern)
+      // two-character CJK term) — a pure LIKE scan, because one pattern over
+      // the whole query would demand a verbatim contiguous substring.
+      //
+      // The filters are OR-ed and the rows are ranked by how many of them they
+      // hit. AND-ing them made a keyword-style query return nothing — chunking
+      // splits on paragraph breaks, so '发票 审批' demanded one chunk holding
+      // both words. Ranking by coverage rather than falling back to it keeps
+      // one answer shape: a row that holds more of the query always outranks
+      // one that holds less, whether or not some row holds everything.
+      // The coverage score costs one predicate per token per row. A token list
+      // that long is a keyword dump rather than a query, and past a handful of
+      // terms the ratio stops distinguishing chunks while the scan starts to be
+      // measured in seconds — 64 tokens over a 50k-chunk base is about a
+      // second, against 70ms for ordering by density alone. Rank by coverage
+      // up to the limit and fall back to density ordering beyond it.
+      const allTokens = extractFtsTokens(query)
+      if (allTokens.length === 0) return { total, hits: [] }
+      const tokens = allTokens.slice(0, MAX_MATCH_TERMS)
+      if (tokens.length > COVERAGE_TERM_LIMIT) {
+        return {
+          total,
+          hits: this.termOrScan(tokens, scopeSql, params, limit)
+            .map(row => ({ ...rowToChunk(row), score: densityOf(row) })),
+        }
       }
-      params.push(limit)
-      const rows = this.db.prepare(sql).all(...params) as unknown as Array<ChunkRow & { search_text: string }>
+      // A single term cannot be partially covered, so the plain scan answers it
+      // with one LIKE per row instead of a subquery.
+      if (tokens.length === 1) {
+        return {
+          total,
+          hits: this.termScan(tokens, scopeSql, params, limit)
+            .map(row => ({ ...rowToChunk(row), score: densityOf(row) })),
+        }
+      }
+      const rows = this.coverageScan(tokens, scopeSql, params, limit)
       return {
         total,
         hits: rows.map(row => ({
           ...rowToChunk(row),
-          score: 1024 / (1024 + Math.max(1, row.search_text.length)),
+          // Coverage first, then the density proxy the lane has always used, so
+          // a fully-covered short chunk still outscores a long one.
+          score: (row.matched_terms / tokens.length) * densityOf(row),
         })),
       }
     }
@@ -1035,6 +1083,7 @@ export class ChunkDatabase implements RetrievalLane {
       ? `${baseSql} AND ${likeFilters} ORDER BY fts_score ASC LIMIT ?`
       : `${baseSql} ORDER BY fts_score ASC LIMIT ?`
     const relaxedSql = `${baseSql} ORDER BY fts_score ASC LIMIT ?`
+    const scopeParams = [...params]
     params.push(matchQuery)
     const filteredParams = [...params]
     for (const term of shortTerms) filteredParams.push(toLikePattern(term))
@@ -1046,6 +1095,25 @@ export class ChunkDatabase implements RetrievalLane {
       // nothing — the ranked MATCH terms alone decide the result.
       params.push(limit)
       rows = this.db.prepare(relaxedSql).all(...params) as unknown as Array<ChunkRow & { fts_score: number }>
+    }
+    if (rows.length === 0) {
+      // A glued CJK run ('发票审批') is one token, so the trigram windows
+      // straddle its word boundary and match nothing. Retry on its bigrams
+      // before reporting an empty lane; a chunk holding the real phrase hits
+      // every one of them and still ranks first.
+      const bigrams = extractGluedBigrams(query)
+      if (bigrams.length > 0) {
+        const ranked = this.coverageScan(bigrams, scopeSql, scopeParams, limit)
+        if (ranked.length > 0) {
+          return {
+            total,
+            hits: ranked.map(row => ({
+              ...rowToChunk(row),
+              score: (row.matched_terms / bigrams.length) * densityOf(row),
+            })),
+          }
+        }
+      }
     }
     const hits: LaneHit[] = rows.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score) }))
     return { total, hits }
@@ -1073,6 +1141,88 @@ export class ChunkDatabase implements RetrievalLane {
     }
     scored.sort((a, b) => b.score - a.score)
     return { total, hits: scored.slice(0, limit) }
+  }
+
+  /** One token, one LIKE per row — the shape this lane has always used for a
+   *  single short term, and the cheapest way to answer it. */
+  private termScan(tokens: readonly string[], scopeSql: string, params: ReadonlyArray<string | number>, limit: number): Array<ChunkRow & { search_text: string }> {
+    const termMatch = "(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')"
+    const sql = `
+      SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text FROM chunk c
+      WHERE ${scopeSql} AND ${termMatch}
+      ORDER BY length(c.search_text) ASC, c.chunk_id ASC
+      LIMIT ?
+    `
+    const pattern = toLikePattern(tokens[0])
+    return this.db.prepare(sql).all(...params, pattern, pattern, limit) as unknown as
+      Array<ChunkRow & { search_text: string }>
+  }
+
+  /** OR-ed scan ordered by density alone. Used when the query carries more
+   *  terms than coverage ranking is worth scoring (#93): still returns the
+   *  chunks that hold any term, at the cost of one predicate per row per term
+   *  instead of a CASE sum over all of them. */
+  private termOrScan(tokens: readonly string[], scopeSql: string, params: ReadonlyArray<string | number>, limit: number): Array<ChunkRow & { search_text: string }> {
+    const termMatch = "(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')"
+    const sql = `
+      SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text FROM chunk c
+      WHERE ${scopeSql} AND (${tokens.map(() => termMatch).join(' OR ')})
+      ORDER BY length(c.search_text) ASC, c.chunk_id ASC
+      LIMIT ?
+    `
+    const bindings = tokens.flatMap(token => {
+      const pattern = toLikePattern(token)
+      return [pattern, pattern]
+    })
+    return this.db.prepare(sql).all(...params, ...bindings, limit) as unknown as
+      Array<ChunkRow & { search_text: string }>
+  }
+
+  /** Fallback for a query whose terms do not share a chunk (#93): OR the
+   *  filters and rank by how many of them each row hits. Coverage is computed
+   *  once in a subquery — repeating the predicates in an outer WHERE made
+   *  SQLite evaluate every token twice per row.
+   *
+   * A conjunctive pass runs first. Most keyword queries do find a chunk that
+   * holds every term, and when there are enough such rows they are exactly the
+   * coverage ranking's first page (full coverage sorts ahead of everything
+   * else, and both orders break ties by length). Answering that case with one
+   * AND costs a fraction of the coverage arithmetic: SQLite abandons a row at
+   * the first failed predicate instead of scoring every token for every row. */
+  private coverageScan(tokens: readonly string[], scopeSql: string, params: ReadonlyArray<string | number>, limit: number): Array<ChunkRow & { search_text: string; matched_terms: number }> {
+    const termMatch = "(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')"
+    const bindings = tokens.flatMap(token => {
+      const pattern = toLikePattern(token)
+      return [pattern, pattern]
+    })
+    if (tokens.length > 1) {
+      const sql = `
+        SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text FROM chunk c
+        WHERE ${scopeSql} AND ${tokens.map(() => `(${termMatch})`).join(' AND ')}
+        ORDER BY length(c.search_text) ASC, c.chunk_id ASC
+        LIMIT ?
+      `
+      // Scope placeholders come first in this statement: the token predicates
+      // follow the scope clause, unlike the coverage query where they sit in
+      // the SELECT list.
+      const rows = this.db.prepare(sql).all(...params, ...bindings, limit) as unknown as
+        Array<ChunkRow & { search_text: string }>
+      if (rows.length >= limit) {
+        return rows.map(row => ({ ...row, matched_terms: tokens.length }))
+      }
+    }
+    const coverage = tokens.map(() => `(CASE WHEN ${termMatch} THEN 1 ELSE 0 END)`).join(' + ')
+    const sql = `
+      SELECT * FROM (
+        SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text, ${coverage} AS matched_terms FROM chunk c
+        WHERE ${scopeSql}
+      )
+      WHERE matched_terms > 0
+      ORDER BY matched_terms DESC, length(search_text) ASC, chunk_id ASC
+      LIMIT ?
+    `
+    return this.db.prepare(sql).all(...bindings, ...params, limit) as unknown as
+      Array<ChunkRow & { search_text: string; matched_terms: number }>
   }
 
   /** Lazy-load a base's vectors into the cache (SQL once, then in-memory).

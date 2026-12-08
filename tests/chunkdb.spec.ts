@@ -65,6 +65,168 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('ranks keyword-style short CJK queries by term coverage instead of requiring every term', async () => {
+    // Regression for #93, on the corpus the report used. Chunking splits on
+    // paragraph breaks, so a chunk almost never holds every term of
+    // '发票 审批'; the AND-ed LIKE fallback returned nothing. Coverage ranking
+    // returns both chunks, shortest first among equal coverage.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'c1', docId: 'd1', baseId: 'b1', index: 0, text: '差旅发票需在行程结束后三十天内提交。' },
+        { id: 'c2', docId: 'd2', baseId: 'b1', index: 0, text: '大额费用需要财务审批。' },
+        { id: 'c3', docId: 'd3', baseId: 'b1', index: 0, text: '报销单应在每周五下午统一汇总。' },
+        { id: 'c4', docId: 'd4', baseId: 'b1', index: 0, text: '会议室预订请提前一天登记。' },
+        { id: 'c5', docId: 'd5', baseId: 'b1', index: 0, text: '设备领用需填写资产编号并签字。' },
+        { id: 'c6', docId: 'd6', baseId: 'b1', index: 0, text: '年假申请至少提前三个工作日提出。' },
+      ])
+      const both = await db.lexical('发票 审批', ['b1'], 10)
+      expect(both.hits.map(hit => hit.id)).toEqual(['c2', 'c1'])
+      const three = await db.lexical('报销 差旅 期限', ['b1'], 10)
+      expect(three.hits.map(hit => hit.id)).toEqual(['c3', 'c1'])
+      // A single term keeps the density score the lane always used.
+      const single = await db.lexical('发票', ['b1'], 10)
+      expect(single.hits.map(hit => hit.id)).toEqual(['c1'])
+      expect(single.hits[0]?.score).toBeCloseTo(1024 / (1024 + [...'差旅发票需在行程结束后三十天内提交。'].length), 12)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('answers a query whose terms share no chunk without paying for coverage everywhere', async () => {
+    // #93 also asks that the common case not be slowed down. A conjunctive scan
+    // answers 'a chunk holds every term' first, and that set is exactly the head
+    // of the coverage ranking, so partial-coverage ranking only runs when the
+    // strict answer cannot fill the page.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'both', docId: 'd1', baseId: 'b1', index: 0, text: '发票审批走线上流程。' },
+        { id: 'invoice', docId: 'd2', baseId: 'b1', index: 0, text: '差旅发票需在三十天内提交。' },
+        { id: 'approval', docId: 'd3', baseId: 'b1', index: 0, text: '大额费用需要财务审批。' },
+      ])
+      // A full-coverage row outranks the single-term rows, even when it is longer.
+      const strict = await db.lexical('发票 审批', ['b1'], 1)
+      expect(strict.hits.map(hit => hit.id)).toEqual(['both'])
+      // Asking for more than the strict scan can supply falls through to coverage.
+      const widened = await db.lexical('发票 审批', ['b1'], 3)
+      expect(widened.hits.map(hit => hit.id)).toEqual(['both', 'approval', 'invoice'])
+      expect(widened.hits[0].score).toBeGreaterThan(widened.hits[1].score)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('answers a full-coverage query without running the coverage statement', async () => {
+    // The shortcut exists to avoid scoring every token for every row, so the
+    // thing worth guarding is that it is actually reached: a full-coverage
+    // page must come back from the conjunctive statement alone.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'a', docId: 'd1', baseId: 'b1', index: 0, text: '发票审批线上化。' },
+        { id: 'b', docId: 'd2', baseId: 'b1', index: 0, text: '发票与审批一起登记。' },
+        { id: 'c', docId: 'd3', baseId: 'b1', index: 0, text: '发票' },
+      ])
+      const raw = (db as unknown as { db: { prepare: (sql: string) => unknown } }).db
+      const original = raw.prepare.bind(raw)
+      const statements: string[] = []
+      raw.prepare = (sql: string) => { statements.push(sql); return original(sql) }
+      try {
+        const hits = (await db.lexical('发票 审批', ['b1'], 2)).hits
+        expect(hits.map(hit => hit.id)).toEqual(['a', 'b'])
+      } finally {
+        raw.prepare = original
+      }
+      const scans = statements.filter(sql => sql.includes('CASE WHEN'))
+      expect(scans).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('does not let the conjunctive shortcut drop a partial match that outranks a full one', async () => {
+    // The shortcut may only answer when it fills the whole page; otherwise a
+    // shorter partial match would be lost behind a longer full match.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'full-long', docId: 'd1', baseId: 'b1', index: 0, text: '发票与审批都需要在系统里登记并且保留完整的原始凭证以便后续查阅。' },
+        { id: 'partial-short', docId: 'd2', baseId: 'b1', index: 0, text: '发票' },
+      ])
+      const page = await db.lexical('发票 审批', ['b1'], 2)
+      expect(page.hits.map(hit => hit.id)).toEqual(['full-long', 'partial-short'])
+      expect(page.hits[0].score).toBeGreaterThan(page.hits[1].score)
+    } finally {
+      db.close()
+    }
+  })
+
+
+  it('answers a glued CJK run through its bigrams when the trigram windows miss', async () => {
+    // Regression for the other half of #93: '发票审批' is a single token, so the
+    // trigram windows straddle the word boundary and match nothing. Bigrams do
+    // cover the boundary, and the chunk holding the real phrase still wins.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'c1', docId: 'd1', baseId: 'b1', index: 0, text: '差旅发票需在行程结束后三十天内提交。' },
+        { id: 'c2', docId: 'd2', baseId: 'b1', index: 0, text: '大额费用需要财务审批。' },
+        { id: 'c3', docId: 'd3', baseId: 'b1', index: 0, text: '会议室预订请提前一天登记。' },
+      ])
+      const glued = await db.lexical('发票审批', ['b1'], 10)
+      expect(glued.hits.map(hit => hit.id)).toEqual(['c2', 'c1'])
+      // A phrase the corpus really contains outranks its partial matches.
+      const phrase = await db.lexical('财务审批', ['b1'], 10)
+      expect(phrase.hits[0]?.id).toBe('c2')
+      // Latin and mixed queries must not enter the bigram path.
+      expect((await db.lexical('invoice approval', ['b1'], 10)).hits).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('stops scoring coverage past the term limit instead of scanning in seconds', async () => {
+    // Coverage costs one predicate per token per row. A long keyword dump must
+    // still return its partial matches, but not by ranking every term.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'a', docId: 'd1', baseId: 'b1', index: 0, text: '发票' },
+        { id: 'b', docId: 'd2', baseId: 'b1', index: 0, text: '审批' },
+      ])
+      const many = ['发票', '审批', '差旅', '报销', '期限', '会议', '设备', '年假', '资产']
+      const focused = ['发票', '审批', '差旅', '报销', '期限', '会议', '设备', '年假']
+      // At the limit the score carries the coverage ratio (2 of 8 terms hit).
+      const scored = await db.lexical(focused.join(' '), ['b1'], 5)
+      expect(scored.hits.map(hit => hit.id)).toEqual(['a', 'b'])
+      expect(scored.hits[0].score).toBeCloseTo((1 / 8) * (1024 / (1024 + 2)), 12)
+      // Past the limit the same rows come back ordered by density alone.
+      const plain = await db.lexical(many.join(' '), ['b1'], 5)
+      expect(plain.hits.map(hit => hit.id)).toEqual(['a', 'b'])
+      expect(plain.hits[0].score).toBeCloseTo(1024 / (1024 + 2), 12)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('orders short-term candidates by coverage before chunk length', async () => {
+    const db = open()
+    try {
+      db.putChunks([
+        // Longer chunk that holds both terms.
+        { id: 'long', docId: 'd1', baseId: 'b1', index: 0, text: '年假申请需要提前三天，年假余额可在系统里查询。' },
+        // Shorter chunk holding one term.
+        { id: 'short', docId: 'd2', baseId: 'b1', index: 0, text: '年假' },
+      ])
+      const result = await db.lexical('年假 余额', ['b1'], 10)
+      expect(result.hits.map(hit => hit.id)).toEqual(['long', 'short'])
+      expect(result.hits[0].score).toBeGreaterThan(result.hits[1].score)
+    } finally {
+      db.close()
+    }
+  })
+
   it('excludes documents before FTS, LIKE, and relaxed-query limits', async () => {
     const db = open()
     try {
