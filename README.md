@@ -52,10 +52,10 @@ allowBuilds:
 
 ```sh
 dsh plugin --profile <profile> add dsh-knowledge
-dsh plugin --profile <profile> add dsh-knowledge@0.6.0-beta.1
+dsh plugin --profile <profile> add dsh-knowledge@0.6.0-beta.2
 ```
 
-本地测试发布候选包时，运行 `dsh plugin --profile <profile> add ./dsh-knowledge-0.6.0-beta.1.tgz`。重启 DSH 的 Web 服务并刷新页面。
+从 GitHub Release 下载预发布包后，在文件所在目录运行 `dsh plugin --profile <profile> add ./dsh-knowledge-0.6.0-beta.2.tgz`。重启 DSH 的 Web 服务并刷新页面。
 
 1. 打开侧边栏底部的「知识库」，新建一个库并导入一份熟悉的资料。支持 PDF、Word、PowerPoint、Excel、EPUB、Markdown、HTML、CSV、JSON 和纯文本等格式。
 2. 在「召回测试」中输入资料里的一句话，查看命中段落和相邻原文。关键词检索可直接使用。
