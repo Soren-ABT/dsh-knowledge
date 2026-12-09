@@ -59,6 +59,23 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('retrieves split Chinese keywords and ranks coverage before length within the selected scope', async () => {
+    const db = open()
+    try {
+      const lines = ['差旅发票需在行程结束后三十天内提交。', '大额费用需要财务审批。', '报销单应在每周五下午统一汇总。',
+        '会议室预订请提前一天登记。', '设备领用需填写资产编号并签字。', '年假申请至少提前三个工作日提出。']
+      db.putChunkBatch(lines.map((text, i) => ({ id: 'c' + i, docId: 'd' + i, baseId: 'b', index: 0, text })))
+      const split = await db.lexical('发票 审批', ['b'], 8)
+      expect(split.total).toBe(6)
+      expect(split.hits.map(hit => hit.id)).toEqual(['c1', 'c0'])
+      db.putChunkBatch([{ id: 'both', docId: 'combined', baseId: 'b', index: 0, text: '发票' + '很长的制度原文'.repeat(100), context: '审批' }])
+      const result = await db.lexical('发票 审批 审批', ['b'], 2)
+      expect(result.hits.map(hit => hit.id)).toEqual(['both', 'c1'])
+      expect(result.hits[0].score).toBeGreaterThan(result.hits[1].score)
+      expect((await db.lexical('发票 审批', ['b'], 1, { excludeDocIds: ['combined'] })).hits[0].id).toBe('c1')
+    } finally { db.close() }
+  })
+
   it('treats an empty document allow-list as match-nothing', async () => {
     const db = openSeeded()
     await expect(db.lexical('hello', ['b1'], 20, { docIds: [] })).resolves.toEqual({ total: 0, hits: [] })
@@ -137,6 +154,28 @@ describe('ChunkDatabase lexical lane', () => {
 })
 
 describe('ChunkDatabase vector lane', () => {
+  it('matches exhaustive ordering for four queries, including ties, mismatched dimensions and document filters', async () => {
+    const db = open()
+    try {
+      const rows = Array.from({ length: 403 }, (_, i) => ({ id: String(i), docId: 'd' + (i % 5), baseId: 'b', index: i, text: 'text-' + i,
+        embedding: i % 11 === 0 ? [1] : [i % 5, i % 3] }))
+      db.putChunkBatch(rows)
+      const vectors = [[1, 0], [0, 1], [2, 3], [0, 0]]
+      const filtered = rows.filter(row => row.docId !== 'd1')
+      const results = await db.vectorMany(vectors, ['b'], 8, { excludeDocIds: ['d1'] })
+      for (const [i, q] of vectors.entries()) {
+        const scored = filtered.filter(row => row.embedding.length === 2).map(row => {
+          const [x, y] = row.embedding
+          const norm = Math.sqrt(x*x + y*y) * Math.sqrt(q[0]*q[0] + q[1]*q[1])
+          return { id: row.id, score: norm ? Math.min(1, (x*q[0] + y*q[1])/norm) : 0 }
+        }).sort((a, b) => b.score - a.score).slice(0, 8)
+        expect(results[i].total).toBe(filtered.length)
+        expect(results[i].hits.map(({ id, score }) => ({ id, score }))).toEqual(scored)
+        expect(results[i].hits[0].embedding).toBeDefined()
+      }
+    } finally { db.close() }
+  })
+
   it('returns cosine-ranked hits only for chunks with vectors', async () => {
     const db = openSeeded()
     const result = await db.vector([1, 0, 0], ['b1'], 20)

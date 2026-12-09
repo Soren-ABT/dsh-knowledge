@@ -35,7 +35,7 @@ vi.mock('../src/knowledge/embed.js', () => ({
   applyGlobalProxy: vi.fn(),
 }))
 
-import { embedTexts } from '../src/knowledge/embed.js'
+import { embedTexts, markLocalModelError } from '../src/knowledge/embed.js'
 
 const embedTextsMock = vi.mocked(embedTexts)
 const normalEmbedding = embedTextsMock.getMockImplementation()!
@@ -172,6 +172,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     onTestFinished(() => { embedTextsMock.mockImplementation(normalEmbedding) })
     const first = await service.importDirectoryTree(base.id, path)
     expect(first.sync).toMatchObject({ status: 'partial', failed: 1 })
+    expect(markLocalModelError).not.toHaveBeenCalled()
     expect(first.sync.items.find(item => item.kind === 'file')).toMatchObject({ action: 'failed', error: { code: 'embedding_provider' } })
     expect(service.getDocument(first.sourceId).lastDirectorySync).toMatchObject({ status: 'partial', failed: 1 })
     embedTextsMock.mockImplementation(normalEmbedding)

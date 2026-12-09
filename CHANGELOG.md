@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The conversation scope selector supports all, pinned bases and none. Changes take effect in the panel immediately and are saved in order. Legacy empty lists continue to include future bases.
+- Omit absent tool output fields and preserve the host's JSON validation. Probe only configured Ollama pickers and disable ONNX CPU memory arenas for local model sessions.
+- Report embedding failures with durable counts, preserve completed batches across restarts and publish complete vector generations on retry. Legacy documents with partial vector coverage are flagged for repair.
+- Rank short Chinese keyword matches by coverage and share an exact bounded-memory SQLite vector scan between query variants.
+
 ## 0.6.0-beta.1 — 2026-11-19 — Markdown sources and scoped retrieval
 
 - Import raw Markdown URLs from the panel, HTTP API or agent tool. Bound downloads to 8 MiB and 30 seconds. Concurrent refreshes share one request and publish through the existing generation journal. A failed candidate preserves the previous snapshot and index. Scheduled refreshes use the current settings for each base (#57).

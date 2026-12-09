@@ -350,6 +350,8 @@ export type KnowledgeKey =
   | 'kbOn'
   | 'kbOff'
   | 'kbAll'
+  | 'kbNone'
+  | 'kbSelectedCount'
   | 'kbScopeHint'
   | 'dragResize'
   | 'loadMoreChunks'
@@ -775,7 +777,9 @@ export const zh: Record<KnowledgeKey, string> = {
   kbOn: '开',
   kbOff: '关',
   kbAll: '全部',
-  kbScopeHint: '留空 = 全部库可用',
+  kbNone: '全不选',
+  kbSelectedCount: '已选 {count} 个库',
+  kbScopeHint: '选择允许对话调用的知识库',
   dragResize: '拖动调整宽度',
   loadMoreChunks: '加载更多分块',
   timeJustNow: '刚刚',
@@ -1181,7 +1185,9 @@ export const en: Record<KnowledgeKey, string> = {
   kbOn: 'on',
   kbOff: 'off',
   kbAll: 'All',
-  kbScopeHint: 'Empty = all bases',
+  kbNone: 'None',
+  kbSelectedCount: '{count} selected',
+  kbScopeHint: 'Choose the bases available to chats',
   dragResize: 'Drag to resize',
   loadMoreChunks: 'Load more chunks',
   timeJustNow: 'just now',

@@ -157,6 +157,7 @@ export interface DocumentSummary {
   chunkCount: number
   childCount?: number
   embedded: boolean
+  embeddingProgress?: { completed: number; total: number }
   embeddingError?: string
   errorCode?: 'interrupted' | 'dimension_mismatch' | 'parse_failed' | 'embedding_provider'
   status?: 'pending' | 'processing' | 'completed' | 'failed'
@@ -359,6 +360,9 @@ export interface BaseStats {
 }
 
 export interface DocumentDetail {
+  embeddingProgress?: { completed: number; total: number }
+  embeddingError?: string
+  errorCode?: string
   id: string
   baseId: string
   title: string
@@ -595,11 +599,11 @@ export class KnowledgeApi {
     return this.call('DELETE', '/groups', { name })
   }
 
-  getKnowledgeToggle(): Promise<{ enabled: boolean; enabledBaseIds: string[] }> {
+  getKnowledgeToggle(): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
     return this.call('GET', '/knowledge-toggle')
   }
 
-  setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<{ enabled: boolean; enabledBaseIds: string[] }> {
+  setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
     return this.call('PUT', '/knowledge-toggle', patch)
   }
 

@@ -3,6 +3,7 @@
 import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
+import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
 import { CrossEncoderResponseError, scoreCrossEncoder } from './rerank-adapter.js'
 import {
   LOCAL_RERANK_PROTOCOL_VERSION,
@@ -132,6 +133,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
         dtype: 'q8',
         progress_callback: progressCallback,
         trust_remote_code: false,
+        session_options: LOCAL_SESSION_OPTIONS,
       })
       await tf.AutoTokenizer.from_pretrained(request.modelId, {
         progress_callback: progressCallback,
@@ -166,7 +168,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   let model: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>>
   let tokenizer: Awaited<ReturnType<TransformersModule['AutoTokenizer']['from_pretrained']>>
   try {
-    model = await tf.AutoModel.from_pretrained(localPath, { dtype: 'q8', local_files_only: true, trust_remote_code: false })
+    model = await tf.AutoModel.from_pretrained(localPath, { dtype: 'q8', local_files_only: true, trust_remote_code: false, session_options: LOCAL_SESSION_OPTIONS })
     tokenizer = await tf.AutoTokenizer.from_pretrained(localPath, { local_files_only: true, trust_remote_code: false })
   } catch (error) {
     // A cache that exists but cannot be loaded is worthless and was previously
