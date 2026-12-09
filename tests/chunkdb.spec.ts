@@ -76,6 +76,23 @@ describe('ChunkDatabase lexical lane', () => {
     } finally { db.close() }
   })
 
+  it('answers an unseparated CJK run through its bigrams when the trigram windows straddle words', async () => {
+    const db = open()
+    try {
+      const lines = ['差旅发票需在行程结束后三十天内提交。', '大额费用需要财务审批。', '报销单应在每周五下午统一汇总。',
+        '会议室预订请提前一天登记。', '设备领用需填写资产编号并签字。', '年假申请至少提前三个工作日提出。']
+      db.putChunkBatch(lines.map((text, i) => ({ id: 'c' + i, docId: 'd' + i, baseId: 'b', index: 0, text })))
+      // `发票审批` only reaches FTS as the windows `发票审` / `票审批`; both straddle
+      // the word boundary, so the trigram index finds nothing and the bigrams carry it.
+      expect((await db.lexical('发票审批', ['b'], 8)).hits.map(hit => hit.id)).toEqual(['c1', 'c0'])
+      expect((await db.lexical('财务总监审批', ['b'], 8)).hits.map(hit => hit.id)).toEqual(['c1'])
+      // A run the trigram index does resolve keeps its previous result.
+      expect((await db.lexical('差旅发票几号前提交', ['b'], 8)).hits.map(hit => hit.id)).toEqual(['c0'])
+      // Mixed script is not a glued run: the latin tail is its own token.
+      expect((await db.lexical('发票abc', ['b'], 8)).hits).toEqual([])
+    } finally { db.close() }
+  })
+
   it('treats an empty document allow-list as match-nothing', async () => {
     const db = openSeeded()
     await expect(db.lexical('hello', ['b1'], 20, { docIds: [] })).resolves.toEqual({ total: 0, hits: [] })
