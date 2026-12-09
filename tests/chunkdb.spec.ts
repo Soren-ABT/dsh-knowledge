@@ -180,6 +180,67 @@ describe('ChunkDatabase vector lane', () => {
     }
   })
 
+  it('does not expand candidates that fall outside the limit', async () => {
+    // Regression for #97: the lane used to run rowToChunk over every row in
+    // scope and slice afterwards. Only the winners may be materialized.
+    const db = open()
+    try {
+      const rows = Array.from({ length: 200 }, (_, index) => ({
+        id: `c${index}`, docId: `d${index}`, baseId: 'b1', index, text: `filler ${index}`,
+        embedding: [1, index / 1000],
+      }))
+      db.putChunks(rows)
+      const spy = vi.spyOn(db as unknown as { selectRowsByIds: (ids: readonly string[]) => unknown }, 'selectRowsByIds')
+      const result = await db.vector([1, 0], ['b1'], 3)
+      expect(result.total).toBe(200)
+      expect(result.hits).toHaveLength(3)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy.mock.calls[0][0]).toHaveLength(3)
+      spy.mockRestore()
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps the scan order for equal cosine scores', async () => {
+    // The cut now happens before rows are expanded, so a tie has to be broken
+    // by position explicitly: both of these score 1, and only the second
+    // inserted row fits under a limit of one.
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'c-first', docId: 'd1', baseId: 'b1', index: 0, text: 'first', embedding: [1, 0] },
+        { id: 'c-second', docId: 'd2', baseId: 'b1', index: 1, text: 'second', embedding: [1, 0] },
+        { id: 'c-third', docId: 'd3', baseId: 'b1', index: 2, text: 'third', embedding: [1, 0] },
+      ])
+      const all = await db.vector([1, 0], ['b1'], 3)
+      expect(all.hits.map(hit => hit.id)).toEqual(['c-first', 'c-second', 'c-third'])
+      const firstOnly = await db.vector([1, 0], ['b1'], 1)
+      expect(firstOnly.hits.map(hit => hit.id)).toEqual(['c-first'])
+      // Repeated calls must not reshuffle a tie.
+      expect((await db.vector([1, 0], ['b1'], 3)).hits.map(hit => hit.id))
+        .toEqual(['c-first', 'c-second', 'c-third'])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('drops a chunk from the cache of a base it was moved out of', async () => {
+    // The batch upsert can change a chunk's base; the cache must not keep
+    // serving it, with its old text, inside the base it left.
+    const db = open()
+    try {
+      db.putChunks([{ id: 'moving', docId: 'd1', baseId: 'b1', index: 0, text: 'old', embedding: [1, 0] }])
+      expect((await db.vector([1, 0], ['b1'], 10)).hits.map(hit => hit.id)).toEqual(['moving'])
+      db.putChunkBatch([{ id: 'moving', docId: 'd1', baseId: 'b2', index: 0, text: 'new', embedding: [1, 0] }])
+      expect((await db.vector([1, 0], ['b1'], 10)).hits).toEqual([])
+      const moved = await db.vector([1, 0], ['b2'], 10)
+      expect(moved.hits.map(hit => [hit.id, hit.baseId, hit.text])).toEqual([['moving', 'b2', 'new']])
+    } finally {
+      db.close()
+    }
+  })
+
   it('checks deadlines while skipping excluded vectors', async () => {
     const db = open()
     db.putChunks(Array.from({ length: 300 }, (_, index) => ({

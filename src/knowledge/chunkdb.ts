@@ -191,23 +191,6 @@ function cosineFloat32(a: Float32Array, b: Float32Array): number {
   return Number.isFinite(cosine) ? Math.max(0, Math.min(1, cosine)) : 0
 }
 
-/** Rebuild a ChunkRow from a chunk for the vector cache. */
-function toChunkRow(chunk: KnowledgeChunk): ChunkRow {
-  return {
-    chunk_id: chunk.id,
-    doc_id: chunk.docId,
-    base_id: chunk.baseId,
-    idx: chunk.index,
-    text: chunk.text,
-    heading: chunk.heading ?? null,
-    context: chunk.context ?? null,
-    embedding: chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-    embedding_model: chunk.embeddingModel ?? null,
-    source_spans: chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null,
-    processing_revision: chunk.processingRevision ?? null,
-  }
-}
-
 /**
  * Stable hash of the exact text fed to the embedding model — the dedup key for
  * vector reuse (Cherry's `embedding_text_hash` / decision A4). Two chunks with
@@ -282,8 +265,18 @@ export class ChunkDatabase implements RetrievalLane {
    * path, so repeated searches never re-fetch/re-decode the BLOBs. Float32
    * storage keeps the cosine loop on typed arrays. Invalidation stays
    * exact (per doc / per base), never a whole-store flush.
+   *
+   * The cache keeps identity and the vector only. Everything else a hit
+   * needs is read back for the winning candidates after the limit cut: a
+   * stored row made resident memory scale with chunk text that only a
+   * handful of candidates ever surface.
    */
-  private readonly vectorCache = new Map<string, Array<{ id: string; docId: string; vector: Float32Array; row: ChunkRow }>>()
+  private readonly vectorCache = new Map<string, Array<{ id: string; docId: string; vector: Float32Array }>>()
+  /** Which base's list currently holds each cached chunk id. A batch upsert
+   *  can move a chunk to another base, and the scan must not keep serving it
+   *  from the base it left; the owner makes that one lookup instead of a walk
+   *  over every cached entry on every write. */
+  private readonly vectorCacheOwner = new Map<string, string>()
   /** `PRAGMA data_version` observed when each base's cache was loaded, so a
    *  write from another connection invalidates it instead of being invisible. */
   private readonly vectorCacheDataVersion = new Map<string, number>()
@@ -745,7 +738,7 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ? AND processing_revision = ?')
         .run(doc.id, doc.baseId, doc.processing.revision)
       this.dropVectorCacheByDoc(doc.id)
-      this.vectorCache.delete(doc.baseId)
+      this.dropVectorCacheBase(doc.baseId)
     }
     this.discardDocumentGenerations(doc.id)
   }
@@ -814,7 +807,7 @@ export class ChunkDatabase implements RetrievalLane {
         started = Date.now()
       }
     }
-    this.vectorCache.delete(baseId)
+    this.dropVectorCacheBase(baseId)
   }
 
   /**
@@ -1059,7 +1052,12 @@ export class ChunkDatabase implements RetrievalLane {
     const query = embedding.length > 0 ? Float32Array.from(embedding) : null
     const allowed = filter?.docIds !== undefined ? new Set(filter.docIds) : undefined
     const excluded = new Set(filter?.excludeDocIds)
-    const scored: LaneHit[] = []
+    // Score-before-expand: candidates carry an id and a score, and only the
+    // winners are turned into chunks. This used to spread `rowToChunk` (which
+    // decodes source spans and the embedding into boxed numbers) over every
+    // row in scope, so one search allocated in proportion to the whole base
+    // while only `limit` results were ever returned.
+    const scored: Array<{ id: string; score: number; order: number }> = []
     let total = 0
     let scanned = 0
     for (const baseId of scope) {
@@ -1068,11 +1066,33 @@ export class ChunkDatabase implements RetrievalLane {
         if ((allowed !== undefined && !allowed.has(entry.docId)) || excluded.has(entry.docId)) continue
         total += 1
         if (query === null || entry.vector.length !== query.length) continue
-        scored.push({ ...rowToChunk(entry.row), score: cosineFloat32(query, entry.vector) })
+        scored.push({ id: entry.id, score: cosineFloat32(query, entry.vector), order: scored.length })
       }
     }
-    scored.sort((a, b) => b.score - a.score)
-    return { total, hits: scored.slice(0, limit) }
+    // Equal scores keep the scan order (the cache's row order), which is what
+    // the previous stable sort over pre-expanded chunks produced.
+    scored.sort((a, b) => b.score - a.score || a.order - b.order)
+    const winners = scored.slice(0, limit)
+    if (winners.length === 0) return { total, hits: [] }
+    const rows = new Map(
+      this.selectRowsByIds(winners.map(winner => winner.id)).map(row => [row.chunk_id, row]),
+    )
+    const hits: LaneHit[] = []
+    for (const winner of winners) {
+      const row = rows.get(winner.id)
+      if (row !== undefined) hits.push({ ...rowToChunk(row), score: winner.score })
+    }
+    return { total, hits }
+  }
+
+  /** Read back the rows behind a candidate window in one statement. Ids are
+   *  bound through `json_each`, so a large limit stays under SQLite's bound
+   *  parameter ceiling the same way document filters do. */
+  private selectRowsByIds(ids: readonly string[]): ChunkRow[] {
+    if (ids.length === 0) return []
+    return this.db.prepare(
+      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE chunk_id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify(ids)) as unknown as ChunkRow[]
   }
 
   /** Lazy-load a base's vectors into the cache (SQL once, then in-memory).
@@ -1081,19 +1101,23 @@ export class ChunkDatabase implements RetrievalLane {
    *  re-embeds chunks cannot leave this lane serving vectors for rows that are
    *  gone — the "resurrect a deleted document" failure. Own writes do not bump
    *  it, which is why the local write paths still update the cache in place. */
-  private ensureVectorCache(baseId: string): Array<{ id: string; docId: string; vector: Float32Array; row: ChunkRow }> {
+  private ensureVectorCache(baseId: string): Array<{ id: string; docId: string; vector: Float32Array }> {
     const dataVersion = this.readPragmaInt('data_version')
     const cached = this.vectorCache.get(baseId)
     if (cached !== undefined && this.vectorCacheDataVersion.get(baseId) === dataVersion) return cached
+    // Only the identity columns and the BLOB: the cache is a scan index, not a
+    // copy of the corpus.
     const rows = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE base_id = ? AND embedding IS NOT NULL`,
-    ).all(baseId) as unknown as ChunkRow[]
+      'SELECT chunk_id, doc_id, embedding FROM chunk WHERE base_id = ? AND embedding IS NOT NULL',
+    ).all(baseId) as unknown as Array<Pick<ChunkRow, 'chunk_id' | 'doc_id' | 'embedding'>>
     const entries = rows
       .map(row => {
         const vector = decodeEmbeddingFloat32(row.embedding)
-        return vector !== undefined ? { id: row.chunk_id, docId: row.doc_id, vector, row } : undefined
+        return vector !== undefined ? { id: row.chunk_id, docId: row.doc_id, vector } : undefined
       })
-      .filter((entry): entry is { id: string; docId: string; vector: Float32Array; row: ChunkRow } => entry !== undefined)
+      .filter((entry): entry is { id: string; docId: string; vector: Float32Array } => entry !== undefined)
+    for (const entry of cached ?? []) this.vectorCacheOwner.delete(entry.id)
+    for (const entry of entries) this.vectorCacheOwner.set(entry.id, baseId)
     this.vectorCache.set(baseId, entries)
     this.vectorCacheDataVersion.set(baseId, dataVersion)
     return entries
@@ -1101,23 +1125,48 @@ export class ChunkDatabase implements RetrievalLane {
 
   /** Rebuild one base's cache entry for a chunk after a write. */
   private upsertVectorCache(chunk: KnowledgeChunk): void {
+    // A chunk id can move between bases through the batch upsert; the entry in
+    // the base it left would serve that id, with its old text, inside a scope
+    // that no longer contains it. This runs before the early return below so a
+    // base whose cache has not loaded yet does not skip the cleanup.
+    const owner = this.vectorCacheOwner.get(chunk.id)
+    if (owner !== undefined && owner !== chunk.baseId) {
+      const left = this.vectorCache.get(owner)
+      const at = left?.findIndex(entry => entry.id === chunk.id) ?? -1
+      if (left !== undefined && at >= 0) left.splice(at, 1)
+      this.vectorCacheOwner.delete(chunk.id)
+    }
     const list = this.vectorCache.get(chunk.baseId)
     if (list === undefined) return
     const index = list.findIndex(entry => entry.id === chunk.id)
     if (chunk.embedding === undefined) {
-      if (index >= 0) list.splice(index, 1)
+      if (index >= 0) {
+        list.splice(index, 1)
+        this.vectorCacheOwner.delete(chunk.id)
+      }
       return
     }
-    const entry = { id: chunk.id, docId: chunk.docId, vector: Float32Array.from(chunk.embedding), row: toChunkRow(chunk) }
+    const entry = { id: chunk.id, docId: chunk.docId, vector: Float32Array.from(chunk.embedding) }
     if (index >= 0) list[index] = entry
     else list.push(entry)
+    this.vectorCacheOwner.set(chunk.id, chunk.baseId)
+  }
+
+  /** Drop a base's cached vectors and the ownership entries that point at them. */
+  private dropVectorCacheBase(baseId: string): void {
+    const list = this.vectorCache.get(baseId)
+    if (list !== undefined) for (const entry of list) this.vectorCacheOwner.delete(entry.id)
+    this.vectorCache.delete(baseId)
   }
 
   /** Drop a document's cached vectors (delete path). */
   private dropVectorCacheByDoc(docId: string): void {
     for (const list of this.vectorCache.values()) {
       for (let i = list.length - 1; i >= 0; i -= 1) {
-        if (list[i].docId === docId) list.splice(i, 1)
+        if (list[i].docId === docId) {
+          this.vectorCacheOwner.delete(list[i].id)
+          list.splice(i, 1)
+        }
       }
     }
   }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix #97: score candidates before expanding them. The vector lane keeps `{ id, score }` plus the scan position instead of a full chunk per candidate, sorts and cuts to the limit, then reads back only the winning rows in one statement. The per-base vector cache keeps identity and the vector rather than a decoded copy of every row, and equal scores still break by scan order, which is what the previous stable sort produced. A 1024-dim in-memory base measures a 15 MiB transient heap delta per search at 100k chunks, down from 1138 MiB; the allocation is released after the call. Returned chunks, their order, and their scores are unchanged.
+
 ## 0.6.0-beta.1 — 2026-11-19 — Markdown sources and scoped retrieval
 
 - Import raw Markdown URLs from the panel, HTTP API or agent tool. Bound downloads to 8 MiB and 30 seconds. Concurrent refreshes share one request and publish through the existing generation journal. A failed candidate preserves the previous snapshot and index. Scheduled refreshes use the current settings for each base (#57).
