@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry an unseparated CJK run on its bigrams when the trigram index finds nothing. `发票审批` has no word boundary for `发票审` / `票审批` to land on, so it returned no hits even when the base contained `发票` and `审批`; the bigrams now recover those partial matches and rank them with the same coverage score the spaced-keyword path uses. Queries the trigram index already resolves are untouched.
+
 ## 0.6.0-beta.2 — 2026-12-09 — Resumable indexing and reliable retrieval
 
 - Run directory rescans in the background with a task ID, last path, and a summary that can be reopened from the panel. Restore inline PDF previews when the upload has a missing or generic MIME type. Fix titlebar controls and Escape focus in supported host layouts. Allow the global automatic citation request to be disabled while retaining source labels (#83–#89).

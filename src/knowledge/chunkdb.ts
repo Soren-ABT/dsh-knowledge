@@ -79,6 +79,13 @@ function throwIfDeadlineExpired(deadlineAt: number | undefined): void {
  */
 const MAX_MATCH_TERMS = 64
 
+/**
+ * Bigrams a single unseparated run may spend on the LIKE fallback. Bounds the
+ * coverage scan (one LIKE per term per row) for a run long enough to be a
+ * sentence rather than a keyword.
+ */
+const GLUED_BIGRAM_LIMIT = 8
+
 /** Extract word/number tokens (Unicode letters, numbers, underscore) from free user text. */
 function extractFtsTokens(query: string): string[] {
   return query.match(/[\p{L}\p{N}_]+/gu) ?? []
@@ -117,6 +124,29 @@ function extractShortTerms(query: string): string[] {
 }
 
 /**
+ * Bigram windows of a single, unseparated run of unsegmented script.
+ *
+ * Such a run is long enough for the trigram index, so it never reaches the
+ * LIKE fallback — but without a word boundary its windows straddle two words
+ * (`发票审批` yields `发票审`, `票审批`) and match nothing. The bigrams are the
+ * shortest windows that can still land on a word, so they recover partial
+ * matches instead of returning an empty result.
+ */
+function extractGluedBigrams(query: string): string[] {
+  const tokens = extractFtsTokens(query)
+  if (tokens.length !== 1) return []
+  const chars = [...tokens[0]]
+  if (chars.length < 4 || !chars.every(char => UNSEGMENTED_SCRIPT.test(char))) return []
+  const bigrams: string[] = []
+  for (let start = 0; start + 2 <= chars.length; start += 1) bigrams.push(chars.slice(start, start + 2).join(''))
+  // A long run is a sentence, not a keyword; the coverage scan costs one LIKE
+  // per term per row, so past this bound the fallback is skipped rather than
+  // turning a miss into a second-scale query.
+  const distinct = [...new Set(bigrams)]
+  return distinct.length > GLUED_BIGRAM_LIMIT ? [] : distinct
+}
+
+/**
  * SQL fragment + params narrowing a chunk query to a document subset, or
  * `null` when unrestricted. Each id set uses one JSON parameter, so large
  * metadata filters do not exceed SQLite's bound-parameter limit.
@@ -142,6 +172,11 @@ const UNSEGMENTED_SCRIPT = /[\p{Script_Extensions=Han}\p{Script_Extensions=Hirag
 /** `%`-wrapped LIKE pattern matching `token` as a literal substring. */
 function toLikePattern(token: string): string {
   return `%${token.replace(/[\\%_]/g, ch => `\\${ch}`)}%`
+}
+
+/** Coverage first, then the density score the LIKE fallback has always used. */
+function coverageScore(matched: number, size: number, terms: number): number {
+  return (matched - 1 + 1024 / (1024 + Math.max(1, size))) / terms
 }
 
 /**
@@ -967,6 +1002,29 @@ export class ChunkDatabase implements RetrievalLane {
     }
   }
 
+  /**
+   * Chunks containing the most of `tokens`, shortest first on a tie.
+   *
+   * `scopeSql` and `params` carry the base/document/deadline scope; the token
+   * patterns come first in the statement (they bind inside the SELECT list),
+   * so callers must not merge the two parameter arrays in the wrong order.
+   */
+  private coverageScan(tokens: string[], scopeSql: string, params: Array<string | number>, limit: number): Array<ChunkRow & { size: number; matched: number }> {
+    if (tokens.length === 0) return []
+    const coverage = tokens.map(() => "(c.search_text LIKE ? ESCAPE '\\' OR coalesce(c.context, '') LIKE ? ESCAPE '\\')").join(' + ')
+    const patterns = tokens.flatMap(token => [toLikePattern(token), toLikePattern(token)])
+    return this.db.prepare(`
+      WITH winners AS MATERIALIZED (
+        SELECT c.chunk_id AS id, length(c.search_text) AS size, (${coverage}) AS matched
+        FROM chunk c WHERE ${scopeSql} AND matched > 0
+        ORDER BY matched DESC, size ASC, id ASC LIMIT ?
+      )
+      SELECT ${ChunkDatabase.SELECT_COLUMNS}, w.size, w.matched
+      FROM winners w JOIN chunk c ON c.chunk_id = w.id
+      ORDER BY w.matched DESC, w.size ASC, w.id ASC
+    `).all(...patterns, ...params, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
+  }
+
   private async lexicalUnchecked(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
     throwIfDeadlineExpired(deadlineAt)
     const scope = [...baseIds]
@@ -988,25 +1046,8 @@ export class ChunkDatabase implements RetrievalLane {
     if (needsLikeFallback(query)) {
       const tokens = shortTerms.slice(0, MAX_MATCH_TERMS)
       if (tokens.length === 0) return { total, hits: [] }
-      const coverage = tokens.map(() => "(c.search_text LIKE ? ESCAPE '\\' OR coalesce(c.context, '') LIKE ? ESCAPE '\\')").join(' + ')
-      const patterns = tokens.flatMap(token => [toLikePattern(token), toLikePattern(token)])
-      const rows = this.db.prepare(`
-        WITH winners AS MATERIALIZED (
-          SELECT c.chunk_id AS id, length(c.search_text) AS size, (${coverage}) AS matched
-          FROM chunk c WHERE ${scopeSql} AND matched > 0
-          ORDER BY matched DESC, size ASC, id ASC LIMIT ?
-        )
-        SELECT ${ChunkDatabase.SELECT_COLUMNS}, w.size, w.matched
-        FROM winners w JOIN chunk c ON c.chunk_id = w.id
-        ORDER BY w.matched DESC, w.size ASC, w.id ASC
-      `).all(...patterns, ...params, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
-      return {
-        total,
-        hits: rows.map(row => ({
-          ...rowToChunk(row),
-          score: (row.matched - 1 + 1024 / (1024 + Math.max(1, row.size))) / tokens.length,
-        })),
-      }
+      const rows = this.coverageScan(tokens, scopeSql, params, limit)
+      return { total, hits: rows.map(row => ({ ...rowToChunk(row), score: coverageScore(row.matched, row.size, tokens.length) })) }
     }
     const matchTerms = extractMatchTerms(query)
     const matchQuery = matchTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
@@ -1019,6 +1060,9 @@ export class ChunkDatabase implements RetrievalLane {
       ? `${baseSql} AND ${likeFilters} ORDER BY fts_score ASC LIMIT ?`
       : `${baseSql} ORDER BY fts_score ASC LIMIT ?`
     const relaxedSql = `${baseSql} ORDER BY fts_score ASC LIMIT ?`
+    // The trigram statements bind MATCH after the scope; the coverage scan
+    // binds its patterns into the SELECT list, so it needs the scope alone.
+    const scopeParams = [...params]
     params.push(matchQuery)
     const filteredParams = [...params]
     for (const term of shortTerms) filteredParams.push(toLikePattern(term))
@@ -1030,6 +1074,19 @@ export class ChunkDatabase implements RetrievalLane {
       // nothing — the ranked MATCH terms alone decide the result.
       params.push(limit)
       rows = this.db.prepare(relaxedSql).all(...params) as unknown as Array<ChunkRow & { fts_score: number }>
+    }
+    if (rows.length === 0) {
+      // An unseparated CJK run long enough for trigrams still has no word
+      // boundary, so its windows straddle two words and match nothing. Its
+      // bigrams can, and the coverage ranking already knows how to order
+      // partial hits.
+      const bigrams = extractGluedBigrams(query)
+      if (bigrams.length > 0) {
+        const scanned = this.coverageScan(bigrams, scopeSql, scopeParams, limit)
+        if (scanned.length > 0) {
+          return { total, hits: scanned.map(row => ({ ...rowToChunk(row), score: coverageScore(row.matched, row.size, bigrams.length) })) }
+        }
+      }
     }
     const hits: LaneHit[] = rows.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score) }))
     return { total, hits }
