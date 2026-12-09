@@ -107,6 +107,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   }
 
   useEffect(() => {
+    // Never probe Ollama's /api/tags for another provider: an OpenAI-compatible
+    // base URL is not an Ollama base (issue #91), and the 404 used to clear the
+    // model dropdown and show a false "unreachable" hint.
+    if (values.embeddingProvider !== 'ollama') {
+      setOllamaEmbeddingModels([])
+      setOllamaEmbeddingUnreachable(false)
+      return
+    }
     let cancelled = false
     const base = ollamaBaseFor(values.embeddingBaseUrl)
     void api.listOllamaModels(base).then(({ models }) => {
@@ -121,8 +129,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaEmbeddingUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, values.embeddingBaseUrl])
+  }, [api, values.embeddingProvider, values.embeddingBaseUrl])
   useEffect(() => {
+    // Same provider gate for the vision/caption picker (issue #91).
+    if (values.imageCaptionProvider !== 'ollama') {
+      setOllamaCaptionModels([])
+      setOllamaCaptionUnreachable(false)
+      return
+    }
     let cancelled = false
     const base = ollamaBaseFor(values.imageCaptionBaseUrl)
     void api.listOllamaModels(base).then(({ models }) => {
@@ -137,7 +151,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaCaptionUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, values.imageCaptionBaseUrl])
+  }, [api, values.imageCaptionProvider, values.imageCaptionBaseUrl])
 
   const listId = (kind: 'embedding' | 'local' | 'rerank'): string => `kb-${kind}-models-${scope === 'base' ? base.id : 'global'}`
 

@@ -230,8 +230,8 @@ export interface Store {
   setGroups(groups: string[]): Promise<void>
 
   getEnabled(): boolean
-  getEnabledBaseIds(): string[]
-  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void>
+  getEnabledBaseIds(): string[] | null
+  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void>
 
   close(): Promise<void>
 }
@@ -692,21 +692,22 @@ class DomainStore implements Store {
     return this.readGlobal().enabled
   }
 
-  getEnabledBaseIds(): string[] {
+  getEnabledBaseIds(): string[] | null {
     return this.readGlobal().enabledBaseIds
   }
 
-  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> {
+  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
     return this.writeGlobal(patch)
   }
 
-  private readGlobal(): { overrides: ConfigOverrides; groups: string[]; enabled: boolean; enabledBaseIds: string[] } {
-    const global = this.domain.global.get() as { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] }
+  private readGlobal(): { overrides: ConfigOverrides; groups: string[]; enabled: boolean; enabledBaseIds: string[] | null } {
+    const global = this.domain.global.get() as { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] | null }
     return {
       overrides: global.overrides ?? {},
       groups: global.groups ?? [],
       enabled: global.enabled ?? true,
-      enabledBaseIds: global.enabledBaseIds ?? [],
+      // `undefined`/absent and `[]` both mean "every base" (back-compat); `null` is the explicit "none" selection.
+      enabledBaseIds: global.enabledBaseIds === undefined ? [] : global.enabledBaseIds,
     }
   }
 
@@ -717,7 +718,7 @@ class DomainStore implements Store {
    *  with its own patch). */
   private globalWriteChain: Promise<void> = Promise.resolve()
 
-  private writeGlobal(patch: { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> {
+  private writeGlobal(patch: { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
     const next = this.globalWriteChain.then(async () => {
       const current = this.readGlobal()
       const next = { ...current, ...patch, overrides: { ...current.overrides, ...patch.overrides } }
@@ -746,7 +747,7 @@ class MemoryStore implements Store {
   private overrides: ConfigOverrides = {}
   private groups: string[] = []
   private enabled = true
-  private enabledBaseIds: string[] = []
+  private enabledBaseIds: string[] | null = []
 
   listBases(): KnowledgeBase[] {
     return [...this.bases.values()]
@@ -1003,13 +1004,15 @@ class MemoryStore implements Store {
     return this.enabled
   }
 
-  getEnabledBaseIds(): string[] {
-    return [...this.enabledBaseIds]
+  getEnabledBaseIds(): string[] | null {
+    return this.enabledBaseIds === null ? null : [...this.enabledBaseIds]
   }
 
-  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> {
+  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
     if (patch.enabled !== undefined) this.enabled = patch.enabled
-    if (patch.enabledBaseIds !== undefined) this.enabledBaseIds = [...patch.enabledBaseIds]
+    if (patch.enabledBaseIds !== undefined) {
+      this.enabledBaseIds = patch.enabledBaseIds === null ? null : [...patch.enabledBaseIds]
+    }
   }
 
   async close(): Promise<void> {}

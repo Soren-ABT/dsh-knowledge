@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix the knowledge invocation dropdown: the "All" master checkbox now toggles between all and none, and deselecting the last allow-list base no longer bounces back to default-all. Persisted scope distinguishes three states — `[]`/absent = every base, `null` = explicitly none (fail closed, matches nothing), a non-empty array = allow-list. Existing `[]` selections keep their default-all meaning; no storage migration is required.
+
 ## 0.6.0-beta.1 — 2026-11-19 — Markdown sources and scoped retrieval
 
 - Import raw Markdown URLs from the panel, HTTP API or agent tool. Bound downloads to 8 MiB and 30 seconds. Concurrent refreshes share one request and publish through the existing generation journal. A failed candidate preserves the previous snapshot and index. Scheduled refreshes use the current settings for each base (#57).

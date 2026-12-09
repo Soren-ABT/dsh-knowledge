@@ -149,6 +149,35 @@ describe('issue #59 config scope UI', () => {
     expect(api.updateBase).not.toHaveBeenCalled()
   })
 
+  it('does not probe Ollama tags for an OpenAI-compatible embedding endpoint', () => {
+    const api = makeApi()
+    const ui = renderer('RagConfigPanel', baseProps({
+      embeddingProvider: 'openai',
+      embeddingBaseUrl: 'http://127.0.0.1:8990/v1',
+      imageCaptionProvider: 'off',
+    }, api))
+    ui.render()
+    expect(api.listOllamaModels).not.toHaveBeenCalled()
+  })
+
+  it('probes Ollama only when the provider is Ollama', () => {
+    const embeddingApi = makeApi()
+    renderer('RagConfigPanel', baseProps({
+      embeddingProvider: 'ollama',
+      embeddingBaseUrl: 'http://ollama.embed:11434',
+      imageCaptionProvider: 'off',
+    }, embeddingApi)).render()
+    expect(embeddingApi.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://ollama.embed:11434')
+
+    const captionApi = makeApi()
+    renderer('RagConfigPanel', baseProps({
+      embeddingProvider: 'none',
+      imageCaptionProvider: 'ollama',
+      imageCaptionBaseUrl: 'http://ollama.caption:11434',
+    }, captionApi)).render()
+    expect(captionApi.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://ollama.caption:11434')
+  })
+
   it('keeps the base scope save path intact and shows the effective values', async () => {
     const api = makeApi()
     const ui = renderer('RagConfigPanel', baseProps({}, api, { embeddingProvider: 'local', embeddingModel: 'test/model' }))

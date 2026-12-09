@@ -1011,6 +1011,31 @@ describe('KnowledgeService', () => {
     expect(service.enabledBases()).toEqual([])
   })
 
+  it('persists an explicit none selection (null) separately from the default-all empty array', async () => {
+    const service = await mountService()
+    const a = await service.createBase({ name: 'a' })
+    const b = await service.createBase({ name: 'b' })
+
+    // Default: absent/empty means every base.
+    expect(service.enabledScope()).toBeUndefined()
+    expect(service.enabledBases().map(base => base.id).sort()).toEqual([a.id, b.id].sort())
+
+    // Explicit none: null fails closed and matches no base.
+    await service.setEnabledBaseIds(null)
+    expect(service.getEnabledBaseIds()).toBeNull()
+    expect(service.enabledScope()).toEqual([])
+    expect(service.enabledBases()).toEqual([])
+
+    // Back to all: an empty array restores the default-all interpretation.
+    await service.setEnabledBaseIds([])
+    expect(service.enabledScope()).toBeUndefined()
+    expect(service.enabledBases().map(base => base.id).sort()).toEqual([a.id, b.id].sort())
+
+    // Allow-list stays a non-empty array.
+    await service.setEnabledBaseIds([b.id])
+    expect(service.enabledScope()).toEqual([b.id])
+  })
+
   it('treats an explicit empty baseIds search scope as no bases', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'scope-empty' })
@@ -1287,6 +1312,11 @@ describe('KnowledgeService', () => {
       expect((await request('search', 'POST', { query: 'notes', baseIds: {} })).status).toBe(400)
       const valid = await request('knowledge-toggle', 'PUT', { enabled: true, enabledBaseIds: [] })
       expect(await valid.json()).toMatchObject({ ok: true, value: { enabled: true, enabledBaseIds: [] } })
+      // An explicit null selects no base; it must be persisted and fail closed.
+      const none = await request('knowledge-toggle', 'PUT', { enabled: true, enabledBaseIds: null })
+      expect(none.status).toBe(200)
+      expect((await none.json()).value.enabledBaseIds).toBeNull()
+      expect(service.enabledScope()).toEqual([])
     } finally {
       server.closeAllConnections()
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
