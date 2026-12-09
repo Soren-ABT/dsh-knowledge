@@ -157,6 +157,7 @@ export interface DocumentSummary {
   chunkCount: number
   childCount?: number
   embedded: boolean
+  embeddingProgress?: { completed: number; total: number }
   embeddingError?: string
   errorCode?: 'interrupted' | 'dimension_mismatch' | 'parse_failed' | 'embedding_provider'
   status?: 'pending' | 'processing' | 'completed' | 'failed'
@@ -359,6 +360,9 @@ export interface BaseStats {
 }
 
 export interface DocumentDetail {
+  embeddingProgress?: { completed: number; total: number }
+  embeddingError?: string
+  errorCode?: string
   id: string
   baseId: string
   title: string

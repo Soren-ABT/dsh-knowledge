@@ -81,6 +81,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node scripts/benchmark-retrieval.mjs
+      - run: node scripts/benchmark-vector-memory.mjs
       - run: npm run verify:package
       # Prove every emitted companion bundle loads, speaks its protocol and shuts
       # down cleanly. vitest runs src/, where three of the four exist only as .ts,

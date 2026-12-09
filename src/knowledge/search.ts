@@ -1,5 +1,5 @@
 import { clampInt } from './bounds.js'
-import type { RetrievalDocumentFilter } from './chunkdb.js'
+import type { LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
 import { throwIfAborted } from './net.js'
 import { maximalMarginalRelevance, rank, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
@@ -26,6 +26,12 @@ export interface SearchExecutionOptions {
 const LANE_CANDIDATE_CAP = 200
 
 const SEARCH_EVIDENCE_TOKENS = 768
+
+interface PreparedVectorLane {
+  embedding?: number[]
+  result?: LaneResult
+  error?: unknown
+}
 
 export class KnowledgeSearch {
   private readonly reranker: SearchReranker
@@ -56,12 +62,34 @@ export class KnowledgeSearch {
     const requestedMode = request.mode ?? config.searchMode
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     const subTopK = Math.min(50, Math.max(topK * 2, 12))
-    const results = await Promise.all(variants.map(variant => this.searchSingle({
+    const store = this.getStore()
+    const lane = store.retrievalLane
+    let prepared: PreparedVectorLane[] | undefined
+    if (lane?.vectorMany && requestedMode !== 'lexical' && config.embeddingProvider !== 'none') {
+      const scope = request.baseId !== undefined
+        ? (store.getBase(request.baseId) ? [request.baseId] : [])
+        : request.baseIds ?? store.listBases().map(base => base.id)
+      const filter = resolveSearchFilter(store, request)
+      if (scope.length && filter?.docIds?.length !== 0) {
+        prepared = await Promise.all(variants.map(async variant => ({ embedding: await this.embedQuery(config, variant, execution.signal) })))
+        const available = prepared.filter((entry): entry is PreparedVectorLane & { embedding: number[] } => entry.embedding !== undefined)
+        if (available.length) {
+          const pool = Math.min(Math.max(subTopK * 4, 20), LANE_CANDIDATE_CAP)
+          try {
+            const results = await lane.vectorMany(available.map(entry => entry.embedding), scope, pool, filter, execution.deadlineAt)
+            available.forEach((entry, index) => { entry.result = results[index] })
+          } catch (error) {
+            for (const entry of available) entry.error = error
+          }
+        }
+      }
+    }
+    const results = await Promise.all(variants.map((variant, index) => this.searchSingle({
       ...request,
       query: variant,
       queries: undefined,
       topK: subTopK,
-    }, false, startedAt, execution.signal, execution.deadlineAt)))
+    }, false, startedAt, execution.signal, execution.deadlineAt, prepared?.[index])))
     throwIfAborted(execution.signal)
     return this.finishMultiQuerySearch(config, query, requestedMode, results, topK, request.threshold, startedAt, allowRerank, execution.signal)
   }
@@ -74,6 +102,7 @@ export class KnowledgeSearch {
     startedAt: number,
     signal?: AbortSignal,
     deadlineAt?: number,
+    prepared?: PreparedVectorLane,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     throwIfDeadline(deadlineAt)
@@ -113,7 +142,7 @@ export class KnowledgeSearch {
           : store.listBases().map(base => base.id)
       const poolSize = Math.min(Math.max(topK * 4, 20), LANE_CANDIDATE_CAP)
 
-      const queryVector = (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && config.embeddingProvider !== 'none'
+      const queryVector = prepared !== undefined ? prepared.embedding : (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && config.embeddingProvider !== 'none'
         ? await this.embedQuery(config, query, signal)
         : undefined
 
@@ -134,7 +163,8 @@ export class KnowledgeSearch {
       if (useVector) {
         vectorAttempted = true
         try {
-          vec = await lane.vector(queryVector!, scope, poolSize, documentFilter, deadlineAt)
+          if (prepared?.error !== undefined) throw prepared.error
+          vec = prepared?.result ?? await lane.vector(queryVector!, scope, poolSize, documentFilter, deadlineAt)
           vectorSucceeded = true
           vectorReturned = vec.hits.length
           total = Math.max(total, vec.total)

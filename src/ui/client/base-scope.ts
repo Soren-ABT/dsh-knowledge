@@ -19,14 +19,16 @@ export function nextBaseScope(
   allIds: readonly string[],
   toggledId: string,
 ): BaseScope {
+  if (!allIds.includes(toggledId)) return current
   if (current === null) return [toggledId]
   if (current.length === 0) {
     const rest = allIds.filter(id => id !== toggledId)
     return rest.length === 0 ? null : rest
   }
-  if (current.includes(toggledId)) {
-    const rest = current.filter(id => id !== toggledId)
+  const selected = current.filter(id => allIds.includes(id))
+  if (selected.includes(toggledId)) {
+    const rest = selected.filter(id => id !== toggledId)
     return rest.length === 0 ? null : rest
   }
-  return [...current, toggledId]
+  return [...selected, toggledId]
 }

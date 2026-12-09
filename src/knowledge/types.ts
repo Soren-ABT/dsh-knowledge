@@ -221,7 +221,13 @@ export interface DeleteImpact {
 }
 
 /** One imported document inside a knowledge base. */
+export interface EmbeddingProgress {
+  readonly completed: number
+  readonly total: number
+}
+
 export interface KnowledgeDocument {
+  readonly embeddingProgress?: EmbeddingProgress
   readonly processing?: DocumentProcessingInfo
   readonly id: string
   readonly baseId: string
@@ -455,6 +461,7 @@ export interface SearchHit {
 
 /** Summary of one document, for listing UIs. */
 export interface DocumentSummary {
+  readonly embeddingProgress?: EmbeddingProgress
   readonly directoryScan?: DirectoryScanProgress
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
@@ -545,6 +552,9 @@ export interface BaseStats {
 
 /** Full document view: metadata, raw text, and every chunk. */
 export interface DocumentDetail {
+  readonly embeddingProgress?: EmbeddingProgress
+  readonly embeddingError?: string
+  readonly errorCode?: KnowledgeDocument['errorCode']
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
   readonly processing?: DocumentProcessingInfo

@@ -23,7 +23,7 @@ import { mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
+import type { EmbeddingProgress, KnowledgeChunk, KnowledgeDocument } from './types.js'
 import { validSourceSpan } from './source-spans.js'
 import { searchTextOf } from './retrieval.js'
 
@@ -165,7 +165,7 @@ function decodeEmbedding(blob: Buffer | null | undefined): number[] | undefined 
   return Array.from(new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4))
 }
 
-/** Decode an embedding BLOB straight into a Float32Array (cache path). */
+/** Decode an embedding BLOB straight into a Float32Array for cosine scoring. */
 function decodeEmbeddingFloat32(blob: Buffer | null | undefined): Float32Array | undefined {
   if (blob === undefined || blob === null || blob.byteLength === 0) return undefined
   return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
@@ -191,21 +191,20 @@ function cosineFloat32(a: Float32Array, b: Float32Array): number {
   return Number.isFinite(cosine) ? Math.max(0, Math.min(1, cosine)) : 0
 }
 
-/** Rebuild a ChunkRow from a chunk for the vector cache. */
-function toChunkRow(chunk: KnowledgeChunk): ChunkRow {
-  return {
-    chunk_id: chunk.id,
-    doc_id: chunk.docId,
-    base_id: chunk.baseId,
-    idx: chunk.index,
-    text: chunk.text,
-    heading: chunk.heading ?? null,
-    context: chunk.context ?? null,
-    embedding: chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-    embedding_model: chunk.embeddingModel ?? null,
-    source_spans: chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null,
-    processing_revision: chunk.processingRevision ?? null,
+interface ScoredId { id: string; score: number }
+
+/** Keep the best K in descending score order. Equal scores retain scan order. */
+function retainCandidate(winners: ScoredId[], limit: number, id: string, score: number): void {
+  if (limit < 1 || (winners.length === limit && score <= winners[limit - 1].score)) return
+  let low = 0
+  let high = winners.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (score > winners[middle].score) high = middle
+    else low = middle + 1
   }
+  if (winners.length === limit) winners.pop()
+  winners.splice(low, 0, { id, score })
 }
 
 /**
@@ -246,6 +245,7 @@ export interface RetrievalLane {
   lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult>
   /** Brute-force cosine hits over the scope's stored vectors. */
   vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult>
+  vectorMany?(embeddings: readonly (readonly number[])[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult[]>
 }
 
 export interface StagedDocumentGeneration {
@@ -275,18 +275,6 @@ export function validateDocumentGeneration(doc: KnowledgeDocument, chunks: reado
 /** The chunk store: bounded SQL reads, single-transaction writes. */
 export class ChunkDatabase implements RetrievalLane {
   private readonly db: DatabaseSync
-
-  /**
-   * Per-base vector cache for the brute-force lane: vectors load lazily on
-   * the first vector query for a base and stay in sync with every write
-   * path, so repeated searches never re-fetch/re-decode the BLOBs. Float32
-   * storage keeps the cosine loop on typed arrays. Invalidation stays
-   * exact (per doc / per base), never a whole-store flush.
-   */
-  private readonly vectorCache = new Map<string, Array<{ id: string; docId: string; vector: Float32Array; row: ChunkRow }>>()
-  /** `PRAGMA data_version` observed when each base's cache was loaded, so a
-   *  write from another connection invalidates it instead of being invisible. */
-  private readonly vectorCacheDataVersion = new Map<string, number>()
 
   private static readonly SELECT_COLUMNS = 'chunk_id, doc_id, base_id, idx, text, heading, context, embedding, embedding_model, source_spans, processing_revision'
 
@@ -573,12 +561,19 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Actual chunk count per document, for reconciling stale document metadata. */
-  chunkCountsByDoc(baseIds: readonly string[]): Map<string, number> {
+  chunkCountsByDoc(baseIds: readonly string[], partial?: Map<string, EmbeddingProgress>): Map<string, number> {
     const scope = [...baseIds]
     if (scope.length === 0) return new Map()
     const placeholders = scope.map(() => '?').join(',')
-    const rows = this.db.prepare(`SELECT doc_id, COUNT(*) AS c FROM chunk WHERE base_id IN (${placeholders}) GROUP BY doc_id`).all(...scope) as Array<{ doc_id: string; c: number }>
-    return new Map(rows.map(row => [row.doc_id, row.c]))
+    const coverage = partial ? ', SUM(embedding IS NOT NULL) AS completed' : ''
+    const rows = this.db.prepare(`SELECT doc_id, COUNT(*) AS c${coverage} FROM chunk WHERE base_id IN (${placeholders}) GROUP BY doc_id`)
+      .all(...scope) as Array<{ doc_id: string; c: number; completed?: number }>
+    const counts = new Map<string, number>()
+    for (const row of rows) {
+      counts.set(row.doc_id, row.c)
+      if (row.completed && row.completed < row.c) partial?.set(row.doc_id, { completed: row.completed, total: row.c })
+    }
+    return counts
   }
 
   putChunks(chunks: KnowledgeChunk[]): void {
@@ -618,9 +613,7 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.exec('ROLLBACK')
       throw error
     }
-    // Keep the vector cache in sync: the document's rows were replaced.
-    this.dropVectorCacheByDoc(docId)
-    for (const chunk of chunks) this.upsertVectorCache(chunk)
+
   }
 
   /**
@@ -670,17 +663,16 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.exec('ROLLBACK')
       throw error
     }
-    for (const chunk of chunks) this.upsertVectorCache(chunk)
   }
 
   /** Durable candidate batches remain invisible to both retrieval lanes. */
-  stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): void {
+  stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], replace = false): void {
     validateDocumentGeneration(doc, chunks)
     const revision = doc.processing?.revision ?? `legacy:${doc.updatedAt}`
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const previous = this.db.prepare('SELECT revision FROM document_generation_stage WHERE doc_id = ?').get(doc.id) as { revision: string } | undefined
-      if (previous !== undefined && previous.revision !== revision) {
+      if (replace || (previous !== undefined && previous.revision !== revision)) {
         this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(doc.id)
       }
       this.db.prepare(`INSERT INTO document_generation_stage(doc_id, base_id, revision, next_document) VALUES (?, ?, ?, ?)
@@ -721,12 +713,13 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.prepare(`INSERT INTO document_generation_commit(doc_id, base_id, previous_created_at, next_document) VALUES (?, ?, ?, ?)
         ON CONFLICT(doc_id) DO UPDATE SET base_id = excluded.base_id, previous_created_at = excluded.previous_created_at, next_document = excluded.next_document`)
         .run(doc.id, doc.baseId, previousCreatedAt, JSON.stringify(doc))
-      this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(doc.id)
-      this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(doc.id)
+      if (!doc.embeddingProgress) {
+        this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(doc.id)
+        this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(doc.id)
+      }
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
-    this.dropVectorCacheByDoc(doc.id)
-    for (const chunk of chunks) this.upsertVectorCache(chunk)
+
   }
 
   pendingDocumentGenerations(): PendingDocumentGeneration[] {
@@ -744,8 +737,7 @@ export class ChunkDatabase implements RetrievalLane {
     if (doc.processing?.revision !== undefined) {
       this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ? AND processing_revision = ?')
         .run(doc.id, doc.baseId, doc.processing.revision)
-      this.dropVectorCacheByDoc(doc.id)
-      this.vectorCache.delete(doc.baseId)
+
     }
     this.discardDocumentGenerations(doc.id)
   }
@@ -798,7 +790,7 @@ export class ChunkDatabase implements RetrievalLane {
         started = Date.now()
       }
     }
-    this.dropVectorCacheByDoc(docId)
+
   }
 
   async deleteChunksByBase(baseId: string): Promise<void> {
@@ -814,7 +806,7 @@ export class ChunkDatabase implements RetrievalLane {
         started = Date.now()
       }
     }
-    this.vectorCache.delete(baseId)
+
   }
 
   /**
@@ -994,33 +986,25 @@ export class ChunkDatabase implements RetrievalLane {
     const shortTerms = extractShortTerms(query)
     const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
     if (needsLikeFallback(query)) {
-      // Cherry's bm25LikeSearch: nothing trigram-indexable (e.g. a bare
-      // two-character CJK term) — a pure LIKE scan with one AND-ed filter per
-      // token (a single whole-query pattern would demand a verbatim contiguous
-      // substring), ordered by text length (dense chunks first) with a
-      // length-based score as the relevance proxy.
-      const tokens = extractFtsTokens(query)
+      const tokens = shortTerms.slice(0, MAX_MATCH_TERMS)
       if (tokens.length === 0) return { total, hits: [] }
-      const filters = tokens
-        .map(() => `(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`)
-        .join(' AND ')
-      const sql = `
-        SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text FROM chunk c
-        WHERE ${scopeSql} AND ${filters}
-        ORDER BY length(c.search_text) ASC, c.chunk_id ASC
-        LIMIT ?
-      `
-      for (const token of tokens) {
-        const pattern = toLikePattern(token)
-        params.push(pattern, pattern)
-      }
-      params.push(limit)
-      const rows = this.db.prepare(sql).all(...params) as unknown as Array<ChunkRow & { search_text: string }>
+      const coverage = tokens.map(() => "(c.search_text LIKE ? ESCAPE '\\' OR coalesce(c.context, '') LIKE ? ESCAPE '\\')").join(' + ')
+      const patterns = tokens.flatMap(token => [toLikePattern(token), toLikePattern(token)])
+      const rows = this.db.prepare(`
+        WITH winners AS MATERIALIZED (
+          SELECT c.chunk_id AS id, length(c.search_text) AS size, (${coverage}) AS matched
+          FROM chunk c WHERE ${scopeSql} AND matched > 0
+          ORDER BY matched DESC, size ASC, id ASC LIMIT ?
+        )
+        SELECT ${ChunkDatabase.SELECT_COLUMNS}, w.size, w.matched
+        FROM winners w JOIN chunk c ON c.chunk_id = w.id
+        ORDER BY w.matched DESC, w.size ASC, w.id ASC
+      `).all(...patterns, ...params, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
       return {
         total,
         hits: rows.map(row => ({
           ...rowToChunk(row),
-          score: 1024 / (1024 + Math.max(1, row.search_text.length)),
+          score: (row.matched - 1 + 1024 / (1024 + Math.max(1, row.size))) / tokens.length,
         })),
       }
     }
@@ -1052,73 +1036,52 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   async vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
+    const [result] = await this.vectorMany([embedding], baseIds, limit, filter, deadlineAt)
+    return result
+  }
+
+  /** Exact cosine over a single SQLite snapshot. Only winning rows are hydrated. */
+  async vectorMany(embeddings: readonly (readonly number[])[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult[]> {
     throwIfDeadlineExpired(deadlineAt)
-    const scope = [...baseIds]
-    if (scope.length === 0) return { total: 0, hits: [] }
-    if (filter?.docIds !== undefined && filter.docIds.length === 0) return { total: 0, hits: [] }
-    const query = embedding.length > 0 ? Float32Array.from(embedding) : null
-    const allowed = filter?.docIds !== undefined ? new Set(filter.docIds) : undefined
-    const excluded = new Set(filter?.excludeDocIds)
-    const scored: LaneHit[] = []
+    const queries = embeddings.map(values => Float32Array.from(values))
+    const winners = queries.map((): ScoredId[] => [])
+    if (!queries.length || !baseIds.length || filter?.docIds?.length === 0) return winners.map(() => ({ total: 0, hits: [] }))
+    const docFilter = docFilterSql(filter, 'c.doc_id')
+    const deadline = deadlineAt === undefined ? '' : ' AND knowledge_before_deadline(?, c.chunk_id)'
+    const scan = this.db.prepare(`SELECT c.chunk_id, c.embedding FROM chunk c
+      WHERE c.base_id = ? AND c.embedding IS NOT NULL${deadline}${docFilter?.sql ?? ''} ORDER BY c.rowid`)
+    const params = [...(deadlineAt === undefined ? [] : [deadlineAt]), ...(docFilter?.params ?? [])]
     let total = 0
-    let scanned = 0
-    for (const baseId of scope) {
-      for (const entry of this.ensureVectorCache(baseId)) {
-        if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
-        if ((allowed !== undefined && !allowed.has(entry.docId)) || excluded.has(entry.docId)) continue
-        total += 1
-        if (query === null || entry.vector.length !== query.length) continue
-        scored.push({ ...rowToChunk(entry.row), score: cosineFloat32(query, entry.vector) })
+    this.db.exec('SAVEPOINT knowledge_vector_snapshot')
+    try {
+      for (const baseId of new Set(baseIds)) {
+        for (const row of scan.iterate(baseId, ...params)) {
+          const vector = decodeEmbeddingFloat32(row.embedding as Buffer)
+          if (vector === undefined) continue
+          total++
+          for (let i = 0; i < queries.length; i++) {
+            if (queries[i].length === vector.length) retainCandidate(winners[i], limit, row.chunk_id as string, cosineFloat32(queries[i], vector))
+          }
+        }
       }
-    }
-    scored.sort((a, b) => b.score - a.score)
-    return { total, hits: scored.slice(0, limit) }
-  }
-
-  /** Lazy-load a base's vectors into the cache (SQL once, then in-memory).
-   *  `PRAGMA data_version` changes when ANOTHER connection commits to this
-   *  file, so a second DSH process (or a second store instance) that deletes or
-   *  re-embeds chunks cannot leave this lane serving vectors for rows that are
-   *  gone — the "resurrect a deleted document" failure. Own writes do not bump
-   *  it, which is why the local write paths still update the cache in place. */
-  private ensureVectorCache(baseId: string): Array<{ id: string; docId: string; vector: Float32Array; row: ChunkRow }> {
-    const dataVersion = this.readPragmaInt('data_version')
-    const cached = this.vectorCache.get(baseId)
-    if (cached !== undefined && this.vectorCacheDataVersion.get(baseId) === dataVersion) return cached
-    const rows = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE base_id = ? AND embedding IS NOT NULL`,
-    ).all(baseId) as unknown as ChunkRow[]
-    const entries = rows
-      .map(row => {
-        const vector = decodeEmbeddingFloat32(row.embedding)
-        return vector !== undefined ? { id: row.chunk_id, docId: row.doc_id, vector, row } : undefined
-      })
-      .filter((entry): entry is { id: string; docId: string; vector: Float32Array; row: ChunkRow } => entry !== undefined)
-    this.vectorCache.set(baseId, entries)
-    this.vectorCacheDataVersion.set(baseId, dataVersion)
-    return entries
-  }
-
-  /** Rebuild one base's cache entry for a chunk after a write. */
-  private upsertVectorCache(chunk: KnowledgeChunk): void {
-    const list = this.vectorCache.get(chunk.baseId)
-    if (list === undefined) return
-    const index = list.findIndex(entry => entry.id === chunk.id)
-    if (chunk.embedding === undefined) {
-      if (index >= 0) list.splice(index, 1)
-      return
-    }
-    const entry = { id: chunk.id, docId: chunk.docId, vector: Float32Array.from(chunk.embedding), row: toChunkRow(chunk) }
-    if (index >= 0) list[index] = entry
-    else list.push(entry)
-  }
-
-  /** Drop a document's cached vectors (delete path). */
-  private dropVectorCacheByDoc(docId: string): void {
-    for (const list of this.vectorCache.values()) {
-      for (let i = list.length - 1; i >= 0; i -= 1) {
-        if (list[i].docId === docId) list.splice(i, 1)
+      throwIfDeadlineExpired(deadlineAt)
+      const ids = [...new Set(winners.flatMap(result => result.map(hit => hit.id)))]
+      const hydrated = new Map<string, KnowledgeChunk>()
+      if (ids.length) {
+        const rows = this.db.prepare(`SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk
+          WHERE chunk_id IN (SELECT value FROM json_each(?))`).iterate(JSON.stringify(ids))
+        for (const row of rows) {
+          const chunk = rowToChunk(row as unknown as ChunkRow)
+          hydrated.set(chunk.id, chunk)
+        }
       }
+      throwIfDeadlineExpired(deadlineAt)
+      return winners.map(result => ({ total, hits: result.map(hit => ({ ...hydrated.get(hit.id)!, score: hit.score })) }))
+    } catch (error) {
+      throwIfDeadlineExpired(deadlineAt)
+      throw error
+    } finally {
+      this.db.exec('RELEASE knowledge_vector_snapshot')
     }
   }
 

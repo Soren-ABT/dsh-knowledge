@@ -38,7 +38,6 @@ import {
   hasActiveLocalModelDownload,
   isLocalModelDownloaded,
   localModelCacheDir,
-  markLocalModelError,
   setHfEndpoint,
   setLocalModelCacheDir,
   setLocalWorkerIdleTimeoutMs,
@@ -229,6 +228,7 @@ interface IndexingFailure {
   readonly phase: 'parsing' | 'embedding'
   readonly code: string
   readonly message: string
+  readonly progress?: number
   readonly expireAt: number
 }
 
@@ -346,6 +346,15 @@ export class KnowledgeService extends Service {
       ? join(dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
       : undefined)
     this.resolveStore()
+    for (const doc of store.listDocuments()) {
+      if (doc.embeddingError === undefined) continue
+      const counts = doc.embeddingProgress
+      this.indexingFailures.set(doc.id, { baseId: doc.baseId, title: doc.title,
+        phase: doc.errorCode === 'parse_failed' ? 'parsing' : 'embedding',
+        code: doc.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(doc.embeddingError),
+        progress: counts && counts.total > 0 ? Math.round(100 * counts.completed / counts.total) : 0,
+        expireAt: Infinity })
+    }
     this.ctx.effect(() => () => {
       this.shutdown.abort()
       this.directorySyncScheduler.dispose()
@@ -562,14 +571,17 @@ export class KnowledgeService extends Service {
     try {
       const config = this.getConfigFor(previous.baseId)
       const result = await this.buildChunks(previous.baseId, previous.id, candidate.title, processed.text, config,
-        this.processingChunks(processed, config), batch => store.stageDocumentGeneration(candidate, batch), controller.signal, processed.processing.revision)
+        this.processingChunks(processed, config), (batch, replace) => store.stageDocumentGeneration(candidate, batch, replace), controller.signal, processed.processing.revision)
       controller.signal.throwIfAborted()
-      if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
-      const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = candidate
+      if (result.embeddingError !== undefined) {
+        if (previous.chunkCount > 0 && !previous.embeddingProgress) throw new Error('embedding recovery failed; previous generation preserved')
+        await this.saveEmbeddingCheckpoint(candidate, result.chunks, result.embeddingError, result.embeddingErrorCode)
+        return
+      }
+      const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, embeddingProgress: _progress, ...rest } = candidate
       await store.commitDocumentGeneration({ ...rest, processing: processed.processing, rawText: processed.text,
         contentHash: sha256(processed.text), charCount: processed.text.length, tokenCount: estimateTokens(processed.text),
         ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
-        ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
       }, result.chunks)
     } finally { this.indexing.delete(previous.id); this.processingProgress.delete(previous.id) }
   }
@@ -1025,7 +1037,7 @@ export class KnowledgeService extends Service {
     })
   }
 
-  async addFileDocument(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean }> {
+  async addFileDocument(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     // Reject unsupported formats before the row is created (Cherry's
@@ -1212,7 +1224,7 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     })
-    return stored
+    return { ...stored, indexingStatus: 'queued' }
   }
 
   /**
@@ -1849,6 +1861,8 @@ export class KnowledgeService extends Service {
     // file is gone or unreadable — a reindex must never wipe vectors for a
     // source that cannot be rebuilt.
     const controller = new AbortController()
+    this.indexingFailures.delete(id)
+    this.progressLinger.delete(id)
     this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
     let rebuilt: RebuiltSource
     try {
@@ -1882,6 +1896,7 @@ export class KnowledgeService extends Service {
     }
     let generationStarted = false
     let candidateCommitted = false
+    let checkpointSaved = false
     try {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
@@ -1900,11 +1915,16 @@ export class KnowledgeService extends Service {
         ...(rebuilt.processed?.processing !== undefined ? { processing: rebuilt.processed.processing } : {}),
       }
       const pieces = this.processingChunks(rebuilt.processed, config)
-      await store.stageDocumentGeneration(candidate, [])
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => store.stageDocumentGeneration(candidate, batch), signal, candidate.processing?.revision)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, (batch, replace) => store.stageDocumentGeneration(candidate, batch, replace), signal, candidate.processing?.revision)
       signal.throwIfAborted()
-      if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
-      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, contentHash: _staleHash, ...rest } = candidate
+      if (embeddingError !== undefined) {
+        if (document.embeddingProgress || (document.chunkCount === 0 && !hasCompletedEmptyIndex(document))) {
+          await this.saveEmbeddingCheckpoint(candidate, chunks, embeddingError, embeddingErrorCode)
+          checkpointSaved = true
+        }
+        throw Object.assign(new Error(`embedding failed; ${checkpointSaved ? 'completed batches retained' : 'the previous document generation was preserved'}: ${safeIndexingErrorMessage(embeddingError)}`), { code: embeddingErrorCode })
+      }
+      const { embeddingError: _staleError, errorCode: _staleCode, embeddingProgress: _progress, incomplete: _staleIncomplete, contentHash: _staleHash, ...rest } = candidate
       const contentHash = sha256(rebuilt.text)
       const next: KnowledgeDocument = {
         ...rest,
@@ -1912,9 +1932,6 @@ export class KnowledgeService extends Service {
         charCount: rebuilt.text.length,
         tokenCount: estimateTokens(rebuilt.text),
         ...completedChunkState(chunks.length),
-        ...(embeddingError !== undefined
-          ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
-          : {}),
         updatedAt: Date.now(),
       }
       // putChunks overwrites the doc's chunk bundle in one write (legacy
@@ -1948,6 +1965,7 @@ export class KnowledgeService extends Service {
       await this.touchBase(document.baseId)
       return next
     } catch (error) {
+      if (checkpointSaved) throw error
       if (!generationStarted) {
         await discardCandidate()
       } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {
@@ -2786,8 +2804,8 @@ export class KnowledgeService extends Service {
       const active = this.indexing.get(doc.id)
       let status: 'pending' | 'processing' | 'completed' | 'failed' = 'pending'
       if (doc.sourceType !== 'directory') {
-        if (doc.embeddingError !== undefined) status = 'failed'
-        else if (active !== undefined) status = 'processing'
+        if (active !== undefined) status = 'processing'
+        else if (doc.embeddingError !== undefined) status = 'failed'
         else if (embedded || hasCompletedEmptyIndex(doc)) status = 'completed'
       }
       return {
@@ -2808,6 +2826,7 @@ export class KnowledgeService extends Service {
         chunkCount: doc.chunkCount,
         ...(doc.sourceType === 'directory' ? { childCount: childCount.get(doc.id) ?? 0 } : {}),
         embedded,
+        ...(doc.embeddingProgress !== undefined ? { embeddingProgress: doc.embeddingProgress } : {}),
         ...(doc.embeddingError !== undefined ? { embeddingError: doc.embeddingError } : {}),
         ...(doc.errorCode !== undefined ? { errorCode: doc.errorCode } : {}),
         ...(doc.sourceType !== 'directory' ? { status } : {}),
@@ -2875,10 +2894,14 @@ export class KnowledgeService extends Service {
         this.progressLinger.delete(docId)
         continue
       }
-      out.push({ docId, baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress })
+      if (!this.indexing.has(docId) && !this.indexingFailures.has(docId)) {
+        out.push({ docId, baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress })
+      }
     }
     for (const [docId, failure] of [...this.indexingFailures]) {
-      if (failure.expireAt <= now) {
+      if (this.indexing.has(docId)) continue
+      const doc = this.requireStore().getDocument(docId)
+      if (!doc || (failure.expireAt <= now && doc.embeddingError === undefined)) {
         this.indexingFailures.delete(docId)
         continue
       }
@@ -2887,7 +2910,7 @@ export class KnowledgeService extends Service {
         baseId: failure.baseId,
         title: failure.title,
         phase: failure.phase,
-        progress: 0,
+        progress: failure.progress ?? 0,
         status: 'failed',
         error: { code: failure.code, message: failure.message },
       })
@@ -3238,6 +3261,9 @@ export class KnowledgeService extends Service {
       ...(doc.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: doc.syncIntervalMinutes } : {}),
       ...(doc.lastDirectorySync !== undefined ? { lastDirectorySync: doc.lastDirectorySync } : {}),
       ...(doc.processing !== undefined ? { processing: doc.processing } : {}),
+      ...(doc.embeddingProgress !== undefined ? { embeddingProgress: doc.embeddingProgress } : {}),
+      ...(doc.embeddingError !== undefined ? { embeddingError: safeIndexingErrorMessage(doc.embeddingError) } : {}),
+      ...(doc.errorCode !== undefined ? { errorCode: doc.errorCode } : {}),
       rawText: truncated ? rawText.slice(0, snapSliceEnd(rawText, rawTextLimit)) : rawText,
       ...(truncated ? { rawTextTruncated: true } : {}),
       charCount: doc.charCount,
@@ -3564,7 +3590,7 @@ export class KnowledgeService extends Service {
     // Chunking (regular or semantic) happens inside buildChunks; passing no
     // pieces lets the configured semanticChunk path run.
     const pieces = this.processingChunks(input.processed, config)
-    const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision)
+    const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, (batch, replace) => store.stageDocumentGeneration(half, batch, replace), signal, half.processing?.revision)
     signal?.throwIfAborted()
     // A delete that landed mid-embedding must not resurrect the row nor write
     // chunks under a deleted base (Cherry's deleting-guard).
@@ -3576,6 +3602,11 @@ export class KnowledgeService extends Service {
       this.indexing.delete(half.id)
       return half
     }
+    if (embeddingError !== undefined) {
+      try {
+        return await this.saveEmbeddingCheckpoint(half, chunks, embeddingError, embeddingErrorCode)
+      } finally { this.indexing.delete(half.id) }
+    }
     // `half` carries the crash-resumable `incomplete` marker written before
     // embedding. The completing write must drop it: leaving it set made startup
     // recovery treat every imported document as an interrupted import, so a
@@ -3586,15 +3617,22 @@ export class KnowledgeService extends Service {
     const document: KnowledgeDocument = {
       ...completed,
       ...completedChunkState(chunks.length),
-      ...(embeddingError !== undefined
-        ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
-        : {}),
       updatedAt: Date.now(),
     }
     await store.commitDocumentGeneration(document, chunks)
     this.indexing.delete(half.id)
     await this.touchBase(input.baseId)
     return document
+  }
+
+  private async saveEmbeddingCheckpoint(doc: KnowledgeDocument, chunks: KnowledgeChunk[], message: string, code: KnowledgeDocument['errorCode']): Promise<KnowledgeDocument> {
+    const failed: KnowledgeDocument = { ...doc, incomplete: false, chunkCount: chunks.length, embeddingError: safeIndexingErrorMessage(message),
+      errorCode: code ?? 'embedding_provider', updatedAt: Date.now(),
+      embeddingProgress: { completed: chunks.filter(chunk => chunk.embedding !== undefined).length, total: chunks.length } }
+    // The complete text remains searchable. Only staging holds partial vectors.
+    const lexical = chunks.map(({ embedding: _embedding, embeddingModel: _model, ...chunk }) => chunk)
+    await this.requireStore().commitDocumentGeneration(failed, lexical)
+    return failed
   }
 
   private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {
@@ -3614,7 +3652,7 @@ export class KnowledgeService extends Service {
     text: string,
     config: KnowledgeConfig,
     pieces?: readonly ChunkPiece[],
-    onBatch?: (chunks: KnowledgeChunk[]) => Promise<void>,
+    onBatch?: (chunks: KnowledgeChunk[], replace?: boolean) => Promise<void>,
     signal?: AbortSignal,
     processingRevision?: string,
   ): Promise<{ chunks: KnowledgeChunk[]; embeddingError?: string; embeddingErrorCode?: 'dimension_mismatch' | 'embedding_provider' }> {
@@ -3673,9 +3711,9 @@ export class KnowledgeService extends Service {
     // under a vanished document/base. The caller's finishing write re-checks
     // too (buildChunks reports the abort as an embeddingError).
     const guardedOnBatch = onBatch !== undefined
-      ? (batch: KnowledgeChunk[]): Promise<void> => {
+      ? (batch: KnowledgeChunk[], replace = false): Promise<void> => {
           this.assertIndexTargetAlive(docId, baseId)
-          return onBatch(batch)
+          return onBatch(batch, replace)
         }
       : undefined
     const chunks: KnowledgeChunk[] = slices.map((piece, index) => ({
@@ -3692,7 +3730,9 @@ export class KnowledgeService extends Service {
     }))
     let embeddingError: string | undefined
     let embeddingErrorCode: 'dimension_mismatch' | 'embedding_provider' | undefined
-    if (config.embeddingProvider !== 'none' && chunks.length > 0) {
+    if (config.embeddingProvider === 'none' || chunks.length === 0) {
+      await guardedOnBatch?.([], true)
+    } else {
       const key = embeddingKey(config)
       const taskController = this.indexing.get(docId)?.controller
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
@@ -3711,7 +3751,7 @@ export class KnowledgeService extends Service {
         // Cherry's `assertEmbeddingVectors`: one consistent width per batch and
         // it must match the width already stored under this model — a switched
         // model/维度 would silently corrupt every downstream cosine search.
-        const storedDimension = [...stored.values()][0]?.length
+        let storedDimension = stored.values().next().value?.length
         const need: number[] = []
         const needTexts: string[] = []
         for (let i = 0; i < chunks.length; i += 1) {
@@ -3729,6 +3769,8 @@ export class KnowledgeService extends Service {
             needTexts.push(searchTextOf(chunks[i]))
           }
         }
+        // Carry reused vectors into this attempt before adding new batches.
+        await guardedOnBatch?.(chunks.filter(chunk => chunk.embedding !== undefined), true)
         // Embed in batches and persist every finished batch as it lands: a
         // crash mid-embedding then leaves each completed batch in the store
         // (onBatch → putChunkBatch), so startup recovery resumes from the
@@ -3751,6 +3793,7 @@ export class KnowledgeService extends Service {
           }
           // Same-width guarantee across the whole batch (a provider mixing
           // widths would poison every vector comparison in the store).
+          if (vectors.length !== batch.length) throw new Error('embedding provider returned an incomplete batch')
           const widths = new Set(vectors.map(vector => vector.length))
           if (widths.size > 1) {
             throw new Error(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
@@ -3761,6 +3804,7 @@ export class KnowledgeService extends Service {
             embeddingErrorCode = 'dimension_mismatch'
             throw new Error(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
           }
+          storedDimension = width
           const done: KnowledgeChunk[] = []
           for (let j = 0; j < batch.length; j += 1) {
             const index = batch[j]
@@ -3768,10 +3812,11 @@ export class KnowledgeService extends Service {
             done.push(chunks[index])
           }
           if (guardedOnBatch !== undefined) await guardedOnBatch(done)
-          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: need.length, progress: Math.round((Math.min(i + batch.length, need.length) / need.length) * 100), controller: taskController })
+          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: Math.round((chunks.length - need.length + i + batch.length) / chunks.length * 100), controller: taskController })
           i += batch.length
         }
       } catch (error) {
+        signal?.throwIfAborted()
         if (isMetadataWriteFailure(error)) throw error
         embeddingError = error instanceof Error ? error.message : String(error)
         embeddingErrorCode ??= 'embedding_provider'
@@ -3785,16 +3830,11 @@ export class KnowledgeService extends Service {
           title,
           phase: 'embedding',
           code: embeddingErrorCode,
+          progress: Math.round(100 * chunks.filter(chunk => chunk.embedding !== undefined).length / chunks.length),
           message: safeIndexingErrorMessage(embeddingError),
           expireAt: Date.now() + FAILURE_LINGER_TTL_MS,
         })
-        this.ctx.logger.warn(`knowledge: embedding during import failed, storing lexical-only chunks: ${embeddingError}`)
-        // A local model that cannot embed must not keep reporting `ready` in the
-        // settings poller: previously only the download path marked an error, so
-        // every embed could fail while /local-model-status stayed green.
-        if (config.embeddingProvider === 'local' && config.embeddingModel.trim() !== '') {
-          markLocalModelError(config.embeddingModel, embeddingError)
-        }
+        this.ctx.logger.warn(`knowledge: embedding stopped; completed batches retained: ${safeIndexingErrorMessage(embeddingError)}`)
       } finally {
         const active = this.indexing.get(docId)
         // Cherry's linger: keep the final percentage visible for ~60s so the

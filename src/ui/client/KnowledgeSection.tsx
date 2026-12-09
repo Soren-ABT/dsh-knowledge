@@ -210,7 +210,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
   const [globalConfig, setGlobalConfig] = useState<KnowledgeConfig | null>(null)
-  const [toggle, setToggle] = useState<{ enabled: boolean; enabledBaseIds: string[] | null } | null>(null)
+  type InvocationToggle = Awaited<ReturnType<KnowledgeApi['getKnowledgeToggle']>>
+  const [toggle, setToggle] = useState<InvocationToggle | null>(null)
+  const confirmedToggle = useRef<InvocationToggle | null>(null)
+  const toggleWrites = useRef(Promise.resolve())
+  const toggleRevision = useRef(0)
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [hits, setHits] = useState<SearchHit[]>([])
@@ -282,24 +286,42 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   }, [notify])
 
   const refreshBases = useCallback(async (): Promise<void> => {
+    const revision = toggleRevision.current
     const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
       api.listBases(),
       api.getConfig(),
       api.listGroups(),
-      api.getKnowledgeToggle(),
+      toggleWrites.current.then(() => api.getKnowledgeToggle()),
     ])
     setBases(nextBases)
     setGlobalConfig(nextConfig)
     setGroups(nextGroups)
-    setToggle(nextToggle)
+    if (revision === toggleRevision.current) {
+      confirmedToggle.current = nextToggle
+      setToggle(nextToggle)
+    }
   }, [api])
 
   useEffect(() => { void run(refreshBases) }, [run, refreshBases])
 
-  const updateToggle = useCallback(async (patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> => {
-    const next = await api.setKnowledgeToggle(patch)
+  const updateToggle = useCallback((next: InvocationToggle): void => {
+    const revision = ++toggleRevision.current
     setToggle(next)
-    notify('success', t('save'))
+    toggleWrites.current = toggleWrites.current.then(async () => {
+      try {
+        const saved = await api.setKnowledgeToggle(next)
+        confirmedToggle.current = saved
+        if (revision === toggleRevision.current) {
+          setToggle(saved)
+          notify('success', t('save'))
+        }
+      } catch (error) {
+        if (revision === toggleRevision.current) {
+          setToggle(confirmedToggle.current)
+          notify('error', error instanceof Error ? error.message : String(error))
+        }
+      }
+    })
   }, [api, notify, t])
 
   const onNavResizeStart = useCallback((event: React.MouseEvent): void => {
@@ -1934,7 +1956,10 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                                     )
                                   }
                                   if (doc.status === 'failed') {
-                                    const reason = failureReasonLabel(doc, t)
+                                    const progress = doc.embeddingProgress
+                                    const reason = progress
+                                      ? `${progress.completed}/${progress.total} ${t('chunks')} · ${failureReasonLabel(doc, t)}`
+                                      : failureReasonLabel(doc, t)
                                     return (
                                       <span
                                         style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: C.danger }}
@@ -2507,14 +2532,16 @@ function KnowledgeToggle(props: {
 
   const ids = props.enabledBaseIds
   // `[]`/absent = every base; `null` = explicitly none; a non-empty array = allow-list.
-  const allChecked = ids !== null && ids.length === 0
-  const noneChecked = ids === null
-  const someChecked = ids !== null && ids.length > 0
+  const dynamicAll = ids !== null && ids.length === 0
+  const selectedCount = props.bases.filter(base => dynamicAll || ids?.includes(base.id)).length
+  const allChecked = dynamicAll || (selectedCount > 0 && selectedCount === props.bases.length)
+  const noneChecked = selectedCount === 0 && !dynamicAll
+  const someChecked = selectedCount > 0 && !allChecked
 
   useEffect(() => listenForEscape(scopeRef.current, () => setOpen(false)), [open])
   useEffect(() => {
     if (allRef.current) allRef.current.indeterminate = someChecked
-  }, [someChecked])
+  }, [someChecked, open])
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent): void => {
@@ -2561,7 +2588,7 @@ function KnowledgeToggle(props: {
             padding: '3px 8px', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap',
           }}
         >
-          {allChecked ? props.t('kbAll') : noneChecked ? props.t('kbNone') : `${(ids ?? []).length} ${props.t('kbInvocation')}`} ▾
+          {dynamicAll ? props.t('kbAll') : noneChecked ? props.t('kbNone') : props.t('kbSelectedCount').replace('{count}', String(selectedCount))} ▾
         </button>
       )}
       {open && (

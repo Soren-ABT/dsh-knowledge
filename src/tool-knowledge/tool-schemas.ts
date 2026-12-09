@@ -3,22 +3,31 @@ const blockTypes = ['text', 'heading', 'table', 'equation', 'image', 'caption', 
 type MutableOutput<T> = T extends readonly (infer U)[] ? MutableOutput<U>[]
   : T extends object ? { -readonly [K in keyof T]: MutableOutput<T[K]> } : T
 
-function stripUndefined<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(stripUndefined) as T
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) {
-      if (item !== undefined) out[key] = stripUndefined(item)
-    }
-    return out as T
-  }
-  return value
-}
-
-/** Tool schemas use mutable JSON arrays; keep immutable service snapshots isolated
- *  and omit own `undefined` properties so outputs satisfy DSH's lossless JSON check. */
+/** Copy optional service fields into a JSON result without coercing unsupported values. */
 export function toolOutput<T>(value: T): MutableOutput<T> {
-  return stripUndefined(structuredClone(value)) as MutableOutput<T>
+  const ancestors = new Set<object>()
+  const copy = (item: unknown): unknown => {
+    if (item === null || typeof item === 'string' || typeof item === 'boolean'
+      || (typeof item === 'number' && Number.isFinite(item))) return item
+    if (typeof item !== 'object' || ancestors.has(item)) throw new TypeError('Tool output must be lossless JSON')
+    ancestors.add(item)
+    try {
+      if (Array.isArray(item)) {
+        if (Reflect.ownKeys(item).length !== item.length + 1) throw new TypeError('Invalid JSON array')
+        return Array.from({ length: item.length }, (_, index) => copy(Object.hasOwn(item, index) ? item[index] : undefined))
+      }
+      const prototype = Object.getPrototypeOf(item)
+      if (prototype !== Object.prototype && prototype !== null) throw new TypeError('Invalid JSON object')
+      const entries: Array<[string, unknown]> = []
+      for (const key of Reflect.ownKeys(item)) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key)!
+        if (typeof key !== 'string' || !descriptor.enumerable || !('value' in descriptor)) throw new TypeError('Invalid JSON property')
+        if (descriptor.value !== undefined) entries.push([key, copy(descriptor.value)])
+      }
+      return Object.fromEntries(entries)
+    } finally { ancestors.delete(item) }
+  }
+  return copy(value) as MutableOutput<T>
 }
 
 const sourceBoxSchema = {

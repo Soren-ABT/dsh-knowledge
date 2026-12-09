@@ -63,6 +63,12 @@ Press Esc to dismiss the current menu or dialog. Press Esc in the main Knowledge
 
 ## Retrieval and model settings
 
+Chats can use all bases, a fixed selection, or none. Selecting All includes future bases. Selecting bases individually keeps the saved list fixed. The embedding and image-caption pickers each fetch Ollama models only when their own provider is Ollama.
+
+A file upload returns `indexingStatus: "queued"` and the document `id`. Poll `GET /knowledge/documents/:id` for a durable error and `embeddingProgress` with completed and total chunks if embedding stops. The complete text remains searchable. SQLite keeps the finished vector batches in staging. Reindexing reuses matching model and text hashes and publishes the complete vector index atomically.
+
+Short Chinese keyword searches such as “发票 审批” retrieve chunks containing either term and rank distinct-term coverage first. Multiple query variants share one exact SQLite vector scan.
+
 | Setup | Configuration |
 | --- | --- |
 | Work offline | Use the default keyword search. For semantic search, reranking, or OCR, download the corresponding models in **Local Models** once and run them on your machine. |

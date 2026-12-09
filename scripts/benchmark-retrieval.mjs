@@ -513,7 +513,7 @@ async function main() {
   const baseline = JSON.parse(await readFile(BASELINE_PATH, 'utf8'))
   if (baseline.schemaVersion !== 2) throw new Error(`benchmark baseline schemaVersion must be 2, found ${baseline.schemaVersion}`)
   if (manifest.documents.length !== 24) throw new Error(`benchmark corpus must contain 24 documents, found ${manifest.documents.length}`)
-  if (questions.length !== 40) throw new Error(`benchmark must contain 40 questions, found ${questions.length}`)
+  if (questions.length !== 41) throw new Error(`benchmark must contain 41 questions, found ${questions.length}`)
 
   const rssBefore = process.memoryUsage().rss
   const ctx = new Context()

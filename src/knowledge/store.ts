@@ -21,6 +21,7 @@ import type {
   KnowledgeBase,
   KnowledgeChunk,
   KnowledgeDocument,
+  EmbeddingProgress,
 } from './types.js'
 
 /** An explicit false distinguishes a finished empty index from legacy
@@ -156,7 +157,7 @@ export interface Store {
   putDocument(doc: KnowledgeDocument): Promise<void>
   deleteDocument(id: string): Promise<void>
   /** Incremental candidate batches, invisible until commit; same revision upserts. */
-  stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void>
+  stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], replace?: boolean): Promise<void>
   discardStagedDocumentGeneration(docId: string): Promise<void>
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined
   /** Publish complete chunks + recovery metadata, then reconcile DomainKV. */
@@ -302,8 +303,9 @@ export async function openStore(
       // (pure placeholders with no recoverable text), then reconcile stale
       // chunkCount metadata. Resume candidates (rawText present, chunks
       // partial) are re-indexed by the service after openStore returns.
-      const counts = store.chunkCountsByDoc(store.listBases().map(base => base.id))
-      recovery = await store.recoverInterruptedImports(Date.now(), counts)
+      const partial = new Map<string, EmbeddingProgress>()
+      const counts = chunkDb.chunkCountsByDoc(store.listBases().map(base => base.id), partial)
+      recovery = await store.recoverInterruptedImports(Date.now(), counts, partial)
       if (recovery.removed > 0) console.warn(`dsh-knowledge: removed ${recovery.removed} incomplete import(s) left by an interrupted run`)
       // Recovery only removes chunks for documents it deletes, so the retained
       // documents still have the same counts.
@@ -437,13 +439,13 @@ class DomainStore implements Store {
     return next
   }
 
-  stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+  stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], replace = false): Promise<void> {
     return this.writeDocuments(async () => {
       const current = this.documents.get(doc.id)
       if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
         throw new Error('document_generation_target_missing')
       }
-      this.chunkDb.stageDocumentGeneration(doc, chunks)
+      this.chunkDb.stageDocumentGeneration(doc, chunks, replace)
     })
   }
 
@@ -464,7 +466,7 @@ class DomainStore implements Store {
       if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
         throw new Error('document_generation_target_missing')
       }
-      this.chunkDb.stageDocumentGeneration(doc, chunks)
+      if (!doc.embeddingProgress) this.chunkDb.stageDocumentGeneration(doc, chunks)
       this.chunkDb.publishDocumentGeneration(doc, chunks, current.createdAt)
       try {
         await this.metadata.run(() => this.documents.put(doc.id, doc))
@@ -552,6 +554,7 @@ class DomainStore implements Store {
   async recoverInterruptedImports(
     startedAt: number,
     counts = this.chunkCountsByDoc(this.listBases().map(base => base.id)),
+    partial?: Map<string, EmbeddingProgress>,
   ): Promise<InterruptedImportRecovery> {
     let removed = 0
     const resume: string[] = []
@@ -572,7 +575,7 @@ class DomainStore implements Store {
       if (doc.sourceType === 'directory') continue
       // Parsing failed in a completed import. Keep its raw source for an
       // explicit retry, but never re-run a potentially paid processor at boot.
-      if (doc.errorCode === 'parse_failed') continue
+      if (doc.errorCode === 'parse_failed' || (doc.embeddingError !== undefined && !doc.incomplete)) continue
       // An `incomplete` document holds persisted rawText and (probably) some
       // embedded batches — a crash mid-ingest. Recovery re-runs the embed:
       // hash reuse (decision A4) re-embeds only the missing batches, so the
@@ -582,6 +585,11 @@ class DomainStore implements Store {
       if (doc.incomplete === true) {
         if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
         continue
+      }
+      const coverage = partial?.get(id)
+      if (coverage && doc.embeddingError === undefined) {
+        await this.putDocument({ ...doc, embeddingProgress: coverage, errorCode: 'interrupted',
+          embeddingError: `Only ${coverage.completed} of ${coverage.total} chunks have vectors; reindex to resume.` })
       }
       if (counts.has(id) || hasCompletedEmptyIndex(doc)) continue
       // No chunks at all and no incomplete marker: a placeholder whose source
@@ -652,8 +660,7 @@ class DomainStore implements Store {
     let removed = 0
     for (const docId of this.chunkDb.docIdsWithChunks()) {
       if (known.has(docId)) continue
-      // deleteChunks batches the sweep, fires the FTS tombstones, and drops the
-      // doc from the vector cache — the same path a normal delete takes.
+      // Use the normal batched delete so FTS and vector reads both see the removal.
       await this.chunkDb.deleteChunks(docId)
       removed += 1
     }
@@ -789,11 +796,11 @@ class MemoryStore implements Store {
     this.staged.delete(id)
   }
 
-  async stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+  async stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], replace = false): Promise<void> {
     this.assertGenerationTarget(doc)
     validateDocumentGeneration(doc, chunks)
     const previous = this.staged.get(doc.id)
-    const same = previous?.document.processing?.revision === doc.processing?.revision
+    const same = !replace && previous?.document.processing?.revision === doc.processing?.revision
       && (doc.processing !== undefined || previous?.document.updatedAt === doc.updatedAt)
     const byId = new Map((same ? previous?.chunks ?? [] : []).map(chunk => [chunk.id, chunk]))
     for (const chunk of chunks) byId.set(chunk.id, chunk)
@@ -813,7 +820,7 @@ class MemoryStore implements Store {
     for (const [id, chunk] of this.chunks) if (chunk.docId === doc.id && chunk.baseId === doc.baseId) this.chunks.delete(id)
     for (const chunk of chunks) this.chunks.set(chunk.id, chunk)
     this.documents.set(doc.id, doc)
-    this.staged.delete(doc.id)
+    if (!doc.embeddingProgress) this.staged.delete(doc.id)
   }
 
   private assertGenerationTarget(doc: KnowledgeDocument): void {
@@ -918,7 +925,7 @@ class MemoryStore implements Store {
         continue
       }
       if (doc.sourceType === 'directory') continue
-      if (doc.errorCode === 'parse_failed') continue
+      if (doc.errorCode === 'parse_failed' || (doc.embeddingError !== undefined && !doc.incomplete)) continue
       if (doc.incomplete === true) {
         if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
         continue

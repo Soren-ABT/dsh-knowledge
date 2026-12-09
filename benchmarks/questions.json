@@ -1,5 +1,6 @@
 {
   "questions": [
+    { "id": "zh-expense-short-keywords", "query": "发票 审批", "variants": ["差旅 报销"], "expected": ["星河计划差旅报销办法"], "groundTruth": "单笔费用超过 3000 元时，除直属主管外还需要财务总监审批。" },
     { "id": "zh-expense-days", "query": "星河计划发票需要多少天内提交", "variants": ["XH-TRAVEL 报销期限", "差旅结束后提交发票时间"], "expected": ["星河计划差旅报销办法"], "groundTruth": "员工应在行程结束后 30 个自然日内提交发票。" },
     { "id": "zh-expense-approval", "query": "单笔超过3000元由谁审批", "variants": ["大额报销财务总监", "3000元费用批准"], "expected": ["星河计划差旅报销办法"], "groundTruth": "单笔费用超过 3000 元时，除直属主管外还需要财务总监审批。" },
     { "id": "zh-leave-advance", "query": "青岚年假提前几个工作日申请", "variants": ["年假申请提前时间", "青岚休假制度"], "expected": ["青岚团队年假制度"], "groundTruth": "年假应至少提前 3 个工作日申请。" },

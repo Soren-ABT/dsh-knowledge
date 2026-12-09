@@ -11,6 +11,20 @@ import { estimateContextTokens, KnowledgeService } from '../src/knowledge/index.
 import type { Config } from '../src/knowledge/config.js'
 import type { DirectorySyncResult, KnowledgeBase, KnowledgeDocument } from '../src/knowledge/types.js'
 import * as ToolKnowledge from '../src/tool-knowledge/index.js'
+import { toolOutput } from '../src/tool-knowledge/tool-schemas.js'
+
+it('omits optional JSON keys while preserving aliases by value and rejecting lossy data', () => {
+  const shared = { missing: undefined, value: 3 }
+  const result = toolOutput({ a: shared, b: shared, ['__proto__']: shared })
+  expect(Object.keys(result)).toEqual(['a', 'b', '__proto__'])
+  expect(result.a).toEqual({ value: 3 })
+  expect(result.a).not.toBe(shared)
+  const cyclic: { self?: unknown } = {}
+  cyclic.self = cyclic
+  for (const value of [cyclic, [undefined], Array(1), new Date(0), new Map(), NaN, Infinity, 1n]) {
+    expect(() => toolOutput(value)).toThrow()
+  }
+})
 
 const DEFAULT_CONFIG: Config = {
   embeddingProvider: 'none',
@@ -319,6 +333,19 @@ describe('model-facing knowledge tool contracts', () => {
     const value = valueOf<{ hits: Array<{ baseId: string }> }>(search)
     expect(value.hits.length).toBeGreaterThan(0)
     expect(value.hits.every(hit => hit.baseId === harness.primaryBase.id)).toBe(true)
+  })
+
+  it('keeps explicit none closed for known IDs, unscoped search and newly created bases', async () => {
+    await harness.knowledge.setEnabledBaseIds(null)
+    const added = await harness.knowledge.createBase({ name: 'after deselecting all' })
+    try {
+      expect(harness.knowledge.enabledBases()).toEqual([])
+      for (const args of [{}, { baseIds: [harness.primaryBase.id, added.id] }]) {
+        const search = await execute(harness.ctx, 'knowledge_search', { query: 'needle', ...args })
+        expect(valueOf<{ hits: unknown[] }>(search).hits).toEqual([])
+      }
+      expectToolError(await execute(harness.ctx, 'knowledge_get_document', { documentId: harness.primaryDoc.id }), /not enabled/i)
+    } finally { await harness.knowledge.deleteBase(added.id) }
   })
 
   it('intersects a requested base list with the saved invocation scope', async () => {

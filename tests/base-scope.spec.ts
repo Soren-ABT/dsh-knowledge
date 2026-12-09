@@ -25,6 +25,12 @@ describe('nextBaseScope', () => {
     expect(nextBaseScope(['b'], ALL, 'b')).toBeNull()
   })
 
+  it('drops deleted IDs when editing and does not convert a pinned list into dynamic all', () => {
+    expect(nextBaseScope(['deleted', 'a'], ['a', 'b'], 'a')).toBeNull()
+    expect(nextBaseScope(['a'], ['a', 'b'], 'b')).toEqual(['a', 'b'])
+    expect(nextBaseScope(null, ['a'], 'deleted')).toBeNull()
+  })
+
   it('adds a base to the allow-list', () => {
     expect(nextBaseScope(['a'], ALL, 'b')).toEqual(['a', 'b'])
   })

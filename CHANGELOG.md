@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Fix the knowledge invocation dropdown: the "All" master checkbox now toggles between all and none, and deselecting the last allow-list base no longer bounces back to default-all. Persisted scope distinguishes three states — `[]`/absent = every base, `null` = explicitly none (fail closed, matches nothing), a non-empty array = allow-list. Existing `[]` selections keep their default-all meaning; no storage migration is required.
+- The conversation scope selector supports all, pinned bases and none. Changes take effect in the panel immediately and are saved in order. Legacy empty lists continue to include future bases.
+- Omit absent tool output fields and preserve the host's JSON validation. Probe only configured Ollama pickers and disable ONNX CPU memory arenas for local model sessions.
+- Report embedding failures with durable counts, preserve completed batches across restarts and publish complete vector generations on retry. Legacy documents with partial vector coverage are flagged for repair.
+- Rank short Chinese keyword matches by coverage and share an exact bounded-memory SQLite vector scan between query variants.
 
 ## 0.6.0-beta.1 — 2026-11-19 — Markdown sources and scoped retrieval
 

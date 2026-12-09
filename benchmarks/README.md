@@ -1,12 +1,14 @@
 # Retrieval benchmark
 
 This directory contains a deterministic, copyright-safe retrieval benchmark
-for dsh-knowledge. It uses 24 synthetic documents and 40 questions split
+for dsh-knowledge. It uses 24 synthetic documents and 41 questions split
 between Chinese and English. The corpus deliberately includes similar topics,
 distractors, title and heading clues, cross-base ambiguity, identifiers, dates,
 thresholds, and operational facts.
 
-The required mode is lexical-only. It mounts `KnowledgeService` directly,
+Run `node scripts/benchmark-vector-memory.mjs` to check exact vector search on 10,000 and 100,000 synthetic chunks. A fresh process scores four 32-dimensional queries at top-K 8 per database. CI limits full row hydration to the union of the winners, incremental peak RSS to 128 MiB, and retained JavaScript heap to 24 MiB.
+
+The retrieval-quality benchmark uses lexical-only mode. It mounts `KnowledgeService` directly,
 needs no DSH server, API key, network request, embedding model, or OCR weights,
 and evaluates primary-query search, multi-query RRF, and the actual exported
 auto-retrieve background builder.
@@ -37,7 +39,7 @@ pull request.
   model-visible through the production `serializeContextWindow` and
   `renderKnowledgeSearchResult` exports. Missing either production helper is a
   benchmark failure; there is no structural or legacy rendering fallback.
-- Context-window coverage: every hit in all 40 primary and multi-query cases
+- Context-window coverage: every hit in all 41 primary and multi-query cases
   must carry a `ContextWindow` (`1.0` is a hard minimum).
 - Bridge Success@1: a dedicated real three-chunk fixture retrieves a locator
   anchor whose canonical text intentionally does **not** contain the answer.

@@ -102,7 +102,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (model === '' || installed.includes(model)) return
     const siblings = installed.filter(name => name === `${model}:latest` || name.startsWith(`${model}:`))
     if (siblings.length === 1) {
-      patch(kind === 'embedding' ? { embeddingModel: siblings[0] } : { imageCaptionModel: siblings[0] })
+      const key = kind === 'embedding' ? 'embeddingModel' : 'imageCaptionModel'
+      setValues(previous => previous[key] === current ? { ...previous, [key]: siblings[0] } : previous)
     }
   }
 
