@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 0.6.0-beta.2 — 2026-12-09 — Resumable indexing and reliable retrieval
+
+- Run directory rescans in the background with a task ID, last path, and a summary that can be reopened from the panel. Restore inline PDF previews when the upload has a missing or generic MIME type. Fix titlebar controls and Escape focus in supported host layouts. Allow the global automatic citation request to be disabled while retaining source labels (#83–#89).
 - The conversation scope selector supports all, pinned bases and none. Changes take effect in the panel immediately and are saved in order. Legacy empty lists continue to include future bases.
 - Omit absent tool output fields and preserve the host's JSON validation. Probe only configured Ollama pickers and disable ONNX CPU memory arenas for local model sessions.
 - Report embedding failures with durable counts, preserve completed batches across restarts and publish complete vector generations on retry. Legacy documents with partial vector coverage are flagged for repair.

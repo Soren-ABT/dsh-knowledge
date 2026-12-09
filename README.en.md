@@ -50,10 +50,10 @@ Choose one command and replace `<profile>` with your profile name. The first ins
 
 ```sh
 dsh plugin --profile <profile> add dsh-knowledge
-dsh plugin --profile <profile> add dsh-knowledge@0.6.0-beta.1
+dsh plugin --profile <profile> add dsh-knowledge@0.6.0-beta.2
 ```
 
-To try a locally packed release candidate, run `dsh plugin --profile <profile> add ./dsh-knowledge-0.6.0-beta.1.tgz`. Restart the DSH web service and refresh the page.
+Download the prerelease tarball from GitHub Releases and run `dsh plugin --profile <profile> add ./dsh-knowledge-0.6.0-beta.2.tgz` from the download directory. Restart the DSH web service and refresh the page.
 
 1. Open **Knowledge** at the bottom of the sidebar. Create a base and import a document you know. Supported formats include PDF, Word, PowerPoint, Excel, EPUB, Markdown, HTML, CSV, JSON, and plain text.
 2. Enter a phrase from the document in **Recall Test**. Inspect the matching passage and its neighbors. Keyword search works immediately.
