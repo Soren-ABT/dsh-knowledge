@@ -276,7 +276,9 @@ describe('SharePoint Graph ingestion', () => {
     expect((searched.body.value as { hits: Array<{ docId: string }> }).hits.map(hit => hit.docId)).not.toContain(secret.id)
     const statusHttp = await call('GET', `/bases/${base.id}/sharepoint/status`)
     expect(statusHttp.status).toBe(200)
-    expect(statusHttp.body.value).toMatchObject({ configured: true, documentCount: 3 })
+    // A reader sees only the document their per-item ACL allows; the denied
+    // document is counted out of the status payload.
+    expect(statusHttp.body.value).toMatchObject({ configured: true, documentCount: 1 })
 
     // A shared base bypasses the per-item ACL entirely.
     await service.renameBase(base.id, { config: { shared: true } })
