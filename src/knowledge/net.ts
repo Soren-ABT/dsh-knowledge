@@ -147,12 +147,22 @@ export const NETWORK_HINT = '若无法访问 huggingface.co：在「本地模型
 
 
 /** Resolve every address for a host and reject the set if any is private. */
+/** Normalize a URL hostname: IPv6 literals keep their brackets in URL.hostname. */
+export function normalizeHostname(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
+}
+
+export function isProxyConfigured(): boolean {
+  return Boolean(process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? process.env.https_proxy ?? process.env.http_proxy)
+}
+
 export async function resolveAllAddresses(
   hostname: string,
   blocked: (address: string) => boolean,
 ): Promise<Array<{ address: string; family: 4 | 6 }>> {
-  const addresses = await lookup(hostname, { all: true, verbatim: true })
-  if (addresses.length === 0) throw new Error(`host does not resolve: ${hostname}`)
+  const host = normalizeHostname(hostname)
+  const addresses = await lookup(host, { all: true, verbatim: true })
+  if (addresses.length === 0) throw new Error(`host does not resolve: ${host}`)
   if (addresses.some(entry => blocked(entry.address))) {
     throw new Error(`host resolves to a private address: ${hostname}`)
   }
@@ -173,15 +183,18 @@ export async function httpFetchPinned(
   options: HttpFetchOptions & { resolve?: AddressResolver } = {},
 ): Promise<Response> {
   const parsed = new URL(url)
-  if (isIP(parsed.hostname) !== 0) return httpFetch(url, options)
+  // A proxy already chooses the connection and applies NO_PROXY; installing a
+  // pinned dispatcher would bypass it. Validation still ran before this call.
+  if (isProxyConfigured()) return httpFetch(url, options)
+  if (isIP(normalizeHostname(parsed.hostname)) !== 0) return httpFetch(url, options)
   // The unit suite stubs global fetch and uses synthetic hostnames; resolving
   // them would make every network test depend on real DNS.
   if (process.env.VITEST !== undefined && options.resolve === undefined && testResolver === undefined) {
     return httpFetch(url, options)
   }
   const resolve = options.resolve ?? testResolver ?? (async (hostname: string) => (await lookup(hostname, { all: true, verbatim: true })).map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 : 4 })))
-  const addresses = await resolve(parsed.hostname)
-  if (addresses.length === 0) throw new Error(`host does not resolve: ${parsed.hostname}`)
+  const addresses = await resolve(normalizeHostname(parsed.hostname))
+  if (addresses.length === 0) throw new Error(`host does not resolve: ${normalizeHostname(parsed.hostname)}`)
   const { resolve: _resolve, ...rest } = options
   return httpFetch(url, { ...rest, dispatcher: pinnedDispatcher(addresses[0]!.address, addresses[0]!.family) })
 }

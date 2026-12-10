@@ -1469,16 +1469,7 @@ export class KnowledgeService extends Service {
       if (doc.sourceType === 'directory') continue
       const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
       if (text.trim().length === 0) continue
-      // Copy the original bytes into the restored base so reindex stays
-      // rebuildable from source there too (Cherry's restore carries raw/).
       let rawFilePath: string | undefined
-      if (store.raw !== undefined && doc.rawFilePath !== undefined) {
-        const raw = await store.raw.read(doc.rawFilePath)
-        if (raw !== null) {
-          const ext = rawExtensionOf(doc.rawFilePath)
-          rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
-        }
-      }
       // An SMB document's source path is part of its identity: the per-user
       // probe needs the exact share path later. Preserve it even when it sits
       // outside the configured local mount; the probe then denies that reader.
@@ -1489,6 +1480,15 @@ export class KnowledgeService extends Service {
       // Never restore an SMB document without the path its ACL is derived
       // from; dropping identity would silently turn it into an unrestricted doc.
       if (isSmb && doc.sourceType !== 'url' && doc.sourceType !== 'text' && restoredSourcePath === undefined) continue
+      // Copy the original bytes only after the identity guard: a skipped SMB
+      // document must not leave an orphan raw file in the restored base.
+      if (store.raw !== undefined && doc.rawFilePath !== undefined) {
+        const raw = await store.raw.read(doc.rawFilePath)
+        if (raw !== null) {
+          const ext = rawExtensionOf(doc.rawFilePath)
+          rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
+        }
+      }
       try {
         await this.ingestDocument({
         baseId: base.id,
@@ -1520,6 +1520,7 @@ export class KnowledgeService extends Service {
         const message = error instanceof Error ? error.message : String(error)
         failures.push(`${doc.title}: ${message}`)
         this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
+        if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
       }
     }
     } catch (error) {
@@ -2433,6 +2434,27 @@ export class KnowledgeService extends Service {
         chunkless: docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
       },
       active,
+    }
+  }
+
+  /** Base statistics restricted to the documents this reader may see. */
+  async statsForUser(baseId: string, user: SessionUser): Promise<BaseStats> {
+    if (user.permissions.includes('settings')) return this.stats(baseId)
+    const store = this.requireStore()
+    if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    const all = store.listDocuments(baseId)
+    const visible = new Set(await this.filterDocumentIds(user, all.map(doc => doc.id)))
+    const documents = all.filter(doc => visible.has(doc.id))
+    return {
+      baseId,
+      documentCount: documents.filter(doc => doc.sourceType !== 'directory').length,
+      storedDocCount: documents.filter(doc => doc.sourceType !== 'directory' && (doc.rawText !== undefined || doc.rawFilePath !== undefined)).length,
+      chunkCount: documents.reduce((sum, doc) => sum + doc.chunkCount, 0),
+      chunklessDocumentCount: documents.filter(doc => doc.sourceType !== 'directory' && doc.chunkCount === 0).length,
+      charCount: documents.reduce((sum, doc) => sum + doc.charCount, 0),
+      tokenCount: documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0),
+      embedded: documents.some(doc => doc.chunkCount > 0),
+      embeddingDimensions: this.stats(baseId).embeddingDimensions,
     }
   }
 
@@ -5194,7 +5216,7 @@ export class KnowledgeService extends Service {
     const result = await this.searchEngine.search({ ...request, filter }, execution)
     return {
       ...result,
-      acl: { mode: 'prefilter', checked, hidden: Math.max(0, checked - allowed.size), elapsedMs: Date.now() - startedAt },
+      acl: { mode: 'prefilter', checked, hidden: (user?.permissions.includes('settings') ?? true) ? Math.max(0, checked - allowed.size) : Math.min(1, Math.max(0, checked - allowed.size)), elapsedMs: Date.now() - startedAt },
     }
   }
 

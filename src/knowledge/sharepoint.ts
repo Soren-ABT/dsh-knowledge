@@ -160,10 +160,11 @@ export class GraphClient {
         client_secret: clientSecret,
         scope: this.scope(),
       }).toString(),
+      signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`SharePoint sign-in failed (${response.status})${detail ? `: ${detail.slice(0, 300)}` : ''}`)
+      const detail = await errorBodyText(response, 300)
+      throw new Error(`SharePoint sign-in failed (${response.status})${detail ? `: ${detail}` : ''}`)
     }
     const body = (await response.json()) as { access_token?: unknown; expires_in?: unknown }
     if (typeof body.access_token !== 'string' || body.access_token === '') {
@@ -196,13 +197,15 @@ export class GraphClient {
     const url = /^https?:\/\//i.test(path)
       ? path
       : `${this.graphRoot()}${path.startsWith('/') ? path : `/${path}`}`
+    const timeout = AbortSignal.timeout(60_000)
+    const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const response = await this.fetchImpl(url, {
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      ...(signal !== undefined ? { signal } : {}),
+      signal: combined,
     })
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`Graph ${path} failed (${response.status})${detail ? `: ${detail.slice(0, 300)}` : ''}`)
+      const detail = await errorBodyText(response, 300)
+      throw new Error(`Graph ${path} failed (${response.status})${detail ? `: ${detail}` : ''}`)
     }
     return (await response.json()) as T
   }

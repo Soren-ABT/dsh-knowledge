@@ -888,7 +888,7 @@ async function route(
     if (segments.length === 3) {
       if (segments[2] === 'stats' && method === 'GET') {
         if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
-        return service.stats(baseId)
+        return service.statsForUser(baseId, user)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
         const damagedOnly = typeof body === 'object' && body !== null && (body as { damagedOnly?: unknown }).damagedOnly === true
@@ -906,56 +906,48 @@ async function route(
           throw new InvalidRequestError('files-batch requires a "files" array')
         }
         // Capture after the check: closures below lose the narrowing.
-        const files = bodyRequest.files
-        // Quota applies to the owner's own private files. The estimate uses the
-        // same accounting as the admin dashboard, so the number the admin sees
-        // is the number that is enforced.
+        const rawFiles = bodyRequest.files
+        const conflict = bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
+          ? bodyRequest.conflict
+          : undefined
+        const files: AddFilesItem[] = rawFiles.map((file, index) => {
+          if (typeof file !== 'object' || file === null || typeof (file as AddFilesItem).fileName !== 'string') {
+            throw new InvalidRequestError(`files-batch entry ${index} requires a string fileName`)
+          }
+          const entry = file as AddFilesItem
+          if (typeof entry.contentBase64 !== 'string' && conflict !== 'detect') {
+            throw new InvalidRequestError(`files-batch entry ${index} requires contentBase64 unless conflict is "detect"`)
+          }
+          return {
+            fileName: entry.fileName,
+            ...(typeof entry.mimeType === 'string' ? { mimeType: entry.mimeType } : {}),
+            ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
+          }
+        })
         const add = () => service.addFiles({
           baseId,
-          files: files
-            .filter((file): file is AddFilesItem => typeof file === 'object' && file !== null && typeof (file as AddFilesItem).fileName === 'string')
-            .map(file => ({
-              fileName: file.fileName,
-              ...(typeof file.mimeType === 'string' ? { mimeType: file.mimeType } : {}),
-              ...(typeof file.contentBase64 === 'string' ? { contentBase64: file.contentBase64 } : {}),
-            })),
-          ...(bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
-            ? { conflict: bodyRequest.conflict }
-            : {}),
+          files,
+          ...(conflict !== undefined ? { conflict } : {}),
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
         })
         if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
           const limit = service.storageLimitFor(user.id)
           if (limit !== undefined) {
             return withQuotaLock(user.id, async () => {
-              // A file costs the raw upload plus the extracted text, chunk
-              // rows and 1024-float vectors. The dashboard estimate uses the
-              // same multiplier, so the number shown and the number enforced
-              // stay in one unit; 8 KiB per file covers row and FTS overhead.
-              // Check each file separately so one batch cannot pass on a stale
-              // "used" reading and land far over the limit after parsing.
-              const accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> = []
-              let used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
-              for (const file of files) {
-                const encoded = typeof file === 'object' && file !== null && typeof (file as AddFilesItem).contentBase64 === 'string'
-                  ? (file as AddFilesItem).contentBase64!.length
-                  : 0
-                const incoming = Math.ceil(encoded * 0.75) * 2 + 8192
-                if (used + incoming > limit) {
-                  throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
-                }
-                const result = await service.addFiles({
-                  baseId,
-                  files: [file as AddFilesItem],
-                  ...(bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
-                    ? { conflict: bodyRequest.conflict }
-                    : {}),
-                  ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
-                })
-                if (result.status === 'added') accepted.push(...result.accepted)
-                used += incoming
+              // Estimate the whole batch before adding anything. Adding one file
+              // at a time and synthesizing an `added` result hid `detect`'s
+              // clean/conflicts outcome and let a conflict bypass the quota read.
+              const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+              const incoming = files.reduce((sum, file) => {
+                const encoded = file.contentBase64?.length ?? 0
+                // A file costs the raw upload plus extracted text, chunks and
+                // 1024-float vectors; 8 KiB per file covers row and FTS overhead.
+                return sum + Math.ceil(encoded * 0.75) * 2 + 8192
+              }, 0)
+              if (used + incoming > limit) {
+                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
               }
-              return { status: 'added' as const, accepted }
+              return add()
             })
           }
         }

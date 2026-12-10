@@ -1,4 +1,5 @@
 import { isIP } from 'node:net'
+import { normalizeHostname } from './net.js'
 import { httpFetch, pinAddress, resolveAllAddresses } from './net.js'
 import { extractHtmlDocument } from './parse.js'
 import { readResponseBytes } from './response-body.js'
@@ -86,13 +87,14 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
   try { current = new URL(url) } catch { throw new Error('invalid URL') }
   for (let hop = 0; hop <= 5; hop++) {
     if (current.protocol !== 'http:' && current.protocol !== 'https:') throw new Error(`URL protocol not allowed: ${current.protocol}`)
-    if (isBlockedUrlHost(current.hostname)) throw new Error(`URL host not allowed: ${current.hostname}`)
+    const host = normalizeHostname(current.hostname)
+    if (isBlockedUrlHost(host)) throw new Error(`URL host not allowed: ${host}`)
     // Resolve once, reject the whole set if any address is private, then pin
     // the connection to that address. Without this a second DNS answer could
     // point at a private host between the check and the connect (rebinding).
     let dispatcher: ReturnType<typeof pinAddress> | undefined
-    if (isIP(current.hostname) === 0) {
-      const addresses = await resolveAllAddresses(current.hostname, isBlockedUrlHost)
+    if (isIP(host) === 0) {
+      const addresses = await resolveAllAddresses(host, isBlockedUrlHost)
       dispatcher = pinAddress(addresses[0]!.address, addresses[0]!.family)
     }
     const response = await httpFetch(current.toString(), {

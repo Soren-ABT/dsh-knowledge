@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
-import { httpFetch, httpFetchPinned } from '../src/knowledge/net.js'
+import { httpFetch, httpFetchPinned, isProxyConfigured, normalizeHostname } from '../src/knowledge/net.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -53,6 +53,34 @@ describe('httpFetch execution budget', () => {
       retries: 4,
     })).rejects.toThrow('timeout')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('proxy and hostname handling', () => {
+  it('normalizes bracketed IPv6 literals and trailing dots', () => {
+    expect(normalizeHostname('[::1]')).toBe('::1')
+    expect(normalizeHostname('[FD00::1].')).toBe('fd00::1')
+  })
+
+  it('leaves the dispatcher to the configured proxy', async () => {
+    const previous = process.env.HTTPS_PROXY
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:1'
+    try {
+      expect(isProxyConfigured()).toBe(true)
+      let resolved = 0
+      await expect(httpFetchPinned('http://rebind.test/', {
+        retries: 0,
+        timeoutMs: 2_000,
+        resolve: async () => {
+          resolved += 1
+          return [{ address: '127.0.0.1', family: 4 as const }]
+        },
+      })).rejects.toThrow()
+      expect(resolved).toBe(0)
+    } finally {
+      if (previous === undefined) delete process.env.HTTPS_PROXY
+      else process.env.HTTPS_PROXY = previous
+    }
   })
 })
 

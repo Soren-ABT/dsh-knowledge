@@ -1549,7 +1549,7 @@ never as filesystem paths.
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
 | `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
-| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}` | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). Quota applies here for owners without settings. |
+| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). The whole batch is quota-checked atomically before anything is added. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | New base rebuilt from source documents, raw bytes copied. An override changes only the keys it names; SMB/Graph/security coordinates are merged from the source and ownership is stripped. |
 | `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?}` | `{jobId, total, documentTotal}`. Background reindex job. |
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
@@ -2056,7 +2056,7 @@ parentheses when different. "Base" means the field exists in
 | `localEmbeddingCpuThreads` | integer 2 to 64 | `4` | Yes | Yes | Inference threads per CPU worker. Total CPU threads never exceed cores minus the reserve. |
 | `localEmbeddingCpuReserve` | integer 0 to 64 | `4` | Yes | Yes | Cores the CPU lanes leave free for the system and interactive work. |
 | `localEmbeddingMainGpu` | boolean | `true` | Yes | Yes | Adds the discrete `GPU.1` worker as another lane. `auto` only; explicit `igpu`/`npu`/`cpu` modes never select it. |
-| `ovModelDir` | string | `''` | Yes | Yes | Directory containing `openvino_model.xml` for the OpenVINO workers. Used by the global startup decision. |
+| `ovModelDir` | string | `''` | Yes | Yes | Directory containing `openvino_model.xml` for the OpenVINO workers. Empty auto-detects `<DSH_HOME>/storages/knowledge-igpu/model`. Used by the global startup decision. |
 | `ovPython` | string | `''` | Yes | Yes | Python for the OpenVINO workers; empty discovers the managed venv. Used by the global startup decision. |
 
 **Rerank**
@@ -2396,7 +2396,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
 | Multi-query cap | HTTP accepts 16 variants; the engine keeps 4 and silently drops the rest. |
 | Graph group ACLs | Session groups carry AD group names, not Entra object ids; a Graph ACL must use the matching name to hit. |
-| Orphan raw cleanup | It has no empty-library guard, unlike orphan chunk cleanup. |
+| Orphan raw cleanup | It has no empty-library guard, unlike orphan chunk cleanup. A restore that fails after copying raw bytes removes the copied file. |
 | iGPU scope | The iGPU decision is global at startup. A per-base `localEmbeddingDevice: igpu` does not change routing, and a runtime change requires a restart. |
 | Structured chunking | Only applies to `mineru-local` results with parsed blocks. Cloud MinerU output is chunked by the regular chunker. |
 | Reindex concurrency | Directory imports use the base's `importConcurrency`; reindex jobs use the global value. |
