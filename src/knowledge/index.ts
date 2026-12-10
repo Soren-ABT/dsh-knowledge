@@ -8,7 +8,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
@@ -26,6 +26,7 @@ import { clampInt } from './bounds.js'
 import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
+import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
 import { dshHome } from './ocr3-release.js'
 import { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
 import { webhookSinks, type NotificationSink } from './notify.js'
@@ -430,6 +431,8 @@ export class KnowledgeService extends Service {
   private readonly storeReady: Promise<void>
   private resolveStore: () => void = () => {}
   private readonly jobs = new Map<string, BackgroundJob>()
+  /** One durable intent file per in-flight directory import (flat or tree). */
+  private readonly resumeStore: DirectoryImportResumeStore
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
@@ -492,6 +495,10 @@ export class KnowledgeService extends Service {
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
     this.baseConfig = config
+    this.resumeStore = new DirectoryImportResumeStore({
+      home: dshHome(),
+      chunkStorePath: resolveChunkStorePath(config.chunkStorePath),
+    }, message => ctx.logger.warn(`knowledge: ${message}`))
     this.authService = new AuthService({
       store: () => this.store,
       config: () => this.baseConfig,
@@ -841,6 +848,12 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => {
       this.shutdown.abort()
       this.directorySyncScheduler.dispose()
+      // Stop claiming new files in every flat import, then abort the parse and
+      // embed work already in flight. Without this a teardown could leave a
+      // worker running against a closed store.
+      for (const job of this.jobs.values()) {
+        if (job.kind === 'directory' && !job.done) job.cancelled = true
+      }
       for (const controller of this.processingControllers.values()) controller.abort()
       for (const active of this.indexing.values()) active.controller?.abort()
     }, 'knowledge: cancel document processors')
@@ -900,7 +913,7 @@ export class KnowledgeService extends Service {
     // The resumeInterruptedOnStartup setting controls whether to reindex or
     // mark these documents interrupted for a manual retry.
     const recovery = store.startupRecovery ?? store.recoverInterruptedImports(Date.now())
-    const resume = Promise.resolve(recovery).then(async ({ resume: resumeIds }) => {
+    const recoveryDone = Promise.resolve(recovery).then(async ({ resume: resumeIds }) => {
       if (resumeIds.length === 0) return
       const resumeLimit = this.getConfig().autoRepairMaxDocuments ?? 2000
       if (!KnowledgeService.shouldAutoRepairChunkless(resumeIds.length, resumeLimit)) {
@@ -928,13 +941,16 @@ export class KnowledgeService extends Service {
         return
       }
       this.ctx.logger.info(`knowledge: resuming ${resumeIds.length} interrupted import(s)`)
-      this.runBackground('interrupted-import recovery', this.resumeInterruptedDocuments(resumeIds))
+      await this.resumeInterruptedDocuments(resumeIds)
+    }).catch(error => {
+      this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`)
     })
-    void resume.catch(error => this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`))
     this.armUrlRefreshTimer()
-    // Recover a directory import a hard kill interrupted. Scheduled after init
-    // so the server can answer status calls while the scan runs.
-    void this.resumePersistedDirectoryImport().catch(error => {
+    // Recover directory imports a hard kill interrupted. Wait for the document
+    // recovery pass above to settle first: both paths parse and ingest files,
+    // and a resumed tree sync must not race a per-document re-parse. Scheduled
+    // after init so the server can answer status calls while the scan runs.
+    void recoveryDone.then(() => this.resumePersistedDirectoryImports()).catch(error => {
       this.ctx.logger.warn(`knowledge: interrupted-import resume failed: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
@@ -981,6 +997,205 @@ export class KnowledgeService extends Service {
     }
   }
 
+  private async rememberResumeJob(input: ResumeRecordInput): Promise<void> {
+    // An in-memory store cannot survive the process that would resume it, and
+    // a test using it must not write records into the operator's DSH_HOME.
+    if (this.store?.raw === undefined) return
+    try {
+      await this.resumeStore.remember(input)
+    } catch (error) {
+      // A read-only home must not block an otherwise valid import.
+      this.ctx.logger.warn(`knowledge: could not persist the import job ${input.jobId}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** Remove only this job's record; another store's record is never touched. */
+  private async forgetResumeJob(jobId: string): Promise<void> {
+    try {
+      await this.resumeStore.forget(jobId)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not remove the import resume record ${jobId}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async markResumeFailure(jobId: string, error: unknown): Promise<void> {
+    try {
+      await this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error))
+    } catch (writeError) {
+      this.ctx.logger.warn(`knowledge: could not update the import resume record ${jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
+    }
+  }
+
+  /**
+   * A retained path/IO failure consumes one attempt too. Without this an
+   * unmounted drive would retry on every boot forever instead of stopping at
+   * MAX_RESUME_ATTEMPTS.
+   */
+  private async recordResumeFailure(record: ResumeRecord, error: unknown): Promise<void> {
+    try {
+      await this.resumeStore.incrementAttempt(record)
+    } catch (writeError) {
+      this.ctx.logger.warn(`knowledge: could not count an import resume attempt for ${record.jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
+    }
+    await this.markResumeFailure(record.jobId, error)
+  }
+
+  /**
+   * Resume every directory import a previous process left behind. Runs after
+   * interrupted-document recovery has settled so a file cannot be parsed by
+   * both passes, and holds the per-store resume lock so two processes sharing
+   * a DSH_HOME cannot start the same job.
+   */
+  private async resumePersistedDirectoryImports(): Promise<void> {
+    // Resume is meaningful only for the durable store; an in-memory library
+    // disappears with the process and must not scan the operator's home.
+    if (this.store?.raw === undefined || this.shutdown.signal.aborted) return
+    let lock: ResumeLock | undefined
+    try {
+      lock = await this.resumeStore.acquireLock()
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not acquire the import resume lock: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    if (lock === undefined) {
+      this.ctx.logger.info('knowledge: another process is resuming interrupted imports; this boot will not retry them')
+      return
+    }
+    try {
+      const records = await this.resumeStore.list()
+      if (records.length === 0) return
+      this.ctx.logger.info(`knowledge: found ${records.length} interrupted directory import record(s)`)
+      for (const record of records) {
+        if (this.shutdown.signal.aborted) return
+        try {
+          await this.resumeDirectoryImport(record)
+        } catch (error) {
+          // One malformed target must not stop the other records on boot.
+          this.ctx.logger.warn(`knowledge: interrupted-import resume failed for ${record.jobId}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    } finally {
+      await lock.release()
+    }
+  }
+
+  /** Gate, validate, then re-enter the flat or tree import path for one record. */
+  private async resumeDirectoryImport(record: ResumeRecord): Promise<void> {
+    if (!this.resumeStore.matchesIdentity(record)) {
+      this.ctx.logger.info(`knowledge: leaving import resume record ${record.jobId} for another store/profile`)
+      return
+    }
+    const store = this.requireStore()
+    if (store.getBase(record.baseId) === undefined) {
+      // A missing base is the one permanent condition: never restart a dead
+      // import, and never delete another store's record (checked above).
+      this.ctx.logger.warn(`knowledge: dropping a persisted import for a base that no longer exists: ${record.baseId}`)
+      await this.forgetResumeJob(record.jobId)
+      return
+    }
+    const config = this.getConfigFor(record.baseId)
+    if (!config.resumeInterruptedOnStartup) {
+      this.ctx.logger.info(`knowledge: skipping interrupted import resume for ${record.path}: auto-resume is disabled for this base (record retained)`)
+      return
+    }
+    if (record.attempts >= MAX_RESUME_ATTEMPTS) {
+      this.ctx.logger.warn(`knowledge: interrupted import resume for ${record.path} has used ${record.attempts} attempt(s); not retrying automatically (record retained for manual action)`)
+      return
+    }
+    if ([...this.jobs.values()].some(job => job.kind === 'directory' && !job.done && job.baseId === record.baseId)) {
+      this.ctx.logger.info(`knowledge: skipping interrupted import resume for ${record.path}: a directory job is already running for this base`)
+      return
+    }
+    if (!isAbsolute(record.path)) {
+      this.ctx.logger.warn(`knowledge: dropping an invalid import resume record ${record.jobId}: path is not absolute: ${record.path}`)
+      await this.forgetResumeJob(record.jobId)
+      return
+    }
+    let recordStat
+    try {
+      recordStat = await stat(record.path)
+    } catch (error) {
+      // An unmounted drive or a transient EACCES is not proof the record is
+      // invalid. Keep it (up to the attempt cap) and log how to retry.
+      this.ctx.logger.warn(`knowledge: cannot validate the interrupted import source ${record.path}: ${error instanceof Error ? error.message : String(error)}; attempt recorded for the next boot`)
+      await this.recordResumeFailure(record, error)
+      return
+    }
+    if (!recordStat.isDirectory()) {
+      this.ctx.logger.warn(`knowledge: dropping an invalid import resume record ${record.jobId}: not a directory: ${record.path}`)
+      await this.forgetResumeJob(record.jobId)
+      return
+    }
+    let canonical: string
+    try {
+      canonical = await realpath(record.path)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: cannot resolve the interrupted import source ${record.path}: ${error instanceof Error ? error.message : String(error)}; attempt recorded for the next boot`)
+      await this.recordResumeFailure(record, error)
+      return
+    }
+    let files: string[]
+    try {
+      files = await scanDirectory(canonical)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: cannot scan the interrupted import source ${canonical}: ${error instanceof Error ? error.message : String(error)}; attempt recorded for the next boot`)
+      await this.recordResumeFailure(record, error)
+      return
+    }
+    const limit = config.autoRepairMaxDocuments ?? 2000
+    if (!KnowledgeService.shouldAutoRepairChunkless(files.length, limit)) {
+      this.ctx.logger.warn(`knowledge: not resuming the interrupted import of ${canonical}: ${files.length} file(s) exceed autoRepairMaxDocuments=${limit} (record retained; raise the ceiling and restart or re-import manually)`)
+      return
+    }
+    const next = await this.resumeStore.incrementAttempt(record)
+    if (next === undefined) {
+      this.ctx.logger.warn(`knowledge: could not claim the interrupted import record ${record.jobId}; leaving it for the next boot`)
+      return
+    }
+    this.ctx.logger.info(`knowledge: resuming the interrupted ${record.kind} import of ${canonical} (attempt ${next.attempts}/${MAX_RESUME_ATTEMPTS})`)
+    if (record.kind === 'flat') {
+      try {
+        // The per-base directory lock keeps this resume from racing a tree
+        // sync, a delete, or a source repoint on the same base.
+        await this.withDirectorySyncLock(record.baseId, async () => {
+          const started = await this.startFlatDirectoryImport(
+            { baseId: record.baseId, path: canonical },
+            { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt, files },
+          )
+          try {
+            await started.done
+          } catch (error) {
+            // runDirectoryImport's finally already removed this job's record.
+            this.ctx.logger.warn(`knowledge: the resumed flat import of ${canonical} failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        })
+      } catch (error) {
+        if (this.store?.getBase(record.baseId) === undefined) {
+          await this.forgetResumeJob(record.jobId)
+          return
+        }
+        await this.markResumeFailure(record.jobId, error)
+        this.ctx.logger.warn(`knowledge: could not start the resumed flat import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
+      }
+      return
+    }
+    try {
+      await this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
+        record.baseId,
+        canonical,
+        record.parentDirectoryId,
+        { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
+      ))
+    } catch (error) {
+      if (this.store?.getBase(record.baseId) === undefined) {
+        await this.forgetResumeJob(record.jobId)
+        return
+      }
+      await this.markResumeFailure(record.jobId, error)
+      this.ctx.logger.warn(`knowledge: could not resume the interrupted tree import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
+    }
+  }
+
   /**
    * Re-index documents a crash left mid-import. Each document holds rawText
    * and/or a persisted raw source file; hash reuse (decision A4) makes the
@@ -988,56 +1203,6 @@ export class KnowledgeService extends Service {
    * raw file (crash before/during parse) is re-parsed from source. Runs in
    * the background so startup is not blocked.
    */
-  /** Durable directory-import intent, written before the job starts. */
-  private resumeJobPath(): string {
-    return join(dshHome(), 'storages', 'knowledge-resume.json')
-  }
-
-  private async rememberResumeJob(entry: { baseId: string; path: string }): Promise<void> {
-    const path = this.resumeJobPath()
-    try {
-      await mkdir(dirname(path), { recursive: true })
-      const temporary = `${path}.tmp`
-      await writeFile(temporary, JSON.stringify({ ...entry, startedAt: Date.now() }), { encoding: 'utf8', mode: 0o600 })
-      await rename(temporary, path)
-    } catch (error) {
-      // A read-only home must not block an otherwise valid import.
-      this.ctx.logger.warn(`knowledge: could not persist the import job: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
-  private async forgetResumeJob(): Promise<void> {
-    await rm(this.resumeJobPath(), { force: true }).catch(() => undefined)
-  }
-
-  /** Restart an import a previous process had started but never finished. */
-  private async resumePersistedDirectoryImport(): Promise<void> {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(await readFile(this.resumeJobPath(), 'utf8'))
-    } catch {
-      return
-    }
-    const record = parsed as { baseId?: unknown; path?: unknown } | null
-    if (record === null || typeof record.baseId !== 'string' || typeof record.path !== 'string') {
-      await this.forgetResumeJob()
-      return
-    }
-    if (this.store === undefined || this.store.getBase(record.baseId) === undefined) {
-      this.ctx.logger.warn(`knowledge: dropping a persisted import for a base that no longer exists: ${record.baseId}`)
-      await this.forgetResumeJob()
-      return
-    }
-    if ([...this.jobs.values()].some(job => job.kind === 'directory' && !job.done && job.baseId === record.baseId)) return
-    try {
-      this.ctx.logger.info(`knowledge: resuming the interrupted import of ${record.path}`)
-      await this.importDirectory({ baseId: record.baseId, path: record.path })
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: could not resume the interrupted import: ${error instanceof Error ? error.message : String(error)}`)
-      await this.forgetResumeJob()
-    }
-  }
-
   private async resumeInterruptedDocuments(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
       let reserved = false
@@ -2435,10 +2600,27 @@ export class KnowledgeService extends Service {
 
   /** Start importing a local directory as a cancellable background job. */
   async importDirectory(request: ImportDirectoryRequest): Promise<{ jobId: string; total: number }> {
+    const started = await this.startFlatDirectoryImport(request)
+    this.runBackground('directory import job', started.done)
+    return { jobId: started.jobId, total: started.total }
+  }
+
+  /**
+   * Prepare and register one flat import. The durable intent is written before
+   * the first file is read, so a hard kill leaves a resumable record. The
+   * caller decides whether to detach the returned promise (normal panel
+   * import) or await it (boot resume).
+   */
+  private async startFlatDirectoryImport(
+    request: ImportDirectoryRequest,
+    resume?: { jobId: string; attempts: number; startedAt: number; files: readonly string[] },
+  ): Promise<{ jobId: string; total: number; done: Promise<void> }> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
-    const files = await scanDirectory(request.path)
-    const jobId = crypto.randomUUID()
+    // Persist the canonical source identity, never the caller's spelling.
+    const path = await this.canonicalDirectoryPath(request.path)
+    const files = resume?.files ?? await scanDirectory(path)
+    const jobId = resume?.jobId ?? crypto.randomUUID()
     this.pruneJobs()
     this.jobs.set(jobId, {
       baseId: request.baseId,
@@ -2450,14 +2632,17 @@ export class KnowledgeService extends Service {
       current: '',
       errors: [],
       done: false,
-      startedAt: Date.now(),
+      startedAt: resume?.startedAt ?? Date.now(),
     })
-    // Persist the job before any work starts. A hard kill loses the in-memory
-    // job map; without this record the next process has no idea a 50k import
-    // was in flight and the operator has to discover and restart it by hand.
-    await this.rememberResumeJob({ baseId: request.baseId, path: request.path })
-    this.runBackground('directory import job', this.runDirectoryImport(jobId, files))
-    return { jobId, total: files.length }
+    await this.rememberResumeJob({
+      jobId,
+      kind: 'flat',
+      baseId: request.baseId,
+      path,
+      attempts: resume?.attempts ?? 0,
+      ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
+    })
+    return { jobId, total: files.length, done: this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }) }
   }
 
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
@@ -2602,127 +2787,162 @@ export class KnowledgeService extends Service {
    * aborts its siblings, and cancellation is checked before a new file starts
    * (files already in flight are allowed to finish and commit, as before).
    */
-  private async runDirectoryImport(jobId: string, files: readonly string[]): Promise<void> {
+  private async runDirectoryImport(jobId: string, files: readonly string[], options: { resumed?: boolean } = {}): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     // Resolve once per job: a config change mid-import must not resize the pool
     // underneath the running loop (a stable bound is simpler to reason about).
-    const concurrency = clampInt(this.getConfigFor(job.baseId).importConcurrency, 1, 8, 2)
-    let cursor = 0
-    // Failures are recorded per file index and appended to `job.errors` in FILE
-    // order once the earlier files have settled. Workers finish out of order,
-    // but the final job (counts and error list) stays identical to a sequential
-    // run; counters still advance as each file settles, so one slow file cannot
-    // freeze the progress display. A hole means "not settled yet".
-    const store = this.requireStore()
-    interface KnownFile { id: string; chunkCount: number; fileSize?: number; fileMtime?: number }
-    const known = new Map<string, KnownFile>()
-    for (const doc of store.listDocuments(job.baseId)) {
-      if (doc.sourcePath === undefined || doc.chunkCount === 0) continue
-      known.set(doc.sourcePath, { id: doc.id, chunkCount: doc.chunkCount, fileSize: doc.fileSize, fileMtime: doc.fileMtime })
-    }
-    const failedByIndex: Array<string | undefined> = new Array(files.length)
-    let flushCursor = 0
-    const flushErrors = (): void => {
-      while (flushCursor < files.length && flushCursor in failedByIndex) {
-        const index = flushCursor
-        const message = failedByIndex[index]
-        if (message !== undefined) job.errors.push({ file: files[index]!, error: message })
-        flushCursor += 1
+    try {
+      const concurrency = clampInt(this.getConfigFor(job.baseId).importConcurrency, 1, 8, 2)
+      let cursor = 0
+      // Failures are recorded per file index and appended to `job.errors` in FILE
+      // order once the earlier files have settled. Workers finish out of order,
+      // but the final job (counts and error list) stays identical to a sequential
+      // run; counters still advance as each file settles, so one slow file cannot
+      // freeze the progress display. A hole means "not settled yet".
+      const store = this.requireStore()
+      interface KnownFile { id: string; chunkCount: number; fileSize?: number; fileMtime?: number }
+      const known = new Map<string, KnownFile>()
+      const pathIds = new Map<string, string>()
+      for (const doc of store.listDocuments(job.baseId)) {
+        if (doc.sourcePath === undefined) continue
+        const key = this.sourcePathKey(doc.sourcePath)
+        pathIds.set(key, doc.id)
+        if (doc.chunkCount === 0) continue
+        known.set(key, { id: doc.id, chunkCount: doc.chunkCount, fileSize: doc.fileSize, fileMtime: doc.fileMtime })
       }
-    }
-    // One shared cursor per pool: each worker claims the next unstarted file.
-    // JavaScript's single-threaded turn order makes the claim atomic, so two
-    // workers can never import the same path.
-    const claim = (): { file: string; index: number } | undefined => {
-      const index = cursor
-      const file = files[index]
-      cursor += 1
-      return file === undefined ? undefined : { file, index }
-    }
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        // Checked BEFORE claiming a file: cancelling stops scheduling new work
-        // while the documents already in flight still finish atomically.
-        if (job.cancelled) return
-        const claimed = claim()
-        if (claimed === undefined) return
-        const { file, index } = claimed
-        // With several files in flight, `current` shows the most recently
-        // started one (the panel has always shown a single filename).
-        job.current = file
-        // Fast path: unchanged size+mtime means the file need not be re-read or
-        // re-hashed on a rescan; a touched file still falls through to the
-        // content-hash path below.
-        const existing = known.get(file)
-        if (existing?.fileSize !== undefined && existing.fileMtime !== undefined) {
-          try {
-            const info = await stat(file)
-            if (info.size === existing.fileSize && Math.floor(info.mtimeMs) === existing.fileMtime) {
+      const failedByIndex: Array<string | undefined> = new Array(files.length)
+      let flushCursor = 0
+      const flushErrors = (): void => {
+        while (flushCursor < files.length && flushCursor in failedByIndex) {
+          const index = flushCursor
+          const message = failedByIndex[index]
+          if (message !== undefined) job.errors.push({ file: files[index]!, error: message })
+          flushCursor += 1
+        }
+      }
+      // One shared cursor per pool: each worker claims the next unstarted file.
+      // JavaScript's single-threaded turn order makes the claim atomic, so two
+      // workers can never import the same path.
+      const claim = (): { file: string; index: number } | undefined => {
+        const index = cursor
+        const file = files[index]
+        cursor += 1
+        return file === undefined ? undefined : { file, index }
+      }
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          // Checked BEFORE claiming a file: cancelling stops scheduling new work
+          // while the documents already in flight still finish atomically.
+          if (job.cancelled) return
+          const claimed = claim()
+          if (claimed === undefined) return
+          const { file, index } = claimed
+          // With several files in flight, `current` shows the most recently
+          // started one (the panel has always shown a single filename).
+          job.current = file
+          // Fast path: unchanged size+mtime means the file need not be re-read or
+          // re-hashed on a rescan; a touched file still falls through to the
+          // content-hash path below.
+          const existing = known.get(this.sourcePathKey(file))
+          if (existing?.fileSize !== undefined && existing.fileMtime !== undefined) {
+            try {
+              const info = await stat(file)
+              if (info.size === existing.fileSize && Math.floor(info.mtimeMs) === existing.fileMtime) {
+                job.skipped += 1
+                failedByIndex[index] = undefined
+                flushErrors()
+                continue
+              }
+            } catch {
+              // stat failure falls through to the normal import path
+            }
+          }
+          if (options.resumed === true) {
+            const indexedId = pathIds.get(this.sourcePathKey(file))
+            if (indexedId !== undefined && this.indexing.has(indexedId)) {
+              // Startup recovery or another import already owns this document.
               job.skipped += 1
               failedByIndex[index] = undefined
               flushErrors()
               continue
             }
-          } catch {
-            // stat failure falls through to the normal import path
           }
-        }
-        try {
-          const ingested = await this.ingestPathFile(job.baseId, file, basename(file))
-          known.set(file, { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
-          job.imported += 1
-          failedByIndex[index] = undefined
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          // Re-importing an already-indexed file is a skip, not a failure.
-          if (/already contains identical content|duplicate document/i.test(message)) {
-            job.skipped += 1
-            failedByIndex[index] = undefined
-            const duplicate = known.get(file)
-            if (duplicate !== undefined) {
-              try {
-                const info = await stat(file)
-                const current = store.getDocument(duplicate.id)
-                if (current !== undefined) {
-                  const stamped = { ...current, fileSize: info.size, fileMtime: Math.floor(info.mtimeMs) }
-                  await store.putDocument(stamped)
-                }
-                duplicate.fileSize = info.size
-                duplicate.fileMtime = Math.floor(info.mtimeMs)
-              } catch {
-                // backfill is best-effort
+          // On resume, skip a file whose bytes are already represented. Startup
+          // document recovery may have finished it while this job waited, and a
+          // second parse/ingest would duplicate work (or fail on the duplicate).
+          let prefetched: Uint8Array | undefined
+          if (options.resumed === true) {
+            try {
+              prefetched = await readFile(file)
+              if (store.findDocumentBySourceHash(job.baseId, sha256Bytes(prefetched)) !== undefined) {
+                job.skipped += 1
+                failedByIndex[index] = undefined
+                flushErrors()
+                continue
               }
+            } catch {
+              prefetched = undefined
             }
-          } else {
-            failedByIndex[index] = message
           }
+          try {
+            const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched)
+            known.set(this.sourcePathKey(file), { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
+            job.imported += 1
+            failedByIndex[index] = undefined
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            // Re-importing an already-indexed file is a skip, not a failure.
+            if (/already contains identical content|duplicate document/i.test(message)) {
+              job.skipped += 1
+              failedByIndex[index] = undefined
+              const duplicate = known.get(this.sourcePathKey(file))
+              if (duplicate !== undefined) {
+                try {
+                  const info = await stat(file)
+                  const current = store.getDocument(duplicate.id)
+                  if (current !== undefined) {
+                    const stamped = { ...current, fileSize: info.size, fileMtime: Math.floor(info.mtimeMs) }
+                    await store.putDocument(stamped)
+                  }
+                  duplicate.fileSize = info.size
+                  duplicate.fileMtime = Math.floor(info.mtimeMs)
+                } catch {
+                  // backfill is best-effort
+                }
+              }
+            } else {
+              failedByIndex[index] = message
+            }
+          }
+          flushErrors()
         }
-        flushErrors()
       }
-    }
-    await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()))
-    // Files cancelled before they were claimed stay holes; every claimed file
-    // has settled, so this appends any failure still waiting on an earlier one.
-    flushErrors()
-    job.done = true
-    job.current = ''
-    // The job reached its end (finished or cancelled); a later restart must
-    // not silently restart a completed import.
-    await this.forgetResumeJob()
-    try {
-      const base = this.requireStore().getBase(job.baseId)
-      this.notify(
-        base?.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public',
-        'import',
-        `Import finished: ${base?.name ?? job.baseId}`,
-        `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.cancelled ? ' (cancelled)' : ''}`,
-        job.baseId,
-      )
-    } catch {
-      // notifications are best-effort
+      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()))
+      // Files cancelled before they were claimed stay holes; every claimed file
+      // has settled, so this appends any failure still waiting on an earlier one.
+      flushErrors()
+      try {
+        const base = this.requireStore().getBase(job.baseId)
+        this.notify(
+          base?.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public',
+          'import',
+          `Import finished: ${base?.name ?? job.baseId}`,
+          `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.cancelled ? ' (cancelled)' : ''}`,
+          job.baseId,
+        )
+      } catch {
+        // notifications are best-effort
+      }
+    } finally {
+      job.done = true
+      job.current = ''
+      // The job reached its end (finished, cancelled or thrown). Remove only
+      // this job's durable intent so a restart cannot rerun completed work.
+      await this.forgetResumeJob(jobId)
     }
   }
+
 
   private pruneJobs(): void {
     if (this.jobs.size < 50) return
@@ -2759,24 +2979,60 @@ export class KnowledgeService extends Service {
     return this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId))
   }
 
-  private async importDirectoryTreeUnlocked(baseId: string, path: string, parentDirectoryId?: string): Promise<DirectoryImportResult> {
+  private async importDirectoryTreeUnlocked(
+    baseId: string,
+    path: string,
+    parentDirectoryId?: string,
+    resume?: { jobId: string; attempts: number; startedAt: number },
+  ): Promise<DirectoryImportResult> {
     const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId)
-    const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode)
-    const errors = sync.items
-      .filter(item => item.action === 'failed' && item.error !== undefined)
-      .map(item => ({ file: item.relativePath, error: item.error!.message }))
-    return {
-      // `imported`/`directories` keep their pre-4.0 meaning of "items this call
-      // wrote", i.e. created PLUS updated. Counting only `created` made a
-      // re-sync that re-parsed and re-embedded every changed file report
-      // `imported: 0` — success-shaped zeros for real work. The split lives in
-      // `sync` for callers that need it.
-      imported: sync.items.filter(item => item.kind === 'file' && (item.action === 'created' || item.action === 'updated')).length,
-      directories: sync.items.filter(item => item.kind === 'directory' && (item.action === 'created' || item.action === 'updated')).length,
-      errors,
+    const jobId = resume?.jobId ?? crypto.randomUUID()
+    // Persist the canonical source identity (prepareDirectoryImport resolved
+    // it) before the first file is read. The record carries the tree root id
+    // and parent so boot can re-enter syncDirectorySource instead of guessing.
+    await this.rememberResumeJob({
+      jobId,
+      kind: 'tree',
+      baseId,
+      path: prepared.sourcePath,
       sourceId: prepared.root.id,
-      mode: prepared.mode,
-      sync,
+      ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
+      attempts: resume?.attempts ?? 0,
+      ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
+    })
+    try {
+      const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode)
+      const errors = sync.items
+        .filter(item => item.action === 'failed' && item.error !== undefined)
+        .map(item => ({ file: item.relativePath, error: item.error!.message }))
+      await this.forgetResumeJob(jobId)
+      return {
+        // `imported`/`directories` keep their pre-4.0 meaning of "items this call
+        // wrote", i.e. created PLUS updated. Counting only `created` made a
+        // re-sync that re-parsed and re-embedded every changed file report
+        // `imported: 0` — success-shaped zeros for real work. The split lives in
+        // `sync` for callers that need it.
+        imported: sync.items.filter(item => item.kind === 'file' && (item.action === 'created' || item.action === 'updated')).length,
+        directories: sync.items.filter(item => item.kind === 'directory' && (item.action === 'created' || item.action === 'updated')).length,
+        errors,
+        sourceId: prepared.root.id,
+        mode: prepared.mode,
+        sync,
+      }
+    } catch (error) {
+      const baseGone = this.store === undefined || this.store.getBase(baseId) === undefined
+      if (baseGone) {
+        await this.forgetResumeJob(jobId)
+      } else if (this.shutdown.signal.aborted || resume !== undefined) {
+        // A graceful stop is resumable too. A resumed attempt that hit an
+        // I/O or transient error must keep its record for the next boot.
+        await this.markResumeFailure(jobId, error)
+      } else {
+        // The caller saw the error; an unrequested retry on every boot would
+        // repeat a permanent failure.
+        await this.forgetResumeJob(jobId)
+      }
+      throw error
     }
   }
 
@@ -3942,9 +4198,17 @@ export class KnowledgeService extends Service {
 
   /** Persist source/placeholder before parsing, so path imports recover just
    * like uploads if the host stops during a long-running processor call. */
-  private async ingestPathFile(baseId: string, sourcePath: string, fileName: string, parentDirectoryId?: string): Promise<KnowledgeDocument> {
+  private async ingestPathFile(
+    baseId: string,
+    sourcePath: string,
+    fileName: string,
+    parentDirectoryId?: string,
+    prefetchedBytes?: Uint8Array,
+  ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
-    const buffer = await readFile(sourcePath)
+    // A resumed job may already have read the bytes to check the source hash;
+    // reuse them instead of reading a large file twice.
+    const buffer = prefetchedBytes ?? await readFile(sourcePath)
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)

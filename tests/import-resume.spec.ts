@@ -1,0 +1,342 @@
+/**
+ * Durable directory-import resume tests.
+ *
+ * Every case mounts a real `KnowledgeService` against a temporary DSH_HOME and
+ * a real SQLite store. Boot-resume cases dispose the first service and mount a
+ * second one, so they exercise `Service.init` rather than a private helper.
+ */
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { KnowledgeService } from '../src/knowledge/index.js'
+import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
+import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
+import type { Config } from '../src/knowledge/config.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
+
+const BASE_CONFIG = {
+  embeddingProvider: 'none',
+  embeddingModel: '',
+  embeddingBaseUrl: '',
+  embeddingApiKey: '',
+  rerankModel: '',
+  chunkStorePath: '',
+  topK: 6,
+  searchMode: 'auto',
+  resumeInterruptedOnStartup: true,
+} as unknown as Config
+
+function fakeWebServer() {
+  return { register() { return () => undefined } }
+}
+
+/** Durable domain shared by both mounts in a restart test (the real store
+ *  persists bases in the domain unit; an in-memory stand-in per mount would
+ *  make the resumed base look deleted). */
+function persistentDomain(): Domain<typeof knowledgeDomainSpec> {
+  const tables = {
+    bases: new FakeTable<string, unknown>(),
+    documents: new FakeTable<string, unknown>(),
+  }
+  let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+  return {
+    name: 'knowledge',
+    global: {
+      get: () => globalValue,
+      set: async (value: unknown) => { globalValue = value },
+    },
+    table: (name: string) => tables[name as keyof typeof tables] as unknown,
+    close: async () => {},
+  } as unknown as Domain<typeof knowledgeDomainSpec>
+}
+
+interface MountedService {
+  service: KnowledgeService
+  fiber: { dispose(): Promise<void> }
+}
+
+const fibers: Array<{ dispose(): Promise<void> }> = []
+let home: string
+let chunkStorePath: string
+let previousHome: string | undefined
+let domain: Domain<typeof knowledgeDomainSpec>
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), 'kb-import-resume-'))
+  previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  chunkStorePath = join(home, 'storages', 'chunks.sqlite')
+  domain = persistentDomain()
+})
+
+afterEach(async () => {
+  while (fibers.length > 0) {
+    try { await fibers.pop()!.dispose() } catch { /* already disposed by the test */ }
+  }
+  if (previousHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousHome
+  await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
+
+async function mountService(patch: Partial<Config> = {}): Promise<MountedService> {
+  const ctx = new Context()
+  ctx.provide('webServer', fakeWebServer())
+  ctx.provide('storageDomain', { open: async () => domain })
+  const fiber = await ctx.plugin(KnowledgeService, { ...BASE_CONFIG, ...patch, chunkStorePath })
+  fibers.push(fiber as unknown as { dispose(): Promise<void> })
+  const service = ctx.get('knowledge') as unknown as KnowledgeService
+  await service.whenReady()
+  return { service, fiber: fiber as unknown as { dispose(): Promise<void> } }
+}
+
+function identity(): ResumeStoreIdentity {
+  return { home: resolve(home), chunkStorePath: resolve(chunkStorePath) }
+}
+
+function records(): DirectoryImportResumeStore {
+  return new DirectoryImportResumeStore(identity(), () => undefined)
+}
+
+function recordsDirectory(): string {
+  return join(home, 'storages', 'knowledge-resume')
+}
+
+async function pendingRecords(): Promise<string[]> {
+  try {
+    return (await readdir(recordsDirectory())).filter(name => name.endsWith('.json'))
+  } catch {
+    return []
+  }
+}
+
+async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await condition()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error('condition not met before the test deadline')
+}
+
+/**
+ * A fresh mount schedules its own empty resume scan after startup recovery.
+ * Wait for that scan to finish before writing a synthetic record, otherwise
+ * the first service (not the remount) may consume it.
+ */
+async function waitForBootResumePass(): Promise<void> {
+  await waitFor(async () => {
+    try { await stat(recordsDirectory()) } catch { return false }
+    return !(await readdir(recordsDirectory())).some(name => name.startsWith('.resume-'))
+  })
+  await new Promise(resolve => setTimeout(resolve, 150))
+}
+
+async function recordAttempts(jobId: string): Promise<number | undefined> {
+  try {
+    const record = JSON.parse(await readFile(join(recordsDirectory(), `${jobId}.json`), 'utf8')) as { attempts?: unknown }
+    return typeof record.attempts === 'number' ? record.attempts : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function writeSourceFile(root: string, name: string, body: string): Promise<string> {
+  await mkdir(root, { recursive: true })
+  const file = join(root, name)
+  await writeFile(file, body)
+  return file
+}
+
+describe('directory import resume', () => {
+  it('resumes a flat import through a fresh service mount and removes its record', async () => {
+    const source = join(home, 'flat-source')
+    await writeSourceFile(source, 'a.md', '# A\n\nfirst article')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'flat' })
+    const jobId = randomUUID()
+    await records().remember({
+      jobId,
+      kind: 'flat',
+      baseId: base.id,
+      path: await realpath(source),
+    })
+    if (process.platform !== 'win32') {
+      const info = await stat(join(recordsDirectory(), `${jobId}.json`))
+      expect(info.mode & 0o777).toBe(0o600)
+    }
+    await first.fiber.dispose()
+
+    expect(await pendingRecords()).toContain(`${jobId}.json`)
+    const second = await mountService()
+    await waitFor(() => second.service.listDocuments(base.id).some(doc => doc.title === 'a.md'))
+    await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`))
+    expect(second.service.listDocuments(base.id).map(doc => doc.title).sort()).toEqual(['a.md'])
+  }, 30_000)
+
+  it('resumes a tree import through a fresh service mount using the persisted source id', async () => {
+    const source = join(home, 'tree-source')
+    await writeSourceFile(source, 'a.md', '# A\n\nfirst article')
+    await writeSourceFile(source, 'b.md', '# B\n\nsecond article')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'tree' })
+    const canonical = await realpath(source)
+    const root = await first.service.createDirectory(base.id, basename(source))
+    await first.service.setBaseSourcePath(base.id, root.id, canonical)
+    const jobId = randomUUID()
+    await records().remember({
+      jobId,
+      kind: 'tree',
+      baseId: base.id,
+      path: canonical,
+      sourceId: root.id,
+    })
+    await first.fiber.dispose()
+
+    const second = await mountService()
+    await waitFor(() => second.service.listDocuments(base.id).filter(doc => doc.sourceType === 'file').length === 2)
+    await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`))
+    const documents = second.service.listDocuments(base.id)
+    expect(documents.filter(doc => doc.sourceType === 'file').map(doc => doc.title).sort()).toEqual(['a.md', 'b.md'])
+    expect(documents.filter(doc => doc.sourceType === 'directory')).toHaveLength(1)
+    expect(documents.find(doc => doc.sourceType === 'directory')?.sourcePath).toBe(canonical)
+  }, 30_000)
+
+  it('keeps the record when resume is disabled or the repair ceiling is exceeded', async () => {
+    const source = join(home, 'gated-source')
+    await writeSourceFile(source, 'a.md', '# A')
+    await writeSourceFile(source, 'b.md', '# B')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'gated' })
+    const disabledJob = randomUUID()
+    await records().remember({ jobId: disabledJob, kind: 'flat', baseId: base.id, path: await realpath(source) })
+    await first.fiber.dispose()
+
+    const disabled = await mountService({ resumeInterruptedOnStartup: false })
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+    expect(disabled.service.listDocuments(base.id)).toHaveLength(0)
+    expect(await pendingRecords()).toContain(`${disabledJob}.json`)
+    await disabled.fiber.dispose()
+
+    const capped = await mountService({ autoRepairMaxDocuments: 1 })
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+    expect(capped.service.listDocuments(base.id)).toHaveLength(0)
+    expect(await pendingRecords()).toContain(`${disabledJob}.json`)
+  })
+
+  it('keeps and counts a record when the source path is temporarily unavailable', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'unmounted' })
+    const jobId = randomUUID()
+    await records().remember({
+      jobId,
+      kind: 'flat',
+      baseId: base.id,
+      path: join(home, 'source-that-is-not-mounted'),
+    })
+    await first.fiber.dispose()
+
+    const second = await mountService()
+    await waitFor(async () => await recordAttempts(jobId) === 1)
+    expect(second.service.listDocuments(base.id)).toHaveLength(0)
+    expect(await pendingRecords()).toContain(`${jobId}.json`)
+  }, 15_000)
+
+  it('does not retry a record whose attempt budget is exhausted', async () => {
+    const source = join(home, 'exhausted-source')
+    await writeSourceFile(source, 'a.md', '# A')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'exhausted' })
+    const jobId = randomUUID()
+    await records().remember({
+      jobId,
+      kind: 'flat',
+      baseId: base.id,
+      path: await realpath(source),
+      attempts: MAX_RESUME_ATTEMPTS,
+    })
+    await first.fiber.dispose()
+
+    const second = await mountService()
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(second.service.listDocuments(base.id)).toHaveLength(0)
+    expect(await pendingRecords()).toContain(`${jobId}.json`)
+  }, 15_000)
+
+  it('drops a deleted-base record but quarantines corrupt JSON and removes stale temp files', async () => {
+    const source = join(home, 'orphan-source')
+    await writeSourceFile(source, 'a.md', '# A')
+    const deletedJob = randomUUID()
+    await records().remember({
+      jobId: deletedJob,
+      kind: 'flat',
+      baseId: 'base-that-was-deleted',
+      path: await realpath(source),
+    })
+    const broken = join(recordsDirectory(), 'broken.json')
+    await writeFile(broken, '{"jobId":')
+    const staleTemp = join(recordsDirectory(), 'stale.tmp')
+    await writeFile(staleTemp, 'partial')
+    const old = new Date(Date.now() - 20 * 60_000)
+    await utimes(staleTemp, old, old)
+
+    const { service } = await mountService()
+    expect(service.listBases()).toHaveLength(0)
+    await waitFor(async () => {
+      const names = await pendingRecords()
+      return !names.includes(`${deletedJob}.json`) && !names.includes('broken.json')
+    })
+    const names = await readdir(recordsDirectory())
+    expect(names.some(name => name.startsWith('broken.json.corrupt-'))).toBe(true)
+    expect(names).not.toContain('stale.tmp')
+    expect(existsSync(join(recordsDirectory(), `${deletedJob}.json`))).toBe(false)
+  })
+
+  it('leaves another store record untouched', async () => {
+    const source = join(home, 'foreign-source')
+    await writeSourceFile(source, 'a.md', '# A')
+    const foreign = new DirectoryImportResumeStore(
+      { home: resolve(home), chunkStorePath: resolve(join(home, 'another-store.sqlite')) },
+      () => undefined,
+    )
+    const jobId = randomUUID()
+    await foreign.remember({ jobId, kind: 'flat', baseId: 'foreign-base', path: await realpath(source) })
+
+    const { service } = await mountService()
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(service.listBases()).toHaveLength(0)
+    expect(await pendingRecords()).toContain(`${jobId}.json`)
+  }, 15_000)
+
+  it('does not let a finished concurrent import remove another job record', async () => {
+    const slow = join(home, 'slow-source')
+    await mkdir(slow, { recursive: true })
+    for (let index = 0; index < 180; index += 1) {
+      await writeFile(join(slow, `doc-${String(index).padStart(3, '0')}.md`), `# Doc ${index}\n\n${'body '.repeat(600)}`)
+    }
+    const fast = join(home, 'fast-source')
+    await writeSourceFile(fast, 'only.md', '# Only\n\none file')
+
+    const { service } = await mountService({ importConcurrency: 1 } as Partial<Config>)
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'concurrent' })
+    const slowJob = await service.importDirectory({ baseId: base.id, path: slow })
+    const fastJob = await service.importDirectory({ baseId: base.id, path: fast })
+    await waitFor(() => service.importJobs().find(job => job.jobId === fastJob.jobId)?.done === true)
+    expect(await pendingRecords()).toContain(`${slowJob.jobId}.json`)
+    service.cancelDirectoryImport(slowJob.jobId)
+    await waitFor(() => service.importJobs().every(job => job.done))
+    // `done` is set before the durable record is unlinked, so wait for the
+    // record cleanup rather than racing the final await.
+    await waitFor(async () => (await pendingRecords()).length === 0)
+  }, 30_000)
+})

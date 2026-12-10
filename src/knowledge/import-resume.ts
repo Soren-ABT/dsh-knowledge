@@ -1,0 +1,496 @@
+/**
+ * Durable intent records for directory imports that a hard kill interrupted.
+ *
+ * A record is written before the first source file is read, so the next process
+ * can resume the same flat job or directory-tree sync instead of asking the
+ * operator to rediscover it. Records are one file per job
+ * (`<DSH_HOME>/storages/knowledge-resume/<jobId>.json`), so a completion or a
+ * concurrent import can only remove its own intent.
+ *
+ * The store also owns the resume lock. Two processes sharing one DSH_HOME must
+ * not import the same tree twice; the lock is keyed by store identity and is
+ * considered stale when its owner PID is gone (same host) or it is older than a
+ * day (another host, where PID checks are meaningless).
+ * @module dsh-knowledge/knowledge/import-resume
+ */
+
+import { constants } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises'
+import type { Dirent, Stats } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
+import { hostname } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+
+/** Flat `importDirectory` job or a nested `importDirectoryTree`/`importFromPath` sync. */
+export type DirectoryImportKind = 'flat' | 'tree'
+
+/** Stable identity of the store/profile that wrote a record. */
+export interface ResumeStoreIdentity {
+  readonly home: string
+  readonly chunkStorePath: string
+}
+
+export interface ResumeRecord {
+  readonly version: 1
+  readonly jobId: string
+  readonly kind: DirectoryImportKind
+  readonly baseId: string
+  readonly path: string
+  /** Tree root container id; absent for a flat job. */
+  readonly sourceId?: string
+  /** Parent directory supplied to the original tree import, when any. */
+  readonly parentDirectoryId?: string
+  readonly attempts: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly lastAttemptAt?: number
+  readonly lastError?: string
+  readonly store: ResumeStoreIdentity
+}
+
+export interface ResumeRecordInput {
+  readonly jobId: string
+  readonly kind: DirectoryImportKind
+  readonly baseId: string
+  readonly path: string
+  readonly sourceId?: string
+  readonly parentDirectoryId?: string
+  readonly attempts?: number
+  readonly startedAt?: number
+}
+
+/** A persistent failure must not retry on every boot forever. */
+export const MAX_RESUME_ATTEMPTS = 3
+
+const RESUME_DIRECTORY = 'knowledge-resume'
+const LEGACY_RESUME_FILE = 'knowledge-resume.json'
+const LOCK_STALE_MS = 24 * 60 * 60_000
+const UNREADABLE_LOCK_STALE_MS = 60_000
+const TEMP_STALE_MS = 10 * 60_000
+const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+export interface ResumeLock {
+  release(): Promise<void>
+}
+
+function normalizedIdentity(identity: ResumeStoreIdentity): ResumeStoreIdentity {
+  return { home: resolve(identity.home), chunkStorePath: resolve(identity.chunkStorePath) }
+}
+
+function isKind(value: unknown): value is DirectoryImportKind {
+  return value === 'flat' || value === 'tree'
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function parseRecord(value: unknown): ResumeRecord | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Partial<ResumeRecord>
+  if (record.version !== 1 || typeof record.jobId !== 'string' || !JOB_ID.test(record.jobId)) return undefined
+  if (!isKind(record.kind)) return undefined
+  if (typeof record.baseId !== 'string' || record.baseId.trim() === '') return undefined
+  if (typeof record.path !== 'string' || record.path.trim() === '') return undefined
+  if (typeof record.store !== 'object' || record.store === null
+    || typeof record.store.home !== 'string' || typeof record.store.chunkStorePath !== 'string') return undefined
+  const { attempts, startedAt, updatedAt } = record
+  if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 0) return undefined
+  if (!isFiniteNumber(startedAt) || !isFiniteNumber(updatedAt)) return undefined
+  if (record.sourceId !== undefined && typeof record.sourceId !== 'string') return undefined
+  if (record.parentDirectoryId !== undefined && typeof record.parentDirectoryId !== 'string') return undefined
+  if (record.lastAttemptAt !== undefined && !isFiniteNumber(record.lastAttemptAt)) return undefined
+  if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
+  return {
+    version: 1,
+    jobId: record.jobId,
+    kind: record.kind,
+    baseId: record.baseId,
+    path: record.path,
+    ...(record.sourceId !== undefined ? { sourceId: record.sourceId } : {}),
+    ...(record.parentDirectoryId !== undefined ? { parentDirectoryId: record.parentDirectoryId } : {}),
+    attempts,
+    startedAt,
+    updatedAt,
+    ...(record.lastAttemptAt !== undefined ? { lastAttemptAt: record.lastAttemptAt } : {}),
+    ...(record.lastError !== undefined ? { lastError: record.lastError } : {}),
+    store: { home: record.store.home, chunkStorePath: record.store.chunkStorePath },
+  }
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === code
+}
+
+/**
+ * One directory of per-job records plus the per-store resume lock.
+ *
+ * All writes are temp-file + rename with `O_EXCL|O_NOFOLLOW`, mode 0600, so a
+ * symlink planted in the storage directory cannot capture the write and a
+ * crashed writer cannot leave a half-written record visible.
+ */
+export class DirectoryImportResumeStore {
+  private readonly identity: ResumeStoreIdentity
+
+  constructor(
+    identity: ResumeStoreIdentity,
+    private readonly log: (message: string) => void,
+  ) {
+    this.identity = normalizedIdentity(identity)
+  }
+
+  /** Directory holding this store's records. */
+  get directory(): string {
+    return join(this.identity.home, 'storages', RESUME_DIRECTORY)
+  }
+
+  /** Whether a record was written by this store/profile. */
+  matchesIdentity(record: ResumeRecord): boolean {
+    return record.store.home === this.identity.home
+      && record.store.chunkStorePath === this.identity.chunkStorePath
+  }
+
+  /** Write (or rewrite) the intent for one job. */
+  async remember(input: ResumeRecordInput): Promise<void> {
+    if (!JOB_ID.test(input.jobId)) throw new Error(`invalid import job id: ${input.jobId}`)
+    if (!isKind(input.kind)) throw new Error(`invalid import kind: ${String(input.kind)}`)
+    if (typeof input.baseId !== 'string' || input.baseId.trim() === '') throw new Error('import resume requires a base id')
+    if (!isAbsolute(input.path)) throw new Error(`import resume path must be absolute: ${input.path}`)
+    const attempts = input.attempts ?? 0
+    if (!Number.isInteger(attempts) || attempts < 0) throw new Error(`invalid import resume attempt count: ${attempts}`)
+    const now = Date.now()
+    await this.ensureDirectory()
+    const existing = await this.readOne(input.jobId)
+    if (existing !== undefined && !this.matchesIdentity(existing)) {
+      throw new Error(`refusing to overwrite import resume record ${input.jobId}: it belongs to another store/profile`)
+    }
+    await this.writeRecord({
+      version: 1,
+      jobId: input.jobId,
+      kind: input.kind,
+      baseId: input.baseId,
+      path: input.path,
+      ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+      ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
+      attempts,
+      startedAt: input.startedAt ?? now,
+      updatedAt: now,
+      store: this.identity,
+    })
+  }
+
+  /**
+   * Remove one job's record. A record belonging to another store is never
+   * touched, even when the job id happens to match.
+   */
+  async forget(jobId: string): Promise<void> {
+    if (!JOB_ID.test(jobId)) return
+    const file = join(this.directory, `${jobId}.json`)
+    let record: ResumeRecord | undefined
+    try {
+      record = parseRecord(JSON.parse(await readFile(file, 'utf8')))
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return
+      this.log(`could not read import resume record ${jobId}; retaining it: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    if (record === undefined) {
+      this.log(`could not parse import resume record ${jobId}; retaining it`)
+      return
+    }
+    if (!this.matchesIdentity(record)) {
+      this.log(`refusing to delete import resume record ${jobId}: it belongs to another store/profile`)
+      return
+    }
+    await rm(file, { force: true })
+  }
+
+  /**
+   * Load records for boot. Corrupt or structurally invalid files are moved
+   * aside (never deleted) so an operator can inspect them; stale temp files
+   * from a crashed atomic write are removed.
+   */
+  async list(): Promise<ResumeRecord[]> {
+    await this.ensureDirectory()
+    await this.cleanupTemps()
+    await this.migrateLegacy()
+    let entries: Dirent[]
+    try {
+      entries = await readdir(this.directory, { withFileTypes: true })
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return []
+      throw error
+    }
+    const records: ResumeRecord[] = []
+    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      const file = join(this.directory, entry.name)
+      let text: string
+      try {
+        text = await readFile(file, 'utf8')
+      } catch (error) {
+        // A transient read failure (EACCES, EMFILE) is not corruption: keep
+        // the record for the next boot instead of renaming it away.
+        this.log(`could not read import resume record ${entry.name}; retaining it: ${error instanceof Error ? error.message : String(error)}`)
+        continue
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(text)
+      } catch (error) {
+        await this.quarantine(file, `corrupt JSON (${error instanceof Error ? error.message : String(error)})`)
+        continue
+      }
+      const record = parseRecord(parsed)
+      if (record === undefined) {
+        await this.quarantine(file, 'invalid record shape')
+        continue
+      }
+      if (`${record.jobId}.json` !== entry.name) {
+        await this.quarantine(file, 'record filename does not match its job id')
+        continue
+      }
+      records.push(record)
+    }
+    return records.sort((left, right) => left.startedAt - right.startedAt || left.jobId.localeCompare(right.jobId))
+  }
+
+  /** Increment the attempt counter before actually retrying. */
+  async incrementAttempt(record: ResumeRecord): Promise<ResumeRecord | undefined> {
+    const current = await this.readOne(record.jobId)
+    if (current === undefined || !this.matchesIdentity(current)) return undefined
+    const now = Date.now()
+    const { lastError: _previousError, ...rest } = current
+    const next: ResumeRecord = {
+      ...rest,
+      attempts: current.attempts + 1,
+      updatedAt: now,
+      lastAttemptAt: now,
+    }
+    await this.writeRecord(next)
+    return next
+  }
+
+  /** Remember the last failure without consuming another attempt. */
+  async markFailed(jobId: string, message: string): Promise<void> {
+    const current = await this.readOne(jobId)
+    if (current === undefined || !this.matchesIdentity(current)) return
+    await this.writeRecord({
+      ...current,
+      updatedAt: Date.now(),
+      lastError: message.slice(0, 2_000),
+    })
+  }
+
+  /**
+   * Acquire the per-store resume lock. Returns `undefined` when another live
+   * process owns it; a lock from a dead PID (same host) or one older than a
+   * day is reclaimed.
+   */
+  async acquireLock(): Promise<ResumeLock | undefined> {
+    await this.ensureDirectory()
+    const file = this.lockPath()
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = randomUUID()
+      let handle: FileHandle | undefined
+      try {
+        handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+        await handle.writeFile(JSON.stringify({
+          token,
+          pid: process.pid,
+          host: hostname(),
+          createdAt: Date.now(),
+          store: this.identity,
+        }), 'utf8')
+        await handle.chmod(0o600)
+      } catch (error) {
+        if (handle !== undefined) {
+          await handle.close().catch(() => undefined)
+          await rm(file, { force: true }).catch(() => undefined)
+        }
+        if (!isErrno(error, 'EEXIST')) {
+          this.log(`could not acquire the import resume lock: ${error instanceof Error ? error.message : String(error)}`)
+          return undefined
+        }
+        if (attempt > 0 || !(await this.lockIsStale(file))) return undefined
+        await rm(file, { force: true }).catch(() => undefined)
+        continue
+      }
+      await handle.close()
+      return {
+        release: async () => {
+          try {
+            const parsed = JSON.parse(await readFile(file, 'utf8')) as { token?: unknown }
+            if (parsed.token !== token) return
+          } catch {
+            return
+          }
+          await rm(file, { force: true }).catch(() => undefined)
+        },
+      }
+    }
+    return undefined
+  }
+
+  private lockPath(): string {
+    // Keyed by store path: two stores may share a DSH_HOME without blocking
+    // each other's resume passes.
+    const key = createHash('sha256').update(this.identity.chunkStorePath).digest('hex').slice(0, 16)
+    return join(this.directory, `.resume-${key}.lock`)
+  }
+
+  private async lockIsStale(file: string): Promise<boolean> {
+    let info: Stats
+    try {
+      info = await stat(file)
+    } catch {
+      return true
+    }
+    let parsed: { pid?: unknown; host?: unknown; createdAt?: unknown } | undefined
+    try {
+      parsed = JSON.parse(await readFile(file, 'utf8')) as typeof parsed
+    } catch {
+      // A crash between O_EXCL creation and the write leaves an empty file.
+      return Date.now() - info.mtimeMs > UNREADABLE_LOCK_STALE_MS
+    }
+    const createdAt = isFiniteNumber(parsed?.createdAt) ? parsed!.createdAt! : info.mtimeMs
+    // PID liveness wins over age on the same host: a 50k-file import can run
+    // longer than the age fallback, and stealing a live lock would resume the
+    // same tree twice. The age fallback is only for another host, where PID
+    // checks are meaningless.
+    if (parsed?.host === hostname() && Number.isInteger(parsed?.pid)) {
+      try {
+        process.kill(parsed.pid as number, 0)
+        return false
+      } catch (error) {
+        return isErrno(error, 'ESRCH')
+      }
+    }
+    return Date.now() - createdAt > LOCK_STALE_MS
+  }
+
+  private async readOne(jobId: string): Promise<ResumeRecord | undefined> {
+    try {
+      return parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
+    } catch {
+      return undefined
+    }
+  }
+
+  private async ensureDirectory(): Promise<void> {
+    // `storages` is shared with the rest of DSH; only set its mode when this
+    // process creates it, never chmod a directory another component owns.
+    await mkdir(join(this.identity.home, 'storages'), { recursive: true, mode: 0o700 })
+    await mkdir(this.directory, { recursive: true, mode: 0o700 })
+  }
+
+  private async writeRecord(record: ResumeRecord): Promise<void> {
+    await this.ensureDirectory()
+    const file = join(this.directory, `${record.jobId}.json`)
+    const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
+    let handle: FileHandle | undefined
+    try {
+      handle = await open(
+        temporary,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      )
+      await handle.writeFile(JSON.stringify(record), 'utf8')
+      await handle.chmod(0o600)
+      await handle.sync()
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined)
+      throw error
+    } finally {
+      // A failed close must not mask the write error or leave the rename
+      // pending; the temp file is already removed by the catch above.
+      if (handle !== undefined) await handle.close().catch(() => undefined)
+    }
+    try {
+      await rename(temporary, file)
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  private async cleanupTemps(): Promise<void> {
+    let entries: Dirent[]
+    try {
+      entries = await readdir(this.directory, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.tmp')) continue
+      const file = join(this.directory, entry.name)
+      try {
+        const info = await stat(file)
+        if (Date.now() - info.mtimeMs < TEMP_STALE_MS) continue
+        await unlink(file)
+        this.log(`removed a stale import resume temp file: ${entry.name}`)
+      } catch {
+        // Another writer may have renamed/removed it first.
+      }
+    }
+  }
+
+  /**
+   * Adopt the single `knowledge-resume.json` written by 0.9.21. It has no store
+   * identity or kind, so it is treated as a flat job for this store; a corrupt
+   * legacy file is quarantined and the boot continues.
+   */
+  private async migrateLegacy(): Promise<void> {
+    const legacy = join(this.identity.home, 'storages', LEGACY_RESUME_FILE)
+    let text: string
+    try {
+      text = await readFile(legacy, 'utf8')
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return
+      this.log(`could not read the 0.9.21 import resume record; leaving it in place: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      await this.quarantine(legacy, `corrupt legacy resume record (${error instanceof Error ? error.message : String(error)})`)
+      return
+    }
+    const old = typeof parsed === 'object' && parsed !== null ? parsed as { baseId?: unknown; path?: unknown; startedAt?: unknown } : undefined
+    if (old === undefined || typeof old.baseId !== 'string' || old.baseId.trim() === ''
+      || typeof old.path !== 'string' || !isAbsolute(old.path)) {
+      await this.quarantine(legacy, 'invalid legacy resume record')
+      return
+    }
+    const jobId = randomUUID()
+    try {
+      await this.remember({
+        jobId,
+        kind: 'flat',
+        baseId: old.baseId,
+        path: old.path,
+        attempts: 0,
+        ...(isFiniteNumber(old.startedAt) ? { startedAt: old.startedAt } : {}),
+      })
+      await rm(legacy, { force: true })
+      this.log('migrated the 0.9.21 import resume record to a per-job record')
+    } catch (error) {
+      // Do not accumulate a new UUID record on every boot when the legacy file
+      // itself cannot be removed.
+      await this.forget(jobId).catch(() => undefined)
+      this.log(`could not migrate the 0.9.21 import resume record; leaving it in place: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async quarantine(file: string, reason: string): Promise<void> {
+    const target = `${file}.corrupt-${Date.now()}-${randomUUID().slice(0, 8)}`
+    try {
+      await rename(file, target)
+      this.log(`quarantined an import resume record (${reason}) as ${target}`)
+    } catch (error) {
+      this.log(`could not quarantine an import resume record (${reason}): ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+}
