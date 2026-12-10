@@ -342,6 +342,19 @@ export class DirectorySourceError extends Error {
   }
 }
 
+/** Blank provider secrets before a base summary leaves the service in an HTTP
+ * response; the original values stay in storage and are used server-side. */
+function redactBaseConfig(config: BaseConfig): BaseConfig {
+  return {
+    ...config,
+    embeddingApiKey: '',
+    rerankApiKey: '',
+    mineruApiKey: '',
+    mineruLocalApiKey: '',
+    imageCaptionApiKey: '',
+  }
+}
+
 export class KnowledgeService extends Service {
   static inject = ['webServer']
   static Config = Config
@@ -1528,7 +1541,7 @@ export class KnowledgeService extends Service {
         chunkCount,
         charCount,
         tokenCount,
-        ...(base.config !== undefined ? { config: base.config } : {}),
+        ...(base.config !== undefined ? { config: redactBaseConfig(base.config) } : {}),
         ...(sourceInfo.length > 0 ? { sourceInfo } : {}),
         ...(defaultBaseId === base.id ? { isDefault: true } : {}),
         createdAt: base.createdAt,
@@ -5008,6 +5021,9 @@ export class KnowledgeService extends Service {
     const base = this.store?.getBase(baseId)
     if (base === undefined) return false
     if (base.config?.shared === true) return true
+    // A private base belongs to one reader; a model call cannot prove it is
+    // acting for that reader, so keep it out of ticketless tools entirely.
+    if (base.config?.ownerId !== undefined) return false
     // A graph base needs the signed-in user's identity for its per-item
     // permission snapshot; the ticketless service context cannot match one.
     if (base.config?.sharepoint !== undefined) return false

@@ -195,6 +195,7 @@ interface Lane extends EmbeddingLaneDescriptor {
   cosine?: number
   busy: boolean
   preempted?: boolean
+  currentPriority?: 'query' | 'bulk'
   pending: number
   completed: number
   readonly completionWindow: Array<{ at: number; count: number }>
@@ -571,7 +572,10 @@ export class MultiLaneEmbedder {
     this.searchPaused = active
     if (active) {
       for (const lane of this.lanes) {
+        // Never discard a query embedding: the search that owns it is waiting
+        // on the result. Only bulk batches yield to the rerank.
         if (lane.kind !== 'cpu' || !lane.busy || lane.preempted === true) continue
+        if (lane.currentPriority === 'query') continue
         lane.preempted = true
         lane.worker.interrupt('embedding lane preempted for a search rerank')
       }
@@ -669,6 +673,10 @@ export class MultiLaneEmbedder {
       reject: rejectCall,
     }
     this.activeCalls.add(call)
+    // A search must never wait forever for a lane; a stuck lane would otherwise
+    // keep searchActive set and block every later import.
+    const deadline = setTimeout(() => this.fail(call, new Error('embedding request timed out')), 300_000)
+    deadline.unref?.()
     // A one-text call is a query: give it priority and prefer the NPU, which
     // is fastest for a single row. Bulk calls let every lane compete.
     const priority = texts.length === 1 ? 'query' : 'bulk'
@@ -840,7 +848,11 @@ export class MultiLaneEmbedder {
         await this.waitForWork(250)
         continue
       }
-      if (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)) {
+      if (lane.kind === 'cpu' && this.cpuPaused) {
+        await this.waitForWork(250)
+        continue
+      }
+      if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) {
         await this.waitForWork(250)
         continue
       }
@@ -872,6 +884,7 @@ export class MultiLaneEmbedder {
       }
       lane.busy = true
       lane.pending += batch.length
+      lane.currentPriority = batch[0]?.priority
       try {
         const vectors = await lane.worker.embed(batch.map(job => job.text))
         if (this.disposed) {
@@ -889,6 +902,7 @@ export class MultiLaneEmbedder {
       } finally {
         lane.pending -= batch.length
         lane.busy = false
+        lane.currentPriority = undefined
         this.notify()
       }
     }
@@ -903,10 +917,15 @@ export class MultiLaneEmbedder {
     // Queue dGPU work while the lane is parked for interactive models/OCR.
     // The lane keeps its compiled worker; only new batches are withheld.
     if (lane.kind === 'main' && this.cpuPaused) return []
-    if (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)) return []
+    if (lane.kind === 'cpu' && this.cpuPaused) return []
+    // While a search holds the CPU lanes, they still serve the query embedding
+    // that search is waiting on; only bulk work waits for the rerank.
+    if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) return []
     const npu = this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && candidate.qualified)
     const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy && this.hasPending(this.queryQueue)
-    const queues = preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
+    const queues = lane.kind === 'cpu' && this.searchPaused
+      ? [this.queryQueue]
+      : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
     const batch: Job[] = []
     for (const queue of queues) {
       while (batch.length < lane.batchSize && queue.length > 0) {
