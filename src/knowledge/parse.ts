@@ -693,7 +693,7 @@ async function inflateZipEntry(entry: ZipEntry, type: 'string' | 'uint8array'): 
   }
   const chunks: Buffer[] = []
   let total = 0
-  for await (const piece of stream) {
+  const collect = (piece: Buffer | string): void => {
     const chunk = typeof piece === 'string' ? Buffer.from(piece) : piece
     total += chunk.length
     if (total > MAX_ZIP_ENTRY_BYTES) {
@@ -701,6 +701,22 @@ async function inflateZipEntry(entry: ZipEntry, type: 'string' | 'uint8array'): 
       throw new Error(`archive entry too large to unpack (over ${Math.round(MAX_ZIP_ENTRY_BYTES / 1024 / 1024)} MB)`)
     }
     chunks.push(chunk)
+  }
+  if (typeof (stream as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
+    for await (const piece of stream as AsyncIterable<Buffer | string>) collect(piece)
+  } else {
+    // JSZip's NodejsStreamOutputAdapter exposes an EventEmitter instead of an
+    // async iterator in some Node builds; stream it with the same byte budget.
+    const emitter = stream as unknown as {
+      on(event: 'data', listener: (piece: Buffer | string) => void): unknown
+      once(event: 'end' | 'error', listener: (...args: never[]) => void): unknown
+      destroy?(): void
+    }
+    await new Promise<void>((resolve, reject) => {
+      emitter.on('data', collect)
+      emitter.once('end', () => resolve())
+      emitter.once('error', ((error: unknown) => reject(error)) as never)
+    })
   }
   const buffer = Buffer.concat(chunks)
   return type === 'string' ? buffer.toString('utf8') : new Uint8Array(buffer)
