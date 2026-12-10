@@ -4936,7 +4936,8 @@ export class KnowledgeService extends Service {
           missing.forEach((page, index) => {
             const promise = batch.then(loaded => loaded[index])
             this.citationPageTextPending.set(keyOf(page), promise)
-            void promise.finally(() => this.citationPageTextPending.delete(keyOf(page)))
+            const observed = promise.finally(() => this.citationPageTextPending.delete(keyOf(page)))
+            void observed.catch(() => undefined)
             // Attach to the matching result slot.
             const slot = pages.indexOf(page)
             pendingFor[slot] = promise

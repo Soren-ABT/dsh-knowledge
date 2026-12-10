@@ -79,12 +79,18 @@ async function apiJson<T>(
     },
     body: init?.body,
     timeoutMs: 60000,
+    redirect: 'manual',
     ...(init?.signal !== undefined ? { signal: init.signal } : {}),
   })
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`mineru request refused a redirect: HTTP ${response.status}`)
+  }
   if (!response.ok) {
     throw new Error(`mineru request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
-  return (await response.json()) as MineruEnvelope<T>
+  const bodySignal = init?.signal === undefined ? AbortSignal.timeout(60_000) : AbortSignal.any([init.signal, AbortSignal.timeout(60_000)])
+  const body = await readResponseBytes(response, 8 * 1024 * 1024, bodySignal, () => new Error('mineru response body too large'))
+  return JSON.parse(Buffer.from(body).toString('utf8')) as MineruEnvelope<T>
 }
 
 /**
@@ -100,7 +106,19 @@ export async function extractPdfWithMineru(
   signal?: AbortSignal,
 ): Promise<string> {
   const host = settings.apiHost.trim() === '' ? 'https://mineru.net' : settings.apiHost.trim().replace(/\/+$/, '')
-  const hostPrivate = isBlockedUrlHost(normalizeHostname(new URL(host).hostname))
+  // A self-hosted MinerU can be configured by DNS name (mineru.internal) that
+  // resolves to a private address. Resolve once so its signed upload/result
+  // URLs are treated as the same private deployment.
+  const hostname = normalizeHostname(new URL(host).hostname)
+  let hostPrivate = isBlockedUrlHost(hostname)
+  if (!hostPrivate && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) && !hostname.includes(':')) {
+    try {
+      const addresses = await resolveAllAddresses(hostname, () => false)
+      hostPrivate = addresses.length > 0 && addresses.every(entry => isBlockedUrlHost(entry.address))
+    } catch {
+      hostPrivate = false
+    }
+  }
 
   // 1. Create the batch task and get a signed upload URL.
   const batch = await apiJson<BatchData>(`${host}/api/v4/file-urls/batch`, settings, {
