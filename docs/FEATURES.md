@@ -1,17 +1,18 @@
 # dsh-knowledge feature reference
 
-Package: `dsh-knowledge` 0.9.7 (`package.json`). Branch: `ovis-integration`.
-Commit at the time of writing: `b2dedfe` ("docs: admin user controls and quota
-semantics"). This document describes what the plugin does and how it behaves.
-It is not a tutorial and not an install guide.
+Package: `dsh-knowledge` 0.9.21 (`package.json`). Branch: `ovis-integration`.
+This document describes the working tree after the 0.9.21 release; it is not
+tied to a single commit. It is not a tutorial and not an install guide.
 
 Verification method: every behavioural statement below was read from `src/`
-and, where noted, cross-checked against `tests/`. No test suite, build, live
-server, live Active Directory domain, or live Microsoft Graph tenant was
-exercised while writing this document. Numbers quoted from `docs/STATUS.md`,
-`docs/performance.md`, or `CHANGELOG.md` are attributed to those files and were
-not re-measured. Where code and existing documentation disagree, the code is
-described and the disagreement is recorded in section 12.4.
+and, where noted, cross-checked against `tests/`. The 0.9.21 working tree was
+also checked with `npx tsc --noEmit`, `node build.mjs`, and the offline vitest
+suites. No live DSH server, live Active Directory domain, or live Microsoft
+Graph tenant was exercised while writing this document. Numbers quoted from
+`docs/STATUS.md`, `docs/performance.md`, or `CHANGELOG.md` are attributed to
+those files and were not re-measured. Where code and existing documentation
+disagree, the code is described and the disagreement is recorded in section
+12.4.
 
 Terminology used here:
 
@@ -62,9 +63,12 @@ browser panel.
 4. Starts a 30-second `store.checkpoint()` timer and registers teardown.
 5. Creates the processing queue with `min(8, importConcurrency)` lanes.
 6. Starts local-model auto-provisioning, iGPU configuration, chunkless repair,
-   artifact cleanup, interrupted-import recovery, and the URL refresh timer.
+   artifact cleanup, interrupted-document recovery, and the URL refresh timer.
+   The directory-import resume pass is chained after document recovery settles,
+   so the two paths cannot parse the same file.
 7. Resolves the store-ready promise that `whenReady()` and the HTTP handler
-   await before any request is routed.
+   await before any request is routed. Resume keeps running in the background;
+   it does not delay readiness or status calls.
 
 `setupStatus()` falls back to deployment config when the store is unavailable,
 and `autoProvisionLocalModels()` reads deployment config directly, so the panel
@@ -325,6 +329,36 @@ Flat directory job (`importDirectory` via `POST /bases/:id/import-directory`):
   snapshot.
 - Emits an import-completion notification at the end.
 
+Interrupted import resume (`import-resume.ts`):
+
+- Both the flat job above and the directory-tree import (`importDirectoryTree`
+  and the panel's Path/folder import through `importFromPath`) write one intent
+  record per job at `<DSH_HOME>/storages/knowledge-resume/<jobId>.json` before
+  reading source files. Single-file path imports and uploads use document
+  recovery instead; they do not write this record.
+- A record stores `kind` (`flat` or `tree`), base id, canonical real path, tree
+  root id and parent (for `tree`), store/profile identity, and an attempt
+  counter.
+- Boot waits for interrupted-document recovery to settle, then acquires a
+  per-store resume lock (a lock from a dead PID on the same host or older than
+  a day is reclaimed). A record written by another store/profile is left
+  untouched. A deleted base is permanent: its record is dropped with a
+  warning.
+- Per-base `resumeInterruptedOnStartup: false` and `autoRepairMaxDocuments`
+  gate the retry. The skip is logged and the record is kept. Three failed
+  attempts also stop automatic retries while keeping the record.
+- A relative path, an existing path that is not a directory, or a malformed
+  record is rejected. A missing or unreadable path is treated as transient:
+  the record is kept and the error is logged for the next boot.
+- Flat resume keeps the size+mtime fast path, skips files already owned by
+  `indexing`, and skips a file whose source hash already has a document. Tree
+  resume re-enters `syncDirectorySource` under the base's directory lock and
+  reuses the existing root.
+- Completion or cancellation removes only that job's record. Corrupt JSON is
+  renamed to `.corrupt-<timestamp>`; stale temp files are removed. Writes use
+  an `O_EXCL|O_NOFOLLOW` temp file, are chmodded to 0600, and are renamed into
+  place.
+
 URL (`addUrlDocument`, `refreshUrlDocument`):
 
 - `fetchUrlDocument` accepts HTML, XHTML, Markdown, and Markdown-looking URLs
@@ -355,7 +389,8 @@ SharePoint/OneDrive:
 - The target (site URL, OneDrive UPN, personal-site URL, or drive id) is
   resolved through Graph before the base is persisted.
 - Sync is manual: one `POST /bases/:id/sharepoint/sync` runs one delta pass.
-  There is no SharePoint sync scheduler.
+  The caller needs the `settings` permission or ownership of the base; status
+  GET stays readable. There is no SharePoint sync scheduler.
 - Ceilings: 100 pages and 2,000 items per run; files over 50 MiB fail as items.
 - Unchanged bytes refresh only `acl` and `sharePointPath`.
 - Changed bytes reuse the existing document id, parse through the normal
@@ -673,13 +708,6 @@ The legacy chunk migration is resumable per document: it reads the JSON file,
 groups chunks by document, skips documents that already have chunk rows, and
 inserts the rest. A crash resumes the documents it never reached.
 
-Directory imports persist an intent record at
-`<DSH_HOME>/storages/knowledge-resume.json` before the first file is read. A
-hard kill leaves that record, and the next boot resumes the same source path
-while skipping documents already indexed by content hash. Completing or
-cancelling the import removes it. A record whose base no longer exists is
-dropped with a warning instead of restarting a dead import.
-
 ### 3.4 Generation journal and recovery
 
 On open, before any import resumes:
@@ -811,8 +839,11 @@ invalidate caches. The domain unit does not have a cross-process version check,
 and global writes are read-modify-write serialized only inside one process.
 Two profiles sharing one `DSH_HOME` can clobber base and configuration updates,
 run duplicate directory syncs, and keep independent session registries (sessions
-are process-local, so each process has its own). The repository guidance is one
-`DSH_HOME` per security domain or a single profile.
+are process-local, so each process has its own). Directory-import resume uses a
+per-store lock file and reclaims it after a dead PID or 24 hours, which prevents
+two processes from resuming the same record; it does not make other shared
+writes safe. The repository guidance is one `DSH_HOME` per security domain or a
+single profile.
 
 ---
 
@@ -1476,7 +1507,7 @@ return one.
 | Any `local-models`, `local-ocr`, `local-ollama`, `processors`, `model-suggestions`, `probe-embedding-dimensions` route | `models` |
 | Any `ocr` route | `settings` |
 | POST `bases/:id/import-directory`, `import-directory-tree`, `import-path` | `sync` |
-| POST `bases/:id/sharepoint/sync` | `sync` |
+| POST `bases/:id/sharepoint/sync` | `sync` + settings or base owner |
 | GET `bases/:id/sharepoint/status` | `read` |
 | GET `documents/:id/rescan` | `read` |
 | POST `documents/:id/rescan` | `sync` + document access |
@@ -1612,7 +1643,7 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/source-path` | `settings` | `{sourceId, path}` | `{set: 1}`. Repoints one top-level source. |
 | `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?}` | Created directory container. |
 | `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | `{configured, documentCount, source?, lastSync?}` with the delta cursor removed. |
-| `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + base access | none | `SharePointSyncResult`: status, counts, `deltaCommitted`, `truncated`, times, items. |
+| `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | `SharePointSyncResult`: status, counts, `deltaCommitted`, `truncated`, times, items. |
 
 ### 7.5 Document routes
 
@@ -2177,7 +2208,7 @@ parentheses when different. "Base" means the field exists in
 | `mineruLocalApiKey` | string | `''` | Yes | Yes | Self-hosted key. |
 | `mineruTier` | `flash`, `basic`, `standard`, `advanced` | `basic` | Yes | Yes | Requested parsing tier. |
 | `documentProcessingTimeoutMs` | integer 10,000 to 7,200,000 | `1800000` | Yes | Yes | Whole processing budget including queue wait. |
-| `importConcurrency` | integer 1 to 8 | `2` | Yes | Yes | Directory import workers. Reindex jobs use the global value. |
+| `importConcurrency` | integer 1 to 64 (runtime clamps 1 to 8) | `2` | Yes | Yes | Directory import workers. The durable schemas accept 1–64 so a legacy store opens and is clamped; the effective value is 1–8. Reindex jobs use the global value. |
 | `imageCaptionProvider` | `off`, `openai`, `ollama` | `off` | Yes | Yes | PDF image captioning. |
 | `imageCaptionModel` | string | `''` | Yes | Yes | Vision model id. |
 | `imageCaptionBaseUrl` | string | `''` | Yes | Yes | Caption API root. |
@@ -2193,8 +2224,8 @@ parentheses when different. "Base" means the field exists in
 | Key | Type | Default | Base | Runtime | Effect |
 |---|---|---|---|---|---|
 | `urlRefreshHours` | integer 0 to 8,760 | `0` | Yes | Yes | Refresh URL documents older than this. 0 disables. |
-| `resumeInterruptedOnStartup` | boolean | `true` | Yes | Yes | Resume interrupted imports on boot. Startup reads the global value. |
-| `autoRepairMaxDocuments` | integer 0 or more | `2000` | Yes | Yes | Ceiling for startup repair and resume. 0 disables the ceiling. Startup reads the global value. |
+| `resumeInterruptedOnStartup` | boolean | `true` | Yes | Yes | Resume interrupted imports on boot. Document recovery/repair read the global value; directory-import resume reads the base's effective value. |
+| `autoRepairMaxDocuments` | integer 0 or more | `2000` | Yes | Yes | Ceiling for startup repair and resume. 0 disables the ceiling. Document recovery/repair read the global value; directory-import resume reads the base's effective value and the planned file count. |
 | `autoRetrieve` | boolean | `true` | Yes | Yes | Proactive retrieval. |
 | `autoRetrieveMode` | `every`, `first`, `manual` | `every` | Yes | Yes | When automatic retrieval runs. Runtime reads the global value. |
 | `acknowledgeFirst` | boolean | `true` | Yes | Yes | Adds the acknowledge sentence to the prompt. Panel exposes it in global scope only. |
@@ -2409,7 +2440,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | `localWorkerIdleTimeoutMs` | Local embedding worker and local rerank worker idle release | 60,000 ms | Applied live to both timers. |
 | `localRerankTimeoutMs` | One local rerank operation including queue wait | 60,000 ms | Next request. |
 | `documentProcessingTimeoutMs` | One document processor run including queue wait | 1,800,000 ms | Next document. |
-| `importConcurrency` | Directory import workers (and reindex job workers from the global value) | 2 | Next job. |
+| `importConcurrency` | Directory import workers (and reindex job workers from the global value); durable 1–64, effective 1–8 | 2 | Next job. |
 | `embeddingBatchSize` | Remote embedding batch; local is capped at 8 | 32 | Next batch. |
 
 ---
@@ -2444,7 +2475,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Area | Observation |
 |---|---|
 | Per-base auto-retrieve mode | `BaseConfig.autoRetrieveMode` is stored and validated, but automatic retrieval reads the global value. The panel offers the field in both scopes. `acknowledgeFirst` is also accepted per base, but the prompt reads the global value and the panel now edits it in global scope only. |
-| Per-base startup options | `resumeInterruptedOnStartup` and `autoRepairMaxDocuments` exist per base, but startup repair and resume read global config. |
+| Per-base startup options | `resumeInterruptedOnStartup` and `autoRepairMaxDocuments` exist per base. Startup document repair/resume read global config; directory-import resume reads the base's effective value. |
 | Rerank default | Schema and patch default `rerankCandidates: 0`, which reranks the whole candidate pool. `docs/performance.md` and `CHANGELOG` 0.7.4 say 12. |
 | Upload caps | Panel 22 MiB per file versus server 128 MiB. The comment in `dialogs.tsx` says the API limit is 32 MB. |
 | Collapse default | `collapseWorking` defaults to false and the test asserts false, while comments in `config.ts`, `types.ts`, and the locale hint imply true. |

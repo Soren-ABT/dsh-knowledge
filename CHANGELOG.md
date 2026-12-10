@@ -17,6 +17,11 @@
 
 ## Unreleased
 
+- Directory imports now resume after a hard kill for both the flat `POST /bases/:id/import-directory` job and the panel's tree/Path import, not only the flat job. Each job writes one record under `<DSH_HOME>/storages/knowledge-resume/<jobId>.json` with its kind, canonical path, base and store identity; boot waits for document recovery, gates on the base's `resumeInterruptedOnStartup` and `autoRepairMaxDocuments`, and keeps the record for a later boot on transient failures. Completion removes only that job's record, and a per-store lock plus a three-attempt cap prevents duplicate or endless retries.
+- Import resume records are written with `O_EXCL|O_NOFOLLOW` temp files, mode 0600, and atomic rename; corrupt JSON is quarantined and stale temp files are removed.
+- `importConcurrency` accepts 1–64 at the durable boundary and clamps to the effective 1–8 at runtime, so a legacy store with a higher value still opens.
+- `POST /bases/:id/sharepoint/sync` now requires the `settings` permission or ownership of the base; the status GET remains readable.
+- Removed the dead `aclMode` schema key, declared `fileSize`/`fileMtime` on the legacy document schema instead of relying on passthrough, and removed the stray passthroughs from the runtime and legacy document schemas.
 - Scanned PDF citations preserve Ovis page boundaries through parsing and chunking: page-2 text now opens page index 1 instead of page 1, and page markers never appear in chunk text or rawText.
 - Citation OCR caches the recognized page rather than one chunk's boxes, so overlapping requests for different chunks each get their own highlight; CJK scans match character-by-character.
 - A rejected PDF page-text batch no longer turns the citation viewer into HTTP 500; it degrades to `unsupported` with a static reason. A full OCR queue answers 429 `ocr_busy`, and an absent `tesseract` is probed once and cached.

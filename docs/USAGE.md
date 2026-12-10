@@ -1010,13 +1010,15 @@ The model-facing `knowledge_list_bases` tool returns the same ids. The system pr
 Imports are resumable when the document carries an `incomplete` marker and a raw text or raw file source. On startup:
 
 1. `openStore` and the SQLite recovery pass look for documents left mid-import.
-2. The service checks `resumeInterruptedOnStartup` (default `true`).
+2. The service checks `resumeInterruptedOnStartup` (default `true`). Document recovery uses the global value; a directory-import resume uses the base's effective value.
 3. It checks the recovery ceiling `autoRepairMaxDocuments` (default `2,000`, `0` disables the ceiling).
 4. If allowed, it logs `knowledge: resuming <n> interrupted import(s)` and runs recovery in the background.
 5. If `resumeInterruptedOnStartup` is `false`, it marks the documents failed with the message `import was interrupted by a shutdown; reindex to resume` and does not re-spend embedding work.
 6. If the ceiling is exceeded, it logs the skip and waits for a manual reindex.
 
 Recovery reuses the parse artifact when the source hash and processor fingerprint match. Otherwise it re-parses the stored raw source or re-reads the live path. Embedding reuse means only missing batches are re-embedded. A document with no raw source is dropped and logged.
+
+Directory imports (the flat `POST /bases/:id/import-directory` job and the tree/path import used by the panel's Path/folder action) also persist one intent record per job under `$DSH_HOME/storages/knowledge-resume/<jobId>.json`. After document recovery settles, the next boot validates the canonical source path, checks the base's `resumeInterruptedOnStartup` and `autoRepairMaxDocuments`, and re-enters the flat scan or the tree sync. A skip keeps the record and logs why. It stops retrying after three attempts. Single-file path imports and uploads do not use this record; they rely on the document recovery above.
 
 Check progress:
 
@@ -1063,7 +1065,7 @@ Throughput and latency numbers recorded in the repository:
 
 These numbers come from the project's development machine and test corpus. Your corpus, model, CPU, GPU, and storage will differ. The running 50k-document import in the environment where this guide was written is a separate workload and is not a benchmark.
 
-`importConcurrency` (1 through 8, default 2) controls how many documents one directory import parses, chunks, and embeds at once. It overlaps independent documents; it does not make a single embedding provider faster. Each document still commits atomically.
+`importConcurrency` (durable 1 through 64, runtime clamp 1 through 8; default 2) controls how many documents one directory import parses, chunks, and embeds at once. A stored value above 8 is accepted so a legacy store opens and is clamped to 8. It overlaps independent documents; it does not make a single embedding provider faster. Each document still commits atomically.
 
 ### 7.6 Backup and restore
 
@@ -1128,6 +1130,8 @@ These guards refuse destructive or surprising actions instead of repairing them 
 | Orphan-chunk cleanup cap | Refuses to remove more than `max(50, 10% of documents)` chunk sets in one pass | Larger cleanup needs an explicit operator decision |
 | Chunkless repair ceiling | Skips automatic repair when the affected base exceeds `autoRepairMaxDocuments` | Startup repair must not compete with a large import or flood the embedder |
 | Interrupted-import resume ceiling | Skips automatic resume when the count exceeds `autoRepairMaxDocuments` | Same reason; the log tells the operator to run a manual reindex |
+| Directory-import resume path | Drops a record with a relative path or a path that exists but is not a directory | A stored path is canonical at write; a non-directory can never re-enter the import |
+| Directory-import resume attempts | Stops after 3 failed attempts, keeping the record | A permanent failure must not retry every boot forever |
 | OCR root validation | Refuses the filesystem root, DSH home, the `storages` root, the legacy root, a relative path, or an overlapping path | Recursive removal could delete the library or someone else's install |
 | OCR foreign or unmanaged root | Refuses to write into an install owned by a different installation, or remove a directory the plugin does not own | Prevents one install from destroying another |
 | MinerU managed deployment root | Refuses drive roots, home roots, relative paths, UNC paths, and symlink or junction ancestors | The deployment writes and deletes inside the chosen root |

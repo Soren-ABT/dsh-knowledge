@@ -1110,7 +1110,7 @@ the panel.
 | `autoRetrieveCitation` | `true` | Adds the "cite source labels" instruction; global only. |
 | `injectUsagePrompt` | `true` | Include base names/ids in the system prompt; per-base flag. |
 | `autoRetrieveWeight` | `3` | Per-base seat cap 0–5; 0 excludes. |
-| `resumeInterruptedOnStartup` | `true` | Re-embed interrupted imports on boot; global only at present. |
+| `resumeInterruptedOnStartup` | `true` | Re-embed interrupted imports on boot. Document recovery reads the global value; directory-import resume reads the base's effective value. |
 
 **Auth and SharePoint (deployment / runtime)**
 
@@ -1902,7 +1902,7 @@ All routes are under `/knowledge` and return `{ ok, value }` or
 | `/bases/:id/restore` | POST | settings | Rebuild into a new base. A `config` override merges over the source config, preserving SMB/Graph ACL coordinates. |
 | `/bases/:id/import-directory/:jobId` | GET/cancel | read/settings | job status/cancel. |
 | `/bases/:id/sharepoint/status` | GET | read | Graph sync status. |
-| `/bases/:id/sharepoint/sync` | POST | sync | delta sync. |
+| `/bases/:id/sharepoint/sync` | POST | sync + settings/owner | delta sync. |
 | `/documents/:id` | GET/PATCH/DELETE | read/settings | detail/rename/delete. |
 | `/documents/:id/chunks` | GET | read | chunks; `includeEmbeddings=false` optional. |
 | `/documents/:id/evidence` | GET | read | structured evidence. |
@@ -1970,7 +1970,7 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 
 - **Delete cancels its own work first.** Deleting a base marks every directory-import and reindex job for that base `cancelled`, aborts active index/processing controllers, then waits only for the current file boundary on the base lock. A base that is mid-import therefore deletes in milliseconds instead of waiting for the whole import; chunks, raw files and artifacts are swept by base id.
 - **Interrupted writes self-heal at boot.** If a hard shutdown interrupts a chunk/vector write, the document rows remain in the SQLite store but may have zero chunks. With `resumeInterruptedOnStartup` enabled (default), startup finds file documents with `chunkCount === 0` and launches a reindex for their base, rebuilding chunks and embeddings from the stored text — no re-import needed. Directory container documents are skipped because they legitimately have no chunks.
-- **Long imports can be interrupted at any time.** Committed documents stay; an uncommitted batch is discarded by SQLite's WAL recovery and reindexed. Re-running the same Path import is idempotent: unchanged files are skipped by content hash.
+- **Long imports can be interrupted at any time.** Committed documents stay; an uncommitted batch is discarded by SQLite's WAL recovery and reindexed. Re-running the same Path import is idempotent: unchanged files are skipped by content hash. A directory import also leaves one intent record under `<DSH_HOME>/storages/knowledge-resume/`; the next boot resumes the flat job or tree sync after document recovery, subject to the base's `resumeInterruptedOnStartup` and `autoRepairMaxDocuments`.
 - **Do not measure progress from an in-flight `stats` call alone.** The importing connection can report chunks that are not yet committed; after an abrupt stop those rows disappear. Verify with a reindex/status sweep before declaring an import complete.
 
 ### Import progress API

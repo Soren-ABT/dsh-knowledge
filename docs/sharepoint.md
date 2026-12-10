@@ -57,7 +57,7 @@ failed counts; administrators get a gear button for the Graph connection.
 HTTP surface:
 
 - `POST /knowledge/bases` with `{ name, sharepoint: { target } }` (settings)
-- `POST /knowledge/bases/:id/sharepoint/sync` (sync)
+- `POST /knowledge/bases/:id/sharepoint/sync` (sync permission plus `settings` or base ownership)
 - `GET  /knowledge/bases/:id/sharepoint/status` (read)
 - `GET/PUT /knowledge/config` (`sharepoint*` keys; PUT requires settings)
 
