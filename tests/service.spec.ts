@@ -93,9 +93,9 @@ function makeTestPdf(text: string): Buffer {
   return Buffer.concat(chunks)
 }
 
-async function mountService(ctx = new Context()): Promise<KnowledgeServiceType> {
+async function mountService(ctx = new Context(), patch: Partial<Config> = {}): Promise<KnowledgeServiceType> {
   ctx.provide('webServer', fakeWebServer())
-  await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
+  await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, ...patch })
   return ctx.get('knowledge') as unknown as KnowledgeServiceType
 }
 
@@ -126,6 +126,54 @@ describe('KnowledgeService', () => {
     expect(result.hits.length).toBeGreaterThan(0)
     expect(result.hits[0].documentTitle).toBe('foxes')
   })
+
+  it('keeps the previous SharePoint raw source when the new generation fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-sharepoint-raw-'))
+    try {
+      const service = await mountService(new Context(), { chunkStorePath: join(dir, 'chunks.sqlite') })
+      const base = await service.createBase({ name: 'graph' })
+      const doc = await service.addTextDocument({ baseId: base.id, title: 'old', content: 'old source' })
+      const store = (service as unknown as { store: Store }).store
+      const oldBytes = Buffer.from('%PDF-old-source')
+      const files = new Map<string, Uint8Array>()
+      const raw = {
+        write: async (baseId: string, documentId: string, extension: string, bytes: Uint8Array) => {
+          const path = `${baseId}/${documentId}${extension}`
+          files.set(path, bytes)
+          return path
+        },
+        writeRel: async (_baseId: string, relativePath: string, bytes: Uint8Array) => {
+          files.set(relativePath, bytes)
+          return relativePath
+        },
+        read: async (path: string) => files.get(path),
+        delete: async (path: string) => { files.delete(path) },
+        deleteBase: async () => { files.clear() },
+        size: async (path: string) => files.get(path)?.byteLength ?? null,
+      }
+      Object.defineProperty(store, 'raw', { value: raw })
+      const rawFilePath = await raw.write(base.id, doc.id, '.pdf', oldBytes)
+      await store.putDocument({
+        ...store.getDocument(doc.id)!,
+        rawFilePath,
+        sharePointDriveId: 'drive-1',
+        sharePointItemId: 'item-1',
+        sharePointPath: '/old.pdf',
+        acl: [],
+        updatedAt: Date.now(),
+      })
+      const ingest = (service as unknown as { ingestSharePointItem(input: unknown): Promise<unknown> }).ingestSharePointItem
+      await expect(ingest.call(service, {
+        baseId: base.id, driveId: 'drive-1', itemId: 'item-1', name: 'old.pdf',
+        bytes: Buffer.from('not a PDF at all'), relPath: '/old.pdf', acl: [],
+      })).rejects.toThrow()
+      const kept = store.getDocument(doc.id)
+      expect(kept?.rawFilePath).toBe(rawFilePath)
+      expect(Buffer.from((await raw.read(rawFilePath!))!).toString()).toBe('%PDF-old-source')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   it('injects heading context into chunks', async () => {
     const service = await mountService()

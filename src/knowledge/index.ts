@@ -1036,12 +1036,18 @@ export class KnowledgeService extends Service {
         this.processingChunks(processed, config), batch => store.stageDocumentGeneration(candidate, batch), controller.signal, processed.processing.revision)
       controller.signal.throwIfAborted()
       if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
-      const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = candidate
+      // Re-read the row instead of restoring the persisted candidate snapshot:
+      // a rename or ACL refresh may have landed while recovery was embedding.
+      // Only recovery-owned fields change, and the CAS still uses the revision
+      // the caller saw, so a concurrent write rejects instead of being lost.
+      const current = store.getDocument(previous.id)
+      if (current === undefined) throw new Error('document_generation_target_missing')
+      const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = current
       await store.commitDocumentGeneration({ ...rest, processing: processed.processing, rawText: processed.text,
         contentHash: sha256(processed.text), charCount: processed.text.length, tokenCount: estimateTokens(processed.text),
         ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
         ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
-      }, result.chunks, { expectedUpdatedAt: previous.updatedAt })
+      }, result.chunks, { expectedUpdatedAt: current.updatedAt })
     } finally { this.indexing.delete(previous.id); this.processingProgress.delete(previous.id) }
   }
 
