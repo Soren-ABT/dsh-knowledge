@@ -1248,6 +1248,7 @@ function configFor(service: KnowledgeService, user: SessionUser): unknown {
     mineruLocalApiKey: '',
     imageCaptionApiKey: '',
     sharepointClientSecret: '',
+    notificationWebhookUrl: '',
   }
 }
 

@@ -122,7 +122,7 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
     let cancelled = false
     void (async () => {
       try {
-        const document = await fetchJson<DocumentResponse>(`/knowledge/documents/${encodeURIComponent(target.docId)}`)
+        const document = await fetchJson<DocumentResponse>(`/knowledge/documents/${encodeURIComponent(target.docId)}?includeChunks=false`)
         const chunks = await fetchJson<ChunkResponse[]>(`/knowledge/documents/${encodeURIComponent(target.docId)}/chunks?includeEmbeddings=false&limit=2000`)
         if (cancelled) return
         setDoc(document)

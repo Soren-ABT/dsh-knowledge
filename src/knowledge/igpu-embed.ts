@@ -60,13 +60,25 @@ export class IgpuEmbedder {
     if (child.stdout === null || child.stdin === null) throw new Error('iGPU worker stdio unavailable')
     this.buffer = ''
     child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => this.onData(chunk))
+    // Bind every handler to this child. A superseded child can exit after a
+    // replacement spawned; its exit must not fail the new child's requests.
+    child.stdout.on('data', (chunk: string) => {
+      if (this.child !== child) return
+      this.onData(chunk)
+    })
     // A worker that exits immediately (unsupported device, missing model) can
     // make a late stdin write fail with EPIPE; surface it as a request error
     // instead of an unhandled stream event.
     child.stdin.on('error', error => this.failAll(error))
-    child.on('exit', () => this.failAll(new Error('iGPU embedding worker exited')))
-    child.on('error', error => this.failAll(error))
+    child.on('exit', () => {
+      if (this.child !== child) return
+      this.child = undefined
+      this.failAll(new Error('iGPU embedding worker exited'))
+    })
+    child.on('error', error => {
+      if (this.child !== child) return
+      this.failAll(error)
+    })
     child.once('close', () => { this.closed.add(child) })
     this.child = child
     return child

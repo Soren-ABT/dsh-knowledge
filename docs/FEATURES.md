@@ -1169,11 +1169,12 @@ layer reports `scan` and shows the page image plus a note to use the Markdown
 view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
 the caches prune to 60 entries. An initial citation click scans outward from the
-requested page, up to 200 pages; when the passage is not in that window the note
-says so, and Prev/Next can reach the remaining pages. Nothing in this path runs
-during ingestion.
+requested page in both directions, nearest page first, under a total budget of
+200 pages including the requested page. When the passage is not inside that
+window the note says which pages were searched and Prev/Next can reach the rest.
+Nothing in this path runs during ingestion.
 
-The cited passage draws as a persistent translucent amber block with a left
+The cited passage draws as a persistent translucent amber block with a 1px
 border. There is no animation, so the overlay does not move or pulse.
 
 If the cited chunk id is not in the first 2,000 chunks, `chunk` is undefined,
@@ -2289,13 +2290,14 @@ queries and overflow batches.
 
 ### 11.3 OCR and the discrete GPU
 
-The plugin does not pass a device flag, run `nvidia-smi`, set
-`CUDA_VISIBLE_DEVICES`, or perform a GPU admission check. It spawns the
-installed OvisOCR3 pipeline with the model directory and lets that runtime use
-whatever hardware it is configured for. The pinned release metadata declares a
-hardware baseline of compute capability 12.0, 24,463 MiB memory, and driver
-595, but the plugin does not enforce it. Any claim that OCR "uses the dGPU"
-describes the installed Ovis runtime, not plugin-side device selection.
+The plugin does not choose the GPU. It reads the first device from
+`CUDA_VISIBLE_DEVICES` (falling back to `NVIDIA_VISIBLE_DEVICES`, default `0`)
+and asks `nvidia-smi --id=<device>` how much memory is free. Before sending a
+PDF to Ovis it waits up to 2 seconds for the embedding main lane to release the
+card; if free memory stays below `DSH_KNOWLEDGE_OCR_MIN_FREE_MIB`, OCR fails
+with `ocr_gpu_busy` instead of contending. It does not set the device for the
+Ovis runtime or enforce the pinned hardware baseline; Ovis uses whatever device
+its own configuration selects.
 
 ### 11.4 Reranking on CPU
 

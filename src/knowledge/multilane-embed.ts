@@ -175,6 +175,7 @@ interface CallState {
   readonly results: number[][]
   done: number
   settled: boolean
+  deadline?: ReturnType<typeof setTimeout>
   readonly resolve: (vectors: number[][]) => void
   readonly reject: (error: unknown) => void
 }
@@ -677,13 +678,15 @@ export class MultiLaneEmbedder {
       reject: rejectCall,
     }
     this.activeCalls.add(call)
-    // A search must never wait forever for a lane; a stuck lane would otherwise
-    // keep searchActive set and block every later import.
-    const deadline = setTimeout(() => this.fail(call, new Error('embedding request timed out')), 300_000)
-    deadline.unref?.()
-    // A one-text call is a query: give it priority and prefer the NPU, which
-    // is fastest for a single row. Bulk calls let every lane compete.
+    // A query must never wait forever for a lane; a stuck lane would otherwise
+    // keep searchActive set and block every later import. Bulk embedding is
+    // bounded by each worker call's own timeout and is deliberately not given
+    // a 5-minute total: a large document batch can legitimately exceed it.
     const priority = texts.length === 1 ? 'query' : 'bulk'
+    if (priority === 'query') {
+      call.deadline = setTimeout(() => this.fail(call, new Error('embedding request timed out')), 300_000)
+      call.deadline.unref?.()
+    }
     const jobs = texts.map((text, index): Job => ({ call, index, text, priority, attempts: 0 }))
     if (priority === 'query') this.queryQueue.push(...jobs)
     else this.bulkQueue.push(...jobs)
@@ -1068,6 +1071,7 @@ export class MultiLaneEmbedder {
   private succeed(call: CallState): void {
     if (call.settled) return
     call.settled = true
+    if (call.deadline !== undefined) clearTimeout(call.deadline)
     this.activeCalls.delete(call)
     call.resolve(call.results)
   }
@@ -1075,6 +1079,7 @@ export class MultiLaneEmbedder {
   private fail(call: CallState, error: unknown): void {
     if (call.settled) return
     call.settled = true
+    if (call.deadline !== undefined) clearTimeout(call.deadline)
     this.activeCalls.delete(call)
     call.reject(error)
   }

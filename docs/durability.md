@@ -13,6 +13,11 @@ before its passages exist, and a published chunk cannot exist without its
 document row. Chunk vectors are written after commit; a crash between them is
 replayed idempotently by the generation journal at startup.
 
+A reindex commits with an optimistic check on the document's `updatedAt`.
+If another writer changed the document after the rebuild started, the commit
+is rejected instead of overwriting fields it does not own. Startup recovery
+skips any document that a live import or reindex already owns.
+
 ## Startup recovery
 
 Three routines touch the index at boot, and each fails closed:

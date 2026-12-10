@@ -167,7 +167,7 @@ export interface Store {
   discardStagedDocumentGeneration(docId: string): Promise<void>
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined
   /** Publish complete chunks + recovery metadata, then persist the document row. */
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void>
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number }): Promise<void>
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
@@ -577,11 +577,14 @@ class DomainStore implements Store {
     return this.writeDocuments(async () => { this.chunkDb.discardStagedDocumentGeneration(docId) })
   }
 
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number }): Promise<void> {
     return this.writeDocuments(async () => {
       const current = this.chunkDb.getDocumentRow(doc.id)
       if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
         throw new Error('document_generation_target_missing')
+      }
+      if (options?.expectedUpdatedAt !== undefined && current.updatedAt !== options.expectedUpdatedAt) {
+        throw new Error('document_changed_during_generation')
       }
       this.chunkDb.stageDocumentGeneration(doc, chunks)
       // Chunks, the recovery journal and the document row publish in one
@@ -1064,8 +1067,11 @@ class MemoryStore implements Store {
     return doc !== undefined && this.bases.has(doc.baseId) ? this.staged.get(docId) : undefined
   }
 
-  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number }): Promise<void> {
     this.assertGenerationTarget(doc)
+    if (options?.expectedUpdatedAt !== undefined && this.documents.get(doc.id)?.updatedAt !== options.expectedUpdatedAt) {
+      throw new Error('document_changed_during_generation')
+    }
     validateDocumentGeneration(doc, chunks)
     if (doc.chunkCount !== chunks.length) throw new Error('document generation chunk count mismatch')
     // No await between replacing rows and the document: one observable write.

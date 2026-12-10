@@ -64,6 +64,7 @@ import { originalCitationFor, type OriginalSourceCitation } from './citations.js
 import {
   isPdfBytes,
   matchCitation,
+  pdfPageCount,
   readPdfPagesText,
   renderPdfPage,
   type CitationMatch,
@@ -362,6 +363,7 @@ function redactBaseConfig(config: BaseConfig): BaseConfig {
     mineruApiKey: '',
     mineruLocalApiKey: '',
     imageCaptionApiKey: '',
+    notificationWebhookUrl: '',
   }
 }
 
@@ -920,6 +922,9 @@ export class KnowledgeService extends Service {
         const store = this.requireStore()
         const doc = store.getDocument(id)
         if (doc === undefined || doc.sourceType === 'directory') continue
+        // A live reindex/import already owns this document; recovery must not
+        // start a second generation for it.
+        if (this.indexing.has(id)) continue
         if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
           // Crash before the text was persisted: rebuild from the raw copy.
           const bytes = await store.raw?.read(doc.rawFilePath)
@@ -1006,7 +1011,7 @@ export class KnowledgeService extends Service {
         contentHash: sha256(processed.text), charCount: processed.text.length, tokenCount: estimateTokens(processed.text),
         ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
         ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
-      }, result.chunks)
+      }, result.chunks, { expectedUpdatedAt: previous.updatedAt })
     } finally { this.indexing.delete(previous.id); this.processingProgress.delete(previous.id) }
   }
 
@@ -2194,9 +2199,11 @@ export class KnowledgeService extends Service {
     const docs = store.listDocuments(baseId)
     const byId = new Map(docs.map(doc => [doc.id, doc]))
     const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
+    // Prefer a running job over any completed one, then the newest start. A
+    // completed import must not hide a reindex that is still running.
     const latest = (kind: 'directory' | 'reindex'): [string, (typeof jobs)[number][1]] | undefined => jobs
       .filter(([, candidate]) => candidate.kind === kind)
-      .sort((a, b) => Number(a[1].done) - Number(b[1].done))
+      .sort((a, b) => Number(a[1].done) - Number(b[1].done) || a[1].startedAt - b[1].startedAt)
       .pop()
     const queued = jobs
       .filter(([, candidate]) => !candidate.done && !candidate.cancelled)
@@ -2405,6 +2412,7 @@ export class KnowledgeService extends Service {
         'import',
         `Import finished: ${base?.name ?? job.baseId}`,
         `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.cancelled ? ' (cancelled)' : ''}`,
+        job.baseId,
       )
     } catch {
       // notifications are best-effort
@@ -3008,13 +3016,17 @@ export class KnowledgeService extends Service {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
+      const current = store.getDocument(id)
+      if (current === undefined || current.baseId !== document.baseId) throw new Error('document_generation_target_missing')
+      if (current.updatedAt !== document.updatedAt) throw new Error('document_changed_during_reindex')
       // Mark the document incomplete so a crash mid-reindex is resumed on the
-      // next start (buildChunks persists each embedded batch; hash reuse makes
-      // the resume re-embed only what never landed). The document continues to
-      // reference the previous raw copy until the complete replacement commits.
-      await store.putDocument({ ...document, incomplete: true, updatedAt: Date.now() })
+      // next start. The marker timestamp becomes the optimistic token: any
+      // later metadata edit changes it and the final commit is rejected instead
+      // of overwriting fields this reindex does not own.
+      const markerAt = Date.now()
+      await store.putDocument({ ...current, incomplete: true, updatedAt: markerAt })
       generationStarted = true
-      const candidate: KnowledgeDocument = { ...document, rawText: rebuilt.text,
+      const candidate: KnowledgeDocument = { ...current, rawText: rebuilt.text,
         ...(rebuilt.title !== undefined ? { title: rebuilt.title } : {}),
         ...(rebuilt.urlCheckedAt !== undefined ? { urlCheckedAt: rebuilt.urlCheckedAt } : {}),
         ...(rebuilt.rawFilePath !== undefined ? { rawFilePath: rebuilt.rawFilePath } : {}),
@@ -3050,10 +3062,10 @@ export class KnowledgeService extends Service {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
           this.assertUniqueContent(document.baseId, contentHash, id)
-          await store.commitDocumentGeneration(next, chunks)
+          await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: markerAt })
         })
       } else {
-        await store.commitDocumentGeneration(next, chunks)
+        await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: markerAt })
       }
       candidateCommitted = true
 
@@ -3839,6 +3851,7 @@ export class KnowledgeService extends Service {
         'import',
         `Import finished: ${base?.name ?? job.baseId}`,
         `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.cancelled ? ' (cancelled)' : ''}`,
+        job.baseId,
       )
     } catch {
       // notifications are best-effort
@@ -4548,18 +4561,21 @@ export class KnowledgeService extends Service {
   async getDocumentPageImage(documentId: string, pageIndex: number): Promise<PdfPageImage | undefined> {
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) return undefined
-    // Check the cache before reading the raw file: repeated Prev/Next must not
-    // re-read a large PDF from disk just to hit the same cache entry.
-    const key = `${documentId}:${document.processing?.revision ?? String(document.updatedAt)}:${pageIndex}`
-    const cached = this.citationPageImages.get(key)
-    if (cached !== undefined) { cached.at = Date.now(); return cached.image }
     const raw = await this.getRawFile(documentId)
     if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
+    const count = await pdfPageCount(raw.bytes)
+    if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= count) return undefined
+    const clamped = pageIndex
+    // Repeated Prev/Next must hit the same cache entry, and the key must
+    // describe the clamped page actually rendered.
+    const key = `${documentId}:${document.processing?.revision ?? String(document.updatedAt)}:${clamped}`
+    const cached = this.citationPageImages.get(key)
+    if (cached !== undefined) { cached.at = Date.now(); return cached.image }
     let image: PdfPageImage
     try {
-      image = await renderPdfPage(raw.bytes, pageIndex)
+      image = await renderPdfPage(raw.bytes, clamped)
     } catch (error) {
-      this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
+      this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${clamped}: ${error instanceof Error ? error.message : String(error)}`)
       return undefined
     }
     this.citationPageImages.set(key, { at: Date.now(), image })
@@ -4633,11 +4649,17 @@ export class KnowledgeService extends Service {
     // Only an initial citation click (no explicit page) searches other pages.
     // Prev/Next pass a page and must show that page, never snap back to a match.
     if (pageIndex === undefined && match.kind !== 'match' && chunkText !== undefined) {
+      // Search outward from the cited page in both directions, nearest page
+      // first, under one total budget (the current page counts toward it).
       const limit = Math.min(first.pageCount, 200)
-      const order = [
-        ...Array.from({ length: Math.max(0, limit - page - 1) }, (_, offset) => page + offset + 1),
-        ...Array.from({ length: page }, (_, index) => index),
-      ]
+      const order: number[] = []
+      for (let step = 1; order.length < limit - 1 && step < first.pageCount; step += 1) {
+        const forward = page + step
+        if (forward < first.pageCount) order.push(forward)
+        if (order.length >= limit - 1) break
+        const backward = page - step
+        if (backward >= 0) order.push(backward)
+      }
       const texts = await loadMany(order)
       for (let index = 0; index < order.length; index += 1) {
         const text = texts[index]
@@ -4646,7 +4668,7 @@ export class KnowledgeService extends Service {
         if (found.kind === 'match') { page = order[index]!; match = found; break }
       }
       if (match.kind !== 'match' && first.pageCount > limit) {
-        match = { ...match, reason: `The cited passage was not found in the first ${limit} pages. Use Prev/Next to inspect the rest.` }
+        match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Use Prev/Next to inspect the rest.` }
       }
     }
     const result = {
@@ -5010,7 +5032,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Best-effort in-app notification for long-running work. */
-  notify(userId: string, kind: string, title: string, body: string): void {
+  notify(userId: string, kind: string, title: string, body: string, baseId?: string): void {
     const payload = { id: crypto.randomUUID(), userId, kind, title, body, at: Date.now() }
     try {
       this.requireStore().addNotification(payload)
@@ -5019,7 +5041,7 @@ export class KnowledgeService extends Service {
     }
     let sinks: NotificationSink[] = []
     try {
-      sinks = webhookSinks(this.getConfig().notificationWebhookUrl)
+      sinks = webhookSinks(this.getConfigFor(baseId).notificationWebhookUrl)
     } catch {
       return
     }

@@ -336,6 +336,24 @@ describe('document metadata in SQLite', () => {
     expect(store.chunkStats(['b1']).count).toBe(1)
   })
 
+  it('rejects a generation commit when metadata changed after the optimistic token', async () => {
+    const path = await storagePath()
+    const { domain } = fakeDomain()
+    const store = await mount(path, domain)
+    stores.push(store)
+    await store.putBase({ id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
+    const doc: KnowledgeDocument = {
+      id: 'd1', baseId: 'b1', title: 'd1', sourceType: 'text', rawText: 'text',
+      charCount: 4, chunkCount: 1, createdAt: 1, updatedAt: 5,
+    }
+    await store.putDocument(doc)
+
+    await expect(store.commitDocumentGeneration(doc, [{ id: 'c1', docId: 'd1', baseId: 'b1', index: 0, text: 'text' }], {
+      expectedUpdatedAt: 4,
+    })).rejects.toThrow('document_changed_during_generation')
+    expect(store.getDocument('d1')).toEqual(doc)
+  })
+
   it('reports documents whose chunk rows are missing, ignoring directory containers', async () => {
     const path = await storagePath()
     const { domain } = fakeDomain()

@@ -201,6 +201,9 @@ function spawnChild(): ChildProcess {
   if (child !== null) return child
   intentionalExit = false
   childWarm = false
+  // A new child has served nothing yet; never carry the previous model's id
+  // into this child's crash/exit notification.
+  servedModel = undefined
   const generation = ++childGeneration
   const spawned = fork(processPath(), [], {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -224,7 +227,7 @@ function spawnChild(): ChildProcess {
     if (child !== spawned || intentionalExit) return
     child = null
     childWarm = false
-    notifyChildGone(servedModel ?? active?.request.modelId)
+    notifyChildGone(active?.request.modelId ?? servedModel)
     finishActive(new LocalRerankError('process_crash', `local rerank process failed: ${error.message}`, true))
   })
   spawned.on('exit', (code, signal) => {
@@ -232,7 +235,7 @@ function spawnChild(): ChildProcess {
     child = null
     childWarm = false
     clearIdleTimer()
-    notifyChildGone(servedModel ?? active?.request.modelId)
+    notifyChildGone(active?.request.modelId ?? servedModel)
     if (!intentionalExit && active !== null) {
       finishActive(new LocalRerankError('process_crash', `local rerank process exited (${signal ?? code ?? 'unknown'})`, true))
     }
@@ -245,7 +248,7 @@ function spawnChild(): ChildProcess {
 function terminateChild(): void {
   clearIdleTimer()
   const running = child
-  const served = servedModel ?? active?.request.modelId
+  const served = active?.request.modelId ?? servedModel
   child = null
   childWarm = false
   childGeneration += 1

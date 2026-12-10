@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { isPdfBytes, matchCitation, readPdfPageText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
+import { isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
 
 const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
 
@@ -30,6 +30,10 @@ describe('citation PDF matching', () => {
   it('treats a page without a text layer as a scan', async () => {
     const match = matchCitation({ width: 100, height: 100, lines: [], text: '' }, 'anything')
     expect(match.kind).toBe('scan')
+  })
+
+  it('reports the page count without rendering or extracting text', async () => {
+    expect(await pdfPageCount(fixture)).toBe(1)
   })
 
   it('recognizes and renders PDF bytes', async () => {

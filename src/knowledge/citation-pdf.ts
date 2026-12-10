@@ -95,14 +95,26 @@ function linesOf(page: MupdfPage): PdfTextLine[] {
   return lines
 }
 
+/** Page count without rasterizing or extracting text. */
+export async function pdfPageCount(bytes: Uint8Array): Promise<number> {
+  const lib = await mupdf()
+  const doc = lib.Document.openDocument(bytes, 'application/pdf')
+  try {
+    return doc.countPages()
+  } finally {
+    doc.destroy?.()
+  }
+}
+
 /** Read one page's text layer without rasterizing it. */
 export async function readPdfPageText(bytes: Uint8Array, pageIndex: number): Promise<PdfPageText & { pageCount: number }> {
   const lib = await mupdf()
-  const doc = lib.Document.openDocument(bytes, 'application/pdf')
-  const pageCount = doc.countPages()
-  const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
-  let page: ReturnType<typeof doc.loadPage> | undefined
+  let doc: ReturnType<typeof lib.Document.openDocument> | undefined
+  let page: ReturnType<NonNullable<typeof doc>['loadPage']> | undefined
   try {
+    doc = lib.Document.openDocument(bytes, 'application/pdf')
+    const pageCount = doc.countPages()
+    const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
     page = doc.loadPage(index)
     const bounds = boundsOf(page)
     // Structured-text boxes are in page space; translate to the page's own
@@ -116,20 +128,21 @@ export async function readPdfPageText(bytes: Uint8Array, pageIndex: number): Pro
     return { width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount }
   } finally {
     page?.destroy?.()
-    doc.destroy?.()
+    doc?.destroy?.()
   }
 }
 
 /** Read several pages from one parsed document (one open per request). */
 export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> {
   const lib = await mupdf()
-  const doc = lib.Document.openDocument(bytes, 'application/pdf')
-  const pageCount = doc.countPages()
+  let doc: ReturnType<typeof lib.Document.openDocument> | undefined
   const results: Array<(PdfPageText & { pageCount: number }) | undefined> = []
   try {
+    doc = lib.Document.openDocument(bytes, 'application/pdf')
+    const pageCount = doc.countPages()
     for (const requested of pages) {
       const index = Math.max(0, Math.min(pageCount - 1, requested))
-      let page: ReturnType<typeof doc.loadPage> | undefined
+      let page: ReturnType<NonNullable<typeof doc>['loadPage']> | undefined
       try {
         page = doc.loadPage(index)
         const bounds = boundsOf(page)
@@ -144,7 +157,7 @@ export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number
     }
     return results
   } finally {
-    doc.destroy?.()
+    doc?.destroy?.()
   }
 }
 
@@ -178,11 +191,13 @@ export async function renderPdfPage(bytes: Uint8Array, pageIndex: number): Promi
 
 async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
   const lib = await mupdf()
-  const doc = lib.Document.openDocument(bytes, 'application/pdf')
-  const pageCount = doc.countPages()
-  const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
-  const page = doc.loadPage(index)
+  let doc: ReturnType<typeof lib.Document.openDocument> | undefined
+  let page: ReturnType<NonNullable<typeof doc>['loadPage']> | undefined
   try {
+    doc = lib.Document.openDocument(bytes, 'application/pdf')
+    const pageCount = doc.countPages()
+    const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
+    page = doc.loadPage(index)
     const bounds = boundsOf(page)
     // Bound the raster budget: a large-format page at 1.5x can exceed a
     // sensible heap (an RGB pixmap costs 3 bytes per pixel). 12 MP keeps one
@@ -200,8 +215,8 @@ async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Prom
       pixmap.destroy?.()
     }
   } finally {
-    page.destroy?.()
-    doc.destroy?.()
+    page?.destroy?.()
+    doc?.destroy?.()
   }
 }
 
