@@ -4640,6 +4640,9 @@ export class KnowledgeService extends Service {
         const found = matchCitation(text, chunkText)
         if (found.kind === 'match') { page = order[index]!; match = found; break }
       }
+      if (match.kind !== 'match' && first.pageCount > limit) {
+        match = { ...match, reason: `The cited passage was not found in the first ${limit} pages. Use Prev/Next to inspect the rest.` }
+      }
     }
     const result = {
       kind: match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,

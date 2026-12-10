@@ -146,7 +146,32 @@ export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number
 }
 
 /** Render one page at 1.5x for the sidebar image. */
+let activeRenders = 0
+const renderWaiters: Array<() => void> = []
+
+async function acquireRenderSlot(): Promise<void> {
+  // Cap concurrent page rasterization: each large page holds a substantial
+  // RGB buffer, and several sidebar tabs can request images at once.
+  if (activeRenders < 2) { activeRenders += 1; return }
+  await new Promise<void>(resolve => { renderWaiters.push(resolve) })
+  activeRenders += 1
+}
+
+function releaseRenderSlot(): void {
+  activeRenders = Math.max(0, activeRenders - 1)
+  renderWaiters.shift()?.()
+}
+
 export async function renderPdfPage(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
+  await acquireRenderSlot()
+  try {
+    return await renderPdfPageUnlocked(bytes, pageIndex)
+  } finally {
+    releaseRenderSlot()
+  }
+}
+
+async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
   const lib = await mupdf()
   const doc = lib.Document.openDocument(bytes, 'application/pdf')
   const pageCount = doc.countPages()
