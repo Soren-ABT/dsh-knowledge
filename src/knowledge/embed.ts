@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { applyGlobalProxy, httpFetch } from './net.js'
+import { applyGlobalProxy, errorBodyText, httpFetchPinned } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
   isLocalEmbedProgress,
@@ -896,7 +896,7 @@ async function embedOpenAI(
   redirect?: 'follow' | 'manual',
 ): Promise<number[][]> {
   const url = `${trimBase(baseUrl)}/embeddings`
-  const response = await httpFetch(url, {
+  const response = await httpFetchPinned(url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -908,7 +908,7 @@ async function embedOpenAI(
     ...(redirect !== undefined ? { redirect } : {}),
   })
   if (!response.ok) {
-    throw new Error(`embedding request failed: HTTP ${response.status} ${await response.text()}`)
+    throw new Error(`embedding request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
   const json = (await response.json()) as { data?: Array<{ embedding?: number[] }> }
   const vectors = (json.data ?? []).map(entry => entry.embedding)
@@ -928,7 +928,7 @@ async function embedOllama(
 ): Promise<number[][]> {
   const base = trimBase(baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl)
   // Modern Ollama: POST /api/embed { model, input: [..] } -> { embeddings: [[..]] }
-  const response = await httpFetch(`${base}/api/embed`, {
+  const response = await httpFetchPinned(`${base}/api/embed`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, input: texts }),
@@ -943,12 +943,12 @@ async function embedOllama(
     // Only a missing modern endpoint justifies the legacy fallback. A 401,
     // 403, 429 or 5xx must surface instead of turning into N legacy calls that
     // fail with a less useful message.
-    throw new Error(`ollama embedding failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
+    throw new Error(`ollama embedding failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
   // Legacy Ollama: one prompt at a time -> { embedding: [..] }
   const vectors: number[][] = []
   for (const text of texts) {
-    const legacy = await httpFetch(`${base}/api/embeddings`, {
+    const legacy = await httpFetchPinned(`${base}/api/embeddings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, prompt: text }),

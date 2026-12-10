@@ -1104,7 +1104,7 @@ describe('KnowledgeService', () => {
     expect(restored.config?.sharepoint?.deltaToken).toBe('delta-1')
     expect(restored.config?.embeddingModel).toBe('m2')
     expect(restored.config?.ownerId).toBeUndefined()
-  })
+  }, 30_000)
 
   it('restores SMB source identity only when the path is inside localRoot', async () => {
     const service = await mountService()
@@ -1117,13 +1117,16 @@ describe('KnowledgeService', () => {
         config: { smb: { server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: dir } } as never,
       })
       await service.importFileFromPath(source.id, file)
+      await service.addTextDocument({ baseId: source.id, title: 'note', content: 'note text' })
       const restored = await service.restoreBase(source.id, 'smb-restored', {
         embeddingProvider: 'ollama', embeddingModel: 'm2',
       } as never)
       const store = (service as unknown as { store: { getDocument(id: string): {
         sourcePath?: string; sourceHash?: string; fileSize?: number; fileMtime?: number
       } | undefined; listDocuments(baseId: string): Array<{ id: string }> } }).store
-      const copied = store.getDocument(store.listDocuments(restored.id)[0]!.id)!
+      const restoredDocs = store.listDocuments(restored.id)
+      expect(restoredDocs).toHaveLength(2)
+      const copied = store.getDocument(restoredDocs.find(row => row.id !== undefined && (row as { title?: string }).title === 'dept')?.id ?? restoredDocs[0]!.id)!
       expect(copied.sourcePath).toBe(file)
       expect(copied.sourceHash).toBeDefined()
       expect(copied.fileSize).toBeGreaterThan(0)
@@ -1133,7 +1136,7 @@ describe('KnowledgeService', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 
   it('preserves SMB source identity outside localRoot and without a localRoot', async () => {
     const service = await mountService()

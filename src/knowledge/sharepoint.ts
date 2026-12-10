@@ -14,6 +14,8 @@
 
 import { createHash } from 'node:crypto'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { readResponseBytes } from './response-body.js'
+import { errorBodyText } from './net.js'
 import type {
   SharePointAclEntry,
   SharePointResolvedDrive,
@@ -212,19 +214,24 @@ export class GraphClient {
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
     const token = await this.token()
+    // Bound the request and the body: Graph redirects to a storage host and an
+    // unbounded arrayBuffer would let one huge file exhaust the process.
+    const timeout = AbortSignal.timeout(120_000)
+    const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const response = await this.fetchImpl(
       `${this.graphRoot()}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/content`,
       {
         headers: { authorization: `Bearer ${token}` },
         redirect: 'follow',
-        ...(signal !== undefined ? { signal } : {}),
+        signal: combined,
       },
     )
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`SharePoint download failed (${response.status})${detail ? `: ${detail.slice(0, 200)}` : ''}`)
+      const body = await errorBodyText(response)
+      throw new Error(`SharePoint download failed (${response.status})${body ? `: ${body.slice(0, 200)}` : ''}`)
     }
-    return new Uint8Array(await response.arrayBuffer())
+    return readResponseBytes(response, SHAREPOINT_MAX_FILE_BYTES, combined, () =>
+      new Error(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`))
   }
 
   async permissions(

@@ -11,7 +11,7 @@
  */
 
 import JSZip from 'jszip'
-import { httpFetch } from './net.js'
+import { httpFetchPinned, errorBodyText } from './net.js'
 
 export interface MineruSettings {
   apiKey: string
@@ -44,7 +44,7 @@ async function apiJson<T>(
   settings: MineruSettings,
   init?: { method?: string; body?: string; signal?: AbortSignal },
 ): Promise<MineruEnvelope<T>> {
-  const response = await httpFetch(url, {
+  const response = await httpFetchPinned(url, {
     method: init?.method ?? 'GET',
     headers: {
       authorization: `Bearer ${settings.apiKey}`,
@@ -56,7 +56,7 @@ async function apiJson<T>(
     ...(init?.signal !== undefined ? { signal: init.signal } : {}),
   })
   if (!response.ok) {
-    throw new Error(`mineru request failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
+    throw new Error(`mineru request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
   return (await response.json()) as MineruEnvelope<T>
 }
@@ -90,7 +90,7 @@ export async function extractPdfWithMineru(
   if (!uploadUrl) throw new Error('mineru batch create returned no upload URL')
 
   // 2. PUT the file bytes to the signed URL.
-  const upload = await httpFetch(uploadUrl, {
+  const upload = await httpFetchPinned(uploadUrl, {
     method: 'PUT',
     headers: batch.data.headers?.[0],
     body: bytes,
@@ -118,7 +118,7 @@ export async function extractPdfWithMineru(
     if (fileResult.state === 'done') {
       if (!fileResult.full_zip_url) throw new Error('mineru extract done without a result zip')
       // 4. Download the zip and pull the Markdown out of it.
-      const zipResponse = await httpFetch(fileResult.full_zip_url, {
+      const zipResponse = await httpFetchPinned(fileResult.full_zip_url, {
         timeoutMs: 120000,
         ...(signal !== undefined ? { signal } : {}),
       })

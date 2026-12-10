@@ -7,7 +7,7 @@
  * @module dsh-knowledge/knowledge/rerank
  */
 
-import { httpFetch } from './net.js'
+import { httpFetchPinned, errorBodyText } from './net.js'
 import { rerankInLocalProcess, LocalRerankError } from './local-rerank.js'
 import { assertLocalRerankerReady, localRerankActionFor } from './localModels.js'
 import { getHfEndpoint, localModelCacheDir } from './embed.js'
@@ -143,7 +143,7 @@ export async function rerankCandidates(
   const url = `${baseUrl.replace(/\/+$/, '')}/rerank`
   let response: Response
   try {
-    response = await httpFetch(url, {
+    response = await httpFetchPinned(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

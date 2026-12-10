@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setAddressResolver } from '../src/knowledge/net.js'
 
 const local = vi.hoisted(() => ({
   ready: vi.fn(async () => {}),
@@ -18,7 +19,12 @@ vi.mock('../src/knowledge/local-rerank.js', async importOriginal => {
 import { RerankExecutionError, rerankCandidates } from '../src/knowledge/rerank.js'
 
 describe('rerank provider validation', () => {
+  beforeEach(() => {
+    setAddressResolver(async () => [{ address: '127.0.0.1', family: 4 }])
+  })
+
   afterEach(() => {
+  setAddressResolver(undefined)
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     local.ready.mockClear()

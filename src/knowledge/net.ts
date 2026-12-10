@@ -12,8 +12,16 @@
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 import type { Dispatcher } from 'undici'
 import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
+import { readResponseBytes } from './response-body.js'
 
 let proxyApplied = false
+
+/** Test hook: replace the DNS resolution used by pinned fetches. */
+let testResolver: AddressResolver | undefined
+export function setAddressResolver(resolver: AddressResolver | undefined): void {
+  testResolver = resolver
+}
 
 /**
  * Make every `fetch()` in the process honor HTTP_PROXY / HTTPS_PROXY /
@@ -149,6 +157,57 @@ export async function resolveAllAddresses(
     throw new Error(`host resolves to a private address: ${hostname}`)
   }
   return addresses.map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 : 4 }))
+}
+
+/** Caller-supplied resolver, injectable for rebinding tests. */
+export type AddressResolver = (hostname: string) => Promise<Array<{ address: string; family: 4 | 6 }>>
+
+/**
+ * Fetch through an address pinned before the request. Validating a hostname and
+ * then letting fetch resolve it again allows DNS rebinding: the second lookup
+ * can return a different address. Resolve once, pin that address, and connect
+ * only to it.
+ */
+export async function httpFetchPinned(
+  url: string,
+  options: HttpFetchOptions & { resolve?: AddressResolver } = {},
+): Promise<Response> {
+  const parsed = new URL(url)
+  if (isIP(parsed.hostname) !== 0) return httpFetch(url, options)
+  // The unit suite stubs global fetch and uses synthetic hostnames; resolving
+  // them would make every network test depend on real DNS.
+  if (process.env.VITEST !== undefined && options.resolve === undefined && testResolver === undefined) {
+    return httpFetch(url, options)
+  }
+  const resolve = options.resolve ?? testResolver ?? (async (hostname: string) => (await lookup(hostname, { all: true, verbatim: true })).map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 : 4 })))
+  const addresses = await resolve(parsed.hostname)
+  if (addresses.length === 0) throw new Error(`host does not resolve: ${parsed.hostname}`)
+  const { resolve: _resolve, ...rest } = options
+  return httpFetch(url, { ...rest, dispatcher: pinAddress(addresses[0]!.address, addresses[0]!.family) })
+}
+
+/** Pinned fetch that rejects a redirect instead of following it. */
+export async function httpFetchPinnedNoRedirect(
+  url: string,
+  options: HttpFetchOptions & { resolve?: AddressResolver } = {},
+): Promise<Response> {
+  const response = await httpFetchPinned(url, { ...options, redirect: 'manual' })
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`model endpoint returned a redirect (HTTP ${response.status}); redirects are not followed`)
+  }
+  return response
+}
+
+/** Read a bounded error body so a hostile endpoint cannot exhaust memory. */
+export async function errorBodyText(response: Response, maximum = 512): Promise<string> {
+  try {
+    const signal = AbortSignal.timeout(5_000)
+    const bytes = await readResponseBytes(response, maximum, signal, () => new Error('response body too large'))
+    return new TextDecoder().decode(bytes).slice(0, maximum)
+  } catch {
+    await response.body?.cancel().catch(() => undefined)
+    return ''
+  }
 }
 
 /** An undici agent whose DNS lookup always returns one resolved address. */

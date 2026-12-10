@@ -358,6 +358,47 @@ describe('document metadata in SQLite', () => {
     expect(store.chunkStats(['b1']).count).toBe(1)
   })
 
+  it('refuses to delete raw sources when document metadata did not load', async () => {
+    const path = await storagePath()
+    const { domain } = fakeDomain()
+    const store = await mount(path, domain)
+    stores.push(store)
+    await store.putBase({ id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
+    const rawPath = await store.raw!.write('b1', 'ghost', '.md', new Uint8Array([1, 2, 3]))
+
+    expect(await store.reconcileOrphanRaws()).toBe(0)
+    expect(await store.raw!.read(rawPath)).not.toBeNull()
+  })
+
+  it('caps one orphan-raw cleanup pass', async () => {
+    const path = await storagePath()
+    const { domain } = fakeDomain()
+    const store = await mount(path, domain)
+    stores.push(store)
+    await store.putBase({ id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
+    const kept = await store.raw!.write('b1', 'kept', '.md', new Uint8Array([1]))
+    await store.putDocument({
+      id: 'kept', baseId: 'b1', title: 'kept', sourceType: 'text', rawText: 'x',
+      rawFilePath: kept, charCount: 1, chunkCount: 0, createdAt: 1, updatedAt: 1,
+    })
+    for (let index = 0; index < 51; index += 1) {
+      await store.raw!.write('b1', `ghost-${String(index)}`, '.md', new Uint8Array([1]))
+    }
+
+    expect(await store.reconcileOrphanRaws()).toBe(0)
+    expect(await store.raw!.read('b1/ghost-0.md')).not.toBeNull()
+  })
+
+  it('skips generation recovery when documents are missing with live bases', async () => {
+    const path = await storagePath()
+    const { domain } = fakeDomain()
+    const store = await mount(path, domain)
+    stores.push(store)
+    await store.putBase({ id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
+
+    await expect(store.recoverDocumentGenerations()).resolves.toBe(0)
+  })
+
   it('rejects a generation commit when metadata changed after the optimistic token', async () => {
     const path = await storagePath()
     const { domain } = fakeDomain()

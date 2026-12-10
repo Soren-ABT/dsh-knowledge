@@ -616,8 +616,19 @@ class DomainStore implements Store {
   }
 
   recoverDocumentGenerations(): Promise<number> {
-    if (this.listBases().length === 0 && this.listDocuments().length > 0) {
+    const documents = this.listDocuments()
+    const bases = this.listBases()
+    if (bases.length === 0 && documents.length > 0) {
       console.warn('dsh-knowledge: refusing generation recovery: base metadata is empty')
+      return Promise.resolve(0)
+    }
+    // Generation recovery deletes chunks for rows whose document/base is
+    // missing. With no documents loaded but live bases or journals, that
+    // "missing" is a transient metadata read, not deleted content.
+    if (documents.length === 0
+      && (bases.length > 0 || this.chunkDb.pendingDocumentGenerations().length > 0
+        || this.chunkDb.stagedDocumentHeaders().length > 0)) {
+      console.warn('dsh-knowledge: refusing generation recovery: document metadata is empty')
       return Promise.resolve(0)
     }
     return this.writeDocuments(async () => {
@@ -828,12 +839,21 @@ class DomainStore implements Store {
   }
 
   async reconcileOrphanRaws(): Promise<number> {
+    const documents = this.listDocuments()
+    const stored = await this.rawStore.listAll()
+    // If the document table did not load while raw files still exist, every raw
+    // file looks orphaned. Deleting them would destroy the only copy of the
+    // source bytes; require metadata to be present before any removal.
+    if (documents.length === 0 && stored.length > 0) {
+      console.warn(`dsh-knowledge: refusing to remove ${stored.length} raw source file(s): document metadata is empty`)
+      return 0
+    }
     if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) {
       console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
       return 0
     }
     const referenced = new Set<string>()
-    for (const doc of this.listDocuments()) {
+    for (const doc of documents) {
       if (doc.rawFilePath !== undefined && this.getBase(doc.baseId) !== undefined) referenced.add(doc.rawFilePath)
     }
     // Only pending revisions can hold another raw snapshot. Reading their
@@ -845,12 +865,18 @@ class DomainStore implements Store {
         referenced.add(staged.rawFilePath)
       }
     }
+    const orphaned = stored.filter(rel => !referenced.has(rel))
+    // Match the chunk sweep's ceiling: a startup pass must never be the
+    // largest deleter in the library.
+    const cap = Math.max(50, Math.floor(documents.length * 0.1))
+    if (orphaned.length > cap) {
+      console.warn(`dsh-knowledge: refusing to remove ${orphaned.length} orphaned raw source file(s) in one pass (limit ${cap}); run an explicit cleanup`)
+      return 0
+    }
     let removed = 0
-    for (const rel of await this.rawStore.listAll()) {
-      if (!referenced.has(rel)) {
-        await this.rawStore.delete(rel)
-        removed += 1
-      }
+    for (const rel of orphaned) {
+      await this.rawStore.delete(rel)
+      removed += 1
     }
     return removed
   }

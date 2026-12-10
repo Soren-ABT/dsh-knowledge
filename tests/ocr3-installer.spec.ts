@@ -161,6 +161,20 @@ describe('managed OvisOCR3 installer state machine', () => {
     expect(calls.some(args => args.includes('--requirement'))).toBe(true)
   })
 
+  it('refuses to install into a non-empty directory it does not own', async () => {
+    const { root } = await fixture()
+    await mkdir(root, { recursive: true })
+    await writeFile(join(root, 'important.txt'), 'keep me')
+    const installer = new Ocr3Installer({ root: () => root, deps: fakeDeps(manifestFixture(), []) })
+
+    installer.install()
+    const finished = await settled(installer)
+
+    expect(finished.state).toBe('error')
+    expect(finished.message).toMatch(/not owned by this plugin/)
+    expect(await readdir(root)).toContain('important.txt')
+  })
+
   it('links a hash-verified local model cache instead of downloading it again', async () => {
     const { root, parent } = await fixture()
     const manifest = manifestFixture()

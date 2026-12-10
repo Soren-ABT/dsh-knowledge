@@ -411,6 +411,9 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
 
 async function parseDocx(buffer: Uint8Array): Promise<string> {
   try {
+    // DOCX is a ZIP container; run the same bomb guard as the other Office
+    // formats before mammoth inflates every entry.
+    await loadZip(buffer)
     const mammoth = await loadMammoth()
     const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) })
     const text = result?.value ?? ''

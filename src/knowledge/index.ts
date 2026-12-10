@@ -100,7 +100,6 @@ import {
   type OllamaPullStatus,
 } from './ollama.js'
 import type {
-  AclMode,
   AddFileDocumentRequest,
   AddFilesRequest,
   AddFilesResult,
@@ -381,6 +380,20 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
   }
 }
 
+/** A chunkless document worth reindexing: interrupted work, not a completed empty index or a terminal parse failure. */
+function isDamageCandidate(document: KnowledgeDocument): boolean {
+  if (document.sourceType === 'directory' || document.chunkCount > 0) return false
+  if (document.errorCode === 'parse_failed') return false
+  if (document.incomplete === true) return true
+  // Completed-empty documents are marked incomplete:false; terminal embedding
+  // failures carry an error. Legacy chunkless documents with surviving text
+  // have neither and still need one rebuild.
+  return document.incomplete !== false
+    && document.embeddingError === undefined
+    && document.errorCode === undefined
+    && (document.rawText ?? '').trim() !== ''
+}
+
 export class KnowledgeService extends Service {
   static inject = ['webServer']
   static Config = Config
@@ -473,7 +486,6 @@ export class KnowledgeService extends Service {
   get authMode(): AuthMode { return this.baseConfig.authMode ?? 'none' }
 
   /** Per-user ACL ordering (`postfilter` by default). */
-  get aclMode(): AclMode { return this.baseConfig.aclMode ?? 'postfilter' }
 
   /** Run the AD backend/policy bootstrap once the store is available. */
   private async initializeAuth(): Promise<void> {
@@ -1476,7 +1488,7 @@ export class KnowledgeService extends Service {
         : localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
       // Never restore an SMB document without the path its ACL is derived
       // from; dropping identity would silently turn it into an unrestricted doc.
-      if (isSmb && restoredSourcePath === undefined) continue
+      if (isSmb && doc.sourceType !== 'url' && doc.sourceType !== 'text' && restoredSourcePath === undefined) continue
       try {
         await this.ingestDocument({
         baseId: base.id,
@@ -2351,10 +2363,14 @@ export class KnowledgeService extends Service {
   }
 
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
-  pipelineSnapshot(baseId: string): unknown {
+  async pipelineSnapshot(baseId: string, user?: SessionUser): Promise<unknown> {
     const store = this.requireStore()
     const stats = this.stats(baseId)
-    const docs = store.listDocuments(baseId)
+    const allDocs = store.listDocuments(baseId)
+    // Progress carries document titles and counts, so apply the same document
+    // ACL as search; otherwise a reader sees metadata for denied documents.
+    const docs = user === undefined ? allDocs : await this.filterDocuments(user, allDocs)
+    const privileged = user?.permissions.includes('settings') ?? true
     const byId = new Map(docs.map(doc => [doc.id, doc]))
     const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
@@ -2388,7 +2404,7 @@ export class KnowledgeService extends Service {
       baseId,
       scanning: { total: job?.total ?? docs.length, done: job !== undefined || docs.length > 0 },
       import: job === undefined ? null : {
-        imported: job.imported, skipped: job.skipped, doneCount: Math.max(job.imported + job.skipped, docs.length), total: job.total, current: job.current, done: job.done, cancelled: job.cancelled,
+        imported: job.imported, skipped: job.skipped, doneCount: Math.max(job.imported + job.skipped, docs.length), total: job.total, current: privileged ? job.current : basename(job.current), done: job.done, cancelled: job.cancelled,
         startedAt: job.startedAt,
         queuePosition: queuePosition(importEntry?.[0]),
         etaSeconds: (() => {
@@ -2397,10 +2413,10 @@ export class KnowledgeService extends Service {
           const rate = done / elapsed
           return rate > 0 && !job.done ? Math.round((job.total - done) / rate) : null
         })(),
-        errors: job.errors.slice(0, 50),
+        errors: privileged ? job.errors.slice(0, 50) : [],
       },
       reindex: reindexJob === undefined ? null : {
-        imported: reindexJob.imported, total: reindexJob.total, current: reindexJob.current, done: reindexJob.done, cancelled: reindexJob.cancelled,
+        imported: reindexJob.imported, total: reindexJob.total, current: privileged ? reindexJob.current : basename(reindexJob.current), done: reindexJob.done, cancelled: reindexJob.cancelled,
         startedAt: reindexJob.startedAt,
         queuePosition: queuePosition(reindexEntry?.[0]),
         etaSeconds: (() => {
@@ -2410,11 +2426,11 @@ export class KnowledgeService extends Service {
         })(),
       },
       embedding: {
-        documents: stats.documentCount,
-        chunks: stats.chunkCount,
+        documents: docs.length,
+        chunks: docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
         embedded: stats.embedded,
         dimensions: stats.embeddingDimensions,
-        chunkless: stats.chunklessDocumentCount ?? 0,
+        chunkless: docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
       },
       active,
     }
@@ -3950,7 +3966,7 @@ export class KnowledgeService extends Service {
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const all = store.listDocuments(baseId)
     const damagedOnly = options.damagedOnly === true
-    const documents = damagedOnly ? all.filter(document => document.sourceType !== 'directory' && document.chunkCount === 0) : all
+    const documents = damagedOnly ? all.filter(isDamageCandidate) : all
     // Damaged-only repair must not fold into directory roots: that would re-walk
     // every healthy file under the same folder. Each chunkless file is its own unit.
     const roots = damagedOnly ? documents.map(document => document.id) : this.outermostSelectedIds(documents.map(document => document.id))
@@ -3988,7 +4004,7 @@ export class KnowledgeService extends Service {
     if (job === undefined) return
     const store = this.requireStore()
     const all = store.listDocuments(baseId)
-    const selected = damagedOnly ? all.filter(document => document.sourceType !== 'directory' && document.chunkCount === 0) : all
+    const selected = damagedOnly ? all.filter(isDamageCandidate) : all
     const roots = damagedOnly ? selected.map(document => document.id) : this.outermostSelectedIds(selected.map(document => document.id))
     // Reindexing is I/O-and-parse bound more than embed bound on repaired
     // files; overlap independent roots the same way directory import does.
@@ -4871,9 +4887,12 @@ export class KnowledgeService extends Service {
       // Opening every candidate at once blocks other requests and mupdf work
       // cannot be preempted once a batch is in flight.
       const batchSize = 8
+      const scanDeadline = Date.now() + 4_000
+      let timedOut = false
       this.activeCitationScans += 1
       try {
         for (let start = 0; start < order.length && match.kind !== 'match'; start += batchSize) {
+          if (Date.now() >= scanDeadline) { timedOut = true; break }
           const batch = order.slice(start, start + batchSize)
           const texts = await loadMany(batch)
           for (let index = 0; index < batch.length; index += 1) {
@@ -4889,7 +4908,9 @@ export class KnowledgeService extends Service {
       } finally {
         this.activeCitationScans = Math.max(0, this.activeCitationScans - 1)
       }
-      if (match.kind !== 'match' && first.pageCount > limit) {
+      if (match.kind !== 'match' && timedOut) {
+        match = { ...match, reason: `The page scan reached its 4-second budget before finding the passage. Use Prev/Next to inspect the document.` }
+      } else if (match.kind !== 'match' && first.pageCount > limit) {
         match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Use Prev/Next to inspect the rest.` }
       }
     }
@@ -5424,7 +5445,28 @@ export class KnowledgeService extends Service {
     const visible: BaseSummary[] = []
     for (const base of bases) {
       const stored = this.store?.getBase(base.id)
-      if (stored !== undefined && await this.access.baseVisible(user, stored)) visible.push(base)
+      if (stored === undefined || !(await this.access.baseVisible(user, stored))) continue
+      if (user === undefined || user.permissions.includes('settings')) { visible.push(base); continue }
+      // Counts and source lines must reflect the documents this reader can
+      // actually open; the base-level SMB check alone is not enough for a
+      // mixed tree or private directory base.
+      const allDocs = this.requireStore().listDocuments(base.id)
+      const docs = await this.filterDocuments(user, allDocs)
+      if (docs.length === allDocs.length) { visible.push(base); continue }
+      const sourceInfo = baseSourceLines(stored, docs).map(line => ({
+        ...line,
+        text: basename(line.text),
+        ...(line.sourcePath === undefined ? {} : { sourcePath: undefined }),
+      }))
+      visible.push({
+        ...base,
+        documentCount: docs.length,
+        storedDocCount: docs.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0),
+        chunkCount: docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
+        charCount: docs.reduce((sum, doc) => sum + doc.charCount, 0),
+        tokenCount: docs.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0),
+        sourceInfo: sourceInfo.length > 0 ? sourceInfo : undefined,
+      })
     }
     return visible
   }

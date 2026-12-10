@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { httpFetch } from '../src/knowledge/net.js'
+import { createServer } from 'node:http'
+import { httpFetch, httpFetchPinned } from '../src/knowledge/net.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -52,5 +53,32 @@ describe('httpFetch execution budget', () => {
       retries: 4,
     })).rejects.toThrow('timeout')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('httpFetchPinned', () => {
+  it('connects to the address from one resolution and does not resolve again', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      response.end('pinned')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('no server address')
+    let resolutions = 0
+    try {
+      const response = await httpFetchPinned(`http://rebind.test:${address.port}/`, {
+        resolve: async () => {
+          resolutions += 1
+          // The second resolution is the rebinding target. It must never run.
+          return [{ address: resolutions === 1 ? '127.0.0.1' : '10.0.0.1', family: 4 as const }]
+        },
+        retries: 0,
+      })
+      expect(await response.text()).toBe('pinned')
+      expect(resolutions).toBe(1)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })

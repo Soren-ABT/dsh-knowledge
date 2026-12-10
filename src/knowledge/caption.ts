@@ -18,7 +18,7 @@
  * @module dsh-knowledge/knowledge/caption
  */
 
-import { httpFetch } from './net.js'
+import { httpFetchPinned, errorBodyText } from './net.js'
 import { extractPdfImages, rgbaToPng } from './ocr.js'
 
 export interface CaptionConfig {
@@ -100,7 +100,7 @@ async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<str
   const baseUrl = config.baseUrl.trim() === '' ? config.embeddingBaseUrl : config.baseUrl.trim()
   if (baseUrl === '') throw new Error('captioning base URL is empty (set it or the embedding base URL)')
   const base64 = png.toString('base64')
-  const response = await httpFetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+  const response = await httpFetchPinned(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -118,7 +118,7 @@ async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<str
     }),
     timeoutMs: 120000,
   })
-  if (!response.ok) throw new Error(`caption request failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
+  if (!response.ok) throw new Error(`caption request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   const json = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>
   }
@@ -130,7 +130,7 @@ async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<str
 async function captionViaOllama(png: Buffer, config: CaptionConfig): Promise<string> {
   const baseUrl = config.baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : config.baseUrl.trim().replace(/\/+$/, '')
   const base64 = png.toString('base64')
-  const response = await httpFetch(`${baseUrl}/api/chat`, {
+  const response = await httpFetchPinned(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -140,7 +140,7 @@ async function captionViaOllama(png: Buffer, config: CaptionConfig): Promise<str
     }),
     timeoutMs: 180000,
   })
-  if (!response.ok) throw new Error(`ollama caption failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
+  if (!response.ok) throw new Error(`ollama caption failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   const json = (await response.json()) as { message?: { content?: string } }
   const content = json.message?.content
   if (typeof content !== 'string') throw new Error('ollama caption response missing content')

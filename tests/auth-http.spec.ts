@@ -159,7 +159,6 @@ async function adFixture(): Promise<{
   }))
   const service = await mountService({
     authMode: 'ad',
-    aclMode: 'postfilter',
     adBackend: 'mock',
     adMockFile: users,
     adGroupPolicyFile: policy,
@@ -301,6 +300,32 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(user.permissions).toEqual(['read'])
   }, 30_000)
 
+  it('defaults document responses to metadata and a bounded text prefix', async () => {
+    const { root, pubId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const lean = await call(root, 'GET', `/documents/${pubId}`, { cookie: alice })
+    expect(lean.status).toBe(200)
+    const body = lean.body.value as { chunks?: unknown; rawText?: string }
+    expect(body.chunks).toBeUndefined()
+    expect((body.rawText ?? '').length).toBeLessThan(2_000_000)
+    const full = await call(root, 'GET', `/documents/${pubId}?includeChunks=true`, { cookie: alice })
+    expect(full.status).toBe(200)
+    expect(Array.isArray((full.body.value as { chunks?: unknown }).chunks)).toBe(true)
+  }, 30_000)
+
+  it('filters pipeline counts and source paths through document access', async () => {
+    const { root, engineeringBaseId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const res = await call(root, 'GET', `/pipeline?baseId=${encodeURIComponent(engineeringBaseId)}`, { cookie: alice })
+    expect(res.status).toBe(200)
+    const serialized = JSON.stringify(res.body.value)
+    // Alice can read Engineering/pub.md but not the sibling secret.md.
+    expect(serialized).not.toContain('/srv/')
+    const embedding = (res.body.value as { embedding: { documents: number } }).embedding
+    expect(embedding.documents).toBeGreaterThan(0)
+    expect(embedding.documents).toBeLessThan(4)
+  }, 30_000)
+
   it('filters bases, documents, search hits and raw citations per user', async () => {
     const { root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
 
@@ -357,7 +382,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       body: { files: [{ fileName: 'theirs.md', contentBase64: Buffer.from('# theirs\n').toString('base64') }] },
     })
     expect(intruder.status).toBe(403)
-    expect((await call(root, 'PATCH', `/bases/${engineeringBaseId}`, { cookie: alice, body: { config: { shared: true } } })).status).toBe(403)
+    // A reader may manage only their own private base; another base answers 404
+    // so the route does not confirm that it exists.
+    expect((await call(root, 'PATCH', `/bases/${engineeringBaseId}`, { cookie: alice, body: { config: { shared: true } } })).status).toBe(404)
     expect((await call(root, 'GET', '/auth/policy', { cookie: alice })).status).toBe(403)
 
     // Provider credentials are redacted for readers.
@@ -413,11 +440,8 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(JSON.stringify(seen)).not.toContain('needle secret')
   }, 30_000)
 
-  it('applies prefilter mode before ranking and still hides denied documents', async () => {
+  it('applies prefilter ACLs before ranking and still hides denied documents', async () => {
     const { service, root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
-    // The deployment config is read-only for the panel; tests flip the
-    // operator-level aclMode on the service's resolved base config.
-    ;(service as unknown as { baseConfig: Config }).baseConfig.aclMode = 'prefilter'
     const alice = await login(root, 'alice', 'alice-pw')
     const search = await call(root, 'POST', '/search', { cookie: alice, body: { query: 'needle', baseId: engineeringBaseId, topK: 10 } })
     expect(search.status).toBe(200)
@@ -491,6 +515,43 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(carolSearch.status, JSON.stringify(carolSearch.body)).toBe(200)
     expect((carolSearch.body.value as { hits: unknown[] }).hits.length).toBeGreaterThan(0)
     await service.waitForIdle()
+
+    // The owner may rename and delete the private base they created; another
+    // reader cannot manage it even when it is shared.
+    expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: carol, body: { name: 'not-mine' } })).status).toBe(404)
+    expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { name: 'alice-renamed' } })).status).toBe(200)
+    expect((await call(root, 'DELETE', `/bases/${privateBaseId}`, { cookie: alice })).status).toBe(200)
+  }, 30_000)
+
+  it('redacts the embedding model directory from readers and validates model ids', async () => {
+    const { root } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const bob = await login(root, 'bob', 'bob-pw')
+    const reader = await call(root, 'GET', '/embeddings/status', { cookie: alice })
+    expect(reader.status).toBe(200)
+    expect((reader.body.value as { modelDir?: string }).modelDir).toBeUndefined()
+    // The fixture runs without a local model, so the admin value may be absent;
+    // the reader must never receive the field when it is populated.
+    const invalid = await call(root, 'GET', '/local-model-status?model=../../etc/passwd', { cookie: alice })
+    expect(invalid.status).toBe(400)
+  }, 30_000)
+
+  it('stops a batch at the per-file quota instead of trusting one stale reading', async () => {
+    const { service, root } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const created = await call(root, 'POST', '/bases', { cookie: alice, body: { name: 'quota-private' } })
+    const baseId = (created.body.value as { id: string }).id
+    const userId = service.auth.userForToken(tokenFromCookie(alice)!)!.id
+    service.setUserControls(userId, { storageLimitBytes: 25_000 })
+    const payload = Buffer.alloc(4096, 97).toString('base64')
+    const response = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice,
+      body: { files: [{ fileName: 'one.txt', contentBase64: payload }, { fileName: 'two.txt', contentBase64: payload }] },
+    })
+    expect(response.status, JSON.stringify(response.body)).toBe(413)
+    await service.waitForIdle()
+    const docs = await call(root, 'GET', `/bases/${baseId}/documents`, { cookie: alice })
+    expect((docs.body.value as unknown[]).length).toBe(1)
   }, 30_000)
 
   it('ignores endpoint configuration supplied by a reader creating a private base', async () => {

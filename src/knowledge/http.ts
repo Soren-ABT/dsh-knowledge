@@ -375,6 +375,9 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   // other bases still requires `settings`.
   if (method === 'POST' && first === 'bases' && segments.length === 1) return 'read'
   if (method === 'POST' && first === 'bases' && segments[2] === 'files-batch') return 'read'
+  // A reader owns the private bases they create and may rename or delete them;
+  // the route re-checks ownership before touching any other base.
+  if ((method === 'PATCH' || method === 'DELETE') && first === 'bases' && segments.length === 2) return 'read'
   // Readers may mark their own in-app notices read.
   if (method === 'POST' && first === 'notifications' && segments.length === 3 && segments[2] === 'read') return 'read'
   // A sync operator who can start a directory import may also cancel it.
@@ -486,7 +489,11 @@ async function route(
   if (segments[0] === 'setup-status' && method === 'GET') return service.setupStatus()
   // Explicitly start missing first-run downloads; admin-only via the default map.
   if (segments[0] === 'setup-ensure' && method === 'POST') return service.ensureSetup()
-  if (segments[0] === 'embeddings' && segments[1] === 'status' && method === 'GET') return service.embeddingStatus()
+  if (segments[0] === 'embeddings' && segments[1] === 'status' && method === 'GET') {
+    const status = service.embeddingStatus()
+    // The model directory is a server path; only administrators need it.
+    return user?.permissions.includes('settings') === true ? status : { ...status, modelDir: undefined }
+  }
   // Park/resume the discrete-GPU embedding lane while interactive OCR/models
   // use it. POST defaults to the `settings` permission.
   if (segments[0] === 'embeddings' && segments[1] === 'main-gpu' && segments.length === 2 && method === 'POST') {
@@ -559,7 +566,7 @@ async function route(
     // Progress carries document titles, file names and counts: a base the
     // caller cannot read must answer exactly like a missing one.
     if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
-    return service.pipelineSnapshot(baseId)
+    return service.pipelineSnapshot(baseId, user)
   }
 
   // /imports — progress of background imports/reindexes (queue position + ETA input).
@@ -587,7 +594,11 @@ async function route(
 
   // /local-model-status?model=...
   if (segments[0] === 'local-model-status' && method === 'GET') {
-    return service.getLocalModelStatus(query.get('model') ?? undefined)
+    const model = query.get('model') ?? undefined
+    if (model !== undefined && (model.length > 200 || model.includes('..') || !/^[A-Za-z0-9._:/-]+$/.test(model))) {
+      throw new InvalidRequestError('invalid model id')
+    }
+    return service.getLocalModelStatus(model)
   }
 
   // /probe-embedding-dimensions — embed one probe text and return the vector
@@ -843,6 +854,11 @@ async function route(
     }
     const baseId = segments[1]
     if (segments.length === 2) {
+      if ((method === 'PATCH' || method === 'DELETE')
+        && user?.permissions.includes('settings') !== true
+        && (user === undefined || !service.baseOwnedBy(user, baseId))) {
+        throw new NotFoundError('knowledge base not found')
+      }
       if (method === 'PATCH') {
         // Ownership is assigned at creation and is not transferable through a
         // config patch: otherwise a settings admin could rewrite `ownerId` and
@@ -911,17 +927,30 @@ async function route(
               // rows and 1024-float vectors. The dashboard estimate uses the
               // same multiplier, so the number shown and the number enforced
               // stay in one unit; 8 KiB per file covers row and FTS overhead.
-              const incoming = files.reduce((total, file) => {
+              // Check each file separately so one batch cannot pass on a stale
+              // "used" reading and land far over the limit after parsing.
+              const accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> = []
+              let used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+              for (const file of files) {
                 const encoded = typeof file === 'object' && file !== null && typeof (file as AddFilesItem).contentBase64 === 'string'
                   ? (file as AddFilesItem).contentBase64!.length
                   : 0
-                return total + Math.ceil(encoded * 0.75) * 2 + 8192
-              }, 0)
-              const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
-              if (used + incoming > limit) {
-                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
+                const incoming = Math.ceil(encoded * 0.75) * 2 + 8192
+                if (used + incoming > limit) {
+                  throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
+                }
+                const result = await service.addFiles({
+                  baseId,
+                  files: [file as AddFilesItem],
+                  ...(bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
+                    ? { conflict: bodyRequest.conflict }
+                    : {}),
+                  ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
+                })
+                if (result.status === 'added') accepted.push(...result.accepted)
+                used += incoming
               }
-              return add()
+              return { status: 'added' as const, accepted }
             })
           }
         }
@@ -1027,12 +1056,12 @@ async function route(
     }
     if (segments.length === 2) {
       if (method === 'GET') {
-        const rawTextLimit = readIntQuery(query, 'rawTextLimit')
-        const includeChunks = query.get('includeChunks') !== 'false'
-        return service.getDocument(documentId, {
-          includeChunks,
-          ...(rawTextLimit !== undefined ? { rawTextLimit } : {}),
-        })
+        const rawTextLimit = readIntQuery(query, 'rawTextLimit') ?? 2_000_000
+        // The document response can be huge (rawText plus every chunk). Default
+        // to metadata and a bounded text prefix; callers that render the full
+        // source ask explicitly for chunks and a larger limit.
+        const includeChunks = query.get('includeChunks') === 'true'
+        return service.getDocument(documentId, { includeChunks, rawTextLimit })
       }
       if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
       if (method === 'DELETE') {

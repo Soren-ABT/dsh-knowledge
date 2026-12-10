@@ -264,6 +264,20 @@ export class Ocr3Installer {
     let committed = false
     try {
       await mkdir(root, { recursive: true, mode: 0o700 })
+      // Never adopt an arbitrary non-empty directory: this plugin later removes
+      // the whole root, so only a fresh directory or one carrying our marker is
+      // installable.
+      const entries = await readdir(root)
+      if (!entries.includes(basename(paths.marker))) {
+        const foreign = entries.filter(name => name !== '.install.lock' && !name.startsWith('.staging-'))
+        if (foreign.length > 0) {
+          throw new OcrInstallError(
+            'foreign_root',
+            'The configured OCR install directory is not empty and is not owned by this plugin; refusing to write into it.',
+            409,
+          )
+        }
+      }
       releaseLock = await this.lock(root)
       await this.ensureMarker(paths)
       await this.cleanStaging(root, staging)
