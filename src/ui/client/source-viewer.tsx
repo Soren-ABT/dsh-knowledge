@@ -361,15 +361,22 @@ export function installKnowledgeSource(ctx: Context): void {
           try {
             const url = new URL((anchor as HTMLAnchorElement).href)
             url.searchParams.delete('chunk')
+            const plain = url.toString()
             const quote = quoteBefore(anchor as HTMLAnchorElement)
             if (quote !== undefined) url.searchParams.set('quote', quote)
             const expected = url.toString()
             const next = anchor.nextElementSibling
             // The tool output already ships both links, but only the injected
-            // one carries our class. Check the existing sibling's href too, or
-            // a model that copied both links would get a third one.
-            if (next?.classList.contains('kb-original-link') === true) continue
-            if (next instanceof HTMLAnchorElement && next.href === expected) continue
+            // one carries our class. Reuse whatever original link is already
+            // there and upgrade it with the quote; never add a third link.
+            if (next?.classList.contains('kb-original-link') === true) {
+              if (next instanceof HTMLAnchorElement) next.href = expected
+              continue
+            }
+            if (next instanceof HTMLAnchorElement && (next.href === plain || next.href === expected)) {
+              next.href = expected
+              continue
+            }
             const link = document.createElement('a')
             link.className = 'kb-original-link'
             link.href = expected
