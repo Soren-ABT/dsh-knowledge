@@ -312,12 +312,14 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
   return dedupeRects(boxForRun(boxes, start, length))
 }
 
-let tesseractLanguageProbe: Promise<string[]> | undefined
+let tesseractLanguageProbe: { at: number; value: Promise<string[]> } | undefined
 async function tesseractLanguages(): Promise<string[]> {
-  tesseractLanguageProbe ??= run('tesseract', ['--list-langs'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, encoding: 'utf8' })
+  if (tesseractLanguageProbe !== undefined && Date.now() - tesseractLanguageProbe.at < TESSERACT_PROBE_TTL_MS) return tesseractLanguageProbe.value
+  const value = run('tesseract', ['--list-langs'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, encoding: 'utf8' })
     .then(result => result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '' && !/^List of available languages/i.test(line)))
     .catch(() => ['eng'])
-  return tesseractLanguageProbe
+  tesseractLanguageProbe = { at: Date.now(), value }
+  return value
 }
 
 /** Test hook: forget the language probe. */

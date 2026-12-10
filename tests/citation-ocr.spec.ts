@@ -62,6 +62,27 @@ describe('citation OCR boxes', () => {
     expect(boxes[0]!.w).toBeCloseTo(0.46)
   })
 
+  it('keeps an abbreviation inside the quote so duplicate rows resolve to the cited one', () => {
+    const words = [
+      'FALSIFYING', 'BUSINESS', 'RECORDS', '-1ST', 'DEGREE', '(Check', 'No.',
+    ]
+    const row = (count: number, check: string, line: number): string[] => [
+      word(String(count), 100, line === 2 ? 400 : 600, 20, 20, line),
+      ...words.map((token, index) => word(token, 130 + index * 70, line === 2 ? 400 : 600, 65, 20, line)),
+      word(check, 650, line === 2 ? 400 : 600, 60, 20, line),
+      word('$35,000)', 720, line === 2 ? 400 : 600, 70, 20, line),
+    ]
+    const tsv = [
+      'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+      ...row(25, '002908;', 2),
+      ...row(34, '003006;', 3),
+    ].join('\n')
+    const page = parseOcrTsv(tsv, 1000, 800)
+    const boxes = matchOcrCitation(page, '34 FALSIFYING BUSINESS RECORDS -1ST DEGREE (Check No. 003006; $35,000)')
+    expect(boxes).toHaveLength(1)
+    expect(boxes[0]!.y).toBeCloseTo(0.75)
+  })
+
   it('prefers table rows over repeated court captions and expands to the full line', () => {
     const tsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
