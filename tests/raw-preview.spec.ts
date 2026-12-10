@@ -193,6 +193,11 @@ describe('raw file MIME (issue #85)', () => {
     expect(image.status).toBe(200)
     expect(image.headers.get('content-type')).toContain('image/png')
     expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(1000)
+    const rawRead = vi.spyOn(service, 'getRawFile')
+    const again = await fetch(`http://127.0.0.1:${address.port}${payload.value.imageUrl}`)
+    expect(again.status).toBe(200)
+    expect(rawRead).not.toHaveBeenCalled()
+    rawRead.mockRestore()
   }, 30_000)
 
   it.each([undefined, '', 'application/octet-stream'])('derives the preview MIME for legacy metadata %s', async mimeType => {

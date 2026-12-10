@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
+import { isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, readPdfPagesText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
 
 const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
 
@@ -19,6 +19,11 @@ describe('citation PDF matching', () => {
       expect(box.x + box.w).toBeLessThanOrEqual(1.0001)
       expect(box.y + box.h).toBeLessThanOrEqual(1.0001)
     }
+  })
+
+  it('returns undefined pages for malformed PDF bytes instead of throwing', async () => {
+    const pages = await readPdfPagesText(new TextEncoder().encode('%PDF-1.7 not a real pdf'), [0, 1])
+    expect(pages).toEqual([undefined, undefined])
   })
 
   it('reports a page without a match honestly', async () => {

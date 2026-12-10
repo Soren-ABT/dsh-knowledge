@@ -15,7 +15,7 @@
  */
 
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
@@ -64,6 +64,8 @@ export interface RawFileStore {
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
   read(relativePath: string): Promise<Uint8Array | null>
+  /** Stored byte size (null when absent). */
+  size(relativePath: string): Promise<number | null>
   /** Every stored base-relative path (for orphan-raw reconciliation). */
   listAll(): Promise<string[]>
   /** Remove one document's source file by its stored relative path (missing = no-op). */
@@ -105,6 +107,15 @@ export class RawFileStorage implements RawFileStore {
   async read(relativePath: string): Promise<Uint8Array | null> {
     try {
       return await readFile(this.pathOf(relativePath))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+  }
+
+  async size(relativePath: string): Promise<number | null> {
+    try {
+      return (await stat(this.pathOf(relativePath))).size
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error

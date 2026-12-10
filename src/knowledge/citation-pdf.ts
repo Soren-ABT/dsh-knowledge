@@ -143,7 +143,11 @@ export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number
   let doc: ReturnType<typeof lib.Document.openDocument> | undefined
   const results: Array<(PdfPageText & { pageCount: number }) | undefined> = []
   try {
-    doc = lib.Document.openDocument(bytes, 'application/pdf')
+    try {
+      doc = lib.Document.openDocument(bytes, 'application/pdf')
+    } catch {
+      return pages.map(() => undefined)
+    }
     const pageCount = doc.countPages()
     for (const requested of pages) {
       const index = Math.max(0, Math.min(pageCount - 1, requested))

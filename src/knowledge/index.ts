@@ -425,6 +425,9 @@ export class KnowledgeService extends Service {
   /** View-time PDF page caches; ingestion never touches these. */
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
+  private readonly citationRaw = new Map<string, { at: number; revision: string; bytes: Uint8Array; pageCount: number }>()
+  private readonly citationImagePending = new Map<string, Promise<PdfPageImage | undefined>>()
+  private activeCitationScans = 0
 
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
@@ -497,8 +500,12 @@ export class KnowledgeService extends Service {
     return this.authService.logout(token)
   }
 
-  setAdminPassword(password: string, actor?: SessionUser) {
-    return this.authService.setAdminPassword(password, actor)
+  bootstrapSetupToken(): string | undefined {
+    return this.authService.bootstrapToken()
+  }
+
+  setAdminPassword(password: string, actor?: SessionUser, setupToken?: string) {
+    return this.authService.setAdminPassword(password, actor, setupToken)
   }
 
   createSessionFor(user: SessionUser, maxAgeSeconds: number) {
@@ -931,6 +938,7 @@ export class KnowledgeService extends Service {
    */
   private async resumeInterruptedDocuments(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
+      let reserved = false
       try {
         const store = this.requireStore()
         const doc = store.getDocument(id)
@@ -939,6 +947,10 @@ export class KnowledgeService extends Service {
         // start a second generation for it.
         if (this.indexing.has(id)) continue
         if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
+          // The whole recovery path parses and indexes; reserve it before the
+          // first await so a second startup pass cannot claim the same document.
+          this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller: new AbortController() })
+          reserved = true
           // Crash before the text was persisted: rebuild from the raw copy.
           const bytes = await store.raw?.read(doc.rawFilePath)
           if (bytes === null || bytes === undefined || bytes.byteLength === 0) {
@@ -1003,6 +1015,11 @@ export class KnowledgeService extends Service {
           }
         } catch (writeError) {
           this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id}; previous metadata retained: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
+        }
+      } finally {
+        if (reserved) {
+          this.indexing.delete(id)
+          this.processingProgress.delete(id)
         }
       }
     }
@@ -1769,12 +1786,14 @@ export class KnowledgeService extends Service {
     }
     const documentId = existing?.id ?? crypto.randomUUID()
     const mimeType = mimeTypeForFileName(input.name, input.mimeType)
-    const rawFilePath = store.raw !== undefined
-      ? await store.raw.write(input.baseId, documentId, safeRawExtension(input.name), input.bytes)
-      : undefined
-    if (existing?.rawFilePath !== undefined && existing.rawFilePath !== rawFilePath) {
-      await store.raw?.delete(existing.rawFilePath).catch(() => {})
-    }
+    const extension = safeRawExtension(input.name)
+    // Write the new bytes to a candidate path. The previous raw source must stay
+    // readable until the new generation commits; canonicalising after success
+    // keeps the old file intact when parsing or embedding fails.
+    const candidatePath = store.raw === undefined
+      ? undefined
+      : await store.raw.writeRel(input.baseId, `${documentId}.candidate-${crypto.randomUUID()}${extension}`, input.bytes)
+    const rawFilePath = candidatePath
     try {
       const extracted = await this.extractDocumentText({
         baseId: input.baseId,
@@ -1801,11 +1820,30 @@ export class KnowledgeService extends Service {
         sharePointPath: input.relPath,
         acl: input.acl,
       }, this.shutdown.signal)
+      if (candidatePath !== undefined) {
+        try {
+          const canonical = await store.raw!.write(input.baseId, documentId, extension, input.bytes)
+          const committed = store.getDocument(document.id)
+          if (committed !== undefined && committed.rawFilePath !== canonical) {
+            await store.putDocument({ ...committed, rawFilePath: canonical, updatedAt: Date.now() })
+          }
+          await store.raw!.delete(candidatePath).catch(() => {})
+          if (existing?.rawFilePath !== undefined && existing.rawFilePath !== canonical) {
+            await store.raw!.delete(existing.rawFilePath).catch(() => {})
+          }
+        } catch (error) {
+          // The committed document already points at the candidate; keep it and
+          // let the next sync canonicalise rather than breaking the viewer.
+          this.ctx.logger.warn(`knowledge: could not canonicalise SharePoint raw source ${documentId}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      } else if (existing?.rawFilePath !== undefined) {
+        await store.raw?.delete(existing.rawFilePath).catch(() => {})
+      }
       return { documentId: document.id, action: existing === undefined ? 'created' : 'updated' }
     } catch (error) {
-      // A new document has no row yet; drop its raw copy so the next sync can
-      // retry from the drive instead of leaving an unreferenced orphan.
-      if (existing === undefined && rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => {})
+      // The document row still points at the previous generation; drop only the
+      // candidate written for this attempt.
+      if (candidatePath !== undefined) await store.raw?.delete(candidatePath).catch(() => {})
       throw error
     }
   }
@@ -2214,10 +2252,15 @@ export class KnowledgeService extends Service {
     const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
     // completed import must not hide a reindex that is still running.
+    // Prefer a running job over a completed one, then the newest start. The
+    // pop-based form selected a completed job whenever a newer one had just
+    // finished, hiding the job still doing work.
     const latest = (kind: 'directory' | 'reindex'): [string, (typeof jobs)[number][1]] | undefined => jobs
       .filter(([, candidate]) => candidate.kind === kind)
-      .sort((a, b) => Number(a[1].done) - Number(b[1].done) || a[1].startedAt - b[1].startedAt)
-      .pop()
+      .sort((a, b) => {
+        if (a[1].done !== b[1].done) return a[1].done ? 1 : -1
+        return b[1].startedAt - a[1].startedAt
+      })[0]
     const queued = jobs
       .filter(([, candidate]) => !candidate.done && !candidate.cancelled)
       .sort((a, b) => a[1].startedAt - b[1].startedAt)
@@ -3025,6 +3068,7 @@ export class KnowledgeService extends Service {
     }
     let generationStarted = false
     let candidateCommitted = false
+    let markerAt: number | undefined
     try {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
@@ -3036,7 +3080,7 @@ export class KnowledgeService extends Service {
       // next start. The marker timestamp becomes the optimistic token: any
       // later metadata edit changes it and the final commit is rejected instead
       // of overwriting fields this reindex does not own.
-      const markerAt = Date.now()
+      markerAt = Date.now()
       await store.putDocument({ ...current, incomplete: true, updatedAt: markerAt })
       generationStarted = true
       const candidate: KnowledgeDocument = { ...current, rawText: rebuilt.text,
@@ -3099,7 +3143,14 @@ export class KnowledgeService extends Service {
       } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {
         await store.discardStagedDocumentGeneration(id)
         await discardCandidate()
-        if (store.getDocument(id) !== undefined) await store.putDocument(document)
+        // Clear only the recovery marker this reindex wrote. Re-reading the
+        // current row preserves a concurrent rename, ACL refresh, or any other
+        // metadata edit instead of restoring the stale pre-reindex snapshot.
+        const current = store.getDocument(id)
+        if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
+          const { incomplete: _marker, ...restored } = current
+          await store.putDocument({ ...restored, updatedAt: Date.now() })
+        }
       }
       throw error
     }
@@ -4574,26 +4625,54 @@ export class KnowledgeService extends Service {
   async getDocumentPageImage(documentId: string, pageIndex: number): Promise<PdfPageImage | undefined> {
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) return undefined
-    const raw = await this.getRawFile(documentId)
-    if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
-    const count = await pdfPageCount(raw.bytes)
-    if (!validPageIndex(pageIndex, count)) return undefined
-    const clamped = pageIndex
-    // Repeated Prev/Next must hit the same cache entry, and the key must
-    // describe the clamped page actually rendered.
-    const key = `${documentId}:${document.processing?.revision ?? String(document.updatedAt)}:${clamped}`
+    const revision = document.processing?.revision ?? String(document.updatedAt)
+    // A repeated Prev/Next must not read or parse the PDF again. The requested
+    // index is safe to use as a fast key; an out-of-range page simply misses.
+    const earlyKey = `${documentId}:${revision}:${pageIndex}`
+    const early = this.citationPageImages.get(earlyKey)
+    if (early !== undefined) { early.at = Date.now(); return early.image }
+    let cachedRaw = this.citationRaw.get(documentId)
+    if (cachedRaw === undefined || cachedRaw.revision !== revision) {
+      const raw = await this.getRawFile(documentId)
+      if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
+      let count: number
+      try {
+        count = await pdfPageCount(raw.bytes)
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: invalid PDF for ${documentId}: ${error instanceof Error ? error.message : String(error)}`)
+        return undefined
+      }
+      cachedRaw = { at: Date.now(), revision, bytes: raw.bytes, pageCount: count }
+      this.citationRaw.set(documentId, cachedRaw)
+      this.pruneCitationCache(this.citationRaw)
+    } else {
+      cachedRaw.at = Date.now()
+    }
+    if (!validPageIndex(pageIndex, cachedRaw.pageCount)) return undefined
+    const key = `${documentId}:${revision}:${pageIndex}`
     const cached = this.citationPageImages.get(key)
     if (cached !== undefined) { cached.at = Date.now(); return cached.image }
-    let image: PdfPageImage
+    const pending = this.citationImagePending.get(key)
+    if (pending !== undefined) return pending
+    const work = (async (): Promise<PdfPageImage | undefined> => {
+      try {
+        return await renderPdfPage(cachedRaw!.bytes, pageIndex)
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
+        return undefined
+      }
+    })()
+    this.citationImagePending.set(key, work)
     try {
-      image = await renderPdfPage(raw.bytes, clamped)
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${clamped}: ${error instanceof Error ? error.message : String(error)}`)
-      return undefined
+      const image = await work
+      if (image !== undefined) {
+        this.citationPageImages.set(key, { at: Date.now(), image })
+        this.pruneCitationCache(this.citationPageImages)
+      }
+      return image
+    } finally {
+      this.citationImagePending.delete(key)
     }
-    this.citationPageImages.set(key, { at: Date.now(), image })
-    this.pruneCitationCache(this.citationPageImages)
-    return image
   }
 
   /**
@@ -4661,7 +4740,7 @@ export class KnowledgeService extends Service {
     let match: CitationMatch = matchCitation(first, chunkText)
     // Only an initial citation click (no explicit page) searches other pages.
     // Prev/Next pass a page and must show that page, never snap back to a match.
-    if (pageIndex === undefined && match.kind !== 'match' && chunkText !== undefined) {
+    if (pageIndex === undefined && match.kind !== 'match' && chunkText !== undefined && this.activeCitationScans < 2) {
       // Search outward from the cited page in both directions, nearest page
       // first, under one total budget (the current page counts toward it).
       const limit = Math.min(first.pageCount, 200)
@@ -4673,12 +4752,27 @@ export class KnowledgeService extends Service {
         const backward = page - step
         if (backward >= 0) order.push(backward)
       }
-      const texts = await loadMany(order)
-      for (let index = 0; index < order.length; index += 1) {
-        const text = texts[index]
-        if (text === undefined) continue
-        const found = matchCitation(text, chunkText)
-        if (found.kind === 'match') { page = order[index]!; match = found; break }
+      // Load a few pages at a time, check them, and yield to the event loop.
+      // Opening every candidate at once blocks other requests and mupdf work
+      // cannot be preempted once a batch is in flight.
+      const batchSize = 8
+      this.activeCitationScans += 1
+      try {
+        for (let start = 0; start < order.length && match.kind !== 'match'; start += batchSize) {
+          const batch = order.slice(start, start + batchSize)
+          const texts = await loadMany(batch)
+          for (let index = 0; index < batch.length; index += 1) {
+            const text = texts[index]
+            if (text === undefined) continue
+            const found = matchCitation(text, chunkText)
+            if (found.kind === 'match') { page = batch[index]!; match = found; break }
+          }
+          if (match.kind !== 'match' && start + batchSize < order.length) {
+            await new Promise<void>(resolve => setImmediate(resolve))
+          }
+        }
+      } finally {
+        this.activeCitationScans = Math.max(0, this.activeCitationScans - 1)
       }
       if (match.kind !== 'match' && first.pageCount > limit) {
         match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Use Prev/Next to inspect the rest.` }
@@ -5088,10 +5182,10 @@ export class KnowledgeService extends Service {
    * Storage is an estimate (source chars + chunk text + 1024-dim float vectors);
    * it never exposes document contents.
    */
-  usageOverview(): {
+  async usageOverview(): Promise<{
     users: Array<{ userId: string; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
     totals: { users: number; searches: number; tokens: number; totalMs: number; storageBytes: number; bases: number; documents: number; chunks: number }
-  } {
+  }> {
     const store = this.requireStore()
     const stat = new Map<string, { searches: number; tokens: number; totalMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>()
     const entry = (id: string) => {
@@ -5117,7 +5211,10 @@ export class KnowledgeService extends Service {
       for (const document of store.listDocuments(base.id)) {
         user.documents += 1
         user.chunks += document.chunkCount
-        user.storageBytes += document.charCount + document.chunkCount * (1024 * 4 + 256) + 512
+        const rawBytes = document.rawFilePath === undefined
+          ? undefined
+          : await store.raw?.size(document.rawFilePath).catch(() => null)
+        user.storageBytes += (rawBytes ?? document.charCount) + document.charCount + document.chunkCount * (1024 * 4 + 256) + 512
       }
     }
     const managed = new Map(store.listManagedUsers().map(entry => [entry.userId, entry]))
@@ -5152,7 +5249,7 @@ export class KnowledgeService extends Service {
     return this.requireStore().listAuthEvents(limit)
   }
 
-  adminUsers(): Array<{
+  async adminUsers(): Promise<Array<{
     userId: string
     searches: number
     tokens: number
@@ -5165,9 +5262,9 @@ export class KnowledgeService extends Service {
     chunks: number
     disabled: boolean
     storageLimitBytes?: number
-  }> {
+  }>> {
     const store = this.requireStore()
-    const overview = this.usageOverview()
+    const overview = await this.usageOverview()
     const managed = new Map(store.listManagedUsers().map(entry => [entry.userId, entry]))
     const ids = new Set<string>([...overview.users.map(user => user.userId), ...managed.keys()])
     return [...ids].map(userId => {

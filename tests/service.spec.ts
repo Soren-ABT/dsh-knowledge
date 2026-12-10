@@ -1152,6 +1152,29 @@ describe('KnowledgeService', () => {
     expect(outline.nodes.find(n => n.docId === doc.id)?.depth).toBe(1)
   })
 
+  it('keeps a concurrent rename when a reindex fails after marking the document incomplete', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'concurrent-rename' })
+    const doc = await service.addFileDocument({
+      baseId: base.id,
+      fileName: 'rename.txt',
+      mimeType: 'text/plain',
+      contentBase64: Buffer.from('content that survives a failed rebuild', 'utf8').toString('base64'),
+    })
+    await service.waitForIdle()
+    const store = (service as unknown as { store: Store }).store
+    const stage = vi.spyOn(store, 'stageDocumentGeneration').mockImplementation(async () => {
+      const current = store.getDocument(doc.id)
+      if (current !== undefined) await store.putDocument({ ...current, title: 'renamed while rebuilding', updatedAt: Date.now() + 1 })
+      throw new Error('simulated rebuild failure')
+    })
+    await expect(service.reindexDocument(doc.id)).rejects.toThrow(/simulated rebuild failure/)
+    stage.mockRestore()
+    const after = store.getDocument(doc.id)
+    expect(after?.title).toBe('renamed while rebuilding')
+    expect(after?.incomplete).toBeUndefined()
+  })
+
   it('reindexes a file document from its persisted raw source bytes', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'raw-reindex' })
