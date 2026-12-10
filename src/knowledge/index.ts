@@ -1517,6 +1517,7 @@ export class KnowledgeService extends Service {
           rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
         }
       }
+      const beforeIds = new Set(store.listDocuments(base.id).map(existing => existing.id))
       try {
         await this.ingestDocument({
         baseId: base.id,
@@ -1548,6 +1549,12 @@ export class KnowledgeService extends Service {
         const message = error instanceof Error ? error.message : String(error)
         failures.push(`${doc.title}: ${message}`)
         this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
+        // ingestDocument may have persisted a placeholder or partial chunks
+        // before failing; remove anything it created so the base stays clean.
+        for (const created of store.listDocuments(base.id)) {
+          if (beforeIds.has(created.id)) continue
+          await this.deleteDocument(created.id, { recursive: true }).catch(() => undefined)
+        }
         if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
       }
     }
