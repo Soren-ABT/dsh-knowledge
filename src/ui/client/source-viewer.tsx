@@ -49,7 +49,7 @@ interface DocumentResponse {
 }
 interface ChunkResponse { id: string; text: string; index?: number }
 
-interface CitationTarget { docId: string; chunkId?: string; page?: number; href: string }
+interface CitationTarget { docId: string; chunkId?: string; page?: number; quote?: string; href: string }
 
 function parseTarget(href: string): CitationTarget | undefined {
   try {
@@ -57,10 +57,11 @@ function parseTarget(href: string): CitationTarget | undefined {
     const match = /^\/knowledge\/documents\/([A-Za-z0-9_-]+)\/raw$/.exec(url.pathname)
     if (match === null || url.origin !== window.location.origin) return undefined
     const chunkId = url.searchParams.get('chunk') ?? undefined
+    const quote = url.searchParams.get('quote')?.trim() || undefined
     const pageParam = /#page=(\d+)/.exec(url.hash)?.[1]
     // Citation fragments are one-based; the viewer and service take zero-based pages.
     const page = pageParam === undefined ? undefined : Math.max(0, Number(pageParam) - 1)
-    return { docId: match[1]!, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), href: url.href }
+    return { docId: match[1]!, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
   }
@@ -233,6 +234,7 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
     // Prev/Next always send an explicit page and never re-locate.
     if (page !== undefined) query.set('page', String(page))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
+    if (target?.quote !== undefined) query.set('quote', target.quote)
     setView(undefined)
     void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`)
       .then(next => { if (!cancelled) { setView(next); setError(undefined) } })

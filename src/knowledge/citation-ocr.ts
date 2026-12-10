@@ -245,7 +245,7 @@ function citationSegments(text: string): string[] {
     .replace(/&quot;/gi, '"')
     .replace(/\|/g, '\n')
   return normalized
-    .split(/\n+|(?<=[.!?。！？])\s+/)
+    .split(/\n+/)
     .map(segment => segment.trim())
     .filter(segment => segment !== '')
 }
@@ -273,7 +273,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
     const wanted = characterMode ? normalizedCharacters(segment) : tokenize(segment)
     if (wanted.length === 0) continue
     const { start, length } = longestRun(wanted, boxes)
-    const minimum = wanted.length <= 2 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.6))
+    const minimum = wanted.length <= 2 ? wanted.length : Math.max(4, Math.ceil(wanted.length * 0.75))
     if (start < 0 || length < minimum) continue
     // A table row or list item that starts exactly where the quote starts is a
     // stronger signal than a longer match in the middle of a repeated header.
