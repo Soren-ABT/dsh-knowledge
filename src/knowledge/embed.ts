@@ -97,6 +97,7 @@ export async function embedTexts(
   apiKey: string,
   texts: readonly string[],
   signal?: AbortSignal,
+  redirect?: 'follow' | 'manual',
 ): Promise<number[][]> {
   throwIfAborted(signal)
   if (texts.length === 0) return []
@@ -111,11 +112,11 @@ export async function embedTexts(
   if (model.trim() === '') throw new Error('embedding model is empty')
   if (provider === 'openai') {
     if (baseUrl.trim() === '') throw new Error('embedding base URL is empty')
-    return embedOpenAI(baseUrl, model, apiKey, safeTexts, signal)
+    return embedOpenAI(baseUrl, model, apiKey, safeTexts, signal, redirect)
   }
   // Ollama defaults an empty base URL to the well-known local endpoint, so a
   // base with an unset URL still embeds against http://127.0.0.1:11434.
-  if (provider === 'ollama') return embedOllama(baseUrl, model, apiKey, safeTexts, signal)
+  if (provider === 'ollama') return embedOllama(baseUrl, model, apiKey, safeTexts, signal, redirect)
   throw new Error(`unknown embedding provider ${String(provider)}`)
 }
 
@@ -892,6 +893,7 @@ async function embedOpenAI(
   apiKey: string,
   texts: readonly string[],
   signal?: AbortSignal,
+  redirect?: 'follow' | 'manual',
 ): Promise<number[][]> {
   const url = `${trimBase(baseUrl)}/embeddings`
   const response = await httpFetch(url, {
@@ -903,6 +905,7 @@ async function embedOpenAI(
     body: JSON.stringify({ model, input: texts }),
     timeoutMs: 60000,
     ...(signal !== undefined ? { signal } : {}),
+    ...(redirect !== undefined ? { redirect } : {}),
   })
   if (!response.ok) {
     throw new Error(`embedding request failed: HTTP ${response.status} ${await response.text()}`)
@@ -921,6 +924,7 @@ async function embedOllama(
   _apiKey: string,
   texts: readonly string[],
   signal?: AbortSignal,
+  redirect?: 'follow' | 'manual',
 ): Promise<number[][]> {
   const base = trimBase(baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl)
   // Modern Ollama: POST /api/embed { model, input: [..] } -> { embeddings: [[..]] }
@@ -930,6 +934,7 @@ async function embedOllama(
     body: JSON.stringify({ model, input: texts }),
     timeoutMs: 60000,
     ...(signal !== undefined ? { signal } : {}),
+    ...(redirect !== undefined ? { redirect } : {}),
   })
   if (response.ok) {
     const json = (await response.json()) as { embeddings?: number[][] }

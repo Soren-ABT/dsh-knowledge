@@ -173,6 +173,7 @@ export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number
 /** Render one page at 1.5x for the sidebar image. */
 let activeRenders = 0
 const renderWaiters: Array<() => void> = []
+const MAX_RENDER_WAITERS = 8
 
 async function acquireRenderSlot(): Promise<void> {
   // Cap concurrent page rasterization: each large page holds a substantial
@@ -180,6 +181,9 @@ async function acquireRenderSlot(): Promise<void> {
   // waiter receives the slot from release() rather than incrementing again,
   // so the cap cannot leak to 3 during hand-off.
   if (activeRenders < 2) { activeRenders += 1; return }
+  if (renderWaiters.length >= MAX_RENDER_WAITERS) {
+    throw new Error(`too many page renders queued (${MAX_RENDER_WAITERS}); try again when a page finishes`)
+  }
   await new Promise<void>(resolve => { renderWaiters.push(resolve) })
 }
 

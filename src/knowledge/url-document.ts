@@ -53,7 +53,7 @@ function isBlockedIpv6(host: string): boolean {
   return false
 }
 
-function isBlockedUrlHost(hostname: string): boolean {
+export function isBlockedUrlHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
   if (BLOCKED_URL_HOSTS.has(host) || host.endsWith('.localhost')) return true
   const family = isIP(host)

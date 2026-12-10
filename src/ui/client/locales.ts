@@ -19,7 +19,8 @@ export type KnowledgeKey =
   | 'stageNormalizing' | 'stageIndexing' | 'stageCompleted' | 'stageFailed' | 'stageCanceled'
   | 'nav'
   | 'authLoading' | 'signIn' | 'signOut' | 'username' | 'password' | 'setAdminPassword'
-  | 'adminPasswordHint' | 'signInHintSetup' | 'signInHintLocal' | 'signInHintAd' | 'adSignInHint'
+  | 'adminPasswordHint' | 'setupToken' | 'setupTokenHint'
+  | 'signInHintSetup' | 'signInHintLocal' | 'signInHintAd' | 'adSignInHint'
   | 'signInFailed' | 'shared' | 'availableToEveryone' | 'sharedHint'
   | 'sourceKind' | 'sourceInternal' | 'sourceSharePoint' | 'sharePointTarget' | 'sharePointTargetHint'
   | 'sharePointConnection' | 'sharePointConnectionHint' | 'sharePointTenantId' | 'sharePointClientId'
@@ -476,6 +477,8 @@ export const zh: Record<KnowledgeKey, string> = {
   password: '密码',
   setAdminPassword: '设置管理员密码',
   adminPasswordHint: '至少 10 个字符。密码以 scrypt 哈希保存在本机，不会发送给模型。',
+  setupToken: '首次设置令牌',
+  setupTokenHint: '首次设置需要一个一次性令牌；它打印在服务日志中。',
   signInHintSetup: '首次使用：为这个知识库设置管理员密码。',
   signInHintLocal: '输入管理员密码以继续。',
   signInHintAd: '使用域账号登录；每个文档的读取权限会用你自己的 Kerberos 票据校验。',
@@ -956,6 +959,8 @@ export const en: Record<KnowledgeKey, string> = {
   password: 'Password',
   setAdminPassword: 'Set admin password',
   adminPasswordHint: 'At least 10 characters. The password is stored locally as a scrypt hash and is never sent to a model.',
+  setupToken: 'First-run setup token',
+  setupTokenHint: 'First-run setup requires the one-time token printed in the service log.',
   signInHintSetup: 'First run: set the administrator password for this knowledge library.',
   signInHintLocal: 'Enter the administrator password to continue.',
   signInHintAd: 'Sign in with your domain account. Each document is checked with your own Kerberos ticket.',

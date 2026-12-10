@@ -644,8 +644,11 @@ export class KnowledgeApi {
   }
 
   /** First-run local password setup (also used to replace it when signed in). */
-  setAdminPassword(password: string): Promise<AuthStatus> {
-    return this.call('POST', '/auth/password', { password })
+  setAdminPassword(password: string, setupToken?: string): Promise<AuthStatus> {
+    return this.call('POST', '/auth/password', {
+      password,
+      ...(setupToken !== undefined && setupToken.trim() !== '' ? { setupToken: setupToken.trim() } : {}),
+    })
   }
 
   getConfig(): Promise<KnowledgeConfig> {

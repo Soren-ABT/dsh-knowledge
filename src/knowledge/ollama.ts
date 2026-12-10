@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
-import { httpFetch } from './net.js'
+import { httpFetchNoRedirect } from './net.js'
 
 export interface OllamaPullStatus {
   status: 'idle' | 'pulling' | 'ready' | 'error'
@@ -41,7 +41,7 @@ export interface OllamaModelInfo {
 
 /** List models already installed in the Ollama server (with sizes when reported). */
 export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo[]> {
-  const response = await httpFetch(`${ollamaBase(baseUrl)}/api/tags`, { timeoutMs: 30000 })
+  const response = await httpFetchNoRedirect(`${ollamaBase(baseUrl)}/api/tags`, { timeoutMs: 30000 })
   if (!response.ok) throw new Error(`ollama tags failed: HTTP ${response.status}`)
   const json = (await response.json()) as { models?: Array<{ name?: string; size?: number }> }
   return (json.models ?? [])
@@ -54,7 +54,7 @@ export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo
 
 /** Delete an installed model (Ollama refuses models that are currently running). */
 export async function deleteOllamaModel(model: string, baseUrl: string): Promise<void> {
-  const response = await httpFetch(`${ollamaBase(baseUrl)}/api/delete`, {
+  const response = await httpFetchNoRedirect(`${ollamaBase(baseUrl)}/api/delete`, {
     method: 'DELETE',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model }),
@@ -87,7 +87,7 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
       controller.abort()
     }, PULL_TIMEOUT_MS)
     try {
-      const response = await fetch(`${ollamaBase(baseUrl)}/api/pull`, {
+      const response = await httpFetchNoRedirect(`${ollamaBase(baseUrl)}/api/pull`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, stream: true }),

@@ -87,6 +87,20 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
   throw new Error(`network request failed: ${describeNetworkError(lastError)}`)
 }
 
+/**
+ * Fetch a model-management endpoint without following redirects. A redirect
+ * from a caller-supplied endpoint can land on a private address after the URL
+ * check, so the request stops at the 3xx and reports it instead.
+ */
+export async function httpFetchNoRedirect(url: string, options: HttpFetchOptions = {}): Promise<Response> {
+  const response = await httpFetch(url, { ...options, redirect: 'manual' })
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined)
+    throw new Error(`model endpoint returned a redirect (HTTP ${response.status}); redirects are not followed`)
+  }
+  return response
+}
+
 function positiveDuration(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback
   return Math.max(1, Math.trunc(value))

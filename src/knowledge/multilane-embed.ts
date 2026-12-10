@@ -933,9 +933,10 @@ export class MultiLaneEmbedder {
     if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) return []
     const npu = this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && candidate.qualified)
     const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy && this.hasPending(this.queryQueue)
-    const queues = lane.kind === 'cpu' && this.searchPaused
-      ? [this.queryQueue]
-      : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
+    // A parked CPU lane serves only the query it is holding, never the bulk
+    // queue the NPU-preference path would hand it.
+    const cpuParked = lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)
+    const queues = cpuParked ? [this.queryQueue] : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
     const batch: Job[] = []
     for (const queue of queues) {
       while (batch.length < lane.batchSize && queue.length > 0) {

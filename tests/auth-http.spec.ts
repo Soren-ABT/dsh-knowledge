@@ -540,6 +540,16 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     })
     expect(privateUrl.status).toBe(403)
     expect((privateUrl.body.error as { message: string }).message).toMatch(/settings permission/)
+    const mapped = await call(root, 'POST', '/probe-embedding-dimensions', {
+      cookie: erin,
+      body: { provider: 'openai-compatible', baseUrl: 'http://[::ffff:127.0.0.1]:9/v1', model: 'probe' },
+    })
+    expect(mapped.status).toBe(403)
+    const cgnat = await call(root, 'POST', '/probe-embedding-dimensions', {
+      cookie: erin,
+      body: { provider: 'openai-compatible', baseUrl: 'http://100.64.0.1:9/v1', model: 'probe' },
+    })
+    expect(cgnat.status).toBe(403)
     const fileUrl = await call(root, 'POST', '/probe-embedding-dimensions', {
       cookie: erin,
       body: { provider: 'openai-compatible', baseUrl: 'file:///etc/passwd', model: 'probe' },

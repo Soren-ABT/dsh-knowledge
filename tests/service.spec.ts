@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createServer } from 'node:http'
@@ -1083,6 +1084,73 @@ describe('KnowledgeService', () => {
     expect(restoredDocs).toHaveLength(2)
     expect(restoredDocs.map(doc => doc.title).sort()).toEqual(['a', 'b'])
     expect(sourceDocs).toHaveLength(2) // source is left untouched
+  })
+
+  it('preserves SMB and SharePoint security config when restore switches models', async () => {
+    const service = await mountService()
+    const source = await service.createBase({
+      name: 'src-acl',
+      config: {
+        smb: { server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: '/srv/dept', verifyFiles: true },
+        sharepoint: { target: 'https://contoso.sharepoint.com/sites/dept', driveId: 'drive-1', deltaToken: 'delta-1' },
+      },
+    })
+    await service.addTextDocument({ baseId: source.id, title: 'a', content: 'alpha text' })
+    const restored = await service.restoreBase(source.id, 'restored-acl', {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'm2', embeddingApiKey: 'k',
+    })
+    expect(restored.config?.smb).toEqual({ server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: '/srv/dept', verifyFiles: true })
+    expect(restored.config?.sharepoint?.driveId).toBe('drive-1')
+    expect(restored.config?.sharepoint?.deltaToken).toBe('delta-1')
+    expect(restored.config?.embeddingModel).toBe('m2')
+    expect(restored.config?.ownerId).toBeUndefined()
+  })
+
+  it('restores SMB source identity only when the path is inside localRoot', async () => {
+    const service = await mountService()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-restore-smb-'))
+    try {
+      const file = join(dir, 'dept.md')
+      await writeFile(file, 'SMB source content')
+      const source = await service.createBase({
+        name: 'smb-source',
+        config: { smb: { server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: dir } } as never,
+      })
+      await service.importFileFromPath(source.id, file)
+      const restored = await service.restoreBase(source.id, 'smb-restored', {
+        embeddingProvider: 'ollama', embeddingModel: 'm2',
+      } as never)
+      const store = (service as unknown as { store: { getDocument(id: string): {
+        sourcePath?: string; sourceHash?: string; fileSize?: number; fileMtime?: number
+      } | undefined; listDocuments(baseId: string): Array<{ id: string }> } }).store
+      const copied = store.getDocument(store.listDocuments(restored.id)[0]!.id)!
+      expect(copied.sourcePath).toBe(file)
+      expect(copied.sourceHash).toBeDefined()
+      expect(copied.fileSize).toBeGreaterThan(0)
+      expect(copied.fileMtime).toBeGreaterThan(0)
+      expect(restored.config?.smb?.localRoot).toBe(dir)
+      expect(restored.config?.embeddingModel).toBe('m2')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refreshes the stored source hash when reindexing a changed file', async () => {
+    const service = await mountService()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-hash-'))
+    try {
+      const file = join(dir, 'changed.md')
+      await writeFile(file, 'first version of the source')
+      const base = await service.createBase({ name: 'hash' })
+      await service.importFileFromPath(base.id, file)
+      const doc = service.listDocuments(base.id)[0]!
+      await writeFile(file, 'second version of the source')
+      await service.reindexDocument(doc.id)
+      const rebuilt = (service as unknown as { store: { getDocument(id: string): { sourceHash?: string } | undefined } }).store.getDocument(doc.id)!
+      expect(rebuilt.sourceHash).toBe(createHash('sha256').update('second version of the source').digest('hex'))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('reads a document slice and greps with offsets', async () => {

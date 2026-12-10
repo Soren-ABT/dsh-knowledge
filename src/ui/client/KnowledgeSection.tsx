@@ -231,6 +231,7 @@ function SignInScreen(props: {
   const bootstrap = status.mode === 'local' && status.bootstrap
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [setupToken, setSetupToken] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const submit = async (): Promise<void> => {
@@ -239,7 +240,7 @@ function SignInScreen(props: {
     setError('')
     try {
       const next = bootstrap
-        ? await api.setAdminPassword(password)
+        ? await api.setAdminPassword(password, setupToken)
         : await api.login(status.mode === 'ad' ? { username, password } : { password })
       if (!next.signedIn) throw new Error(t('signInFailed'))
       setPassword('')
@@ -289,7 +290,19 @@ function SignInScreen(props: {
               onChange={event => setPassword(event.target.value)}
             />
           </label>
+          {bootstrap && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: C.muted }}>
+              {t('setupToken')}
+              <input
+                style={style.input}
+                value={setupToken}
+                autoComplete="one-time-code"
+                onChange={event => setSetupToken(event.target.value)}
+              />
+            </label>
+          )}
           {bootstrap && <div style={{ fontSize: 11.5, color: C.muted }}>{t('adminPasswordHint')}</div>}
+          {bootstrap && <div style={{ fontSize: 11.5, color: C.muted }}>{t('setupTokenHint')}</div>}
           {error !== '' && <div style={{ fontSize: 12, color: C.danger, lineHeight: 1.45 }}>{error}</div>}
           <button type="submit" style={{ ...style.primary, justifyContent: 'center', padding: '8px 14px' }} disabled={busy || password.length === 0}>
             {busy ? t('authLoading') : bootstrap ? t('setAdminPassword') : t('signIn')}
@@ -2410,7 +2423,7 @@ function KnowledgeWorkspace(props: {
           defaultName={`${selectedBase.name} (${t('rebuildBase')})`}
           t={t}
           busy={busy}
-          onRestore={(name) => void restoreBase(name)}
+          onRestore={(name, config) => void restoreBase(name, config)}
           onClose={() => setDialog(null)}
         />
       )}

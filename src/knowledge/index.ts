@@ -9,7 +9,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -61,6 +61,7 @@ import { AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
+import { pruneBoundedCache } from './bounded-cache.js'
 import {
   isPdfBytes,
   matchCitation,
@@ -425,7 +426,6 @@ export class KnowledgeService extends Service {
   /** View-time PDF page caches; ingestion never touches these. */
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
-  private readonly citationRaw = new Map<string, { at: number; revision: string; bytes: Uint8Array; pageCount: number }>()
   private readonly citationImagePending = new Map<string, Promise<PdfPageImage | undefined>>()
   private activeCitationScans = 0
 
@@ -1047,11 +1047,27 @@ export class KnowledgeService extends Service {
       const current = store.getDocument(previous.id)
       if (current === undefined) throw new Error('document_generation_target_missing')
       const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = current
-      await store.commitDocumentGeneration({ ...rest, processing: processed.processing, rawText: processed.text,
+      // Adopt the persisted candidate's source fields only when the live row
+      // still matches the snapshot that started recovery. A concurrent rename,
+      // URL refresh, or raw-file swap wins over the stale candidate.
+      const adopt = (live: string | undefined, before: string | undefined, candidateValue: string | undefined): string | undefined =>
+        live === before ? candidateValue ?? live : live
+      const title = adopt(current.title, previous.title, candidate.title) ?? current.title
+      const rawFilePath = adopt(current.rawFilePath, previous.rawFilePath, candidate.rawFilePath)
+      const urlCheckedAt = current.urlCheckedAt === previous.urlCheckedAt ? candidate.urlCheckedAt ?? current.urlCheckedAt : current.urlCheckedAt
+      await store.commitDocumentGeneration({ ...rest, title, ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+        ...(urlCheckedAt !== undefined ? { urlCheckedAt } : {}), processing: processed.processing, rawText: processed.text,
         contentHash: sha256(processed.text), charCount: processed.text.length, tokenCount: estimateTokens(processed.text),
         ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
         ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
       }, result.chunks, { expectedUpdatedAt: current.updatedAt })
+      if (previous.rawFilePath !== undefined && previous.rawFilePath !== rawFilePath) {
+        try {
+          await store.raw?.delete(previous.rawFilePath)
+        } catch (error) {
+          this.ctx.logger.warn(`knowledge: failed to remove superseded recovery source ${previous.rawFilePath}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
     } finally { this.indexing.delete(previous.id); this.processingProgress.delete(previous.id) }
   }
 
@@ -1388,7 +1404,7 @@ export class KnowledgeService extends Service {
       name: name.trim() || `${source.name} (恢复)`,
       description: source.description,
       group: source.group,
-      config: withoutBaseOwnership(config ?? source.config),
+      config: withoutBaseOwnership(mergeRestoreConfig(source.config, config)),
     })
     for (const doc of store.listDocuments(sourceBaseId)) {
       if (doc.sourceType === 'directory') continue
@@ -1404,6 +1420,8 @@ export class KnowledgeService extends Service {
           rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
         }
       }
+      const localRoot = source.config?.smb?.localRoot
+      const restoredSourcePath = localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
       await this.ingestDocument({
         baseId: base.id,
         title: doc.title,
@@ -1420,6 +1438,10 @@ export class KnowledgeService extends Service {
         ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
         ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
         ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
+        ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
+        ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
+        ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
+        ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
         text,
       })
     }
@@ -2914,6 +2936,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const existing = store.getDocument(id)
     if (existing === undefined) return
+    this.evictCitationCaches(id)
     this.directorySyncScheduler.remove(id)
     // Invalidate any in-flight indexing for this document (Cherry cancels a
     // subtree's jobs before a delete): its finishing writes must not
@@ -3061,6 +3084,7 @@ export class KnowledgeService extends Service {
     } finally {
       this.indexing.delete(id)
       this.processingProgress.delete(id)
+      this.evictCitationCaches(id)
     }
   }
 
@@ -3106,8 +3130,14 @@ export class KnowledgeService extends Service {
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
       const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, contentHash: _staleHash, ...rest } = candidate
       const contentHash = sha256(rebuilt.text)
+      // A processor artifact knows the hash of the source bytes it parsed. When
+      // the raw file changed (for example `verifyFiles` was just enabled), the
+      // live row still carries the pre-rebuild hash; refresh it from the
+      // artifact so a later rescan does not treat the file as unchanged.
+      const sourceHash = rebuilt.processed?.processing.sourceHash ?? current.sourceHash ?? contentHash
       const next: KnowledgeDocument = {
         ...rest,
+        sourceHash,
         contentHash,
         charCount: rebuilt.text.length,
         tokenCount: estimateTokens(rebuilt.text),
@@ -4233,6 +4263,7 @@ export class KnowledgeService extends Service {
     baseUrl?: string
     model?: string
     apiKey?: string
+    redirect?: 'follow' | 'manual'
   } = {}): Promise<number> {
     const config = this.getConfig()
     const provider = options.provider ?? config.embeddingProvider
@@ -4248,6 +4279,8 @@ export class KnowledgeService extends Service {
       model,
       options.apiKey ?? config.embeddingApiKey,
       ['test'],
+      undefined,
+      options.redirect,
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
     return vector.length
@@ -4643,24 +4676,19 @@ export class KnowledgeService extends Service {
     const earlyKey = `${documentId}:${revision}:${pageIndex}`
     const early = this.citationPageImages.get(earlyKey)
     if (early !== undefined) { early.at = Date.now(); return early.image }
-    let cachedRaw = this.citationRaw.get(documentId)
-    if (cachedRaw === undefined || cachedRaw.revision !== revision) {
-      const raw = await this.getRawFile(documentId)
-      if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
-      let count: number
-      try {
-        count = await pdfPageCount(raw.bytes)
-      } catch (error) {
-        this.ctx.logger.warn(`knowledge: invalid PDF for ${documentId}: ${error instanceof Error ? error.message : String(error)}`)
-        return undefined
-      }
-      cachedRaw = { at: Date.now(), revision, bytes: raw.bytes, pageCount: count }
-      this.citationRaw.set(documentId, cachedRaw)
-      this.pruneCitationCache(this.citationRaw)
-    } else {
-      cachedRaw.at = Date.now()
+    // Read the PDF for this render but do not retain it: the rendered page
+    // cache makes Prev/Next cheap, and a large source PDF must not be pinned in
+    // memory for every document the sidebar has viewed.
+    const raw = await this.getRawFile(documentId)
+    if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
+    let pageCount: number
+    try {
+      pageCount = await pdfPageCount(raw.bytes)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: invalid PDF for ${documentId}: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
     }
-    if (!validPageIndex(pageIndex, cachedRaw.pageCount)) return undefined
+    if (!validPageIndex(pageIndex, pageCount)) return undefined
     const key = `${documentId}:${revision}:${pageIndex}`
     const cached = this.citationPageImages.get(key)
     if (cached !== undefined) { cached.at = Date.now(); return cached.image }
@@ -4668,7 +4696,7 @@ export class KnowledgeService extends Service {
     if (pending !== undefined) return pending
     const work = (async (): Promise<PdfPageImage | undefined> => {
       try {
-        return await renderPdfPage(cachedRaw!.bytes, pageIndex)
+        return await renderPdfPage(raw.bytes, pageIndex)
       } catch (error) {
         this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
         return undefined
@@ -4679,7 +4707,7 @@ export class KnowledgeService extends Service {
       const image = await work
       if (image !== undefined) {
         this.citationPageImages.set(key, { at: Date.now(), image })
-        this.pruneCitationCache(this.citationPageImages)
+        this.pruneCitationImages()
       }
       return image
     } finally {
@@ -4737,7 +4765,7 @@ export class KnowledgeService extends Service {
           fresh.set(page, text)
           this.citationPageTexts.set(`${documentId}:${revision}:${page}`, { at: Date.now(), page: text })
         })
-        this.pruneCitationCache(this.citationPageTexts)
+        this.pruneCitationTexts()
         return pages.map((page, index) => results[index] ?? fresh.get(page))
       } catch (error) {
         this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${missing.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
@@ -4803,15 +4831,29 @@ export class KnowledgeService extends Service {
     return result
   }
 
-  private pruneCitationCache(map: Map<string, { at: number }>): void {
-    while (map.size > 60) {
-      let oldestKey: string | undefined
-      let oldest = Number.POSITIVE_INFINITY
-      for (const [key, value] of map) {
-        if (value.at < oldest) { oldest = value.at; oldestKey = key }
+  private pruneCitationTexts(): void {
+    pruneBoundedCache(this.citationPageTexts, value => value.page.text.length * 2 + value.page.lines.length * 48, {
+      maxEntries: 60,
+      maxBytes: 32 * 1024 * 1024,
+      ttlMs: 10 * 60_000,
+    })
+  }
+
+  private pruneCitationImages(): void {
+    pruneBoundedCache(this.citationPageImages, value => value.image.png.byteLength, {
+      maxEntries: 24,
+      maxBytes: 64 * 1024 * 1024,
+      ttlMs: 10 * 60_000,
+    })
+  }
+
+  /** Drop every cached view of a document (delete or a new revision). */
+  private evictCitationCaches(documentId: string): void {
+    const prefix = `${documentId}:`
+    for (const map of [this.citationPageTexts, this.citationPageImages]) {
+      for (const key of map.keys()) {
+        if (key.startsWith(prefix)) map.delete(key)
       }
-      if (oldestKey === undefined) return
-      map.delete(oldestKey)
     }
   }
 
@@ -5455,6 +5497,9 @@ export class KnowledgeService extends Service {
     sourceHash?: string
     /** Absolute source path the item was imported from (file/path imports). */
     sourcePath?: string
+    /** Source stat used by the directory rescan fast path. */
+    fileSize?: number
+    fileMtime?: number
     /** Microsoft Graph coordinates for a SharePoint/OneDrive document. */
     sharePointDriveId?: string
     sharePointItemId?: string
@@ -5508,6 +5553,8 @@ export class KnowledgeService extends Service {
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
         ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
+        ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : {}),
+        ...(input.fileMtime !== undefined ? { fileMtime: input.fileMtime } : {}),
         ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),
         ...(input.sharePointItemId !== undefined ? { sharePointItemId: input.sharePointItemId } : {}),
         ...(input.sharePointPath !== undefined ? { sharePointPath: input.sharePointPath } : {}),
@@ -6065,6 +6112,37 @@ function mergeBaseConfig(existing: BaseConfig | undefined, patch: BaseConfig): B
  * `createBaseFor` from the authenticated principal; letting a patch or a
  * restore payload carry it would transfer a private base to another account.
  */
+/**
+ * Restore rebuilds a copy, not a replacement: an embedding override changes
+ * only the keys it names. Security coordinates such as SMB mounts, Graph
+ * drives, and probe credentials stay with the source base unless the caller
+ * explicitly overrides them, so a model switch cannot silently drop ACLs.
+ */
+function mergeRestoreConfig(source: BaseConfig | undefined, override: BaseConfig | undefined): BaseConfig | undefined {
+  if (override === undefined) return source
+  if (source === undefined) return override
+  return {
+    ...source,
+    ...override,
+    ...(source.smb !== undefined || override.smb !== undefined
+      ? { smb: { ...source.smb, ...override.smb } as BaseConfig['smb'] }
+      : {}),
+    ...(source.sharepoint !== undefined || override.sharepoint !== undefined
+      ? { sharepoint: { ...source.sharepoint, ...override.sharepoint } as BaseConfig['sharepoint'] }
+      : {}),
+  }
+}
+
+/** Return `path` only when it is inside `root`; anything else is not a source. */
+function withinLocalRoot(root: string, path: string | undefined): string | undefined {
+  if (path === undefined || path.trim() === '') return undefined
+  const relativePath = relative(resolve(root), resolve(path))
+  if (relativePath === '' || relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    return undefined
+  }
+  return path
+}
+
 function withoutBaseOwnership(config: BaseConfig | undefined): BaseConfig | undefined {
   if (config === undefined || !('ownerId' in config)) return config
   const { ownerId: _ownerId, ...rest } = config

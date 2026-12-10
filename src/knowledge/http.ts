@@ -9,6 +9,7 @@
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
+import { lookup } from 'node:dns/promises'
 import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type KnowledgeService } from './index.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -17,6 +18,7 @@ import { DeploymentError } from './mineru-deployment-plan.js'
 import { OcrInstallError } from './ocr3-release.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
+import { isBlockedUrlHost } from './url-document.js'
 import { AuthError } from './auth/service.js'
 import {
   canConfigure,
@@ -323,30 +325,32 @@ async function filterDocuments<T extends { id: string }>(service: KnowledgeServi
 
 /** Read-only routes are open to `read`; administration routes default to
  *  `settings`, with sync/models/policy as the narrow exceptions. */
-function privateModelHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0') return true
-  const family = isIP(host)
-  if (family === 4) {
-    const [a, b] = host.split('.').map(Number)
-    return a === 127 || a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
-  }
-  if (family === 6) return host === '::1' || host === '::' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')
-  return false
-}
-
 /**
- * A caller-supplied model endpoint is an SSRF surface. Public endpoints stay
- * available to the models permission; loopback, link-local, and private
- * addresses require settings so a models operator cannot probe the host
- * network.
+ * A caller-supplied model endpoint is an SSRF surface. A loopback, link-local,
+ * private, CGNAT or otherwise reserved target needs the settings permission;
+ * a public hostname is additionally resolved so a name cannot point at a
+ * private address. Settings operators may target local services on purpose.
  */
-function modelEndpoint(raw: string, label: string, user: SessionUser | undefined): string {
+async function modelEndpoint(raw: string, label: string, user: SessionUser | undefined): Promise<string> {
   let url: URL
   try { url = new URL(raw) } catch { throw new InvalidRequestError(`${label} must be an http(s) URL`) }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new InvalidRequestError(`${label} must be an http(s) URL`)
-  if (privateModelHost(url.hostname) && user?.permissions.includes('settings') !== true) {
-    throw new AuthError(403, 'forbidden', `${label} requires the settings permission for local or private addresses`)
+  const privileged = user?.permissions.includes('settings') === true
+  if (isBlockedUrlHost(url.hostname)) {
+    if (!privileged) throw new AuthError(403, 'forbidden', `${label} requires the settings permission for local or private addresses`)
+    return url.toString()
+  }
+  if (!privileged) {
+    let addresses: Array<{ address: string }>
+    try {
+      addresses = await lookup(url.hostname, { all: true, verbatim: true })
+    } catch {
+      throw new InvalidRequestError(`${label} host could not be resolved`)
+    }
+    if (addresses.length === 0) throw new InvalidRequestError(`${label} host could not be resolved`)
+    if (addresses.some(entry => isBlockedUrlHost(entry.address))) {
+      throw new AuthError(403, 'forbidden', `${label} resolves to a local or private address; the settings permission is required`)
+    }
   }
   return url.toString()
 }
@@ -583,9 +587,10 @@ async function route(
   if (segments[0] === 'probe-embedding-dimensions' && method === 'POST') {
     return service.probeEmbeddingDimensions({
       ...(typeof body.provider === 'string' ? { provider: body.provider as EmbeddingProvider } : {}),
-      ...(typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? { baseUrl: modelEndpoint(body.baseUrl, 'baseUrl', user) } : {}),
+      ...(typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? { baseUrl: await modelEndpoint(body.baseUrl, 'baseUrl', user) } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
+      redirect: 'manual',
     })
   }
 
@@ -640,13 +645,13 @@ async function route(
   if (segments[0] === 'local-ollama') {
     if (segments[1] === 'tags' && method === 'GET') {
       const tagsUrl = query.get('baseUrl')
-      return { models: await service.listOllamaModels(tagsUrl === null || tagsUrl.trim() === '' ? '' : modelEndpoint(tagsUrl, 'baseUrl', user)) }
+      return { models: await service.listOllamaModels(tagsUrl === null || tagsUrl.trim() === '' ? '' : await modelEndpoint(tagsUrl, 'baseUrl', user)) }
     }
     if (segments[1] === 'pull' && method === 'POST') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
       // Fire-and-forget with status polling (same posture as local models).
-      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
+      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? await modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
       void service.pullOllamaModel(model, baseUrl).catch(() => {})
       return { started: true }
     }
@@ -659,7 +664,7 @@ async function route(
     if (segments[1] === 'delete' && method === 'DELETE') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
-      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
+      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? await modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
       await service.deleteOllamaModel(model, baseUrl)
       return { deleted: true }
     }
