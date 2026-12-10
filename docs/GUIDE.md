@@ -1897,7 +1897,7 @@ All routes are under `/knowledge` and return `{ ok, value }` or
 | `/auth/status` | GET | public | Mode, signed-in user, bootstrap. |
 | `/auth/login` | POST | public | local/AD sign-in; sets cookie. |
 | `/auth/logout` | POST | public | clears session/ticket. |
-| `/auth/password` | POST | bootstrap or settings | set local admin password. |
+| `/auth/password` | POST | bootstrap or settings | Set the local admin password. First-run bootstrap also requires `setupToken`, printed in the service log. |
 | `/auth/policy` | GET | policy | group policy snapshot. |
 | `/config` | GET/PUT | read / settings | effective config; PUT runtime overrides. |
 | `/knowledge-toggle` | GET/PUT | read / settings | invocation switch and base scope. |
@@ -1911,7 +1911,7 @@ All routes are under `/knowledge` and return `{ ok, value }` or
 | `/bases/:id/source-path` | POST | settings | repoint a source. |
 | `/bases/:id/directories` | POST | settings | create a directory container. |
 | `/bases/:id/reindex` | POST | settings | background base reindex. |
-| `/bases/:id/restore` | POST | settings | rebuild into a new base. |
+| `/bases/:id/restore` | POST | settings | Rebuild into a new base. A `config` override merges over the source config, preserving SMB/Graph ACL coordinates. |
 | `/bases/:id/import-directory/:jobId` | GET/cancel | read/settings | job status/cancel. |
 | `/bases/:id/sharepoint/status` | GET | read | Graph sync status. |
 | `/bases/:id/sharepoint/sync` | POST | sync | delta sync. |

@@ -223,7 +223,7 @@ After the restart:
 3. Open the panel and confirm the bases and document counts are present.
 4. If the release notes call for a schema migration, let startup finish before importing. The 0.9.1 release moved document metadata from the DSH domain JSON unit into `knowledge-chunks.sqlite` with a one-time migration.
 
-Changing a base's embedding model does not take effect by editing the field on a populated base. The service refuses the direct switch and directs you to rebuild the base. Use the Rebuild action and let the reindex finish.
+Changing a base's embedding model does not take effect by editing the field on a populated base. The service refuses the direct switch and directs you to rebuild the base. Use the Rebuild action and let the reindex finish. The rebuild keeps the source base's SMB mounts, SharePoint drive, probe credentials, and ACL settings; the model override changes only the embedding fields it names. Reindexing a file also refreshes its stored source hash from the processor artifact, so a later directory rescan sees the current file.
 
 ### 1.8 Uninstall
 
@@ -1176,7 +1176,7 @@ Use the HTTP envelope to tell an application error from a transport error. Every
 
 `GET /knowledge/auth/status` returns `mode`, `signedIn`, `user`, `canConfigure`, and `bootstrap`. `bootstrap: true` means `local` mode has no admin password yet. The panel then shows Set admin password.
 
-`POST /knowledge/auth/password` sets the local password. On first run it is allowed without a session only from a loopback address. On later runs it requires `settings`.
+`POST /knowledge/auth/password` sets the local password. On first run it is allowed without a session only from a loopback address and must include the one-time `setupToken` printed in the service log. On later runs it requires `settings`.
 
 `POST /knowledge/auth/login` returns the cookie. The username is ignored in local mode; in AD mode it may be `account` or `account@REALM`.
 

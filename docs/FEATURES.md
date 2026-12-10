@@ -1168,7 +1168,9 @@ cannot be located shows the page with a `no-match` note. A page with no text
 layer reports `scan` and shows the page image plus a note to use the Markdown
 view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
-the caches prune to 60 entries. An initial citation click scans outward from the
+text keeps 60 entries/32 MB and images 24 entries/64 MB, both expire after ten
+minutes, and deleting or reindexing a document evicts its entries. Raw PDF
+bytes are read for a render but not retained. An initial citation click scans outward from the
 requested page in both directions, nearest page first, under a total budget of
 200 pages including the requested page. Pages load eight at a time, results are
 checked before the next batch, and each batch yields to the event loop; at most
@@ -1517,7 +1519,7 @@ never as filesystem paths.
 | `GET /knowledge/auth/status` | Public | none | `AuthStatus`: `mode`, `signedIn`, optional `user` (id, name, kind, groups, permissions), `canConfigure`, `bootstrap`. |
 | `POST /knowledge/auth/login` | Public | `{username?, password}` | `AuthStatus` signed in, plus `Set-Cookie`. 400 `auth_disabled` when `authMode: none`, 409 `password_required` in local bootstrap, 401 `invalid_credentials`, 403 `no_permissions` or `account_disabled`, 429 `rate_limited`, 503 `auth_unavailable`. |
 | `POST /knowledge/auth/logout` | Public | none | `{signedOut: boolean}` and an expired cookie. |
-| `POST /knowledge/auth/password` | Public during bootstrap, otherwise `settings` | `{password}` | `AuthStatus`; 400 `auth_disabled` outside local mode. Bootstrap is loopback-only; non-loopback is 403. |
+| `POST /knowledge/auth/password` | Public during bootstrap, otherwise `settings` | `{password, setupToken?}` | `AuthStatus`; 400 `auth_disabled` outside local mode. Bootstrap requires `setupToken` from the service log and is loopback-only; non-loopback is 403. |
 | `GET /knowledge/auth/policy` | `policy` | none | `{groups: GroupPolicy}`. |
 
 ### 7.3 Config, status, groups, admin, usage
@@ -1553,7 +1555,7 @@ never as filesystem paths.
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
 | `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
 | `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}` | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). Quota applies here for owners without settings. |
-| `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | New base rebuilt from source documents, raw bytes copied. Ownership is stripped from config. |
+| `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | New base rebuilt from source documents, raw bytes copied. An override changes only the keys it names; SMB/Graph/security coordinates are merged from the source and ownership is stripped. |
 | `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?}` | `{jobId, total, documentTotal}`. Background reindex job. |
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
 | `POST /knowledge/bases/:id/import-directory-tree` | `sync` | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
