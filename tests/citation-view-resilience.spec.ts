@@ -1,0 +1,227 @@
+/**
+ * Regression: citation-view must survive a rejected page-text batch (no HTTP
+ * 500) and concurrent OCR requests for two different chunks on one page must
+ * each receive their own highlight.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createServer, type Server } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
+import { Context } from '@deepseek-ai/cordis'
+import type { Config } from '../src/knowledge/config.js'
+import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
+import { KnowledgeService } from '../src/knowledge/index.js'
+import { knowledgeRoute } from '../src/knowledge/http.js'
+import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
+
+const pdfState = vi.hoisted(() => ({ fail: false, pages: 1 }))
+const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined }))
+
+vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/knowledge/citation-pdf.js')>()
+  return {
+    ...actual,
+    readPdfPagesText: async (_bytes: Uint8Array, pages: readonly number[]) => {
+      if (pdfState.fail) throw new Error('internal mupdf batch failure')
+      // Every requested page is a scan: no text layer, so the viewer must use
+      // the OCR fallback.
+      return pages.map(() => ({ width: 100, height: 100, lines: [], text: '', pageCount: pdfState.pages }))
+    },
+  }
+
+})
+
+vi.mock('../src/knowledge/citation-ocr.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/knowledge/citation-ocr.js')>()
+  return {
+    ...actual,
+    ocrPageWords: async () => {
+      if (ocrState.error !== undefined) throw ocrState.error
+      // Delay so two citation views actually overlap on the pending promise.
+      await new Promise(resolve => setTimeout(resolve, 50))
+      return ocrState.page
+    },
+  }
+})
+
+function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
+  const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+  let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+  return {
+    name: 'knowledge',
+    global: { get: () => globalValue, set: async (value: unknown) => { globalValue = value } },
+    table: (name: string) => tables[name as keyof typeof tables] as unknown,
+    close: async () => {},
+  } as unknown as Domain<typeof knowledgeDomainSpec>
+}
+
+const TEST_CONFIG: Config = {
+  embeddingProvider: 'none', embeddingBaseUrl: '', embeddingModel: '', embeddingApiKey: '',
+  rerankModel: '', rerankBaseUrl: '', rerankApiKey: '', localRerankTimeoutMs: 60000,
+  smartChunk: true, chunkSeparator: '\n\n', chunkSize: 64, chunkOverlap: 0,
+  topK: 6, searchMode: 'auto', similarityThreshold: 0, mmrDiversity: 0,
+  rrfVectorWeight: 1, embeddingBatchSize: 32, siblingChunks: 1,
+  localModelCacheDir: '', hfEndpoint: '', chunkStorePath: '',
+  documentProcessorProvider: 'builtin', mineruApiKey: '', mineruApiHost: '',
+  semanticChunk: false, semanticChunkThreshold: 0.75, chunkTokenLimit: 0,
+  conflictStrategy: 'rename', urlRefreshHours: 0,
+  imageCaptionProvider: 'off', imageCaptionModel: '', imageCaptionBaseUrl: '', imageCaptionApiKey: '',
+  resumeInterruptedOnStartup: true, autoRetrieve: true, autoRetrieveWeight: 3,
+  localWorkerIdleTimeoutMs: 60000,
+}
+
+const dirs: string[] = []
+const fibers: Array<{ dispose(): Promise<void> }> = []
+const servers: Server[] = []
+
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  for (const fiber of fibers.splice(0)) await fiber.dispose().catch(() => {})
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {})
+  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => {
+    server.close(() => resolve())
+    server.closeAllConnections()
+  })))
+})
+
+/** A one-page PDF with a text layer (enough chunks for the OCR cache test). */
+function makeTextPdf(text: string): Buffer {
+  const escaped = text.replace(/([()\\])/g, '\\$1')
+  const stream = `BT /F1 10 Tf 72 720 Td (${escaped}) Tj ET`
+  const objects = [
+    Buffer.from('<< /Type /Catalog /Pages 2 0 R >>'),
+    Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'),
+    Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>'),
+    Buffer.from(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`),
+    Buffer.from('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'),
+  ]
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n')]
+  const offsets: number[] = []
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.concat(chunks).length)
+    chunks.push(Buffer.concat([Buffer.from(`${index + 1} 0 obj\n`), body, Buffer.from('\nendobj\n')]))
+  })
+  const xrefPos = Buffer.concat(chunks).length
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) xref += `${String(offset).padStart(10, '0')} 00000 n \n`
+  chunks.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`))
+  return Buffer.concat(chunks)
+}
+
+async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'kb-citation-resilience-'))
+  dirs.push(dir)
+  vi.stubEnv('DSH_HOME', dir)
+  const ctx = new Context()
+  ctx.provide('webServer', { routes: [], register: () => () => {}, getOrigin: () => 'http://127.0.0.1:3097' })
+  ctx.provide('storageDomain', { open: async () => fakeDomain() })
+  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+  fibers.push(fiber)
+  const knowledge = ctx.get('knowledge') as KnowledgeService
+  const alpha = 'ALPHAUNIQUE alpha apple apricot arrangement accompanies another analysis about annual audits and accounting accuracy across all regional offices. '
+  const beta = 'BETAUNIQUE beta banana blossom brings beyond because between behavior belongs beside below. '
+  const text = alpha.repeat(2) + beta.repeat(3)
+  const bytes = makeTextPdf(text)
+  const base = await knowledge.createBase({ name: 'resilience' })
+  const doc = await knowledge.addFileDocument({
+    baseId: base.id,
+    fileName: 'text.pdf',
+    mimeType: 'application/pdf',
+    contentBase64: bytes.toString('base64'),
+  })
+  await knowledge.waitForIdle()
+  return { knowledge, docId: doc.id }
+}
+
+describe('citation view resilience', () => {
+  it('returns an unsupported result with a static reason when the page batch rejects', async () => {
+    pdfState.fail = true
+    try {
+      const { knowledge, docId } = await serviceFixture()
+      const route = knowledgeRoute(knowledge)
+      if (route.kind !== 'prefix') throw new Error('expected a prefix route')
+      const server = createServer((req, res) => { void route.handler(req, res) })
+      servers.push(server)
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      const address = server.address()
+      if (address === null || typeof address === 'string') throw new Error('missing server address')
+      const response = await fetch(`http://127.0.0.1:${address.port}/knowledge/documents/${docId}/citation-view`)
+      expect(response.status).toBe(200)
+      const payload = await response.json() as { ok: boolean; value: { kind: string; reason?: string } }
+      expect(payload.ok).toBe(true)
+      expect(payload.value.kind).toBe('unsupported')
+      expect(payload.value.reason).toBe('The PDF page could not be rendered.')
+    } finally {
+      pdfState.fail = false
+    }
+  })
+
+  it('computes each concurrent chunk match from the shared OCR page words', async () => {
+    pdfState.pages = 2
+    const { knowledge, docId } = await serviceFixture()
+    const chunks = knowledge.listChunks(docId)
+    const first = chunks.find(chunk => chunk.text.includes('ALPHAUNIQUE'))
+    const second = chunks.find(chunk => chunk.text.includes('BETAUNIQUE'))
+    expect(first, chunks.map(chunk => chunk.text).join(' | ')).toBeDefined()
+    expect(second).toBeDefined()
+    expect(first!.id).not.toBe(second!.id)
+
+    const words = chunks.flatMap(chunk => chunk.text.split(/\s+/).filter(Boolean))
+    ocrState.page = {
+      width: 100,
+      height: 100,
+      words: words.map((text, index) => ({
+        text,
+        line: 1,
+        x: Math.min(0.9, 0.01 + index * 0.005),
+        y: 0.1,
+        w: 0.004,
+        h: 0.02,
+      })),
+    }
+    try {
+      const [one, two] = await Promise.all([
+        knowledge.getCitationView(docId, first!.id),
+        knowledge.getCitationView(docId, second!.id),
+      ])
+      expect(one.kind).toBe('scan')
+      expect(two.kind).toBe('scan')
+      expect(one.source).toBe('ocr')
+      expect(two.source).toBe('ocr')
+      expect(one.boxes.length).toBeGreaterThan(0)
+      expect(two.boxes.length).toBeGreaterThan(0)
+      // Before the fix the pending cache stored the first caller's boxes, so
+      // both views showed the same highlight.
+      expect(one.boxes).not.toEqual(two.boxes)
+      expect(two.boxes[0]!.x).toBeGreaterThan(one.boxes[0]!.x)
+    } finally {
+      ocrState.page = undefined
+    }
+  })
+  it('maps OCR capacity pressure to HTTP 429 instead of a generic 500', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const chunk = knowledge.listChunks(docId)[0]
+    expect(chunk).toBeDefined()
+    ocrState.error = new OcrCapacityError()
+    try {
+      const route = knowledgeRoute(knowledge)
+      if (route.kind !== 'prefix') throw new Error('expected a prefix route')
+      const server = createServer((req, res) => { void route.handler(req, res) })
+      servers.push(server)
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      const address = server.address()
+      if (address === null || typeof address === 'string') throw new Error('missing server address')
+      const response = await fetch(`http://127.0.0.1:${address.port}/knowledge/documents/${docId}/citation-view?chunkId=${chunk!.id}`)
+      expect(response.status).toBe(429)
+      const payload = await response.json() as { ok: boolean; error: { code: string; message: string } }
+      expect(payload.ok).toBe(false)
+      expect(payload.error.code).toBe('ocr_busy')
+    } finally {
+      ocrState.error = undefined
+    }
+  })
+
+})

@@ -9,6 +9,7 @@
 import { existsSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
+import { stripPageMarkers } from './page-markers.js'
 
 /**
  * The formats a knowledge import accepts (Cherry's `knowledgeSupportedFileExts`
@@ -336,7 +337,7 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
         // extraction: an Ovis failure leaves the native text in place.
         try {
           const recognized = await ocrFallback(buffer)
-          if (recognized.trim().length >= text.trim().length * 0.8) return recognized
+          if (stripPageMarkers(recognized).trim().length >= text.trim().length * 0.8) return recognized
         } catch {
           // keep the extraction; the scanned inserts stay unindexed this pass
         }

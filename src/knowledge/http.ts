@@ -16,6 +16,7 @@ import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 import { OcrInstallError } from './ocr3-release.js'
+import { OcrCapacityError } from './citation-ocr.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
@@ -158,6 +159,10 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       return
     }
     if (error instanceof OcrInstallError) {
+      writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
+      return
+    }
+    if (error instanceof OcrCapacityError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
     }

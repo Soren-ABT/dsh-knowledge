@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ArtifactRepository } from '../src/knowledge/artifacts.js'
 import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
+import { chunkParsedDocument } from '../src/knowledge/structured-chunk.js'
 import { ProcessingQueue } from '../src/knowledge/processing-queue.js'
 import { composeDocumentEvidence } from '../src/knowledge/evidence.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
@@ -53,6 +54,20 @@ describe('processing lifecycle', () => {
     expect(ran).toBe(false)
     await expect(queue.run(async () => { throw new Error('failed task') }, signal)).rejects.toThrow('failed task')
     expect(await queue.run(async () => 7, signal)).toBe(7)
+  })
+
+  it('turns OCR page markers into page-mapped blocks and strips them from text', () => {
+    const marked = '<!-- page: 1 -->\nFirst scanned page.\n\n<!-- page: 2 -->\nSecond scanned page.'
+    const parsed = parsedTextDocument(marked, new Uint8Array([1]), 'builtin', 'options').document
+    expect(parsed.text).toBe('First scanned page.\n\nSecond scanned page.')
+    expect(parsed.text).not.toContain('<!-- page')
+    expect(parsed.blocks.map(block => block.pageIndex)).toEqual([0, 1])
+    expect(parsed.processedPages).toEqual([0, 1])
+
+    const pieces = chunkParsedDocument(parsed, 'revision', 800, 0)
+    expect(pieces).toHaveLength(2)
+    expect(pieces.map(piece => piece.text)).toEqual(['First scanned page.', 'Second scanned page.'])
+    expect(pieces.map(piece => piece.sourceSpans?.[0]?.pageIndex)).toEqual([0, 1])
   })
 
   it('continues large evidence blocks without dropped or duplicated text', () => {

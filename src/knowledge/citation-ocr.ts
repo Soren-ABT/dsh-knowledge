@@ -7,8 +7,61 @@ import type { CitationRect } from './citation-pdf.js'
 
 const run = promisify(execFile)
 const TESSERACT_TIMEOUT_MS = 20_000
+const TESSERACT_PROBE_TIMEOUT_MS = 5_000
+const TESSERACT_PROBE_TTL_MS = 60_000
 const MAX_TSV_BYTES = 16 * 1024 * 1024
 const MAX_WORDS = 6_000
+/** Two concurrent recognitions keep the CPU busy without spawning a tesseract
+ *  per citation; page renders are capped at two for the same reason. */
+const MAX_TESSERACT_PROCESSES = 2
+const MAX_TESSERACT_WAITERS = 8
+
+/** A citation click arrived while every OCR slot and every wait slot was full. */
+export class OcrCapacityError extends Error {
+  readonly status = 429
+  readonly code = 'ocr_busy'
+  constructor(message = 'OCR is busy; too many scanned pages are queued. Try again in a moment.') {
+    super(message)
+    this.name = 'OcrCapacityError'
+  }
+}
+
+let activeTesseract = 0
+const tesseractWaiters: Array<() => void> = []
+
+async function acquireTesseractSlot(): Promise<void> {
+  if (activeTesseract < MAX_TESSERACT_PROCESSES) { activeTesseract += 1; return }
+  if (tesseractWaiters.length >= MAX_TESSERACT_WAITERS) throw new OcrCapacityError()
+  await new Promise<void>(resolve => { tesseractWaiters.push(resolve) })
+}
+
+function releaseTesseractSlot(): void {
+  // A woken waiter already owns the slot; only a release with no waiter
+  // decrements, so the cap cannot leak during hand-off.
+  const next = tesseractWaiters.shift()
+  if (next !== undefined) next()
+  else activeTesseract = Math.max(0, activeTesseract - 1)
+}
+
+/** Cache the `tesseract --version` probe so an absent binary is not spawned
+ *  (and does not create a temp directory) on every citation click. */
+let tesseractProbe: { at: number; available: boolean } | undefined
+let probingTesseract: Promise<boolean> | undefined
+
+async function tesseractAvailable(): Promise<boolean> {
+  if (tesseractProbe !== undefined && Date.now() - tesseractProbe.at < TESSERACT_PROBE_TTL_MS) return tesseractProbe.available
+  probingTesseract ??= run('tesseract', ['--version'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 })
+    .then(() => true, () => false)
+    .then(available => { tesseractProbe = { at: Date.now(), available }; return available })
+    .finally(() => { probingTesseract = undefined })
+  return probingTesseract
+}
+
+/** Test hook: forget the binary probe after changing PATH or installing tesseract. */
+export function resetTesseractProbeCache(): void {
+  tesseractProbe = undefined
+  probingTesseract = undefined
+}
 
 export interface OcrWord {
   readonly text: string
@@ -71,29 +124,48 @@ interface TokenBox {
   readonly rect: CitationRect
 }
 
-/**
- * Select OCR word boxes for the cited chunk. The quote and the OCR text may
- * differ in punctuation, casing, or a few words, so the longest contiguous
- * token run is used instead of an exact string match.
- */
-export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): CitationRect[] {
-  if (chunkText === undefined || chunkText.trim() === '') return []
-  const wanted = tokenize(chunkText)
-  if (wanted.length === 0) return []
+/** Han/Kana text has no word spaces, so token equality never matches a whole
+ *  CJK quote. A no-space quote (a single Latin word, a URL fragment) has the
+ *  same failure mode; both use the character-level path. */
+function characterMatching(text: string): boolean {
+  const normalized = text.normalize('NFKC').trim()
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(normalized) || !/\s/.test(normalized)
+}
+
+function normalizedCharacters(text: string): string[] {
+  return [...text.normalize('NFKC').toLowerCase()].filter(char => /[\p{L}\p{N}]/u.test(char))
+}
+
+function tokenBoxes(page: OcrPage): TokenBox[] {
   const boxes: TokenBox[] = []
   for (const word of page.words) {
     for (const token of tokenize(word.text)) {
       boxes.push({ token, line: word.line, rect: { x: word.x, y: word.y, w: word.w, h: word.h } })
     }
   }
-  if (boxes.length === 0) return []
+  return boxes
+}
 
-  // Longest common contiguous token run; one row of dynamic programming keeps
-  // memory bounded for a page with thousands of words.
+/** One box per character, all sharing the recognized word's rectangle. Word
+ *  boxes are the finest geometry tesseract exposes, so per-line merging below
+ *  still covers exactly the recognized span. */
+function characterBoxes(page: OcrPage): TokenBox[] {
+  const boxes: TokenBox[] = []
+  for (const word of page.words) {
+    for (const token of normalizedCharacters(word.text)) {
+      boxes.push({ token, line: word.line, rect: { x: word.x, y: word.y, w: word.w, h: word.h } })
+    }
+  }
+  return boxes
+}
+
+/** Longest common contiguous run; one row of dynamic programming keeps memory
+ *  bounded for a page with thousands of words. */
+function longestRun(wanted: readonly string[], boxes: readonly TokenBox[]): { start: number; length: number } {
   let bestStart = -1
   let bestLength = 0
-  let previous = new Uint16Array(wanted.length + 1)
-  let current = new Uint16Array(wanted.length + 1)
+  let previous = new Uint32Array(wanted.length + 1)
+  let current = new Uint32Array(wanted.length + 1)
   for (let index = 0; index < boxes.length; index += 1) {
     for (let column = 1; column <= wanted.length; column += 1) {
       if (boxes[index]!.token === wanted[column - 1]) {
@@ -112,12 +184,12 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
     current = swap
     current.fill(0)
   }
+  return { start: bestStart, length: bestLength }
+}
 
-  const minimum = wanted.length <= 4 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.4))
-  if (bestStart < 0 || bestLength < minimum) return []
-
+function boxForRun(boxes: readonly TokenBox[], start: number, length: number): CitationRect[] {
   const byLine = new Map<number, CitationRect>()
-  for (const item of boxes.slice(bestStart, bestStart + bestLength)) {
+  for (const item of boxes.slice(start, start + length)) {
     const existing = byLine.get(item.line)
     if (existing === undefined) {
       byLine.set(item.line, item.rect)
@@ -132,11 +204,35 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
   return [...byLine.values()].slice(0, 40)
 }
 
+/**
+ * Select OCR word boxes for the cited chunk. The quote and the OCR text may
+ * differ in punctuation, casing, or a few words, so the longest contiguous
+ * run is used instead of an exact string match. Spaced scripts match tokens;
+ * CJK (and no-space quotes) match characters, because tesseract may emit one
+ * box per glyph/word and a whole CJK quote is a single token.
+ */
+export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): CitationRect[] {
+  if (chunkText === undefined || chunkText.trim() === '') return []
+  const characterMode = characterMatching(chunkText)
+  const wanted = characterMode ? normalizedCharacters(chunkText) : tokenize(chunkText)
+  if (wanted.length === 0) return []
+  const boxes = characterMode ? characterBoxes(page) : tokenBoxes(page)
+  if (boxes.length === 0) return []
+
+  const { start, length } = longestRun(wanted, boxes)
+  const minimum = wanted.length <= 4 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.4))
+  if (start < 0 || length < minimum) return []
+  return boxForRun(boxes, start, length)
+}
+
 /** Run the system tesseract binary on a rendered page image. */
 export async function ocrPageWords(png: Uint8Array): Promise<OcrPage | undefined> {
-  const directory = await mkdtemp(join(tmpdir(), 'kb-citation-ocr-'))
-  const imagePath = join(directory, 'page.png')
+  if (!(await tesseractAvailable())) return undefined
+  await acquireTesseractSlot()
+  let directory: string | undefined
   try {
+    directory = await mkdtemp(join(tmpdir(), 'kb-citation-ocr-'))
+    const imagePath = join(directory, 'page.png')
     await writeFile(imagePath, png)
     const { stdout } = await run(
       'tesseract',
@@ -149,7 +245,8 @@ export async function ocrPageWords(png: Uint8Array): Promise<OcrPage | undefined
   } catch {
     return undefined
   } finally {
-    await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+    await releaseTesseractSlot()
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 

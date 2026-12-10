@@ -62,7 +62,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { matchOcrCitation, ocrPageWords, type OcrWord } from './citation-ocr.js'
+import { matchOcrCitation, OcrCapacityError, ocrPageWords, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
   matchCitation,
@@ -463,8 +463,10 @@ export class KnowledgeService extends Service {
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
   private readonly citationPageTextPending = new Map<string, Promise<(PdfPageText & { pageCount: number }) | undefined>>()
   private readonly citationImagePending = new Map<string, Promise<PdfPageImage | undefined>>()
-  private readonly citationOcr = new Map<string, { at: number; words: readonly OcrWord[]; width: number; height: number }>()
-  private readonly citationOcrPending = new Map<string, Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined>>()
+  // Cache the recognized page, not a chunk-specific highlight: two chunks on
+  // the same scanned page must not inherit each other's boxes.
+  private readonly citationOcr = new Map<string, { at: number; page: OcrPage }>()
+  private readonly citationOcrPending = new Map<string, Promise<OcrPage | undefined>>()
   private activeCitationScans = 0
   private activeRawReads = 0
   private readonly rawReadWaiters: Array<() => void> = []
@@ -4918,45 +4920,52 @@ export class KnowledgeService extends Service {
     const revision = document.processing?.revision ?? String(document.updatedAt)
     const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
       const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
-      const results: Array<(PdfPageText & { pageCount: number }) | undefined> = []
-      const pendingFor: Array<Promise<(PdfPageText & { pageCount: number }) | undefined> | undefined> = []
-      const missing: number[] = []
-      for (const page of pages) {
+      const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
+      const pendingFor = new Array<Promise<(PdfPageText & { pageCount: number }) | undefined> | undefined>(pages.length)
+      const missing = new Map<number, number[]>()
+      for (let index = 0; index < pages.length; index += 1) {
+        const page = pages[index]!
         const cached = this.citationPageTexts.get(keyOf(page))
-        if (cached !== undefined) { cached.at = Date.now(); results.push(cached.page); pendingFor.push(undefined); continue }
+        if (cached !== undefined) { cached.at = Date.now(); results[index] = cached.page; continue }
         const pending = this.citationPageTextPending.get(keyOf(page))
-        results.push(undefined)
-        pendingFor.push(pending)
-        if (pending === undefined) missing.push(page)
-      }
-      let fresh: Map<number, PdfPageText & { pageCount: number }> | undefined
-      if (missing.length > 0) {
-        try {
-          const batch = readPdfPagesText(raw.bytes, missing)
-          missing.forEach((page, index) => {
-            const promise = batch.then(loaded => loaded[index])
-            this.citationPageTextPending.set(keyOf(page), promise)
-            const observed = promise.finally(() => this.citationPageTextPending.delete(keyOf(page)))
-            void observed.catch(() => undefined)
-            // Attach to the matching result slot.
-            const slot = pages.indexOf(page)
-            pendingFor[slot] = promise
-          })
-          const loaded = await batch
-          fresh = new Map<number, PdfPageText & { pageCount: number }>()
-          missing.forEach((page, index) => {
-            const text = loaded[index]
-            if (text === undefined) return
-            fresh!.set(page, text)
-            this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
-          })
-          this.pruneCitationTexts()
-        } catch (error) {
-          this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${missing.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
+        if (pending !== undefined) {
+          // A page another request already failed to load must resolve to
+          // undefined here, never reject this citation view into an HTTP 500.
+          pendingFor[index] = pending.then(value => value, () => undefined)
+          continue
         }
+        const slots = missing.get(page)
+        if (slots === undefined) missing.set(page, [index])
+        else slots.push(index)
       }
-      const resolved = await Promise.all(pendingFor)
-      return pages.map((page, index) => results[index] ?? fresh?.get(page) ?? resolved[index])
+      if (missing.size > 0) {
+        const unique = [...missing.keys()]
+        const unavailable = (error?: unknown): Array<undefined> => {
+          if (error !== undefined) {
+            this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${unique.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
+          }
+          return unique.map(() => undefined)
+        }
+        const batch = Promise.resolve().then(() => readPdfPagesText(raw.bytes, unique)).then(loaded => loaded, error => unavailable(error))
+        unique.forEach((page, index) => {
+          const promise = batch.then(loaded => loaded[index])
+          this.citationPageTextPending.set(keyOf(page), promise)
+          const observed = promise.finally(() => {
+            if (this.citationPageTextPending.get(keyOf(page)) === promise) this.citationPageTextPending.delete(keyOf(page))
+          })
+          void observed.catch(() => undefined)
+          for (const slot of missing.get(page)!) pendingFor[slot] = promise
+        })
+        const loaded = await batch
+        unique.forEach((page, index) => {
+          const text = loaded[index]
+          if (text === undefined) return
+          this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
+        })
+        this.pruneCitationTexts()
+      }
+      const resolved = await Promise.all(pendingFor.map(promise => promise ?? Promise.resolve(undefined)))
+      return pages.map((_page, index) => results[index] ?? resolved[index])
     }
     const first = (await loadMany([requested]))[0]
     if (first === undefined) {
@@ -5048,31 +5057,43 @@ export class KnowledgeService extends Service {
     const cached = this.citationOcr.get(key)
     if (cached !== undefined) {
       cached.at = Date.now()
-      return { boxes: matchOcrCitation({ width: cached.width, height: cached.height, words: cached.words }, chunkText), width: cached.width, height: cached.height }
+      return { boxes: matchOcrCitation(cached.page, chunkText), width: cached.page.width, height: cached.page.height }
     }
     const pending = this.citationOcrPending.get(key)
-    if (pending !== undefined) return pending
+    if (pending !== undefined) {
+      const pageResult = await pending
+      return pageResult === undefined
+        ? undefined
+        : { boxes: matchOcrCitation(pageResult, chunkText), width: pageResult.width, height: pageResult.height }
+    }
     const work = (async () => {
       try {
         const image = await this.getDocumentPageImage(documentId, page)
         if (image === undefined) return undefined
         const ocr = await ocrPageWords(image.png)
         if (ocr === undefined) return undefined
-        const boxes = matchOcrCitation(ocr, chunkText)
-        this.citationOcr.set(key, { at: Date.now(), words: ocr.words, width: ocr.width, height: ocr.height })
+        this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()
-        return { boxes, width: ocr.width, height: ocr.height }
+        return ocr
       } catch (error) {
+        // Capacity pressure is a caller-visible retry signal (429), not a
+        // reason to pretend this page has no OCR boxes.
+        if (error instanceof OcrCapacityError) throw error
         this.ctx.logger.warn(`knowledge: OCR citation boxes failed for ${documentId} page ${page}: ${error instanceof Error ? error.message : String(error)}`)
         return undefined
       }
     })()
     this.citationOcrPending.set(key, work)
-    try { return await work } finally { this.citationOcrPending.delete(key) }
+    try {
+      const pageResult = await work
+      return pageResult === undefined
+        ? undefined
+        : { boxes: matchOcrCitation(pageResult, chunkText), width: pageResult.width, height: pageResult.height }
+    } finally { this.citationOcrPending.delete(key) }
   }
 
   private pruneCitationOcr(): void {
-    pruneBoundedCache(this.citationOcr, value => value.words.length * 96 + 128, {
+    pruneBoundedCache(this.citationOcr, value => value.page.words.length * 96 + 128, {
       maxEntries: 40,
       maxBytes: 8 * 1024 * 1024,
       ttlMs: 10 * 60_000,
@@ -5879,11 +5900,16 @@ export class KnowledgeService extends Service {
   }
 
   private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {
-    // Keep legacy/plain-text segmentation exactly as before. Only a structured
-    // processor result introduces structural boundaries and source mapping.
-    if (processed === undefined || processed.parsed.provider !== 'mineru-local' || processed.parsed.blocks.length === 0) return undefined
+    // Keep legacy/plain-text segmentation exactly as before. A structured
+    // MinerU result introduces structural boundaries; a built-in OCR result
+    // introduces page boundaries (and therefore pageIndex source spans) even
+    // though its page blocks are plain text.
+    if (processed === undefined || processed.parsed.blocks.length === 0) return undefined
+    const structured = processed.parsed.provider === 'mineru-local'
+    const pageMapped = processed.parsed.blocks.some(block => block.pageIndex !== undefined)
+    if (!structured && !pageMapped) return undefined
     return chunkParsedDocument(processed.parsed, processed.processing.revision, config.chunkSize, config.chunkOverlap, {
-      structured: config.structuredChunking !== false, smartChunk: config.smartChunk,
+      structured: structured ? config.structuredChunking !== false : false, smartChunk: config.smartChunk,
       separator: config.chunkSeparator, tokenLimit: config.chunkTokenLimit,
     })
   }

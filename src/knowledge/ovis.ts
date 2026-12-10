@@ -265,7 +265,7 @@ export function setOcrActivityListener(listener: ((active: boolean) => void) | u
   ocrActivityListener = listener
 }
 
-export async function ovisOcrPdfText(bytes: Uint8Array): Promise<string> {
+export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
   const install = findOvisInstall()
   if (install === undefined) {
     throw ocrError('ocr_unavailable', 'OvisOCR3 is not installed for this Harness')
@@ -291,7 +291,16 @@ export async function ovisOcrPdfText(bytes: Uint8Array): Promise<string> {
     }
     worker ??= new OvisWorker(install)
     const result = await worker.recognize(bytes)
-    return result.pages.map(page => page.text.trim()).filter(Boolean).join('\n\n')
+    // Keep the page number with its text; the ingestion layer turns these
+    // boundaries into page markers and then into source-span page indexes.
+    const pages = new Map<number, string>()
+    for (const page of result.pages) {
+      const text = page.text.trim()
+      if (page.page > 0 && text.length > 0 && !pages.has(page.page)) pages.set(page.page, text)
+    }
+    return [...pages.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([page, text]) => ({ page, text }))
   } catch (error) {
     worker?.dispose()
     worker = undefined
