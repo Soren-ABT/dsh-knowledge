@@ -381,7 +381,7 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
 }
 
 /** A chunkless document worth reindexing: interrupted work, not a completed empty index or a terminal parse failure. */
-function isDamageCandidate(document: KnowledgeDocument): boolean {
+export function isDamageCandidate(document: KnowledgeDocument): boolean {
   if (document.sourceType === 'directory' || document.chunkCount > 0) return false
   if (document.errorCode === 'parse_failed') return false
   if (document.incomplete === true) return true
