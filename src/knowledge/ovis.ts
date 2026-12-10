@@ -72,6 +72,26 @@ interface Pending {
   timer: NodeJS.Timeout
 }
 
+/** A request's own deadline. It is rejected to that caller only; the shared
+ *  worker is killed because a child stuck on one document would block every
+ *  queued request, and unaffected callers are retried on a fresh child. */
+class OvisTimeoutError extends Error {
+  constructor() {
+    super('OvisOCR3 timed out')
+    this.name = 'OvisTimeoutError'
+  }
+}
+
+/** This request arrived at, or was queued behind, an already-dead child. It is
+ *  not that caller's own failure, so the retry helper replaces the worker and
+ *  requeues it. */
+class OvisWorkerGoneError extends Error {
+  constructor(readonly reason: Error) {
+    super(reason.message)
+    this.name = 'OvisWorkerGoneError'
+  }
+}
+
 class OvisWorker {
   private child: ChildProcessWithoutNullStreams
   private pending = new Map<string, Pending>()
@@ -107,8 +127,13 @@ class OvisWorker {
     })
   }
 
+  /** True once the child is unusable (exited, write error, or timed out). */
+  get isDead(): boolean {
+    return this.failed !== undefined
+  }
+
   recognize(bytes: Uint8Array): Promise<OvisResult> {
-    if (this.failed !== undefined) return Promise.reject(this.failed)
+    if (this.failed !== undefined) return Promise.reject(new OvisWorkerGoneError(this.failed))
     const run = this.queue.then(() => this.request(bytes), () => this.request(bytes))
     this.queue = run.catch(() => undefined)
     return run
@@ -119,7 +144,7 @@ class OvisWorker {
     // while the previous request was still being prepared, and writing to the
     // closed stdin would then leave this promise pending until the 15-minute
     // timeout (the write error event can fire before the id is registered).
-    if (this.failed !== undefined) return Promise.reject(this.failed)
+    if (this.failed !== undefined) return Promise.reject(new OvisWorkerGoneError(this.failed))
     return new Promise((resolve, reject) => {
       void (async () => {
         const directory = await mkdtemp(join(tmpdir(), 'ovis-ocr-'))
@@ -135,15 +160,19 @@ class OvisWorker {
         // The child may have exited during the awaits above.
         if (this.failed !== undefined) {
           cleanup()
-          reject(this.failed)
+          reject(new OvisWorkerGoneError(this.failed))
           return
         }
         const id = `ovis-${this.nextId++}`
         const timer = setTimeout(() => {
+          // Mark the worker dead before killing it: the reject path below must
+          // see `isDead` immediately, not only after the async 'exit' event.
+          const timeout = new OvisTimeoutError()
+          this.failed ??= timeout
           this.pending.delete(id)
           this.child.kill('SIGKILL')
           cleanup()
-          reject(new Error('OvisOCR3 timed out'))
+          reject(timeout)
         }, 15 * 60_000)
         timer.unref()
         this.pending.set(id, {
@@ -217,6 +246,9 @@ class OvisWorker {
 }
 
 let worker: OvisWorker | undefined
+/** Cleared by {@link disposeOvis}; a request retried after teardown must not
+ *  spawn a replacement child that would outlive the plugin. */
+let restartAllowed = true
 
 /** The OCR worker needs the discrete GPU; leave room for interactive models. */
 const OCR_MIN_FREE_GPU_MIB_DEFAULT = 4096
@@ -266,6 +298,7 @@ export function setOcrActivityListener(listener: ((active: boolean) => void) | u
 }
 
 export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
+  restartAllowed = true
   const install = findOvisInstall()
   if (install === undefined) {
     throw ocrError('ocr_unavailable', 'OvisOCR3 is not installed for this Harness')
@@ -289,8 +322,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
     if (free !== undefined && free < limit) {
       throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
     }
-    worker ??= new OvisWorker(install)
-    const result = await worker.recognize(bytes)
+    const result = await recognizeOnSharedWorker(install, bytes)
     // Keep the page number with its text; the ingestion layer turns these
     // boundaries into page markers and then into source-span page indexes.
     const pages = new Map<number, string>()
@@ -302,8 +334,10 @@ export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
       .sort(([left], [right]) => left - right)
       .map(([page, text]) => ({ page, text }))
   } catch (error) {
-    worker?.dispose()
-    worker = undefined
+    // Do NOT dispose the shared worker here: a document-level failure (an
+    // engine error result, a parse issue) leaves the child alive, and killing
+    // it would fail every queued document too. Only a worker the retry helper
+    // proved dead has been replaced already.
     throw error instanceof Error && (error as { code?: unknown }).code !== undefined
       ? error
       : ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
@@ -313,6 +347,34 @@ export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
 }
 
 export function disposeOvis(): void {
+  restartAllowed = false
   worker?.dispose()
   worker = undefined
+}
+
+/**
+ * Run one request on the shared child, replacing it only when the child is
+ * actually dead. A queued request whose worker dies (another document crashed
+ * it) is retried once on a fresh child instead of being rejected. The request
+ * that hit its own timeout is the exception: its promise is the only one that
+ * rejects, and its dead child is not reused.
+ */
+async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array): Promise<OvisResult> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const current = worker ??= new OvisWorker(install)
+    try {
+      return await current.recognize(bytes)
+    } catch (error) {
+      lastError = error
+      if (!current.isDead) throw error
+      if (worker === current) worker = undefined
+      current.dispose()
+      // This caller's own deadline (or a teardown) is not retried; every other
+      // queued caller is requeued on a fresh worker.
+      if (error instanceof OvisTimeoutError || !restartAllowed) throw error
+      // OvisWorkerGoneError and transport errors are retried once below.
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
