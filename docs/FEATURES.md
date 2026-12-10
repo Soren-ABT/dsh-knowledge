@@ -1687,7 +1687,25 @@ does not upload a file. It is not loopback-gated.
 | 500 | `error` (unclassified), `invalid_manifest` (OCR pin mismatch). |
 | 503 | `storage_unavailable` (durable store failed), `auth_unavailable` (AD backend or group service). |
 
-### 7.10 Unknown routes
+### 7.10 Reader-visible redaction and resource guards
+
+Reader responses hide deployment internals. Base summaries blank provider
+keys, endpoint credentials, query strings, `ovModelDir`, `ovPython`, SMB
+`localRoot`, SharePoint delta tokens, and YouTube cookies. Non-settings callers
+also lose source paths. Import and reindex job lists omit the current file for
+readers, and job details omit error lists; jobs for another user's private base
+are hidden even from administrators. `GET /default-base` resolves the base
+through the caller's readable set and returns nulls when it is not visible.
+Search ACL telemetry reports a boolean hidden signal rather than an exact
+denied count. SharePoint status and delete-impact responses drop drive
+coordinates and aggregate hidden-descendant counts for readers.
+
+Archive inflation uses one actual-byte budget per archive. Provider-supplied
+MinerU URLs and processor redirects must use http(s), resolve to public
+addresses, carry no credentials, and are fetched without redirects; result
+archives are capped at 64 MiB.
+
+### 7.11 Unknown routes
 
 A method and path pair that no branch matches returns HTTP 404 with
 `{"ok":false,"error":{"code":"not-found","message":"no route for <METHOD> <path>"}}`.
