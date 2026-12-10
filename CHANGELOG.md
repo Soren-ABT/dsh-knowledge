@@ -1,3 +1,10 @@
+## 0.9.19
+
+- Scanned PDFs: the Original sidebar can now highlight a cited passage on a raster page using OCR word boxes. OCR runs at view time and is cached; ingestion is unchanged.
+- Cite: OCR match uses the longest shared token run so punctuation and small recognition differences do not drop the highlight. The page keeps a note that OCR text and bounds can differ.
+- Security: refuse MinerU redirects and oversized JSON, resolve self-hosted MinerU private hosts, fix an unhandled citation cache rejection, and bind model endpoints to resolved addresses.
+- Tests: 955 passing, 7 skipped.
+
 ## 0.9.18
 
 - Search and OCR yield CPU/discrete-GPU embedding lanes while they run; `searchActive`/`ocrActive` report state.
