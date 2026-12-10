@@ -3268,6 +3268,41 @@ export class KnowledgeService extends Service {
   }
 
   /**
+   * Pre-scan a server-side path import for quota accounting before its job is
+   * registered. Path imports bypass the upload payload, so their bytes are not
+   * visible to the `files-batch` quota check; callers that are not `settings`
+   * must compare this estimate with the owner's remaining storage first. This
+   * only stats files — it never parses or copies them.
+   */
+  async estimatePathImport(path: string): Promise<{ kind: 'file' | 'directory'; files: number; bytes: number }> {
+    const trimmed = path.trim()
+    if (trimmed.length === 0) throw new Error('path is required')
+    if (!isAbsolute(trimmed)) throw new Error(`path must be absolute: ${trimmed}`)
+    let st
+    try {
+      st = await stat(trimmed)
+    } catch {
+      throw new Error(`path not found: ${trimmed}`)
+    }
+    if (st.isDirectory()) {
+      const canonical = await this.canonicalDirectoryPath(trimmed)
+      const files = await scanDirectory(canonical)
+      let bytes = 0
+      for (const file of files) {
+        try {
+          const info = await stat(file)
+          if (info.isFile()) bytes += info.size
+        } catch {
+          // A file removed between scan and stat is skipped by the import too.
+        }
+      }
+      return { kind: 'directory', files: files.length, bytes }
+    }
+    if (st.isFile()) return { kind: 'file', files: 1, bytes: st.size }
+    throw new Error(`not a file or directory: ${trimmed}`)
+  }
+
+  /**
    * Repoint exactly one top-level file or directory source. Source identity is
    * explicit: a base may contain several independent roots of the same kind,
    * and editing one must never redirect its siblings.

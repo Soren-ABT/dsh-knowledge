@@ -135,7 +135,7 @@ export type KnowledgeKey =
   | 'settings'
   | 'usage' | 'usageHint' | 'usageUsers' | 'usageSearches' | 'usageTokens' | 'usageStorageGb' | 'usageAvgLatency'
   | 'usageUser' | 'usageLastSeen' | 'usageStorageShare' | 'usageActivityByUser' | 'usageDailySearches'
-  | 'usageEmpty' | 'usageLoading' | 'usageLoadFailed' | 'usageNoSearches' | 'usageNoStorage' | 'usageOther'
+  | 'usageEmpty' | 'usageLoading' | 'usageLoadFailed' | 'usageNoSearches' | 'usageNoStorage' | 'usageOther' | 'usageQuotaScope'
   | 'advancedSettings'
   | 'embeddingProvider'
   | 'providerOpenAI'
@@ -611,6 +611,7 @@ export const zh: Record<KnowledgeKey, string> = {
   usageUser: '用户', usageLastSeen: '最近活跃', usageStorageShare: '存储占用', usageActivityByUser: '按用户搜索 / 令牌',
   usageDailySearches: '每日搜索（近 30 天）', usageEmpty: '暂无用量记录。', usageLoading: '正在加载用量…',
   usageLoadFailed: '用量数据加载失败。', usageNoSearches: '此时段没有搜索记录。', usageNoStorage: '暂无存储记录。', usageOther: '其他',
+  usageQuotaScope: '配额覆盖上传与非管理员的服务器路径导入；SharePoint/OneDrive 同步由管理员配置的来源驱动，按增量同步，不计入此上限。',
   advancedSettings: '高级设置',
   embeddingProvider: '嵌入模型',
   providerOpenAI: 'OpenAI 兼容接口',
@@ -1093,6 +1094,7 @@ export const en: Record<KnowledgeKey, string> = {
   usageUser: 'User', usageLastSeen: 'Last seen', usageStorageShare: 'Storage share', usageActivityByUser: 'Searches / tokens by user',
   usageDailySearches: 'Daily searches (last 30 days)', usageEmpty: 'No usage recorded yet.', usageLoading: 'Loading usage…',
   usageLoadFailed: 'Usage data could not be loaded.', usageNoSearches: 'No searches recorded in this period.', usageNoStorage: 'No storage recorded yet.', usageOther: 'Other',
+  usageQuotaScope: 'Quota applies to uploads and non-admin server-path imports. SharePoint/OneDrive syncs are driven by an administrator-configured source and are exempt (their delta size is known only while syncing).',
   advancedSettings: 'Advanced Settings',
   embeddingProvider: 'Embedding Model',
   providerOpenAI: 'OpenAI-compatible',

@@ -417,6 +417,47 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await call(root, 'GET', '/auth/status', { cookie: alice })).body.value).toMatchObject({ signedIn: false })
   }, 30_000)
 
+  it('redacts absolute source paths from readers while administrators keep them', async () => {
+    const { root, engineeringBaseId, pubId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const documents = await call(root, 'GET', `/bases/${engineeringBaseId}/documents`, { cookie: alice })
+    expect(documents.status).toBe(200)
+    const listed = documents.body.value as Array<{ id: string; sourcePath?: string }>
+    expect(listed.map(document => document.id)).toContain(pubId)
+    expect(listed.every(document => document.sourcePath === undefined)).toBe(true)
+    expect(JSON.stringify(documents.body)).not.toContain('/srv/')
+    const detail = await call(root, 'GET', `/documents/${pubId}`, { cookie: alice })
+    expect(detail.status).toBe(200)
+    expect((detail.body.value as { sourcePath?: string }).sourcePath).toBeUndefined()
+    // Base summaries carry source lines too; a reader must not receive the
+    // absolute path even when the base is fully visible to them.
+    const bases = await call(root, 'GET', '/bases', { cookie: alice })
+    expect(JSON.stringify(bases.body)).not.toContain('/srv/')
+
+    const bob = await login(root, 'bob', 'bob-pw')
+    const adminDetail = await call(root, 'GET', `/documents/${pubId}`, { cookie: bob })
+    expect(adminDetail.status).toBe(200)
+    expect((adminDetail.body.value as { sourcePath?: string }).sourcePath).toBe('/srv/kb/pub.md')
+  }, 30_000)
+
+  it('applies a sync operator storage quota to server-side path imports', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-quota-path-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'large.md'), `# large\n\n${'quota body '.repeat(600)}`)
+    service.setUserControls('dave', { storageLimitBytes: 1024 })
+    const dave = await login(root, 'dave', 'dave-pw')
+    const response = await call(root, 'POST', `/bases/${engineeringBaseId}/import-directory`, {
+      cookie: dave,
+      body: { path: dir },
+    })
+    // The estimate (twice the raw bytes plus per-file overhead) exceeds the
+    // ceiling before a job is registered; path imports must not bypass quota.
+    expect(response.status).toBe(413)
+    expect(response.body.error?.code).toBe('storage_quota_exceeded')
+    expect(service.importJobs().some(job => job.baseId === engineeringBaseId)).toBe(false)
+  }, 30_000)
+
   it('never sends ACL-denied passages to the reranker', async () => {
     const { service, root, secretId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')

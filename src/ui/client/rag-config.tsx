@@ -1397,6 +1397,7 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
           </tbody>
         </table>
       </div>
+      <div style={{ fontSize: 10.5, color: C.muted, lineHeight: 1.45, marginBottom: 14 }}>{t('usageQuotaScope')}</div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
         <div style={usageChartCard}>

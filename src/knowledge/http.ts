@@ -372,6 +372,24 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
   return url.toString()
 }
 
+/**
+ * Pre-scan a server-side path import and reject it with 413 when the estimated
+ * storage does not fit the owner's quota. The estimate mirrors `files-batch`:
+ * twice the raw bytes (source plus extracted text/chunks) plus 8 KiB of row and
+ * FTS overhead per file. Called under {@link withQuotaLock}, so two parallel
+ * path imports cannot both pass the same read.
+ */
+async function assertPathImportQuota(service: KnowledgeService, user: SessionUser, path: string): Promise<void> {
+  const limit = service.storageLimitFor(user.id)
+  if (limit === undefined) return
+  const estimate = await service.estimatePathImport(path)
+  const incoming = estimate.bytes * 2 + estimate.files * 8192
+  const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+  if (used + incoming > limit) {
+    throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
+  }
+}
+
 function requiredPermission(method: string, segments: string[]): Permission | undefined {
   const first = segments[0] ?? ''
   const isReadOnlyGet = method === 'GET' && [
@@ -834,7 +852,12 @@ async function route(
   // /bases
   if (segments[0] === 'bases') {
     if (segments.length === 1) {
-      if (method === 'GET') return typeof service.listBasesFor === 'function' ? service.listBasesFor(user) : service.listBases()
+      if (method === 'GET') {
+        const bases = typeof service.listBasesFor === 'function' ? await service.listBasesFor(user) : service.listBases()
+        // `sourceInfo` may carry an absolute server path; readers get only the
+        // display basename (redactBaseSummary also drops sourcePath).
+        return bases.map(base => redactBaseSummary(base, user))
+      }
       if (method === 'POST') {
         // Validate the two fields the service dereferences immediately: without
         // this, `{}` produced an internal `Cannot read properties of undefined`
@@ -1006,13 +1029,21 @@ async function route(
         // account, so a sync operator cannot write into another user's private
         // base by guessing its id.
         if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
-        if (segments[2] === 'import-directory') {
-          return service.importDirectory({ baseId, path: typeof body.path === 'string' ? body.path : '' })
+        const path = typeof body.path === 'string' ? body.path : ''
+        const start = (): unknown => {
+          if (segments[2] === 'import-directory') return service.importDirectory({ baseId, path })
+          if (segments[2] === 'import-directory-tree') return service.importDirectoryTree(baseId, path)
+          return service.importFromPath(baseId, path)
         }
-        if (segments[2] === 'import-directory-tree') {
-          return service.importDirectoryTree(baseId, typeof body.path === 'string' ? body.path : '')
-        }
-        return service.importFromPath(baseId, typeof body.path === 'string' ? body.path : '')
+        // Path imports read server files directly, so the upload-payload quota
+        // never sees their bytes. A non-settings sync operator must pre-scan the
+        // source and stay within their ceiling before a job is registered.
+        // Settings administrators remain exempt (they administer the quota).
+        if (user.permissions.includes('settings')) return start()
+        return withQuotaLock(user.id, async () => {
+          await assertPathImportQuota(service, user, path)
+          return start()
+        })
       }
       if (segments[2] === 'source-path' && method === 'POST') {
         return service.setBaseSourcePath(
@@ -1031,7 +1062,9 @@ async function route(
       if (segments[2] === 'documents') {
         if (method === 'GET') {
           if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
-          return filterDocuments(service, user, service.listDocuments(baseId))
+          const documents = await filterDocuments(service, user, service.listDocuments(baseId))
+          // Absolute source paths are server layout, not reader information.
+          return documents.map(document => redactDocumentForReader(document, user))
         }
         if (method === 'POST') {
           if (typeof body.url === 'string') {
@@ -1096,7 +1129,7 @@ async function route(
         // to metadata and a bounded text prefix; callers that render the full
         // source ask explicitly for chunks and a larger limit.
         const includeChunks = query.get('includeChunks') === 'true'
-        return service.getDocument(documentId, { includeChunks, rawTextLimit })
+        return redactDocumentForReader(service.getDocument(documentId, { includeChunks, rawTextLimit }), user)
       }
       if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
       if (method === 'DELETE') {
@@ -1441,6 +1474,15 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
   const value = Number(raw)
   if (raw.trim() === '' || !Number.isInteger(value) || value < min || value > max) throw new InvalidRequestError(`invalid ${key}`)
   return value
+}
+
+/** Absolute source paths are administrative detail; readers only need the
+ *  document identity and display metadata. `settings` callers keep the field
+ *  for the path/source-management UI. */
+function redactDocumentForReader<T extends { sourcePath?: string }>(document: T, user: SessionUser | undefined): T {
+  if (user?.permissions.includes('settings') === true || document.sourcePath === undefined) return document
+  const { sourcePath: _sourcePath, ...rest } = document
+  return rest as T
 }
 
 /** Strip absolute paths and URL query strings from a summary for readers. */
