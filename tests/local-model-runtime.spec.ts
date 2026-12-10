@@ -25,7 +25,13 @@ describe('local model runtime upgrade readiness', () => {
     const paths = ['config.json', 'tokenizer.json', 'onnx/model_quantized.onnx']
     const files = await Promise.all(paths.map(async path => {
       const file = join(directory, path)
-      await writeFile(file, path.endsWith('.onnx') ? 'cached weights' : '{}')
+      // Reranker readiness requires at least 1 MB of weights; the test only needs
+      // the minimum size, not real model bytes. Keep the prefix readable so the
+      // "weights retained" assertion can check it.
+      const weights = kind === 'reranking'
+        ? 'cached weights' + 'x'.repeat(1_000_000 - 'cached weights'.length)
+        : 'cached weights'
+      await writeFile(file, path.endsWith('.onnx') ? weights : '{}')
       const metadata = await stat(file)
       return { path, size: metadata.size, mtimeMs: Math.trunc(metadata.mtimeMs) }
     }))
@@ -55,6 +61,6 @@ describe('local model runtime upgrade readiness', () => {
     const { modelId, weights } = await fixture(kind, runtime)
     if (kind === 'embedding') expect(await getLocalEmbeddingReadiness(modelId)).toBeUndefined()
     else await expect(assertLocalRerankerReady(modelId)).rejects.toMatchObject({ code: 'model_unhealthy' })
-    expect(await readFile(weights, 'utf8')).toBe('cached weights')
+    expect(await readFile(weights, 'utf8')).toMatch(/^cached weights/)
   })
 })
