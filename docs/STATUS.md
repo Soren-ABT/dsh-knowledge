@@ -34,8 +34,10 @@
   1,166 chunks/min across seven lanes versus 1,065 with four lanes and 786 on
   the int8 iGPU alone.
 - **Citations**: per-fact chunk link with sidebar Source scroll and persistent
-  amber highlight, blue original link, Markdown document rendering, hover line
-  badges. 250/250 API validation turns carried knowledge-document links.
+  amber highlight, plus an Original tab that renders the cited PDF page and
+  draws the passage highlight from view-time mupdf geometry; blue original link,
+  Markdown document rendering, hover line badges. 250/250 API validation turns
+  carried knowledge-document links.
 - **Retrieval policy**: auto modes every/first/manual, adaptive 1–6 passages,
   DB-first prompt, skills routing for document tasks. Reranking stays on CPU;
   the measured NPU path was 272 ms/pair versus 57–100 ms/pair on CPU.
