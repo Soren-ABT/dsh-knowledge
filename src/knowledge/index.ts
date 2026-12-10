@@ -50,7 +50,7 @@ import { MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus }
 import type { LocalModelStatus } from './embed.js'
 import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
-import { disposeLocalRerankProcess, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
+import { disposeLocalRerankProcess, loadLocalReranker, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
 import { downloadOcrModels, disposeOcrWorker, removeOcrModels, type OcrModelStatus } from './ocr.js'
 import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
@@ -774,6 +774,13 @@ export class KnowledgeService extends Service {
           if (this.shutdown.signal.aborted) return
           if (model.status === 'unhealthy' && model.health === 'unchecked') {
             this.runBackground('local reranker validation', selfTestLocalModel(model.id, this.shutdown.signal))
+          }
+          if (model.status === 'ready' && model.health === 'healthy') {
+            // Warm the child at startup so the first search does not pay the
+            // model load inside its rerank deadline.
+            void loadLocalReranker(model.id, localModelCacheDir()).catch(error => {
+              this.ctx.logger.warn(`knowledge: local reranker warm-up failed: ${error instanceof Error ? error.message : String(error)}`)
+            })
           }
         }
       }).catch(() => {})
