@@ -1475,6 +1475,8 @@ prompt; that prompt is a user decision, not an authorization boundary.
 - Private-base content is protected from other readers, but an administrator
   can mark a private base shared. Administrators also see aggregate counts and
   storage estimates for private bases in the usage dashboard.
+- A private-base owner may rename or delete their base. Only an administrator
+  can change its configuration.
 
 ---
 
