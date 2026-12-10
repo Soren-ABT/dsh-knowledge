@@ -67,6 +67,7 @@ import {
   pdfPageCount,
   readPdfPagesText,
   renderPdfPage,
+  validPageIndex,
   type CitationMatch,
   type CitationRect,
   type PdfPageImage,
@@ -355,7 +356,17 @@ export class DirectorySourceError extends Error {
 
 /** Blank provider secrets before a base summary leaves the service in an HTTP
  * response; the original values stay in storage and are used server-side. */
-function redactBaseConfig(config: BaseConfig): BaseConfig {
+export function redactBaseConfig(config: BaseConfig): BaseConfig {
+  let smb: BaseConfig['smb']
+  if (config.smb !== undefined) {
+    const { localRoot: _localRoot, ...rest } = config.smb
+    smb = rest
+  }
+  let sharepoint: BaseConfig['sharepoint']
+  if (config.sharepoint !== undefined) {
+    const { deltaToken: _deltaToken, ...rest } = config.sharepoint
+    sharepoint = rest
+  }
   return {
     ...config,
     embeddingApiKey: '',
@@ -364,6 +375,8 @@ function redactBaseConfig(config: BaseConfig): BaseConfig {
     mineruLocalApiKey: '',
     imageCaptionApiKey: '',
     notificationWebhookUrl: '',
+    ...(smb !== undefined ? { smb } : {}),
+    ...(sharepoint !== undefined ? { sharepoint } : {}),
   }
 }
 
@@ -4564,7 +4577,7 @@ export class KnowledgeService extends Service {
     const raw = await this.getRawFile(documentId)
     if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
     const count = await pdfPageCount(raw.bytes)
-    if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= count) return undefined
+    if (!validPageIndex(pageIndex, count)) return undefined
     const clamped = pageIndex
     // Repeated Prev/Next must hit the same cache entry, and the key must
     // describe the clamped page actually rendered.

@@ -95,6 +95,11 @@ function linesOf(page: MupdfPage): PdfTextLine[] {
   return lines
 }
 
+/** True when a zero-based page index names a page this document has. */
+export function validPageIndex(pageIndex: number, pageCount: number): boolean {
+  return Number.isInteger(pageIndex) && pageIndex >= 0 && pageIndex < pageCount
+}
+
 /** Page count without rasterizing or extracting text. */
 export async function pdfPageCount(bytes: Uint8Array): Promise<number> {
   const lib = await mupdf()
