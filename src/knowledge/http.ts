@@ -911,6 +911,13 @@ async function route(
         return { ...rest, documentCount: visible.filter(doc => doc.sourceType !== 'directory').length }
       }
       if (segments[3] === 'sync' && method === 'POST') {
+        // Starting a delta pass spends the tenant app credentials and can read
+        // the whole drive. Base visibility alone is not enough: require an
+        // administrator or the owner of a private base. Status GET stays
+        // readable so a reader can still see the shared drive's summary.
+        if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, baseId)) {
+          throw new AuthError(403, 'forbidden', 'Only an administrator or the base owner can sync a SharePoint/OneDrive base')
+        }
         return service.syncSharePointBase(baseId)
       }
       return undefined

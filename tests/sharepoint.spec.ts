@@ -6,7 +6,7 @@
  * GraphClient and delta loop run against it, so parsing/chunking and the ACL
  * postfilter are exercised end to end without a live tenant.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -258,13 +258,13 @@ describe('SharePoint Graph ingestion', () => {
     })
     const root = `http://127.0.0.1:${httpAddress.port}/knowledge`
     const cookie = `dsh_kb_session=${encodeURIComponent(service.createSessionFor(toUser('u-alice'), 3600).token)}`
-    const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: { ok: boolean; value?: unknown } }> => {
+    const call = async (method: string, path: string, body?: unknown, cookieOverride?: string): Promise<{ status: number; body: { ok: boolean; value?: unknown; error?: { code: string; message: string } } }> => {
       const response = await fetch(`${root}${path}`, {
         method,
-        headers: { cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        headers: { cookie: cookieOverride ?? cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
-      return { status: response.status, body: await response.json() as { ok: boolean; value?: unknown } }
+      return { status: response.status, body: await response.json() as { ok: boolean; value?: unknown; error?: { code: string; message: string } } }
     }
     expect((await call('GET', `/documents/${secret.id}`)).status).toBe(404)
     expect((await call('GET', `/documents/${secret.id}/raw`)).status).toBe(404)
@@ -279,6 +279,34 @@ describe('SharePoint Graph ingestion', () => {
     // A reader sees only the document their per-item ACL allows; the denied
     // document is counted out of the status payload.
     expect(statusHttp.body.value).toMatchObject({ configured: true, documentCount: 1 })
+
+    // A reader with the sync permission but no settings permission and no
+    // ownership cannot start a delta pass (status GET above remains readable).
+    const syncUser: SessionUser = { ...toUser('u-sync'), permissions: ['read', 'sync'] }
+    const syncCookie = `dsh_kb_session=${encodeURIComponent(service.createSessionFor(syncUser, 3600).token)}`
+    const deniedSync = await call('POST', `/bases/${base.id}/sharepoint/sync`, undefined, syncCookie)
+    expect(deniedSync.status).toBe(403)
+    expect(deniedSync.body.error?.code).toBe('forbidden')
+
+    // The owner of a private base may start a sync without the settings
+    // permission. Spy the sync so this route test does not consume the delta
+    // window the assertions below expect.
+    const owner: SessionUser = { ...toUser('u-owner'), permissions: ['read', 'sync'] }
+    const ownerCookie = `dsh_kb_session=${encodeURIComponent(service.createSessionFor(owner, 3600).token)}`
+    const baseStore = (service as unknown as {
+      store: { getBase(id: string): unknown; putBase(base: unknown): Promise<void> }
+    }).store
+    const baseBeforeOwnerTest = baseStore.getBase(base.id)
+    await baseStore.putBase({ ...base, config: { ...base.config, ownerId: owner.id } })
+    const syncSpy = vi.spyOn(service, 'syncSharePointBase').mockResolvedValue({} as never)
+    try {
+      const allowedSync = await call('POST', `/bases/${base.id}/sharepoint/sync`, undefined, ownerCookie)
+      expect(allowedSync.status).toBe(200)
+      expect(syncSpy).toHaveBeenCalledWith(base.id)
+    } finally {
+      syncSpy.mockRestore()
+      if (baseBeforeOwnerTest !== undefined) await baseStore.putBase(baseBeforeOwnerTest)
+    }
 
     // A shared base bypasses the per-item ACL entirely.
     await service.renameBase(base.id, { config: { shared: true } })
