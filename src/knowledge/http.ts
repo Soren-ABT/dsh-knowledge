@@ -860,6 +860,11 @@ async function route(
         throw new NotFoundError('knowledge base not found')
       }
       if (method === 'PATCH') {
+        // A non-admin owner may rename the base, not rewrite its endpoints or
+        // ACL mode: configuration can point the service at internal addresses.
+        if (user?.permissions.includes('settings') !== true && (body as { config?: unknown }).config !== undefined) {
+          throw new AuthError(403, 'forbidden', 'Only an administrator can change base configuration')
+        }
         // Ownership is assigned at creation and is not transferable through a
         // config patch: otherwise a settings admin could rewrite `ownerId` and
         // read another user's private base.

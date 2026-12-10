@@ -519,6 +519,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     // The owner may rename and delete the private base they created; another
     // reader cannot manage it even when it is shared.
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: carol, body: { name: 'not-mine' } })).status).toBe(404)
+    expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { config: { shared: true } } })).status).toBe(403)
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { name: 'alice-renamed' } })).status).toBe(200)
     expect((await call(root, 'DELETE', `/bases/${privateBaseId}`, { cookie: alice })).status).toBe(200)
   }, 30_000)
