@@ -1199,7 +1199,8 @@ async function route(
           throw new InvalidRequestError('invalid chunkId')
         }
         const page = strictIntQuery(query, 'page', 0, 100_000)
-        return service.getCitationView(documentId, chunkId, page)
+        const quote = query.get('quote') ?? undefined
+        return service.getCitationView(documentId, chunkId, page, quote)
       }
       if (segments[2] === 'page-image' && method === 'GET') {
         const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0

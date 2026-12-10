@@ -5335,7 +5335,7 @@ export class KnowledgeService extends Service {
    * for the client overlay, or an honest scan/no-match state. Text extraction
    * and matching happen only when a citation is opened.
    */
-  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number): Promise<{
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, quote?: string): Promise<{
     kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
     page: number
     pageCount: number
@@ -5350,6 +5350,10 @@ export class KnowledgeService extends Service {
     if (document === undefined) throw new Error(`document not found: ${documentId}`)
     const chunk = chunkId === undefined ? undefined : this.requireStore().getChunk(chunkId)
     const chunkText = chunk !== undefined && chunk.docId === documentId ? chunk.text : undefined
+    // The chat links carry the exact sentence that was quoted when the client
+    // can recover it. Matching that sentence is far more precise than matching
+    // the page-sized chunk that also contains unrelated table rows.
+    const wanted = quote !== undefined && quote.trim() !== '' ? quote.trim().slice(0, 2_000) : chunkText
     const spanPage = chunk?.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex
     const requested = pageIndex ?? spanPage ?? 0
     await this.acquireRawRead()
@@ -5416,10 +5420,10 @@ export class KnowledgeService extends Service {
       return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
     }
     let page = Math.max(0, Math.min(first.pageCount - 1, requested))
-    let match: CitationMatch = matchCitation(first, chunkText)
+    let match: CitationMatch = matchCitation(first, wanted)
     // Only an initial citation click (no explicit page) searches other pages.
     // Prev/Next pass a page and must show that page, never snap back to a match.
-    if (pageIndex === undefined && match.kind !== 'match' && chunkText !== undefined && this.activeCitationScans < 2) {
+    if (pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
       // Search outward from the cited page in both directions, nearest page
       // first, under one total budget (the current page counts toward it).
       const limit = Math.min(first.pageCount, 200)
@@ -5446,7 +5450,7 @@ export class KnowledgeService extends Service {
           for (let index = 0; index < batch.length; index += 1) {
             const text = texts[index]
             if (text === undefined) continue
-            const found = matchCitation(text, chunkText)
+            const found = matchCitation(text, wanted)
             if (found.kind === 'match') { page = batch[index]!; match = found; break }
           }
           if (match.kind !== 'match' && start + batchSize < order.length) {
@@ -5465,8 +5469,8 @@ export class KnowledgeService extends Service {
     let boxes = match.boxes
     let reason = match.reason
     let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
-    if (match.kind === 'scan' && chunkText !== undefined) {
-      const ocr = await this.ocrCitationBoxes(documentId, page, revision, chunkText)
+    if (match.kind === 'scan' && wanted !== undefined) {
+      const ocr = await this.ocrCitationBoxes(documentId, page, revision, wanted)
       if (ocr !== undefined && ocr.boxes.length > 0) {
         boxes = ocr.boxes
         source = 'ocr'
