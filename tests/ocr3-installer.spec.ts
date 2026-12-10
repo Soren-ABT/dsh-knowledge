@@ -312,6 +312,10 @@ describe('pinned asset verification', () => {
     const link = join(parent, 'managed-link')
     await symlink(legacy, link)
     expect(() => resolveOcr3Root(join(link, 'nested'))).toThrowError(/legacy|overlap/i)
+    // A configured root inside storages (other than the dedicated default)
+    // could hold the library; remove() must never be allowed to delete it.
+    expect(() => resolveOcr3Root(join(home, 'storages', 'knowledge-v2', 'raw'))).toThrowError(/outside DSH home/i)
+    expect(() => resolveOcr3Root(join(home, 'storages', 'knowledge-ocr3', 'ocr3'))).not.toThrow()
     await expect(new Ocr3Installer({ root: () => resolveOcr3Root(join(link, 'nested')) }).remove())
       .rejects.toMatchObject({ code: 'invalid_root' })
   })

@@ -1312,6 +1312,8 @@ function configFor(service: KnowledgeService, user: SessionUser): unknown {
   return {
     embeddingProvider: config.embeddingProvider,
     embeddingBaseUrl: safeEndpoint(config.embeddingBaseUrl),
+    embeddingApiKey: '',
+    rerankApiKey: '',
     embeddingModel: config.embeddingModel,
     rerankModel: config.rerankModel,
     rerankCandidates: config.rerankCandidates,

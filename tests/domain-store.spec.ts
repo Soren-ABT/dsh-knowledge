@@ -1807,6 +1807,39 @@ describe('local-path import source tracking', () => {
   })
 })
 
+describe('empty base metadata guard', () => {
+  it('leaves documents and chunk rows alone when the base table did not load', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-empty-bases-'))
+    try {
+      const tables = {
+        bases: new FakeTable<string, unknown>(),
+        documents: new FakeTable<string, unknown>(),
+      }
+      const document = {
+        id: 'doc-1', baseId: 'base-1', title: 'kept', sourceType: 'file',
+        sourcePath: '/tmp/kept.md', charCount: 4, chunkCount: 0,
+        rawText: 'kept', incomplete: true, createdAt: 1, updatedAt: 1,
+      }
+      await tables.documents.put(document.id, document)
+      const domain = {
+        name: 'knowledge',
+        global: { get: () => ({ overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }) },
+        table: (name: keyof typeof tables) => tables[name],
+        close: async () => undefined,
+      } as unknown as Domain<typeof knowledgeDomainSpec>
+      const store = await openStore({ open: async () => domain } as unknown as StorageDomainFacility, { chunkStorePath: join(dir, 'chunks.sqlite') })
+      try {
+        expect(store.listBases()).toEqual([])
+        expect(store.getDocument('doc-1')).toMatchObject({ title: 'kept', rawText: 'kept' })
+      } finally {
+        await store.close()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('storage failure reporting', () => {
   const locked = () => Object.assign(new Error('EPERM: rename knowledge.json'), { code: 'EPERM', syscall: 'rename' })
 

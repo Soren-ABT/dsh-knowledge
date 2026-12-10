@@ -580,6 +580,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(fileUrl.status).toBe(400)
   })
 
+  it('refuses to disable the built-in local administrator', async () => {
+    const { service } = await adFixture()
+    expect(() => service.setUserControls('local-admin', { disabled: true })).toThrow(/built-in local administrator/i)
+  })
+
   it('hides a default base the reader cannot access', async () => {
     const { root, hrBaseId } = await adFixture()
     const bob = await login(root, 'bob', 'bob-pw')

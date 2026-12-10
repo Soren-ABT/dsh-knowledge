@@ -5444,6 +5444,13 @@ export class KnowledgeService extends Service {
     return base.config?.smb === undefined
   }
 
+  /** Bases a ticketless model tool may search and describe. */
+  toolBases(): Array<{ id: string; name: string }> {
+    return this.listBases()
+      .filter(base => this.baseVisibleToService(base.id))
+      .map(base => ({ id: base.id, name: base.name }))
+  }
+
   /** Drop cached per-user decisions (base shared flag/SMB coordinates changed). */
   invalidateAccessCache(): void {
     this.access.clear()

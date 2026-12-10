@@ -534,12 +534,6 @@ export class Ocr3Installer {
       if (error instanceof OcrInstallError) throw error
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    // No marker: the root must be absent or empty. Writing into a directory
-    // that already holds user data would let a later remove() delete it.
-    const entries = await readdir(paths.root).catch(() => [] as string[])
-    if (entries.length > 0) {
-      throw new OcrInstallError('foreign_root', 'The configured directory is not empty and is not owned by this plugin.', 409)
-    }
     await writeJsonAtomic(paths.marker, {
       schema: 1, owner: OWNER, root: paths.root, createdAt: Date.now(),
       pin: { worker: ocr3Pin.release.worker.sha256, revision: ocr3Pin.revision, tag: ocr3Pin.release.tag },

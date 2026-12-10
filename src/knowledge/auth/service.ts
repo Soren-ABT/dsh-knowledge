@@ -24,7 +24,7 @@ import {
   type SessionUser,
 } from './session.js'
 import { MockAdBackend, SambaAdBackend, type AdBackend } from './ad.js'
-import { hashPassword, verifyPassword } from './local.js'
+import { hashPassword, validatePassword, verifyPassword } from './local.js'
 import { EMPTY_POLICY, loadPolicy, permissionsFor, policyGroups, type GroupPolicy } from './policy.js'
 
 /** Local-admin sessions: long enough for a workday, refreshed by signing in. */
@@ -335,6 +335,11 @@ export class AuthService {
     const existing = store.getAdminPasswordHash()
     if (existing !== undefined && (actor === undefined || !actor.permissions.includes('settings'))) {
       throw new AuthError(403, 'forbidden', 'Sign in as the administrator to change the password')
+    }
+    try {
+      validatePassword(String(password ?? ''))
+    } catch (error) {
+      throw new AuthError(400, 'invalid_request', error instanceof Error ? error.message : String(error))
     }
     if (existing === undefined && !this.setupTokenMatches(setupToken)) {
       throw new AuthError(403, 'setup_token_required', 'first-run setup requires the token printed to the service log')

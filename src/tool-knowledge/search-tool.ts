@@ -6,7 +6,7 @@ import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schem
 
 export function registerSearchTool(ctx: Context): void {
   const knowledge = ctx.knowledge
-  const bases = knowledge.listBases()
+  const bases = knowledge.toolBases()
   const baseList = bases.map(base => `${base.name} (${base.id})`).join('; ')
   const manual = (knowledge.getConfig().autoRetrieveMode ?? 'every') === 'manual'
   ctx.tools.register(defineTool({

@@ -13,13 +13,18 @@ export const MIN_PASSWORD_LENGTH = 10
 export const MAX_PASSWORD_LENGTH = 1024
 
 /** Hash one admin password into `scrypt$N$r$p$salt$hash` (base64url). */
-export function hashPassword(password: string): string {
+/** Validate password shape before any expensive hashing or token check. */
+export function validatePassword(password: string): void {
   if (password.length < MIN_PASSWORD_LENGTH) {
     throw new Error(`The admin password must be at least ${MIN_PASSWORD_LENGTH} characters`)
   }
   if (password.length > MAX_PASSWORD_LENGTH || /[\r\n\0]/.test(password)) {
     throw new Error('The admin password is too long or contains control characters')
   }
+}
+
+export function hashPassword(password: string): string {
+  validatePassword(password)
   const salt = randomBytes(16)
   const hash = scryptSync(password, salt, PARAMS.keylen, { N: PARAMS.N, r: PARAMS.r, p: PARAMS.p })
   return `scrypt$${PARAMS.N}$${PARAMS.r}$${PARAMS.p}$${salt.toString('base64url')}$${hash.toString('base64url')}`
