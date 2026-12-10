@@ -3155,7 +3155,9 @@ export class KnowledgeService extends Service {
         const current = store.getDocument(id)
         if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
           const { incomplete: _marker, ...restored } = current
-          await store.putDocument({ ...restored, updatedAt: Date.now() })
+          // Restore the pre-marker revision when no concurrent edit landed;
+          // otherwise leave the newer updatedAt untouched.
+          await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored)
         }
       }
       throw error
