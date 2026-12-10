@@ -61,6 +61,16 @@ import { AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
+import {
+  isPdfBytes,
+  matchCitation,
+  readPdfPageText,
+  renderPdfPage,
+  type CitationMatch,
+  type CitationRect,
+  type PdfPageImage,
+  type PdfPageText,
+} from './citation-pdf.js'
 import { SUPPORTED_DOCUMENT_EXTENSIONS, disposePdfParseWorker, extensionOf, mimeTypeForFileName } from './parse.js'
 import { disposeOvis, resetOvisInstallCache, setOcrActivityListener } from './ovis.js'
 import {
@@ -397,6 +407,9 @@ export class KnowledgeService extends Service {
   )
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
   private readonly omittedChunks = new Map<string, Set<string>>()
+  /** View-time PDF page caches; ingestion never touches these. */
+  private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
+  private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
 
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
@@ -4496,6 +4509,114 @@ export class KnowledgeService extends Service {
       chunkCount: doc.chunkCount,
       createdAt: doc.createdAt,
       ...(opts?.includeChunks === false ? {} : { chunks: store.listChunksByDoc(id) }),
+    }
+  }
+
+  /**
+   * Render one PDF page for the original-document sidebar. View-time only:
+   * no ingestion code calls this, and the PNG is cached per document revision.
+   */
+  async getDocumentPageImage(documentId: string, pageIndex: number): Promise<PdfPageImage | undefined> {
+    const raw = await this.getRawFile(documentId)
+    if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
+    const document = this.requireStore().getDocument(documentId)
+    if (document === undefined) return undefined
+    const key = `${documentId}:${document.processing?.revision ?? String(document.updatedAt)}:${pageIndex}`
+    const cached = this.citationPageImages.get(key)
+    if (cached !== undefined) { cached.at = Date.now(); return cached.image }
+    let image: PdfPageImage
+    try {
+      image = await renderPdfPage(raw.bytes, pageIndex)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    }
+    this.citationPageImages.set(key, { at: Date.now(), image })
+    this.pruneCitationCache(this.citationPageImages)
+    return image
+  }
+
+  /**
+   * Locate the cited chunk on a PDF page. Returns normalized text-line boxes
+   * for the client overlay, or an honest scan/no-match state. Text extraction
+   * and matching happen only when a citation is opened.
+   */
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number): Promise<{
+    kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
+    page: number
+    pageCount: number
+    width: number
+    height: number
+    boxes: readonly CitationRect[]
+    reason?: string
+    imageUrl?: string
+  }> {
+    const document = this.requireStore().getDocument(documentId)
+    if (document === undefined) throw new Error(`document not found: ${documentId}`)
+    const chunk = chunkId === undefined ? undefined : this.requireStore().getChunk(chunkId)
+    const chunkText = chunk !== undefined && chunk.docId === documentId ? chunk.text : undefined
+    const spanPage = chunk?.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex
+    const requested = pageIndex ?? spanPage ?? 0
+    const raw = await this.getRawFile(documentId)
+    if (raw === undefined || !isPdfBytes(raw.bytes)) {
+      return {
+        kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
+        reason: 'The original file is not a PDF. The Markdown view highlights the cited passage.',
+      }
+    }
+    const revision = document.processing?.revision ?? String(document.updatedAt)
+    const load = async (page: number): Promise<PdfPageText & { pageCount: number } | undefined> => {
+      const key = `${documentId}:${revision}:${page}`
+      const cached = this.citationPageTexts.get(key)
+      if (cached !== undefined) { cached.at = Date.now(); return cached.page }
+      try {
+        const text = await readPdfPageText(raw.bytes, page)
+        this.citationPageTexts.set(key, { at: Date.now(), page: text })
+        this.pruneCitationCache(this.citationPageTexts)
+        return text
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: page text failed for ${documentId} page ${page}: ${error instanceof Error ? error.message : String(error)}`)
+        return undefined
+      }
+    }
+    const first = await load(requested)
+    if (first === undefined) {
+      return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
+    }
+    let page = Math.max(0, Math.min(first.pageCount - 1, requested))
+    let match: CitationMatch = matchCitation(first, chunkText)
+    if (match.kind !== 'match' && chunkText !== undefined) {
+      const limit = Math.min(first.pageCount, 25)
+      for (let candidate = 0; candidate < limit; candidate += 1) {
+        if (candidate === page) continue
+        const text = await load(candidate)
+        if (text === undefined) continue
+        const found = matchCitation(text, chunkText)
+        if (found.kind === 'match') { page = candidate; match = found; break }
+      }
+    }
+    const result = {
+      kind: match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
+      page,
+      pageCount: first.pageCount,
+      width: first.width,
+      height: first.height,
+      boxes: match.boxes,
+      ...(match.reason === undefined ? {} : { reason: match.reason }),
+      imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}`,
+    }
+    return result
+  }
+
+  private pruneCitationCache(map: Map<string, { at: number }>): void {
+    while (map.size > 60) {
+      let oldestKey: string | undefined
+      let oldest = Number.POSITIVE_INFINITY
+      for (const [key, value] of map) {
+        if (value.at < oldest) { oldest = value.at; oldestKey = key }
+      }
+      if (oldestKey === undefined) return
+      map.delete(oldestKey)
     }
   }
 

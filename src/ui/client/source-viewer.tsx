@@ -9,6 +9,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 const TAB_ID = 'dsh-knowledge-source'
+const ORIGINAL_TAB_ID = 'dsh-knowledge-original'
 const WINDOW_LINES = 60
 
 export const SOURCE_CSS = `@keyframes kb-cite-pulse{0%,45%{background:#f5cb5588}100%{background:#f5cb5528}}
@@ -25,6 +26,13 @@ a.kb-original-link{display:inline-block;padding:.08em .4em;margin:0 .18em;border
 a.kb-original-link:hover{text-decoration:underline}
 .kb-setup-banner button{margin-top:8px;padding:3px 10px;border:1px solid #2563eb66;border-radius:6px;background:#2563eb;color:#fff;font:11px/1.6 system-ui,sans-serif;cursor:pointer}
 .kb-setup-banner button:disabled{opacity:.6;cursor:default}
+.kb-original-page{position:relative;margin:0 auto;background:#fff;box-shadow:0 1px 4px #0002}
+.kb-original-page img{display:block;width:100%;height:auto}
+.kb-original-box{position:absolute;background:#f5cb5566;border:1px solid #ce9b13;pointer-events:none}
+.kb-original-note{margin:10px 14px;padding:8px 10px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font:12px/1.6 system-ui,sans-serif}
+.kb-original-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;font:12px/1.6 system-ui,sans-serif;border-bottom:1px solid #8882}
+.kb-original-bar button{padding:2px 8px;border:1px solid #8884;border-radius:4px;background:#8881;cursor:pointer}
+.kb-original-bar button:disabled{opacity:.5;cursor:default}
 .kb-line-badge{position:absolute;left:-44px;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
 .kb-setup-banner{position:fixed;right:16px;bottom:16px;z-index:9999;max-width:340px;padding:10px 12px;border:1px solid #2563eb44;border-radius:10px;background:#ffffffee;box-shadow:0 8px 24px #0002;color:#111;font:12px/1.6 system-ui,sans-serif}
 `
@@ -189,6 +197,79 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
   )
 }
 
+
+interface CitationViewResponse {
+  kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
+  page: number
+  pageCount: number
+  width: number
+  height: number
+  boxes: Array<{ x: number; y: number; w: number; h: number }>
+  reason?: string
+  imageUrl?: string
+}
+
+interface OriginalParams { href?: string; title?: string; chunkId?: string; page?: number }
+
+export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
+  const info = useTabInfo()
+  const params = (info.tab.navigation.params ?? {}) as OriginalParams
+  const target = params.href === undefined ? undefined : parseTarget(params.href)
+  const docId = target?.docId
+  const initialPage = params.page ?? target?.page ?? 0
+  const chunkId = params.chunkId ?? target?.chunkId
+  const [page, setPage] = useState(initialPage)
+  const [view, setView] = useState<CitationViewResponse | undefined>()
+  const [error, setError] = useState<string | undefined>()
+  useEffect(() => {
+    if (docId === undefined) { setError('The citation did not include a document.'); return }
+    let cancelled = false
+    const query = new URLSearchParams({ page: String(page) })
+    if (chunkId !== undefined) query.set('chunkId', chunkId)
+    setView(undefined)
+    void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`)
+      .then(next => { if (!cancelled) { setView(next); setError(undefined) } })
+      .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
+    return () => { cancelled = true }
+  }, [docId, chunkId, page])
+  if (error !== undefined) {
+    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p></section>
+  }
+  if (view === undefined) {
+    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>Loading original page…</section>
+  }
+  return (
+    <section style={{ minHeight: '100%' }}>
+      <div className="kb-original-bar">
+        <span style={{ fontWeight: 600 }}>{params.title ?? 'Original'}</span>
+        <span style={{ opacity: .7 }}>Page {view.page + 1} of {Math.max(1, view.pageCount)}</span>
+        <button type="button" disabled={view.page <= 0} onClick={() => setPage(view.page - 1)}>Prev</button>
+        <button type="button" disabled={view.page + 1 >= view.pageCount} onClick={() => setPage(view.page + 1)}>Next</button>
+        {target !== undefined && <a href={target.href} target="_blank" rel="noreferrer">Open file</a>}
+      </div>
+      {(view.kind === 'scan' || view.kind === 'no-match' || view.kind === 'unsupported') && view.reason !== undefined && (
+        <p className="kb-original-note">{view.reason}</p>
+      )}
+      {view.kind === 'unsupported' || view.imageUrl === undefined ? (
+        <p style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .75 }}>
+          This format has no page image. Use the cited source link to read the extracted text.
+        </p>
+      ) : (
+        <div className="kb-original-page">
+          <img src={view.imageUrl} alt={`Page ${view.page + 1} of ${params.title ?? 'the original document'}`} />
+          {view.boxes.map((box, index) => (
+            <span
+              key={index}
+              className="kb-original-box"
+              style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function installKnowledgeSource(ctx: Context): void {
   ctx.inject(['sidebarRight', 'sidebarRightTabs'], scope => {
     const sidebar = (scope as unknown as { sidebarRight: { mounted: { getSnapshot(): unknown }; openTab(kind: string, options: { params: { href: string; title: string } }): void } }).sidebarRight
@@ -196,6 +277,8 @@ export function installKnowledgeSource(ctx: Context): void {
     const slots = (scope as unknown as { slots: { inject(name: string, callback: () => void): void; register(options: unknown, component: unknown): unknown } }).slots
     scope.effect(() => tabs.register({ id: TAB_ID, kind: TAB_ID, title: () => 'Source', guide: [] }))
     slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, KnowledgeSource))
+    scope.effect(() => tabs.register({ id: ORIGINAL_TAB_ID, kind: ORIGINAL_TAB_ID, title: () => 'Original', guide: [] }))
+    slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key: ORIGINAL_TAB_ID }, KnowledgeOriginal))
     scope.effect(() => {
       const style = document.createElement('style')
       style.textContent = SOURCE_CSS
@@ -208,9 +291,24 @@ export function installKnowledgeSource(ctx: Context): void {
         const target = parseTarget(destination)
         if (target === undefined) return
         if (target.chunkId === undefined) {
-          // Plain original-file link: keep the conversation and open the file
-          // in a new tab instead of navigating away.
-          window.open(target.href, '_blank', 'noopener,noreferrer')
+          // Plain original-file link: open the page image beside the chat and
+          // carry the chunk from the citation link that precedes it, so the
+          // cited passage can be highlighted on the original page.
+          const previous = anchor.previousElementSibling
+          const chunkAnchor = previous instanceof HTMLAnchorElement ? previous.closest('a[href*="chunk="]') : null
+          const chunkTarget = chunkAnchor === null ? undefined : parseTarget(chunkAnchor.getAttribute('href') ?? '')
+          try {
+            sidebar.openTab(ORIGINAL_TAB_ID, {
+              params: {
+                href: target.href,
+                title: (chunkAnchor?.textContent ?? anchor.textContent ?? 'Original').trim() || 'Original',
+                ...(chunkTarget?.chunkId !== undefined ? { chunkId: chunkTarget.chunkId } : {}),
+                ...(target.page !== undefined ? { page: target.page } : {}),
+              },
+            })
+          } catch {
+            window.open(target.href, '_blank', 'noopener,noreferrer')
+          }
           event.preventDefault()
           event.stopPropagation()
           return

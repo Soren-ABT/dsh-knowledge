@@ -1013,6 +1013,26 @@ async function route(
       }
       if (segments[2] === 'delete-impact' && method === 'GET') return service.getDeleteImpact(documentId)
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
+      if (segments[2] === 'citation-view' && method === 'GET') {
+        const chunkId = query.get('chunkId') ?? undefined
+        if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) {
+          throw new InvalidRequestError('invalid chunkId')
+        }
+        const page = strictIntQuery(query, 'page', 0, 100_000)
+        return service.getCitationView(documentId, chunkId, page)
+      }
+      if (segments[2] === 'page-image' && method === 'GET') {
+        const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0
+        const image = await service.getDocumentPageImage(documentId, page)
+        if (image === undefined) throw new SourceUnavailableError()
+        return {
+          rawDownload: true,
+          inline: true,
+          bytes: image.png,
+          fileName: `page-${String(page + 1)}.png`,
+          mimeType: 'image/png',
+        } satisfies RawDownload
+      }
       if (segments[2] === 'raw' && method === 'GET') {
         // The segment is a store key, never a filesystem path. Reject anything
         // outside the document-id alphabet before touching the raw store, then

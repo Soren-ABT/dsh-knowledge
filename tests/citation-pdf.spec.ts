@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { isPdfBytes, matchCitation, readPdfPageText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
+
+const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
+
+describe('citation PDF matching', () => {
+  it('locates a cited phrase and returns normalized boxes', async () => {
+    const page = await readPdfPageText(fixture, 0)
+    const match = matchCitation(page, 'cited passage about black holes')
+    expect(match.kind).toBe('match')
+    expect(match.boxes.length).toBeGreaterThan(0)
+    for (const box of match.boxes) {
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.w).toBeGreaterThan(0)
+      expect(box.h).toBeGreaterThan(0)
+      expect(box.x + box.w).toBeLessThanOrEqual(1.0001)
+      expect(box.y + box.h).toBeLessThanOrEqual(1.0001)
+    }
+  })
+
+  it('reports a page without a match honestly', async () => {
+    const page = await readPdfPageText(fixture, 0)
+    expect(matchCitation(page, 'a sentence that is not present').kind).toBe('no-match')
+    expect(matchCitation(page, undefined).kind).toBe('no-match')
+  })
+
+  it('treats a page without a text layer as a scan', async () => {
+    const match = matchCitation({ width: 100, height: 100, lines: [], text: '' }, 'anything')
+    expect(match.kind).toBe('scan')
+  })
+
+  it('recognizes and renders PDF bytes', async () => {
+    expect(isPdfBytes(fixture)).toBe(true)
+    expect(isPdfBytes(Buffer.from('not a pdf'))).toBe(false)
+    const image = await renderPdfPage(fixture, 0)
+    expect(Buffer.from(image.png).subarray(1, 4).toString()).toBe('PNG')
+    expect(image.width).toBeGreaterThan(100)
+  })
+})

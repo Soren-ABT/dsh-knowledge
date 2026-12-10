@@ -64,6 +64,7 @@ const hostExternal = [
   '@deepseek-ai/dsh-*',
   'zod',
   'pdf-parse',
+  'mupdf',
   'mammoth',
   'jszip',
   'word-extractor',
@@ -79,7 +80,6 @@ const hostExternal = [
   '@techstark/opencv-js',
   'onnxruntime-node',
   'undici',
-  'mupdf',
   'turndown',
 ]
 

@@ -1126,8 +1126,9 @@ same resolved href, so a model that copied both links does not get a third.
 ### 5.5 Sidebar Source viewer
 
 Clicking a chunk link opens the right-sidebar tab `dsh-knowledge-source` with
-the href as a navigation parameter. A plain original link opens a new browser
-tab and leaves the conversation in place.
+the href as a navigation parameter. A plain original link opens the
+right-sidebar tab `dsh-knowledge-original`, which renders the original PDF page
+and highlights the cited passage in place.
 
 The viewer:
 
@@ -1148,6 +1149,26 @@ The viewer:
 7. Scrolls the first cited line to the center of the scroll container.
 8. If the chunk cannot be located and the display stays at line 1, shows "The
    cited passage could not be located; showing the document from the top."
+
+
+### 5.6 Sidebar Original viewer
+
+The `↗ original` link opens `dsh-knowledge-original`. For a PDF, the tab renders
+the cited page as a PNG and overlays the cited text with normalized amber boxes.
+The page image comes from `GET /knowledge/documents/:id/page-image?page=N`
+(`image/png`). The geometry comes from
+`GET /knowledge/documents/:id/citation-view?chunkId=<id>&page=N`, which returns
+`{kind, page, pageCount, width, height, boxes, reason?, imageUrl?}`. Both routes
+use the same document read-access check as `/documents/:id`.
+
+Matching runs at view time: mupdf extracts the page's line boxes and joins the
+line text; the plugin finds the chunk text exactly, or falls back to the
+longest run of consecutive lines that appears in the chunk. A result that
+cannot be located shows the page with a `no-match` note. A page with no text
+layer reports `scan` and shows the page image plus a note to use the Markdown
+view for OCR text. A non-PDF document reports `unsupported` and points at the
+Markdown view. Page text and PNGs are cached per document revision and page;
+the caches prune to 60 entries. Nothing in this path runs during ingestion.
 
 The highlight starts as an amber pulse and settles to a persistent translucent
 amber with a left border. `prefers-reduced-motion` disables the animation but

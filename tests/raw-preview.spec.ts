@@ -165,6 +165,36 @@ describe('raw file MIME (issue #85)', () => {
     expect((await service.getRawFile(id))?.mimeType).toBe('application/pdf')
   })
 
+  it('serves citation page geometry and a rendered page image', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'citation pages' })
+    const { id } = await service.addFileDocument({
+      baseId: base.id,
+      fileName: 'citation.pdf',
+      contentBase64: makeTestPdf('Black holes and event horizons').toString('base64'),
+    })
+    await service.waitForIdle()
+    const chunks = await service.listChunks(id, 10, 0)
+    expect(chunks.length).toBeGreaterThan(0)
+    const route = knowledgeRoute(service)
+    if (route.kind !== 'prefix') throw new Error('expected a prefix route')
+    const server = createServer((req, res) => { void route.handler(req, res) })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('missing address')
+    const view = await fetch(`http://127.0.0.1:${address.port}/knowledge/documents/${id}/citation-view?chunkId=${chunks[0]!.id}&page=0`)
+    expect(view.status).toBe(200)
+    const payload = await view.json() as { value: { kind: string; boxes: unknown[]; imageUrl?: string } }
+    expect(payload.value.kind).toBe('pdf')
+    expect(payload.value.boxes.length).toBeGreaterThan(0)
+    expect(payload.value.imageUrl).toContain('page-image')
+    const image = await fetch(`http://127.0.0.1:${address.port}${payload.value.imageUrl}`)
+    expect(image.status).toBe(200)
+    expect(image.headers.get('content-type')).toContain('image/png')
+    expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(1000)
+  }, 30_000)
+
   it.each([undefined, '', 'application/octet-stream'])('derives the preview MIME for legacy metadata %s', async mimeType => {
     const service = {
       whenReady: async () => {},
