@@ -147,7 +147,7 @@ async function adFixture(): Promise<{
   const policy = join(dir, 'policy.json')
   await writeFile(users, JSON.stringify({
     users: {
-      alice: { password: 'alice-pw', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/pub.md'] },
+      alice: { password: 'alice-pw', groups: ['KB-Readers', 'Engineering'], paths: ['Engineering', 'Engineering/pub.md'] },
       bob: { password: 'bob-pw', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
       carol: { password: 'carol-pw', groups: ['KB-Readers'], paths: ['**'] },
       dave: { password: 'dave-pw', groups: ['KB-Sync'], paths: ['Engineering', 'Engineering/**'] },
@@ -281,6 +281,15 @@ describe('HTTP authentication (local mode)', () => {
 })
 
 describe('HTTP authentication and ACLs (AD mock)', () => {
+  it('keeps non-policy directory groups for SharePoint checks', async () => {
+    const { root } = await adFixture()
+    const res = await call(root, 'POST', '/auth/login', { body: { username: 'alice', password: 'alice-pw' } })
+    expect(res.status).toBe(200)
+    const user = (res.body.value as { user: { groups: string[]; permissions: string[] } }).user
+    expect(user.groups).toContain('Engineering')
+    expect(user.permissions).toEqual(['read'])
+  }, 30_000)
+
   it('filters bases, documents, search hits and raw citations per user', async () => {
     const { root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
 
