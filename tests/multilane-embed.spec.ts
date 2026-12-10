@@ -418,6 +418,23 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().interactivePaused).toBe(false)
   })
 
+  it('keeps serving query embeddings while an interactive pause holds bulk work', async () => {
+    const { pool } = await poolFor('cpu:1', { timeoutMs: 10_000 })
+    pool.preemptForInteractive()
+    expect(pool.status().interactivePaused).toBe(true)
+    const vectors = await pool.embed(['7'])
+    expect(vectors[0]?.[0]).toBe(8)
+    expect(pool.status().interactivePaused).toBe(true)
+    let bulkSettled = false
+    const bulk = pool.embed(['1', '2', '3', '4', '5', '6', '7', '8'])
+    void bulk.then(() => { bulkSettled = true }, () => { bulkSettled = true })
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(bulkSettled).toBe(false)
+    pool.resumeAfterInteractive()
+    const bulked = await bulk
+    expect(bulked.map(vector => vector[0])).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+  })
+
   it('parks the main GPU lane while OCR runs', async () => {
     const { pool } = await poolFor('main', {
       env: { FAKE_EMBED_HOLD_DEVICE: 'main' },

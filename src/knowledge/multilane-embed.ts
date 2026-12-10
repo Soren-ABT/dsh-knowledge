@@ -601,6 +601,9 @@ export class MultiLaneEmbedder {
     this.interactiveMainPaused = true
     for (const lane of this.lanes) {
       if ((lane.kind !== 'main' && lane.kind !== 'cpu') || !lane.busy || lane.preempted === true) continue
+      // A query already in flight keeps its lane: interactive work needs the
+      // result, and dropping it would only delay the turn.
+      if (lane.currentPriority === 'query') continue
       lane.preempted = true
       lane.worker.interrupt('embedding lane preempted for an interactive model')
     }
@@ -855,7 +858,7 @@ export class MultiLaneEmbedder {
         await this.waitForWork(250)
         continue
       }
-      if (lane.kind === 'cpu' && this.cpuPaused) {
+      if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) {
         await this.waitForWork(250)
         continue
       }
@@ -924,7 +927,7 @@ export class MultiLaneEmbedder {
     // Queue dGPU work while the lane is parked for interactive models/OCR.
     // The lane keeps its compiled worker; only new batches are withheld.
     if (lane.kind === 'main' && this.cpuPaused) return []
-    if (lane.kind === 'cpu' && this.cpuPaused) return []
+    if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) return []
     // While a search holds the CPU lanes, they still serve the query embedding
     // that search is waiting on; only bulk work waits for the rerank.
     if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) return []
