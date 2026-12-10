@@ -33,16 +33,24 @@ function config(patch: Partial<Config>): Config {
   return { authMode: 'none', ...patch } as unknown as Config
 }
 
-async function authService(patch: Partial<Config>, store?: Store): Promise<{ service: AuthService; store: Store }> {
+async function authService(patch: Partial<Config>, store?: Store): Promise<{ service: AuthService; store: Store; setupToken: () => string }> {
   const backendStore = store ?? await openStore(undefined)
   cleanups.push(() => backendStore.close())
+  const messages: string[] = []
   const service = new AuthService({
     store: () => backendStore,
     config: () => config(patch),
-    logger: silentLogger,
+    logger: { warn: (message: string) => { messages.push(message) }, error: () => undefined },
   })
   await service.initialize()
-  return { service, store: backendStore }
+  return {
+    service,
+    store: backendStore,
+    setupToken: () => {
+      const line = messages.find(message => message.includes('first-run admin setup token:'))
+      return line?.split('first-run admin setup token: ')[1]?.trim() ?? ''
+    },
+  }
 }
 
 describe('local admin password', () => {
@@ -124,12 +132,12 @@ describe('mock AD backend', () => {
 
 describe('AuthService local mode', () => {
   it('bootstraps the password, signs in, grants all permissions and logs out', async () => {
-    const { service } = await authService({ authMode: 'local' })
+    const { service, setupToken } = await authService({ authMode: 'local' })
     const req = { headers: {} }
     expect(service.authStatus(req)).toMatchObject({ mode: 'local', signedIn: false, bootstrap: true, canConfigure: false })
     await expect(service.login('', 'whatever')).rejects.toMatchObject({ code: 'password_required', status: 409 })
-
-    await service.setAdminPassword('a sufficiently long password')
+    await expect(service.setAdminPassword('a sufficiently long password')).rejects.toMatchObject({ code: 'setup_token_required' })
+    await service.setAdminPassword('a sufficiently long password', undefined, setupToken())
     expect(service.authStatus(req).bootstrap).toBe(false)
 
     await expect(service.login('', 'wrong password')).rejects.toMatchObject({ code: 'invalid_credentials', status: 401 })
@@ -147,8 +155,8 @@ describe('AuthService local mode', () => {
   })
 
   it('does not allow replacing an existing password without an authenticated admin', async () => {
-    const { service } = await authService({ authMode: 'local' })
-    await service.setAdminPassword('a sufficiently long password')
+    const { service, setupToken } = await authService({ authMode: 'local' })
+    await service.setAdminPassword('a sufficiently long password', undefined, setupToken())
     await expect(service.setAdminPassword('another long password')).rejects.toMatchObject({ status: 403 })
     const admin = await service.login('', 'a sufficiently long password')
     await service.setAdminPassword('another long password', admin.user)
@@ -157,8 +165,8 @@ describe('AuthService local mode', () => {
   })
 
   it('throttles repeated failures', async () => {
-    const { service } = await authService({ authMode: 'local' })
-    await service.setAdminPassword('a sufficiently long password')
+    const { service, setupToken } = await authService({ authMode: 'local' })
+    await service.setAdminPassword('a sufficiently long password', undefined, setupToken())
     for (let attempt = 0; attempt < 10; attempt++) {
       await expect(service.login('', 'bad password')).rejects.toMatchObject({ status: 401 })
     }
@@ -166,8 +174,8 @@ describe('AuthService local mode', () => {
   })
 
   it('throttles rotating usernames, which local mode ignores', async () => {
-    const { service } = await authService({ authMode: 'local' })
-    await service.setAdminPassword('a sufficiently long password')
+    const { service, setupToken } = await authService({ authMode: 'local' })
+    await service.setAdminPassword('a sufficiently long password', undefined, setupToken())
     for (let attempt = 0; attempt < 10; attempt++) {
       await expect(service.login(`ignored-${attempt}`, 'bad password')).rejects.toMatchObject({ status: 401 })
     }

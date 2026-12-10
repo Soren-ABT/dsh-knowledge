@@ -219,7 +219,18 @@ describe('HTTP authentication (local mode)', () => {
     expect(weak.status).toBe(400)
     expect(weak.body.error?.code).toBe('invalid_request')
 
-    const created = await call(root, 'POST', '/auth/password', { body: { password: 'a sufficiently long password' } })
+    const setupToken = service.bootstrapSetupToken()
+    expect(setupToken).toBeDefined()
+    const unguarded = await call(root, 'POST', '/auth/password', { body: { password: 'a sufficiently long password' } })
+    expect(unguarded.status).toBe(403)
+    expect(unguarded.body.error?.code).toBe('setup_token_required')
+    const proxied = await fetch(`${root}/auth/password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+      body: JSON.stringify({ password: 'a sufficiently long password', setupToken }),
+    })
+    expect(proxied.status).toBe(403)
+    const created = await call(root, 'POST', '/auth/password', { body: { password: 'a sufficiently long password', setupToken } })
     expect(created.status).toBe(200)
     expect(created.body.value).toMatchObject({ mode: 'local', signedIn: true, bootstrap: false })
     const cookie = cookieOf(created.headers)
@@ -519,6 +530,22 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const response = await call(root, 'POST', '/setup-ensure', { cookie: alice })
     expect(response.status).toBe(403)
   }, 30_000)
+
+  it('requires settings for model endpoints on private or loopback addresses', async () => {
+    const { root } = await adFixture()
+    const erin = await login(root, 'erin', 'erin-pw')
+    const privateUrl = await call(root, 'POST', '/probe-embedding-dimensions', {
+      cookie: erin,
+      body: { provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1', model: 'probe' },
+    })
+    expect(privateUrl.status).toBe(403)
+    expect((privateUrl.body.error as { message: string }).message).toMatch(/settings permission/)
+    const fileUrl = await call(root, 'POST', '/probe-embedding-dimensions', {
+      cookie: erin,
+      body: { provider: 'openai-compatible', baseUrl: 'file:///etc/passwd', model: 'probe' },
+    })
+    expect(fileUrl.status).toBe(400)
+  })
 
   it('hides a default base the reader cannot access', async () => {
     const { root, hrBaseId } = await adFixture()

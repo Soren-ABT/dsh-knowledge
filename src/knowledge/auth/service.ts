@@ -8,6 +8,7 @@
  * @module dsh-knowledge/knowledge/auth/service
  */
 
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { Config } from '../config.js'
 import type { Store } from '../store.js'
@@ -81,6 +82,7 @@ export class AuthService {
   private adSessionMinutes = 10
   private ready = false
   private initError: string | undefined
+  private setupToken: string | undefined
   private timer: NodeJS.Timeout | undefined
   private readonly failures = new Map<string, { count: number; until: number }>()
 
@@ -109,6 +111,10 @@ export class AuthService {
   async initialize(): Promise<void> {
     if (this.ready) return
     this.ready = true
+    if (this.mode() === 'local') {
+      this.printSetupTokenIfNeeded()
+      return
+    }
     if (this.mode() !== 'ad') return
     const config = this.deps.config()
     let adFile: AdFileConfig | undefined
@@ -174,6 +180,7 @@ export class AuthService {
     }
     const user = this.authenticate(req)
     const bootstrap = this.mode() === 'local' && this.adminHash() === undefined
+    if (bootstrap) this.printSetupTokenIfNeeded()
     return {
       mode: this.mode(),
       signedIn: user !== undefined,
@@ -297,7 +304,28 @@ export class AuthService {
    * Set/replace the local admin password. First-run setup is allowed without a
    * session; later changes need an existing session with `settings`.
    */
-  async setAdminPassword(password: string, actor?: SessionUser): Promise<SessionUser> {
+  /** First-run bootstrap requires an out-of-band token printed to the log. */
+  private printSetupTokenIfNeeded(): void {
+    if (this.deps.store()?.getAdminPasswordHash() !== undefined) return
+    if (this.setupToken === undefined) {
+      this.setupToken = randomBytes(18).toString('base64url')
+      this.deps.logger.warn(`knowledge: first-run admin setup token: ${this.setupToken}`)
+    }
+  }
+
+  bootstrapToken(): string | undefined {
+    return this.setupToken
+  }
+
+  setupTokenMatches(candidate: string | undefined): boolean {
+    const expected = this.setupToken
+    if (expected === undefined || candidate === undefined) return false
+    const a = Buffer.from(expected)
+    const b = Buffer.from(candidate)
+    return a.length === b.length && timingSafeEqual(a, b)
+  }
+
+  async setAdminPassword(password: string, actor?: SessionUser, setupToken?: string): Promise<SessionUser> {
     if (this.mode() !== 'local') throw new AuthError(400, 'auth_disabled', 'The admin password is only used in local mode')
     const store = this.deps.store()
     if (store === undefined) throw new AuthError(503, 'storage_unavailable', 'Knowledge storage is unavailable')
@@ -310,6 +338,9 @@ export class AuthService {
       hash = hashPassword(String(password ?? ''))
     } catch (error) {
       throw new AuthError(400, 'invalid_request', error instanceof Error ? error.message : String(error))
+    }
+    if (existing === undefined && !this.setupTokenMatches(setupToken)) {
+      throw new AuthError(403, 'setup_token_required', 'first-run setup requires the token printed to the service log')
     }
     await store.setAdminPasswordHash(hash)
     if (existing === undefined) {

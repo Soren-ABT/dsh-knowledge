@@ -8,6 +8,7 @@
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isIP } from 'node:net'
 import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type KnowledgeService } from './index.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -253,9 +254,13 @@ async function handleAuth(
     if (bootstrap && !isLoopbackAddress(req.socket.remoteAddress)) {
       throw new AuthError(403, 'forbidden', 'first-run admin setup is only allowed from this machine')
     }
+    if (bootstrap && (req.headers.forwarded !== undefined || req.headers['x-forwarded-for'] !== undefined || req.headers['x-real-ip'] !== undefined)) {
+      throw new AuthError(403, 'forbidden', 'first-run admin setup refuses proxied requests')
+    }
     if (!bootstrap) service.requirePermission(req, 'settings')
     const actor = service.auth.authenticate(req)
-    const user = await service.setAdminPassword(password, actor)
+    const setupToken = bootstrap && typeof body.setupToken === 'string' ? body.setupToken : undefined
+    const user = await service.setAdminPassword(password, actor, setupToken)
     if (bootstrap) {
       // First-run setup signs the operator in so they do not retype the new
       // password: verify it through the normal login path.
@@ -318,6 +323,34 @@ async function filterDocuments<T extends { id: string }>(service: KnowledgeServi
 
 /** Read-only routes are open to `read`; administration routes default to
  *  `settings`, with sync/models/policy as the narrow exceptions. */
+function privateModelHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0') return true
+  const family = isIP(host)
+  if (family === 4) {
+    const [a, b] = host.split('.').map(Number)
+    return a === 127 || a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
+  }
+  if (family === 6) return host === '::1' || host === '::' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')
+  return false
+}
+
+/**
+ * A caller-supplied model endpoint is an SSRF surface. Public endpoints stay
+ * available to the models permission; loopback, link-local, and private
+ * addresses require settings so a models operator cannot probe the host
+ * network.
+ */
+function modelEndpoint(raw: string, label: string, user: SessionUser | undefined): string {
+  let url: URL
+  try { url = new URL(raw) } catch { throw new InvalidRequestError(`${label} must be an http(s) URL`) }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new InvalidRequestError(`${label} must be an http(s) URL`)
+  if (privateModelHost(url.hostname) && user?.permissions.includes('settings') !== true) {
+    throw new AuthError(403, 'forbidden', `${label} requires the settings permission for local or private addresses`)
+  }
+  return url.toString()
+}
+
 function requiredPermission(method: string, segments: string[]): Permission | undefined {
   const first = segments[0] ?? ''
   const isReadOnlyGet = method === 'GET' && [
@@ -550,7 +583,7 @@ async function route(
   if (segments[0] === 'probe-embedding-dimensions' && method === 'POST') {
     return service.probeEmbeddingDimensions({
       ...(typeof body.provider === 'string' ? { provider: body.provider as EmbeddingProvider } : {}),
-      ...(typeof body.baseUrl === 'string' ? { baseUrl: body.baseUrl } : {}),
+      ...(typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? { baseUrl: modelEndpoint(body.baseUrl, 'baseUrl', user) } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
     })
@@ -606,13 +639,14 @@ async function route(
   // /local-ollama (pull/tags/status) — Ollama model management
   if (segments[0] === 'local-ollama') {
     if (segments[1] === 'tags' && method === 'GET') {
-      return { models: await service.listOllamaModels(typeof query.get('baseUrl') === 'string' ? query.get('baseUrl')! : '') }
+      const tagsUrl = query.get('baseUrl')
+      return { models: await service.listOllamaModels(tagsUrl === null || tagsUrl.trim() === '' ? '' : modelEndpoint(tagsUrl, 'baseUrl', user)) }
     }
     if (segments[1] === 'pull' && method === 'POST') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
       // Fire-and-forget with status polling (same posture as local models).
-      const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl : ''
+      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
       void service.pullOllamaModel(model, baseUrl).catch(() => {})
       return { started: true }
     }
@@ -625,7 +659,7 @@ async function route(
     if (segments[1] === 'delete' && method === 'DELETE') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
-      const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl : ''
+      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
       await service.deleteOllamaModel(model, baseUrl)
       return { deleted: true }
     }
@@ -866,7 +900,7 @@ async function route(
                   : 0
                 return total + Math.ceil(encoded * 0.75)
               }, 0)
-              const used = service.usageOverview().users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+              const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
               if (used + incoming > limit) {
                 throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow ${incoming} more bytes`)
               }
