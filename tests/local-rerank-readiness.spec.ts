@@ -28,12 +28,22 @@ describe('local rerank readiness gate', () => {
       .rejects.toMatchObject({ code: 'unsupported_model' })
   })
 
+  it('rejects a truncated weights file as not downloaded', async () => {
+    const modelRoot = join(root, 'Xenova', 'bge-reranker-base')
+    await mkdir(join(modelRoot, 'onnx'), { recursive: true })
+    await writeFile(join(modelRoot, 'config.json'), '{}')
+    await writeFile(join(modelRoot, 'tokenizer.json'), '{}')
+    await writeFile(join(modelRoot, 'onnx', 'model.onnx'), Buffer.alloc(1024))
+    await expect(assertLocalRerankerReady('Xenova/bge-reranker-base'))
+      .rejects.toMatchObject({ code: 'model_not_downloaded' })
+  })
+
   it('treats complete legacy files without a readiness marker as unverified', async () => {
     const modelRoot = join(root, 'Xenova', 'bge-reranker-base')
     await mkdir(join(modelRoot, 'onnx'), { recursive: true })
     await writeFile(join(modelRoot, 'config.json'), '{}')
     await writeFile(join(modelRoot, 'tokenizer.json'), '{}')
-    await writeFile(join(modelRoot, 'onnx', 'model.onnx'), 'weights')
+    await writeFile(join(modelRoot, 'onnx', 'model.onnx'), Buffer.alloc(1_000_000))
     await expect(assertLocalRerankerReady('Xenova/bge-reranker-base'))
       .rejects.toMatchObject({ code: 'model_unhealthy' })
   })

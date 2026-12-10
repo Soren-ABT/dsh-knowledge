@@ -83,6 +83,8 @@ const READY_FILE = '.dsh-rerank-ready.json'
  *  cache load, and far shorter than "forever", which is what a latched flag used
  *  to mean. */
 const RERANK_STATUS_STALE_MS = 2 * 60_000
+/** A cross-encoder ONNX below this size is a truncated download, not a model. */
+const MIN_RERANK_WEIGHTS_BYTES = 1_000_000
 const liveRerankStatus = new Map<string, LiveRerankStatus>()
 const cancelledRerankers = new Set<string>()
 const readinessCache = new Map<string, { cacheDir: string; record: ReadinessRecord }>()
@@ -180,12 +182,12 @@ async function findModel(id: string): Promise<LocalModelDescriptor> {
   return descriptor
 }
 
-async function modelFingerprint(modelId: string): Promise<{ fingerprint: string; complete: boolean }> {
+async function modelFingerprint(modelId: string, minWeightsBytes = 0): Promise<{ fingerprint: string; complete: boolean }> {
   const root = join(localModelCacheDir(), modelId)
   const entries: Array<{ path: string; size: number; mtimeMs: number }> = []
   let hasConfig = false
   let hasTokenizer = false
-  let hasWeights = false
+  let weightsBytes = 0
   async function walk(dir: string): Promise<void> {
     const children = await readdir(dir, { withFileTypes: true })
     for (const child of children) {
@@ -198,16 +200,17 @@ async function modelFingerprint(modelId: string): Promise<{ fingerprint: string;
         entries.push({ path: rel, size: info.size, mtimeMs: Math.trunc(info.mtimeMs) })
         if (rel === 'config.json') hasConfig = info.size > 0
         if (/tokenizer|vocab|sentencepiece|spiece/i.test(rel)) hasTokenizer ||= info.size > 0
-        if (rel.endsWith('.onnx')) hasWeights ||= info.size > 0
+        if (rel.endsWith('.onnx')) weightsBytes += info.size
       }
     }
   }
   try { await walk(root) } catch { return { fingerprint: '', complete: false } }
   entries.sort((a, b) => a.path.localeCompare(b.path))
+  const hasWeights = weightsBytes > 0 && weightsBytes >= minWeightsBytes
   return { fingerprint: createHash('sha256').update(JSON.stringify(entries)).digest('hex'), complete: hasConfig && hasTokenizer && hasWeights }
 }
 
-async function readReadiness(modelId: string): Promise<ReadinessRecord | undefined> {
+async function readReadiness(modelId: string, minWeightsBytes = 0): Promise<ReadinessRecord | undefined> {
   const cacheDir = localModelCacheDir()
   const cached = readinessCache.get(modelId)
   if (cached?.cacheDir === cacheDir) return cached.record
@@ -215,7 +218,7 @@ async function readReadiness(modelId: string): Promise<ReadinessRecord | undefin
     const record = JSON.parse(await readFile(readinessPath(modelId), 'utf8')) as ReadinessRecord
     if (record.schemaVersion !== 1 || record.modelId !== modelId || record.kind !== 'reranking'
       || record.runtime?.transformers !== LOCAL_MODEL_RUNTIME.transformers || record.runtime?.onnxruntime !== LOCAL_MODEL_RUNTIME.onnxruntime) return undefined
-    const current = await modelFingerprint(modelId)
+    const current = await modelFingerprint(modelId, minWeightsBytes)
     if (!current.complete || current.fingerprint !== record.fingerprint) return undefined
     readinessCache.set(modelId, { cacheDir, record })
     return record
@@ -223,7 +226,7 @@ async function readReadiness(modelId: string): Promise<ReadinessRecord | undefin
 }
 
 async function writeReadiness(descriptor: LocalModelDescriptor, latencyMs: number): Promise<ReadinessRecord> {
-  const files = await modelFingerprint(descriptor.id)
+  const files = await modelFingerprint(descriptor.id, MIN_RERANK_WEIGHTS_BYTES)
   if (!files.complete) throw new Error('local rerank model cache is incomplete')
   const record: ReadinessRecord = {
     schemaVersion: 1, modelId: descriptor.id, kind: 'reranking', support: descriptor.support ?? 'experimental',
@@ -388,9 +391,9 @@ export async function assertLocalRerankerReady(modelId: string): Promise<void> {
     throw new LocalRerankError('model_checking', '本地重排模型正在下载或验证，请稍后重试', true)
   }
   if (live?.status === 'unhealthy' || live?.status === 'error') throw new LocalRerankError('model_unhealthy', '本地重排模型验证失败，请在设置中重新验证', false)
-  const files = await modelFingerprint(modelId)
+  const files = await modelFingerprint(modelId, MIN_RERANK_WEIGHTS_BYTES)
   if (!files.complete) throw new LocalRerankError('model_not_downloaded', '本地重排模型尚未下载，请在设置 → 本地模型中下载', false)
-  if (await readReadiness(modelId) === undefined) throw new LocalRerankError('model_unhealthy', '本地重排模型尚未通过兼容性验证，请在设置中运行自检', false)
+  if (await readReadiness(modelId, MIN_RERANK_WEIGHTS_BYTES) === undefined) throw new LocalRerankError('model_unhealthy', '本地重排模型尚未通过兼容性验证，请在设置中运行自检', false)
 }
 
 export function localRerankActionFor(code: LocalRerankFailureCode): 'download_model' | 'run_self_test' | 'check_config' | 'retry_later' {

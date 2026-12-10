@@ -64,7 +64,7 @@ export interface SmbCoordinates {
 /** One permission snapshot entry copied from Microsoft Graph for a drive item. */
 export interface SharePointAclEntry {
   readonly kind: 'user' | 'group'
-  /** Entra object id of the user or group. */
+  /** Entra object id, user principal name, or group display name. */
   readonly principal: string
   /** Graph role; every role grants read access in this layer. */
   readonly permission: 'read' | 'write' | 'full'

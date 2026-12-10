@@ -322,6 +322,25 @@ describe('SharePoint Graph vocabulary', () => {
     ])
   })
 
+  it('keeps readable account names alongside Entra object ids', () => {
+    const entries = aclEntriesFromPermissions([
+      {
+        roles: ['read'],
+        grantedToV2: { user: { id: '11111111-1111-1111-1111-111111111111', userPrincipalName: 'alice@corp.example' } },
+        grantedToIdentitiesV2: [{ group: { id: '22222222-2222-2222-2222-222222222222', displayName: 'KB-Readers' } }],
+      },
+    ])
+    expect(entries.map(entry => `${entry.kind}:${entry.principal}`).sort()).toEqual([
+      'group:22222222-2222-2222-2222-222222222222',
+      'group:KB-Readers',
+      'user:11111111-1111-1111-1111-111111111111',
+      'user:alice@corp.example',
+    ])
+    const acl = [{ kind: 'user' as const, principal: 'alice@corp.example', permission: 'read' as const }]
+    const document = { id: 'd', baseId: 'b', title: 'd', sourceType: 'file' as const, charCount: 1, chunkCount: 1, createdAt: 1, acl }
+    expect(sharePointAllows(toUser('alice@corp.example'), document)).toBe(true)
+  })
+
   it('matches graph ACL entries by account id or group id and fails closed', () => {
     const document = (patch: Partial<KnowledgeDocument>): KnowledgeDocument => ({
       id: 'd', baseId: 'b', title: 'd', sourceType: 'file', charCount: 1, chunkCount: 1, createdAt: 1, ...patch,

@@ -299,8 +299,13 @@ export function aclEntriesFromPermissions(permissions: readonly GraphPermission[
       ...(permission.grantedTo !== undefined ? [permission.grantedTo] : []),
     ]
     for (const identity of identities) {
+      // Match Entra object ids and the account forms the AD session carries:
+      // UPN for users, display name for groups. Graph does not guarantee either
+      // field, so both the id and the readable form are recorded when present.
       pushEntry(entries, 'user', identity.user?.id, role, rank)
+      pushEntry(entries, 'user', identity.user?.userPrincipalName, role, rank)
       pushEntry(entries, 'group', identity.group?.id, role, rank)
+      pushEntry(entries, 'group', identity.group?.displayName, role, rank)
     }
   }
   return [...entries.values()]

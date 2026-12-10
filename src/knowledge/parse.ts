@@ -332,8 +332,14 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
       // that produced it and let Ovis fill the empty pages (it reuses native
       // text page by page). Pure text documents skip OCR entirely.
       if (pageLengths !== undefined && pageLengths.some(length => length < 20)) {
-        const recognized = await ocrFallback(buffer)
-        if (recognized.trim().length >= text.trim().length * 0.8) return recognized
+        // OCR enriches the text layer but is never allowed to discard a usable
+        // extraction: an Ovis failure leaves the native text in place.
+        try {
+          const recognized = await ocrFallback(buffer)
+          if (recognized.trim().length >= text.trim().length * 0.8) return recognized
+        } catch {
+          // keep the extraction; the scanned inserts stay unindexed this pass
+        }
       }
       return text
     }
@@ -344,7 +350,12 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
       // reassembly unavailable — fall through to OCR
     }
     if (averageLineLength(reassembled) >= 12 && reassembled.trim().length > 0) return reassembled
-    const recognized = await ocrFallback(buffer)
+    let recognized = ''
+    try {
+      recognized = await ocrFallback(buffer)
+    } catch {
+      // continue to anydoc
+    }
     if (recognized.trim().length > 0) return recognized
     // anydoc as the last resort before the fragmented original.
     try {
