@@ -69,7 +69,10 @@ export class IgpuEmbedder {
     // A worker that exits immediately (unsupported device, missing model) can
     // make a late stdin write fail with EPIPE; surface it as a request error
     // instead of an unhandled stream event.
-    child.stdin.on('error', error => this.failAll(error))
+    child.stdin.on('error', error => {
+      if (this.child !== child) return
+      this.failAll(error)
+    })
     child.on('exit', () => {
       if (this.child !== child) return
       this.child = undefined
