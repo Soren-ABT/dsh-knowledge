@@ -142,7 +142,7 @@ The server prints a line in this form:
 dsh web: http://127.0.0.1:3095/?token=<process-token>
 ```
 
-The token comes from the DSH host process, not from dsh-knowledge. DSH mints a launch token at startup, adds it to the advertised URL, and exchanges it for a signed, HttpOnly browser cookie when the page is opened. The plugin does not have a separate setup token.
+The URL token comes from the DSH host process, not from dsh-knowledge. DSH mints a launch token at startup, adds it to the advertised URL, and exchanges it for a signed, HttpOnly browser cookie when the page is opened. First-run admin setup uses a separate one-time token: the service prints `knowledge: first-run admin setup token: ...` to its log, and the Set admin password request must include it. Forwarded requests are refused.
 
 Operational consequences:
 

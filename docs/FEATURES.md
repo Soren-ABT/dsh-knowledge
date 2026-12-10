@@ -1170,12 +1170,15 @@ view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
 the caches prune to 60 entries. An initial citation click scans outward from the
 requested page in both directions, nearest page first, under a total budget of
-200 pages including the requested page. When the passage is not inside that
-window the note says which pages were searched and Prev/Next can reach the rest.
-Nothing in this path runs during ingestion.
+200 pages including the requested page. Pages load eight at a time, results are
+checked before the next batch, and each batch yields to the event loop; at most
+two scans run concurrently. When the passage is not inside that window the note
+says which pages were searched and Prev/Next can reach the rest. Nothing in this
+path runs during ingestion.
 
-The cited passage draws as a persistent translucent amber block with a 1px
-border. There is no animation, so the overlay does not move or pulse.
+The cited passage draws as a translucent amber block with a left border. A
+1.8-second pulse settles into a persistent translucent background;
+`prefers-reduced-motion` disables the pulse.
 
 If the cited chunk id is not in the first 2,000 chunks, `chunk` is undefined,
 the text is shown from the top, and the "could not be located" message is not
@@ -1243,8 +1246,10 @@ First-run bootstrap in `local` mode:
 - `authStatus` reports `bootstrap: true` while no hash exists.
 - Login answers 409 `password_required`.
 - `POST /auth/password` is allowed without a session only while `bootstrap` is
-  true, and only from a loopback peer. It sets the hash, signs the operator in,
-  and returns a signed-in status.
+  true, and only from a loopback peer. It requires `setupToken`, the random
+  token the service prints to its log at first start, and refuses requests
+  carrying `Forwarded`, `X-Forwarded-For`, or `X-Real-IP`. It sets the hash,
+  signs the operator in, and returns a signed-in status.
 - Later password changes require a session with `settings`.
 - A non-loopback first-run attempt answers 403.
 
@@ -1403,7 +1408,8 @@ return one.
 - A storage limit is enforced only on `POST /bases/:id/files-batch` when the
   caller lacks `settings` and owns the base. The incoming estimate is
   `ceil(base64 length * 0.75)` summed over the batch. Usage is the same
-  estimate shown in `usageOverview`: source chars plus
+  estimate shown in `usageOverview`: stored raw file bytes (or source chars
+  when no raw file exists) plus source chars plus
   `chunks * (1024 * 4 + 256)` plus 512 bytes per document. Single-document
   adds, path imports, URL imports, and SharePoint sync are not quota-checked.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
@@ -1615,7 +1621,7 @@ Permission quirks that follow from the map, not from intent:
 | `GET /knowledge/model-suggestions` | `models` | none | `{embedding[], local[], rerank[], ollamaEmbedding[], ollamaVision[]}`. |
 | `GET /knowledge/local-models` | `models` | none | `LocalModelSummary[]` with status, progress, health, support, dimensions, latency. |
 | `GET /knowledge/local-model-status` | `read` | query `model?` | `LocalModelStatus`. |
-| `POST /knowledge/probe-embedding-dimensions` | `models` | `{provider?, baseUrl?, model?, apiKey?}` | Vector width. Local catalog models answer without loading. |
+| `POST /knowledge/probe-embedding-dimensions` | `models`; `settings` when `baseUrl` is private or loopback | `{provider?, baseUrl?, model?, apiKey?}` | Vector width. Local catalog models answer without loading. Non-http(s) URLs answer 400. |
 | `POST /knowledge/local-models/download` | `models` | query `model` | Model summary; download runs in the worker. |
 | `POST /knowledge/local-models/cancel` | `models` | query `model` | Model summary. |
 | `DELETE /knowledge/local-models/remove` | `models` | query `model` | Model summary. |

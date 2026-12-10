@@ -1454,10 +1454,11 @@ function KnowledgeWorkspace(props: {
     const trimmed = query.trim()
     if (trimmed === '') return
     const seq = ++searchSeq.current
+    const nav = navSeq.current
     setSearchQuery(trimmed)
     await run(async () => {
       const result = await api.search({ query: trimmed, baseId: selectedBaseId ?? undefined })
-      if (seq !== searchSeq.current) return
+      if (seq !== searchSeq.current || nav !== navSeq.current) return
       setHits(result.hits)
       setSearchMeta({ reranked: result.reranked, elapsedMs: result.elapsedMs, ...(result.rerank !== undefined ? { rerank: result.rerank } : {}) })
       setRecallHistory(prev => [{ id: Date.now(), query: trimmed, time: Date.now() }, ...prev].slice(0, 20))
