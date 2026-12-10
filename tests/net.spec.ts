@@ -109,7 +109,7 @@ describe('validated host pinning', () => {
     vi.stubGlobal('fetch', fetchMock)
     const response = await httpFetchPinned('http://approved.test/v1/embeddings', { retries: 0 })
     expect(await response.text()).toBe('ok')
-    const options = fetchMock.mock.calls[0]?.[1] as { dispatcher?: unknown } | undefined
+    const options = (fetchMock.mock.calls[0] as unknown as [unknown, { dispatcher?: unknown }] | undefined)?.[1]
     expect(options?.dispatcher).toBeDefined()
   })
 })
