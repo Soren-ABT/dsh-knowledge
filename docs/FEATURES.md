@@ -1168,7 +1168,10 @@ cannot be located shows the page with a `no-match` note. A page with no text
 layer reports `scan` and shows the page image plus a note to use the Markdown
 view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
-the caches prune to 60 entries. Nothing in this path runs during ingestion.
+the caches prune to 60 entries. An initial citation click scans outward from the
+requested page, up to 200 pages; when the passage is not in that window the note
+says so, and Prev/Next can reach the remaining pages. Nothing in this path runs
+during ingestion.
 
 The cited passage draws as a persistent translucent amber block with a left
 border. There is no animation, so the overlay does not move or pulse.

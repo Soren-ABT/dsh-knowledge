@@ -220,14 +220,22 @@ def member_group_names(dc):
                      attrs=["tokenGroups", "objectClass"])[0]
     current = {str(ndr_unpack(security.dom_sid, value)) for value in user["tokenGroups"]}
     effective = set(token) & current
-    rows = db.search(base=db.domain_dn(), scope=ldb.SCOPE_SUBTREE,
-                     expression="(objectClass=group)",
-                     attrs=["objectSid", "sAMAccountName"])
+    # Resolve each effective SID directly. A subtree scan of every group is
+    # slow on large directories and can hit the login timeout.
     names = []
-    for row in rows:
-        sid = str(ndr_unpack(security.dom_sid, bytes(row["objectSid"][0])))
-        if sid in effective:
-            names.append(str(row["sAMAccountName"]))
+    for sid in sorted(effective):
+        if sid == token[0]:
+            continue
+        try:
+            row = db.search(base="<SID=" + sid + ">", scope=ldb.SCOPE_BASE,
+                            attrs=["objectSid", "sAMAccountName"])
+        except ldb.LdbError:
+            continue
+        if len(row) == 0:
+            continue
+        name = row[0].get("sAMAccountName")
+        if name is not None:
+            names.append(str(name[0]))
     return names
 
 

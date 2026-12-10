@@ -239,7 +239,10 @@ export class AuthService {
         // Keep every domain group in the session so those checks can match.
         const directoryGroups = this.ad.memberGroups === undefined
           ? policyGroups
-          : await this.ad.memberGroups(ticket).catch(() => policyGroups)
+          : await this.ad.memberGroups(ticket).catch(error => {
+            this.deps.logger.warn(`knowledge: directory group lookup failed; SharePoint group ACLs may not match: ${error instanceof Error ? error.message : String(error)}`)
+            return policyGroups
+          })
         groups = [...new Set([...policyGroups, ...directoryGroups])]
       } catch {
         // A reachable KDC but an unavailable LDAP/group service is an outage,

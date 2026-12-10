@@ -226,25 +226,33 @@ function ocrMinFreeGpuMiB(): number {
   return Number.isFinite(configured) ? configured : OCR_MIN_FREE_GPU_MIB_DEFAULT
 }
 
-function gpuFreeMiB(): Promise<number | undefined> {
+/** The device CUDA will hand to Ovis, matching CUDA_VISIBLE_DEVICES. */
+function ocrGpuId(): string {
+  const visible = process.env.CUDA_VISIBLE_DEVICES ?? process.env.NVIDIA_VISIBLE_DEVICES
+  if (visible !== undefined) {
+    const first = visible.split(',')[0]?.trim()
+    if (first !== undefined && first !== '' && first !== '-1') return first
+  }
+  return '0'
+}
+
+function gpuFreeMiB(device: string): Promise<number | undefined> {
   return new Promise(resolve => {
     execFile(
       'nvidia-smi',
-      ['--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits'],
+      [`--id=${device}`, '--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits'],
       { timeout: 5000 },
       (error, stdout) => {
         if (error !== null) {
           resolve(undefined)
           return
         }
-        // Ovis chooses its CUDA device itself; use the tightest GPU so a
-        // multi-GPU host cannot pass the check on the idle card and then
-        // contend on the busy one.
-        const free = stdout.trim().split('\n').map(line => {
-          const [total, used] = line.split(',').map(Number)
-          return total !== undefined && used !== undefined && Number.isFinite(total) && Number.isFinite(used) ? total - used : undefined
-        }).filter((value): value is number => value !== undefined)
-        resolve(free.length === 0 ? undefined : Math.min(...free))
+        // Query only the device Ovis will use. Taking the minimum over every
+        // GPU rejected OCR on hosts with a small display card.
+        const line = stdout.trim().split('\n')[0]
+        if (line === undefined) { resolve(undefined); return }
+        const [total, used] = line.split(',').map(Number)
+        resolve(total !== undefined && used !== undefined && Number.isFinite(total) && Number.isFinite(used) ? total - used : undefined)
       },
     )
   })
@@ -266,9 +274,18 @@ export async function ovisOcrPdfText(bytes: Uint8Array): Promise<string> {
     // Park bulk GPU lanes before the memory probe: the lane's in-flight batch
     // must be killed and release VRAM first, or OCR sees a false "too busy".
     ocrActivityListener?.(true)
-    await new Promise(resolve => setTimeout(resolve, 150))
     const limit = ocrMinFreeGpuMiB()
-    const free = limit > 0 ? await gpuFreeMiB() : undefined
+    let free: number | undefined
+    if (limit > 0) {
+      // The paused bulk lane releases VRAM asynchronously; poll briefly instead
+      // of assuming a fixed sleep is enough.
+      const deadline = Date.now() + 2_000
+      for (;;) {
+        free = await gpuFreeMiB(ocrGpuId())
+        if (free === undefined || free >= limit || Date.now() >= deadline) break
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+    }
     if (free !== undefined && free < limit) {
       throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
     }

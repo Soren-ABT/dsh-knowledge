@@ -101,8 +101,9 @@ export async function readPdfPageText(bytes: Uint8Array, pageIndex: number): Pro
   const doc = lib.Document.openDocument(bytes, 'application/pdf')
   const pageCount = doc.countPages()
   const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
-  const page = doc.loadPage(index)
+  let page: ReturnType<typeof doc.loadPage> | undefined
   try {
+    page = doc.loadPage(index)
     const bounds = boundsOf(page)
     // Structured-text boxes are in page space; translate to the page's own
     // origin so the renderer (which crops to that origin) and the overlay use
@@ -114,7 +115,7 @@ export async function readPdfPageText(bytes: Uint8Array, pageIndex: number): Pro
     }))
     return { width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount }
   } finally {
-    page.destroy?.()
+    page?.destroy?.()
     doc.destroy?.()
   }
 }
@@ -128,15 +129,17 @@ export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number
   try {
     for (const requested of pages) {
       const index = Math.max(0, Math.min(pageCount - 1, requested))
-      const page = doc.loadPage(index)
+      let page: ReturnType<typeof doc.loadPage> | undefined
       try {
+        page = doc.loadPage(index)
         const bounds = boundsOf(page)
         const lines = linesOf(page).map(line => ({ ...line, x: line.x - bounds.x, y: line.y - bounds.y }))
         results.push({ width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount })
       } catch {
+        // One corrupt page must not abandon the rest of the scan.
         results.push(undefined)
       } finally {
-        page.destroy?.()
+        page?.destroy?.()
       }
     }
     return results
@@ -151,15 +154,17 @@ const renderWaiters: Array<() => void> = []
 
 async function acquireRenderSlot(): Promise<void> {
   // Cap concurrent page rasterization: each large page holds a substantial
-  // RGB buffer, and several sidebar tabs can request images at once.
+  // RGB buffer, and several sidebar tabs can request images at once. A woken
+  // waiter receives the slot from release() rather than incrementing again,
+  // so the cap cannot leak to 3 during hand-off.
   if (activeRenders < 2) { activeRenders += 1; return }
   await new Promise<void>(resolve => { renderWaiters.push(resolve) })
-  activeRenders += 1
 }
 
 function releaseRenderSlot(): void {
-  activeRenders = Math.max(0, activeRenders - 1)
-  renderWaiters.shift()?.()
+  const next = renderWaiters.shift()
+  if (next !== undefined) next()
+  else activeRenders = Math.max(0, activeRenders - 1)
 }
 
 export async function renderPdfPage(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
@@ -185,7 +190,9 @@ async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Prom
     const MAX_PIXELS = 12_000_000
     const ideal = 1.5
     const limit = bounds.w > 0 && bounds.h > 0 ? Math.sqrt(MAX_PIXELS / (bounds.w * bounds.h)) : ideal
-    const scale = Math.max(0.25, Math.min(ideal, Number.isFinite(limit) ? limit : ideal))
+    // No fixed floor: a very large MediaBox needs a smaller scale to stay
+    // inside the pixel budget. 0.005 still yields a visible thumbnail.
+    const scale = Math.max(0.005, Math.min(ideal, Number.isFinite(limit) ? limit : ideal))
     const pixmap = page.toPixmap(lib.Matrix.scale(scale, scale), lib.ColorSpace.DeviceRGB, false)
     try {
       return { width: pixmap.getWidth(), height: pixmap.getHeight(), png: pixmap.asPNG(), pageCount }

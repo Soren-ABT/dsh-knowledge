@@ -4607,13 +4607,18 @@ export class KnowledgeService extends Service {
       if (missing.length === 0) return results
       try {
         const loaded = await readPdfPagesText(raw.bytes, missing)
+        // Keep the freshly loaded pages alive in the return value: the cache
+        // prunes to 60 entries, so reading them back from the map alone would
+        // lose most of a 200-page scan.
+        const fresh = new Map<number, PdfPageText & { pageCount: number }>()
         missing.forEach((page, index) => {
           const text = loaded[index]
           if (text === undefined) return
+          fresh.set(page, text)
           this.citationPageTexts.set(`${documentId}:${revision}:${page}`, { at: Date.now(), page: text })
         })
         this.pruneCitationCache(this.citationPageTexts)
-        return pages.map((page, index) => results[index] ?? this.citationPageTexts.get(`${documentId}:${revision}:${page}`)?.page)
+        return pages.map((page, index) => results[index] ?? fresh.get(page))
       } catch (error) {
         this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${missing.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
         return results
