@@ -1151,7 +1151,22 @@ The viewer:
    cited passage could not be located; showing the document from the top."
 
 
-### 5.6 Sidebar Original viewer
+#### 5.6 Scanned pages: OCR word boxes
+
+The Original viewer never relies on OCR at ingestion time. When a PDF page has no
+text layer, the viewer renders the page, runs the system `tesseract` binary in TSV
+mode, and matches the cited chunk's tokens against recognized word boxes. The
+longest contiguous token run wins, with punctuation, case, and small recognition
+differences tolerated. Matching line boxes are normalized and drawn over the page
+image. Results are cached per document revision and page for ten minutes, at most
+40 pages, and `tesseract` runs only on a citation click.
+
+This is a view-time fallback, not ingestion work. Scans still take the same import
+path and the same embeddings. Recognition can differ from the OvisOCR3 text that
+formed the chunk, so the note states that OCR word boxes are approximate. Without
+the `tesseract` binary the viewer keeps the page image and falls back to the
+Markdown Source tab.
+## 5.6 Sidebar Original viewer
 
 The `↗ original` link opens `dsh-knowledge-original`. For a PDF, the tab renders
 the cited page as a PNG and overlays the cited text with normalized amber boxes.
