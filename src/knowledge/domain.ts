@@ -33,7 +33,9 @@ const sharePointAclEntrySchema = z.object({
   permission: z.enum(['read', 'write', 'full']),
 })
 
-/** Per-base config overrides, validated at the durable boundary. */
+/** Per-base config overrides, validated at the durable boundary. Unknown keys
+ *  are stripped on read (never rejected), so a store written by an older release
+ *  with a removed switch still opens. */
 export const baseConfigSchema = z.object({
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
@@ -93,8 +95,6 @@ export const baseConfigSchema = z.object({
   /** Proactive auto-retrieval on every user message. */
   autoRetrieve: z.boolean().optional(),
   autoRetrieveMode: z.enum(['first', 'every', 'manual']).optional(),
-  /** Legacy switch from 0.9.21 and earlier; accepted so existing stores still open, ignored. */
-  aclMode: z.enum(['prefilter', 'postfilter']).optional(),
   acknowledgeFirst: z.boolean().optional(),
   notificationWebhookUrl: z.string().optional(),
   injectUsagePrompt: z.boolean().optional(),
@@ -163,6 +163,9 @@ const documentSchema = z.object({
    *  (Cherry's pathStorage): reindexing the container rescans the path and
    *  picks up new/removed files. Absent on legacy/created containers. */
   sourcePath: z.string().optional(),
+  /** Size and floor(mtime) of the live local source at the last import. */
+  fileSize: z.number().int().gte(0).optional(),
+  fileMtime: z.number().int().gte(0).optional(),
   sharePointDriveId: z.string().optional(),
   sharePointItemId: z.string().optional(),
   sharePointPath: z.string().optional(),
@@ -189,9 +192,10 @@ const documentSchema = z.object({
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),
   createdAt: z.number(),
   updatedAt: z.number().optional(),
-}).passthrough()
+})
 
-/** Runtime overrides merged over the plugin Config defaults (user-editable). */
+/** Runtime overrides merged over the plugin Config defaults (user-editable).
+ *  Like {@link baseConfigSchema}, unknown keys are stripped on read. */
 export const configOverridesSchema = z.object({
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
@@ -248,8 +252,6 @@ export const configOverridesSchema = z.object({
   autoRepairMaxDocuments: z.number().int().min(0).optional(),
   autoRetrieve: z.boolean().optional(),
   autoRetrieveMode: z.enum(['first', 'every', 'manual']).optional(),
-  /** Legacy switch from 0.9.21 and earlier; accepted so existing stores still open, ignored. */
-  aclMode: z.enum(['prefilter', 'postfilter']).optional(),
   acknowledgeFirst: z.boolean().optional(),
   notificationWebhookUrl: z.string().optional(),
   autoRetrieveCitation: z.boolean().optional(),
@@ -265,7 +267,7 @@ export const configOverridesSchema = z.object({
   sharepointClientSecret: z.string().optional(),
   sharepointBaseUrl: z.string().optional(),
   sharepointTokenUrl: z.string().optional(),
-}).passthrough()
+})
 
 /** Partial runtime config stored in the domain global slot. */
 export interface ConfigOverrides {
@@ -318,7 +320,7 @@ export interface ConfigOverrides {
   semanticChunkThreshold?: number
   chunkTokenLimit?: number
   conflictStrategy?: 'keep' | 'replace' | 'rename'
-  /** Documents one directory import processes at once (1–8). */
+  /** Documents one directory import processes at once (durable 1–64; runtime 1–8). */
   importConcurrency?: number
   urlRefreshHours?: number
   imageCaptionProvider?: 'off' | 'openai' | 'ollama'

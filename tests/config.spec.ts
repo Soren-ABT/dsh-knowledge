@@ -50,8 +50,21 @@ const base: Config = {
 }
 
 describe('resolveConfig', () => {
-  it('ignores the removed aclMode key in an old deployment config', () => {
-    expect(() => resolveConfig(base, { aclMode: 'postfilter' } as never)).not.toThrow()
+  it('opens a legacy 0.9.21 store payload after the dead aclMode key was removed', () => {
+    // Unknown keys are stripped, not required: the durable boundary must keep
+    // accepting a store written while aclMode was still serialized.
+    const legacyBase = baseConfigSchema.parse({
+      embeddingModel: 'legacy-model',
+      importConcurrency: 16,
+      aclMode: 'postfilter',
+    })
+    expect(legacyBase).toEqual({ embeddingModel: 'legacy-model', importConcurrency: 16 })
+    const legacyOverrides = configOverridesSchema.parse({
+      embeddingModel: 'legacy-model',
+      importConcurrency: 16,
+      aclMode: 'postfilter',
+    })
+    expect(legacyOverrides).toEqual({ embeddingModel: 'legacy-model', importConcurrency: 16 })
   })
 
   it('uses deployment defaults with empty overrides', () => {
