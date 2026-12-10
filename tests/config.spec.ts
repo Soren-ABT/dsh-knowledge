@@ -232,7 +232,8 @@ describe('resolveConfig', () => {
     // here is stripped on save and the panel silently snaps back to 2.
     expect(configOverridesSchema.parse({ importConcurrency: 6 })).toEqual({ importConcurrency: 6 })
     expect(baseConfigSchema.parse({ importConcurrency: 6 })).toEqual({ importConcurrency: 6 })
-    expect(() => configOverridesSchema.parse({ importConcurrency: 9 })).toThrow()
+    expect(configOverridesSchema.parse({ importConcurrency: 9 })).toEqual({ importConcurrency: 9 })
+    expect(() => configOverridesSchema.parse({ importConcurrency: 65 })).toThrow()
     expect(() => baseConfigSchema.parse({ importConcurrency: 0 })).toThrow()
   })
 
@@ -301,4 +302,10 @@ describe('local model registry', () => {
       expect(() => validateHuggingFaceRepoId(value)).toThrow('invalid Hugging Face')
     }
   })
+  it('accepts a legacy import concurrency above the runtime ceiling', () => {
+    expect(configOverridesSchema.safeParse({ importConcurrency: 16 }).success).toBe(true)
+    const resolved = resolveConfig({ ...base, importConcurrency: 16 }, {})
+    expect(resolved.importConcurrency).toBe(8)
+  })
+
 })

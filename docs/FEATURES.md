@@ -673,6 +673,13 @@ The legacy chunk migration is resumable per document: it reads the JSON file,
 groups chunks by document, skips documents that already have chunk rows, and
 inserts the rest. A crash resumes the documents it never reached.
 
+Directory imports persist an intent record at
+`<DSH_HOME>/storages/knowledge-resume.json` before the first file is read. A
+hard kill leaves that record, and the next boot resumes the same source path
+while skipping documents already indexed by content hash. Completing or
+cancelling the import removes it. A record whose base no longer exists is
+dropped with a warning instead of restarting a dead import.
+
 ### 3.4 Generation journal and recovery
 
 On open, before any import resumes:

@@ -78,8 +78,8 @@ export const baseConfigSchema = z.object({
   semanticChunkThreshold: z.number().gte(0).lte(1).optional(),
   chunkTokenLimit: z.number().int().gte(0).optional(),
   conflictStrategy: z.enum(['keep', 'replace', 'rename']).optional(),
-  /** Documents one directory import processes at once (1–8). */
-  importConcurrency: z.number().int().gte(1).lte(8).optional(),
+  /** Documents one directory import processes at once (1–8 at runtime; legacy overrides above 8 are clamped). */
+  importConcurrency: z.number().int().gte(1).lte(64).optional(),
   urlRefreshHours: z.number().int().gte(0).optional(),
   imageCaptionProvider: z.enum(['off', 'openai', 'ollama']).optional(),
   imageCaptionModel: z.string().optional(),
@@ -93,6 +93,8 @@ export const baseConfigSchema = z.object({
   /** Proactive auto-retrieval on every user message. */
   autoRetrieve: z.boolean().optional(),
   autoRetrieveMode: z.enum(['first', 'every', 'manual']).optional(),
+  /** Legacy switch from 0.9.21 and earlier; accepted so existing stores still open, ignored. */
+  aclMode: z.enum(['prefilter', 'postfilter']).optional(),
   acknowledgeFirst: z.boolean().optional(),
   notificationWebhookUrl: z.string().optional(),
   injectUsagePrompt: z.boolean().optional(),
@@ -187,7 +189,7 @@ const documentSchema = z.object({
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),
   createdAt: z.number(),
   updatedAt: z.number().optional(),
-})
+}).passthrough()
 
 /** Runtime overrides merged over the plugin Config defaults (user-editable). */
 export const configOverridesSchema = z.object({
@@ -235,8 +237,8 @@ export const configOverridesSchema = z.object({
   semanticChunkThreshold: z.number().gte(0).lte(1).optional(),
   chunkTokenLimit: z.number().int().gte(0).optional(),
   conflictStrategy: z.enum(['keep', 'replace', 'rename']).optional(),
-  /** Documents one directory import processes at once (1–8). */
-  importConcurrency: z.number().int().gte(1).lte(8).optional(),
+  /** Documents one directory import processes at once (1–8 at runtime; legacy overrides above 8 are clamped). */
+  importConcurrency: z.number().int().gte(1).lte(64).optional(),
   urlRefreshHours: z.number().int().gte(0).optional(),
   imageCaptionProvider: z.enum(['off', 'openai', 'ollama']).optional(),
   imageCaptionModel: z.string().optional(),
@@ -246,6 +248,8 @@ export const configOverridesSchema = z.object({
   autoRepairMaxDocuments: z.number().int().min(0).optional(),
   autoRetrieve: z.boolean().optional(),
   autoRetrieveMode: z.enum(['first', 'every', 'manual']).optional(),
+  /** Legacy switch from 0.9.21 and earlier; accepted so existing stores still open, ignored. */
+  aclMode: z.enum(['prefilter', 'postfilter']).optional(),
   acknowledgeFirst: z.boolean().optional(),
   notificationWebhookUrl: z.string().optional(),
   autoRetrieveCitation: z.boolean().optional(),
@@ -261,7 +265,7 @@ export const configOverridesSchema = z.object({
   sharepointClientSecret: z.string().optional(),
   sharepointBaseUrl: z.string().optional(),
   sharepointTokenUrl: z.string().optional(),
-})
+}).passthrough()
 
 /** Partial runtime config stored in the domain global slot. */
 export interface ConfigOverrides {

@@ -8,7 +8,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
@@ -26,6 +26,7 @@ import { clampInt } from './bounds.js'
 import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
+import { dshHome } from './ocr3-release.js'
 import { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
 import { webhookSinks, type NotificationSink } from './notify.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
@@ -931,6 +932,11 @@ export class KnowledgeService extends Service {
     })
     void resume.catch(error => this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`))
     this.armUrlRefreshTimer()
+    // Recover a directory import a hard kill interrupted. Scheduled after init
+    // so the server can answer status calls while the scan runs.
+    void this.resumePersistedDirectoryImport().catch(error => {
+      this.ctx.logger.warn(`knowledge: interrupted-import resume failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   // ── scheduled URL refresh (Cherry's snapshot + manual refresh, automated) ──
@@ -982,6 +988,56 @@ export class KnowledgeService extends Service {
    * raw file (crash before/during parse) is re-parsed from source. Runs in
    * the background so startup is not blocked.
    */
+  /** Durable directory-import intent, written before the job starts. */
+  private resumeJobPath(): string {
+    return join(dshHome(), 'storages', 'knowledge-resume.json')
+  }
+
+  private async rememberResumeJob(entry: { baseId: string; path: string }): Promise<void> {
+    const path = this.resumeJobPath()
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      const temporary = `${path}.tmp`
+      await writeFile(temporary, JSON.stringify({ ...entry, startedAt: Date.now() }), { encoding: 'utf8', mode: 0o600 })
+      await rename(temporary, path)
+    } catch (error) {
+      // A read-only home must not block an otherwise valid import.
+      this.ctx.logger.warn(`knowledge: could not persist the import job: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async forgetResumeJob(): Promise<void> {
+    await rm(this.resumeJobPath(), { force: true }).catch(() => undefined)
+  }
+
+  /** Restart an import a previous process had started but never finished. */
+  private async resumePersistedDirectoryImport(): Promise<void> {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(await readFile(this.resumeJobPath(), 'utf8'))
+    } catch {
+      return
+    }
+    const record = parsed as { baseId?: unknown; path?: unknown } | null
+    if (record === null || typeof record.baseId !== 'string' || typeof record.path !== 'string') {
+      await this.forgetResumeJob()
+      return
+    }
+    if (this.store === undefined || this.store.getBase(record.baseId) === undefined) {
+      this.ctx.logger.warn(`knowledge: dropping a persisted import for a base that no longer exists: ${record.baseId}`)
+      await this.forgetResumeJob()
+      return
+    }
+    if ([...this.jobs.values()].some(job => job.kind === 'directory' && !job.done && job.baseId === record.baseId)) return
+    try {
+      this.ctx.logger.info(`knowledge: resuming the interrupted import of ${record.path}`)
+      await this.importDirectory({ baseId: record.baseId, path: record.path })
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not resume the interrupted import: ${error instanceof Error ? error.message : String(error)}`)
+      await this.forgetResumeJob()
+    }
+  }
+
   private async resumeInterruptedDocuments(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
       let reserved = false
@@ -2396,6 +2452,10 @@ export class KnowledgeService extends Service {
       done: false,
       startedAt: Date.now(),
     })
+    // Persist the job before any work starts. A hard kill loses the in-memory
+    // job map; without this record the next process has no idea a 50k import
+    // was in flight and the operator has to discover and restart it by hand.
+    await this.rememberResumeJob({ baseId: request.baseId, path: request.path })
     this.runBackground('directory import job', this.runDirectoryImport(jobId, files))
     return { jobId, total: files.length }
   }
@@ -2647,6 +2707,9 @@ export class KnowledgeService extends Service {
     flushErrors()
     job.done = true
     job.current = ''
+    // The job reached its end (finished or cancelled); a later restart must
+    // not silently restart a completed import.
+    await this.forgetResumeJob()
     try {
       const base = this.requireStore().getBase(job.baseId)
       this.notify(

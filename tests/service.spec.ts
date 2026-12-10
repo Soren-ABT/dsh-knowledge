@@ -2081,4 +2081,46 @@ describe('KnowledgeService', () => {
       })
     }
   })
+  it('persists an interrupted directory import and resumes it on the next start', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kb-resume-import-'))
+    const previous = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    try {
+      const source = join(home, 'source')
+      await mkdir(source, { recursive: true })
+      await writeFile(join(source, 'a.md'), '# A\n\nfirst article')
+      const service = await mountService(new Context(), {
+        chunkStorePath: join(home, 'storages', 'chunks.sqlite'),
+      })
+      const base = await service.createBase({ name: 'resume' })
+      const wait = async (): Promise<void> => {
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          const jobs = service.importJobs()
+          if (jobs.length > 0 && jobs.every(job => job.done)) return
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+        throw new Error('import did not finish')
+      }
+      await service.importDirectory({ baseId: base.id, path: source })
+      await wait()
+      const resumeFile = join(home, 'storages', 'knowledge-resume.json')
+      expect(existsSync(resumeFile)).toBe(false)
+
+      await writeFile(join(source, 'b.md'), '# B\n\nsecond article')
+      writeFileSync(resumeFile, JSON.stringify({ baseId: base.id, path: source, startedAt: Date.now() }), {
+        encoding: 'utf8',
+        mode: 0o600,
+      })
+      await (service as unknown as { resumePersistedDirectoryImport(): Promise<void> })
+        .resumePersistedDirectoryImport()
+      await wait()
+      expect(service.listDocuments(base.id).map(doc => doc.title).sort()).toEqual(['a.md', 'b.md'])
+      expect(existsSync(resumeFile)).toBe(false)
+    } finally {
+      if (previous === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previous
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
 })
