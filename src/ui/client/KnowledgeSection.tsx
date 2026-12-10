@@ -395,6 +395,7 @@ function KnowledgeWorkspace(props: {
   const [sidePanelWidth, setSidePanelWidth] = useState(460)
   const [dragOver, setDragOver] = useState(false)
   const dragDepth = useRef(0)
+  const busyCount = useRef(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dirInputRef = useRef<HTMLInputElement>(null)
 
@@ -423,23 +424,29 @@ function KnowledgeWorkspace(props: {
   }, [])
 
   const run = useCallback(async (fn: () => Promise<void>): Promise<void> => {
+    busyCount.current += 1
     setBusy(true)
     try {
       await fn()
     } catch (err) {
       notify('error', err instanceof Error ? err.message : String(err))
     } finally {
-      setBusy(false)
+      busyCount.current = Math.max(0, busyCount.current - 1)
+      setBusy(busyCount.current > 0)
     }
   }, [notify])
 
   const refreshBases = useCallback(async (): Promise<void> => {
+    const seq = ++refreshSeq.current
     const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
       api.listBases(),
       api.getConfig(),
       api.listGroups(),
       api.getKnowledgeToggle(),
     ])
+    // A slower earlier refresh must not overwrite a newer list (for example
+    // after a delete, when the old response still contains the deleted base).
+    if (seq !== refreshSeq.current) return
     setBases(nextBases)
     setGlobalConfig(nextConfig)
     setGroups(nextGroups)
@@ -498,6 +505,7 @@ function KnowledgeWorkspace(props: {
   // previous selection must never overwrite the current one (rapid A→B
   // switching used to end up showing A's documents under B's selection).
   const navSeq = useRef(0)
+  const refreshSeq = useRef(0)
 
   const selectBase = useCallback(async (id: string): Promise<void> => {
     const seq = ++navSeq.current
@@ -764,6 +772,7 @@ function KnowledgeWorkspace(props: {
   }, [api, run, refreshBases])
 
   const removeBase = useCallback(async (base: BaseSummary): Promise<void> => {
+    navSeq.current += 1
     await run(async () => {
       await api.deleteBase(base.id)
       notify('success', `${t('delete')}: ${base.name}`)
@@ -979,13 +988,14 @@ function KnowledgeWorkspace(props: {
     // first drop — then select it so the rows/progress are visible.
     let baseId = targetBaseId ?? selectedBaseId
     if (baseId === null || baseId === undefined) {
-      const resolved = await api.ensureDefaultBase(nameOf(accepted[0]!))
-      baseId = resolved.baseId
+      // A first drop creates a private base through the normal create route.
+      // The default-base ensure path creates a shared deployment default, which
+      // is wrong for a personal import in an authenticated profile.
+      const created = await api.createBase(nameOf(accepted[0]!), '', '')
+      baseId = created.id
       await refreshBases()
       await selectBase(baseId)
-      if (resolved.baseCreated) {
-        notify('success', t('autoBaseCreated').replace('{name}', resolved.baseName))
-      }
+      notify('success', t('autoBaseCreated').replace('{name}', created.name))
     }
     // Cherry's server-authoritative detect: one round reports every collision
     // (existing documents AND batch-internal duplicates) without adding
@@ -1036,19 +1046,23 @@ function KnowledgeWorkspace(props: {
     let failed = 0
     let skipped = 0
     let firstError = ''
-    for (const file of accepted) {
-      try {
-        const contentBase64 = await readFileAsBase64(file)
-        // Files added while inside a directory land IN that directory
-        // (Cherry disables adding inside directories; carrying the parent id
-        // keeps the drill-down consistent instead of silently dropping the
-        // file at the base root).
-        const result = await api.addFileDocument(baseId, nameOf(file), file.type || 'application/octet-stream', contentBase64, effective, currentDirectoryId ?? undefined)
-        if (result.skipped === true) skipped += 1
-      } catch (err) {
-        failed += 1
-        if (firstError === '') firstError = err instanceof Error ? err.message : String(err)
-      }
+    try {
+      // Files added while inside a directory land IN that directory; the batch
+      // route handles per-file conflict resolution in one round.
+      const result = await api.addFiles(
+        baseId,
+        await Promise.all(accepted.map(async file => ({
+          fileName: nameOf(file),
+          mimeType: file.type || 'application/octet-stream',
+          contentBase64: await readFileAsBase64(file),
+        }))),
+        effective,
+        currentDirectoryId ?? undefined,
+      )
+      if (result.status === 'added') skipped = result.accepted.filter(doc => doc.skipped === true).length
+    } catch (err) {
+      failed = accepted.length
+      firstError = err instanceof Error ? err.message : String(err)
     }
     if (selectedBaseId === baseId) await reloadDocuments()
     else await selectBase(baseId)

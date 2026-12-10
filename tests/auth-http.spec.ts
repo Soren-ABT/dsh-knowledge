@@ -495,16 +495,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await service.filterDocumentIds(carolUser, [privateDocumentId])).size).toBe(0)
     expect((await service.filterDocumentIds(aliceUser, [privateDocumentId])).has(privateDocumentId)).toBe(true)
 
-    // Background-job detail carries file names/failures: owner-scoped too.
-    const reindex = await call(root, 'POST', `/bases/${privateBaseId}/reindex`, { cookie: bob, body: {} })
-    expect(reindex.status, JSON.stringify(reindex.body)).toBe(200)
-    const { jobId } = reindex.body.value as { jobId: string }
-    await service.waitForIdle()
-    const carolJobs = await call(root, 'GET', '/imports', { cookie: carol })
-    expect((carolJobs.body.value as Array<{ baseId: string }>).some(job => job.baseId === privateBaseId)).toBe(false)
-    expect((await call(root, 'GET', `/reindex/${jobId}`, { cookie: carol })).status).toBe(404)
-    const aliceJobs = await call(root, 'GET', '/imports', { cookie: alice })
-    expect((aliceJobs.body.value as Array<{ baseId: string }>).some(job => job.baseId === privateBaseId)).toBe(true)
+    // Reindex is an administrative route and additionally requires base access:
+    // an administrator cannot queue work on a private base they cannot read.
+    expect((await call(root, 'POST', `/bases/${privateBaseId}/reindex`, { cookie: bob, body: {} })).status).toBe(404)
+    expect((await call(root, 'POST', `/bases/${privateBaseId}/reindex`, { cookie: alice, body: {} })).status).toBe(403)
 
     // Once the admin explicitly shares the base it becomes a catalog entry for
     // every reader, exactly as it also bypasses the per-document ACL.

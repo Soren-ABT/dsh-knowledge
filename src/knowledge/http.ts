@@ -19,7 +19,7 @@ import { OcrInstallError } from './ocr3-release.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
-import { rememberValidatedHost } from './net.js'
+import { normalizeHostname, rememberValidatedHost } from './net.js'
 import { AuthError } from './auth/service.js'
 import {
   canConfigure,
@@ -36,6 +36,7 @@ import type {
   AddFilesRequest,
   AddTextDocumentRequest,
   BaseConfig,
+  BaseSummary,
   CreateBaseRequest,
   DefaultImportRequest,
   EmbeddingProvider,
@@ -345,14 +346,15 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
   try { url = new URL(raw) } catch { throw new InvalidRequestError(`${label} must be an http(s) URL`) }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new InvalidRequestError(`${label} must be an http(s) URL`)
   const privileged = user?.permissions.includes('settings') === true
-  if (isBlockedUrlHost(url.hostname)) {
+  const host = normalizeHostname(url.hostname)
+  if (isBlockedUrlHost(host)) {
     if (!privileged) throw new AuthError(403, 'forbidden', `${label} requires the settings permission for local or private addresses`)
     return url.toString()
   }
   if (!privileged) {
     let addresses: Array<{ address: string; family: number }>
     try {
-      addresses = await lookup(url.hostname, { all: true, verbatim: true })
+      addresses = await lookup(host, { all: true, verbatim: true })
     } catch {
       throw new InvalidRequestError(`${label} host could not be resolved`)
     }
@@ -573,15 +575,23 @@ async function route(
 
   // /imports — progress of background imports/reindexes (queue position + ETA input).
   if (segments[0] === 'imports' && segments.length === 1 && method === 'GET') {
-    const jobs = service.importJobs()
-    // The panel polls this globally, but `current`/`baseId` describe other
-    // users' private bases. Readers only see jobs for bases they may read.
+    const all = service.importJobs()
+    const bases = service.listBases()
+    const ownerOf = (baseId: string): string | undefined => bases.find(base => base.id === baseId)?.config?.ownerId
+    // A private base's job belongs to its owner, even when the caller is an
+    // administrator. Global settings must not turn into a cross-user watcher.
+    const jobs = all.filter(job => {
+      const owner = ownerOf(job.baseId)
+      return owner === undefined || authModeOf(service) === 'none' || owner === user.id
+    })
     if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return jobs
     const visible = new Set<string>()
     for (const baseId of new Set(jobs.map(job => job.baseId))) {
       if (await canAccessBase(service, user, baseId)) visible.add(baseId)
     }
-    return jobs.filter(job => visible.has(job.baseId))
+    return jobs
+      .filter(job => visible.has(job.baseId))
+      .map(job => ({ ...job, current: '' }))
   }
 
   // /notifications — in-app notices for the signed-in user's own long jobs.
@@ -719,7 +729,10 @@ async function route(
       const job = service.directoryImportStatus(jobId)
       // A job records the file names and failures of its base.
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('import job not found')
-      return job
+      if (job === undefined || user.permissions.includes('settings')) return job
+      // Readers get progress counts only: current file names and failure text
+      // can name material from another part of a mixed tree.
+      return { ...job, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       const job = service.directoryImportStatus(jobId)
@@ -737,7 +750,8 @@ async function route(
     if (method === 'GET') {
       const job = service.reindexJobStatus(jobId)
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('reindex job not found')
-      return job
+      if (job === undefined || user.permissions.includes('settings')) return job
+      return { ...job, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       service.cancelReindexJob(jobId)
@@ -756,17 +770,18 @@ async function route(
         if (baseId !== undefined && !(await canAccessBase(service, user, baseId))) {
           return { baseId: null, base: null }
         }
-        return { baseId: baseId ?? null, base: baseId === undefined ? null : service.listBases([baseId])[0] ?? null }
+        if (baseId === undefined) return { baseId: null, base: null }
+        const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === baseId) ?? null
+        return { baseId: summary?.id ?? null, base: summary === null ? null : redactBaseSummary(summary, user) }
       }
       if (method === 'PUT') {
         if (body.baseId !== null && typeof body.baseId !== 'string') {
           throw new InvalidRequestError('baseId must be a string or null')
         }
         const base = await service.setDefaultBase(body.baseId === null ? undefined : body.baseId)
-        return {
-          baseId: base?.id ?? null,
-          base: base === undefined ? null : service.listBases([base.id])[0] ?? null,
-        }
+        if (base === undefined) return { baseId: null, base: null }
+        const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === base.id) ?? null
+        return { baseId: summary?.id ?? null, base: summary === null ? null : redactBaseSummary(summary, user) }
       }
       return undefined
     }
@@ -881,7 +896,15 @@ async function route(
     }
     if (segments.length === 4 && segments[2] === 'sharepoint') {
       if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
-      if (segments[3] === 'status' && method === 'GET') return service.sharePointStatus(baseId)
+      if (segments[3] === 'status' && method === 'GET') {
+        const status = service.sharePointStatus(baseId)
+        if (user.permissions.includes('settings')) return status
+        // Counts and source coordinates describe the whole drive; a reader gets
+        // only what their own document filter can see.
+        const visible = await filterDocuments(service, user, service.listDocuments(baseId))
+        const { source: _source, ...rest } = status
+        return { ...rest, documentCount: visible.filter(doc => doc.sourceType !== 'directory').length }
+      }
       if (segments[3] === 'sync' && method === 'POST') {
         return service.syncSharePointBase(baseId)
       }
@@ -893,6 +916,7 @@ async function route(
         return service.statsForUser(baseId, user)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
+        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
         const damagedOnly = typeof body === 'object' && body !== null && (body as { damagedOnly?: unknown }).damagedOnly === true
         return service.startReindexBase(baseId, { damagedOnly })
       }
@@ -1117,7 +1141,12 @@ async function route(
           return service.startDirectoryRescan(documentId, body.runId as string | undefined)
         }
       }
-      if (segments[2] === 'delete-impact' && method === 'GET') return service.getDeleteImpact(documentId)
+      if (segments[2] === 'delete-impact' && method === 'GET') {
+        const impact = service.getDeleteImpact(documentId)
+        // Aggregate chunk/raw counts cover hidden descendants; readers get the
+        // delete decision fields without the totals.
+        return user.permissions.includes('settings') ? impact : { ...impact, chunks: 0, rawSnapshots: 0 }
+      }
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
       if (segments[2] === 'citation-view' && method === 'GET') {
         const chunkId = query.get('chunkId') ?? undefined
@@ -1400,4 +1429,26 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
   const value = Number(raw)
   if (raw.trim() === '' || !Number.isInteger(value) || value < min || value > max) throw new InvalidRequestError(`invalid ${key}`)
   return value
+}
+
+/** Strip absolute paths and URL query strings from a summary for readers. */
+function redactBaseSummary(summary: BaseSummary, user: SessionUser | undefined): BaseSummary {
+  if (user?.permissions.includes('settings') === true || summary.sourceInfo === undefined) return summary
+  return {
+    ...summary,
+    sourceInfo: summary.sourceInfo.map(line => ({
+      ...line,
+      text: safeSourceText(line.text),
+      ...(line.sourcePath === undefined ? {} : { sourcePath: undefined }),
+    })),
+  }
+}
+
+function safeSourceText(text: string): string {
+  try {
+    const url = new URL(text)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return `${url.origin}${url.pathname}`
+  } catch { /* not a URL */ }
+  const parts = text.split(/[\\/]/).filter(Boolean)
+  return parts.length === 0 ? text : parts[parts.length - 1]!
 }

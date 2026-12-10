@@ -356,6 +356,21 @@ export class DirectorySourceError extends Error {
 
 /** Blank provider secrets before a base summary leaves the service in an HTTP
  * response; the original values stay in storage and are used server-side. */
+/** URL for display: no credentials, query string, or fragment. */
+function displayUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return value
+    url.username = ''
+    url.password = ''
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  } catch {
+    return value
+  }
+}
+
 export function redactBaseConfig(config: BaseConfig): BaseConfig {
   let smb: BaseConfig['smb']
   if (config.smb !== undefined) {
@@ -375,6 +390,12 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
     mineruLocalApiKey: '',
     imageCaptionApiKey: '',
     notificationWebhookUrl: '',
+    ...(config.embeddingBaseUrl !== undefined ? { embeddingBaseUrl: displayUrl(config.embeddingBaseUrl) } : {}),
+    ...(config.rerankBaseUrl !== undefined ? { rerankBaseUrl: displayUrl(config.rerankBaseUrl) } : {}),
+    ...(config.mineruLocalUrl !== undefined ? { mineruLocalUrl: displayUrl(config.mineruLocalUrl) } : {}),
+    ...(config.imageCaptionBaseUrl !== undefined ? { imageCaptionBaseUrl: displayUrl(config.imageCaptionBaseUrl) } : {}),
+    ovModelDir: '',
+    ovPython: '',
     ...(smb !== undefined ? { smb } : {}),
     ...(sharepoint !== undefined ? { sharepoint } : {}),
   }
@@ -439,8 +460,11 @@ export class KnowledgeService extends Service {
   /** View-time PDF page caches; ingestion never touches these. */
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
+  private readonly citationPageTextPending = new Map<string, Promise<(PdfPageText & { pageCount: number }) | undefined>>()
   private readonly citationImagePending = new Map<string, Promise<PdfPageImage | undefined>>()
   private activeCitationScans = 0
+  private activeRawReads = 0
+  private readonly rawReadWaiters: Array<() => void> = []
 
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
@@ -578,20 +602,24 @@ export class KnowledgeService extends Service {
     if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setSearchActive(active)
   }
 
-  private readonly activeInteractiveAgents = new Set<string>()
+  // Counts, not a set: the same agent can have overlapping requests.
+  private readonly activeInteractiveAgents = new Map<string, number>()
 
   beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
     if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { paused: false }
-    this.activeInteractiveAgents.add(agentId)
+    const held = this.activeInteractiveAgents.get(agentId) ?? 0
+    this.activeInteractiveAgents.set(agentId, held + 1)
     if (this.activeInteractiveAgents.size > 1) return { paused: true }
-    this.localEmbedder.preemptForInteractive()
+    if (held === 0) this.localEmbedder.preemptForInteractive()
     return { paused: true }
   }
 
   /** Resume bulk work after the interactive model call finishes. */
   endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
     if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { resumed: false }
-    this.activeInteractiveAgents.delete(agentId)
+    const held = this.activeInteractiveAgents.get(agentId) ?? 0
+    if (held <= 1) this.activeInteractiveAgents.delete(agentId)
+    else this.activeInteractiveAgents.set(agentId, held - 1)
     if (this.activeInteractiveAgents.size > 0) return { resumed: false }
     this.localEmbedder.resumeAfterInteractive()
     return { resumed: true }
@@ -2445,16 +2473,20 @@ export class KnowledgeService extends Service {
     const all = store.listDocuments(baseId)
     const visible = new Set(await this.filterDocumentIds(user, all.map(doc => doc.id)))
     const documents = all.filter(doc => visible.has(doc.id))
+    const globalStats = this.stats(baseId)
     return {
       baseId,
       documentCount: documents.filter(doc => doc.sourceType !== 'directory').length,
-      storedDocCount: documents.filter(doc => doc.sourceType !== 'directory' && (doc.rawText !== undefined || doc.rawFilePath !== undefined)).length,
+      // "Stored" means a persisted original file, not reconstructed rawText.
+      storedDocCount: documents.filter(doc => doc.sourceType !== 'directory' && doc.rawFilePath !== undefined).length,
       chunkCount: documents.reduce((sum, doc) => sum + doc.chunkCount, 0),
       chunklessDocumentCount: documents.filter(doc => doc.sourceType !== 'directory' && doc.chunkCount === 0).length,
       charCount: documents.reduce((sum, doc) => sum + doc.charCount, 0),
       tokenCount: documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0),
       embedded: documents.some(doc => doc.chunkCount > 0),
-      embeddingDimensions: this.stats(baseId).embeddingDimensions,
+      embeddingDimensions: globalStats.embeddingDimensions,
+      ...(globalStats.staleEmbeddings === undefined ? {} : { staleEmbeddings: globalStats.staleEmbeddings }),
+      ...(globalStats.staleChunkCount === undefined ? {} : { staleChunkCount: globalStats.staleChunkCount }),
     }
   }
 
@@ -4780,6 +4812,18 @@ export class KnowledgeService extends Service {
    * Render one PDF page for the original-document sidebar. View-time only:
    * no ingestion code calls this, and the PNG is cached per document revision.
    */
+  /** Limit concurrent raw-source reads from the citation viewer. */
+  private async acquireRawRead(): Promise<void> {
+    if (this.activeRawReads < 2) { this.activeRawReads += 1; return }
+    await new Promise<void>(resolve => { this.rawReadWaiters.push(resolve) })
+  }
+
+  private releaseRawRead(): void {
+    const next = this.rawReadWaiters.shift()
+    if (next !== undefined) next()
+    else this.activeRawReads = Math.max(0, this.activeRawReads - 1)
+  }
+
   async getDocumentPageImage(documentId: string, pageIndex: number): Promise<PdfPageImage | undefined> {
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) return undefined
@@ -4792,7 +4836,9 @@ export class KnowledgeService extends Service {
     // Read the PDF for this render but do not retain it: the rendered page
     // cache makes Prev/Next cheap, and a large source PDF must not be pinned in
     // memory for every document the sidebar has viewed.
-    const raw = await this.getRawFile(documentId)
+    await this.acquireRawRead()
+    let raw: Awaited<ReturnType<KnowledgeService['getRawFile']>>
+    try { raw = await this.getRawFile(documentId) } finally { this.releaseRawRead() }
     if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
     let pageCount: number
     try {
@@ -4849,7 +4895,9 @@ export class KnowledgeService extends Service {
     const chunkText = chunk !== undefined && chunk.docId === documentId ? chunk.text : undefined
     const spanPage = chunk?.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex
     const requested = pageIndex ?? spanPage ?? 0
-    const raw = await this.getRawFile(documentId)
+    await this.acquireRawRead()
+    let raw: Awaited<ReturnType<KnowledgeService['getRawFile']>>
+    try { raw = await this.getRawFile(documentId) } finally { this.releaseRawRead() }
     if (raw === undefined || !isPdfBytes(raw.bytes)) {
       return {
         kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
@@ -4858,32 +4906,45 @@ export class KnowledgeService extends Service {
     }
     const revision = document.processing?.revision ?? String(document.updatedAt)
     const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
+      const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
+      const results: Array<(PdfPageText & { pageCount: number }) | undefined> = []
+      const pendingFor: Array<Promise<(PdfPageText & { pageCount: number }) | undefined> | undefined> = []
       const missing: number[] = []
-      const results = pages.map(page => {
-        const cached = this.citationPageTexts.get(`${documentId}:${revision}:${page}`)
-        if (cached !== undefined) { cached.at = Date.now(); return cached.page }
-        missing.push(page)
-        return undefined
-      })
-      if (missing.length === 0) return results
-      try {
-        const loaded = await readPdfPagesText(raw.bytes, missing)
-        // Keep the freshly loaded pages alive in the return value: the cache
-        // prunes to 60 entries, so reading them back from the map alone would
-        // lose most of a 200-page scan.
-        const fresh = new Map<number, PdfPageText & { pageCount: number }>()
-        missing.forEach((page, index) => {
-          const text = loaded[index]
-          if (text === undefined) return
-          fresh.set(page, text)
-          this.citationPageTexts.set(`${documentId}:${revision}:${page}`, { at: Date.now(), page: text })
-        })
-        this.pruneCitationTexts()
-        return pages.map((page, index) => results[index] ?? fresh.get(page))
-      } catch (error) {
-        this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${missing.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
-        return results
+      for (const page of pages) {
+        const cached = this.citationPageTexts.get(keyOf(page))
+        if (cached !== undefined) { cached.at = Date.now(); results.push(cached.page); pendingFor.push(undefined); continue }
+        const pending = this.citationPageTextPending.get(keyOf(page))
+        results.push(undefined)
+        pendingFor.push(pending)
+        if (pending === undefined) missing.push(page)
       }
+      let fresh: Map<number, PdfPageText & { pageCount: number }> | undefined
+      if (missing.length > 0) {
+        try {
+          const batch = readPdfPagesText(raw.bytes, missing)
+          missing.forEach((page, index) => {
+            const promise = batch.then(loaded => loaded[index])
+            this.citationPageTextPending.set(keyOf(page), promise)
+            void promise.finally(() => this.citationPageTextPending.delete(keyOf(page)))
+            // Attach to the matching result slot.
+            const slot = pages.indexOf(page)
+            pendingFor[slot] = promise
+          })
+          const loaded = await batch
+          fresh = new Map<number, PdfPageText & { pageCount: number }>()
+          missing.forEach((page, index) => {
+            const text = loaded[index]
+            if (text === undefined) return
+            fresh!.set(page, text)
+            this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
+          })
+          this.pruneCitationTexts()
+        } catch (error) {
+          this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${missing.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      const resolved = await Promise.all(pendingFor)
+      return pages.map((page, index) => results[index] ?? fresh?.get(page) ?? resolved[index])
     }
     const first = (await loadMany([requested]))[0]
     if (first === undefined) {
@@ -5216,7 +5277,14 @@ export class KnowledgeService extends Service {
     const result = await this.searchEngine.search({ ...request, filter }, execution)
     return {
       ...result,
-      acl: { mode: 'prefilter', checked, hidden: (user?.permissions.includes('settings') ?? true) ? Math.max(0, checked - allowed.size) : Math.min(1, Math.max(0, checked - allowed.size)), elapsedMs: Date.now() - startedAt },
+      acl: {
+        mode: 'prefilter',
+        // Non-admins get a boolean "something was hidden" signal, not the size
+        // of the candidate set or the exact number of denied documents.
+        checked: (user?.permissions.includes('settings') ?? true) ? checked : Math.min(1, checked),
+        hidden: (user?.permissions.includes('settings') ?? true) ? Math.max(0, checked - allowed.size) : Math.min(1, Math.max(0, checked - allowed.size)),
+        elapsedMs: Date.now() - startedAt,
+      },
     }
   }
 
@@ -6093,7 +6161,7 @@ function baseSourceLines(base: KnowledgeBase, documents: KnowledgeDocument[]): B
       text = doc.sourcePath ?? doc.title
     } else if (doc.sourceType === 'url') {
       kind = 'url'
-      text = doc.url ?? doc.title
+      text = doc.url === undefined ? doc.title : displayUrl(doc.url)
     } else if (doc.sourceType === 'file') {
       kind = 'file'
       text = doc.sourcePath ?? doc.fileName ?? doc.title
