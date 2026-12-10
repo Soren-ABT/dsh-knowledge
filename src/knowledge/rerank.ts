@@ -13,6 +13,7 @@ import { assertLocalRerankerReady, localRerankActionFor } from './localModels.js
 import { getHfEndpoint, localModelCacheDir } from './embed.js'
 import { ensureWellFormed } from './text-safety.js'
 import type { RerankErrorDetail } from './types.js'
+import { readJsonResponse } from './response-body.js'
 
 export interface RerankCandidate {
   id: string
@@ -197,7 +198,7 @@ export async function rerankCandidates(
     ? AbortSignal.any([options.signal, bodyBudgetSignal])
     : bodyBudgetSignal
   try {
-    json = await withAbortSignal(response.json(), bodySignal)
+    json = await readJsonResponse<unknown>(response, undefined, bodySignal)
   } catch (error) {
     // Rejecting the caller-side race does not stop the underlying stream.
     // Cancel it explicitly so a stalled provider cannot retain a socket/body

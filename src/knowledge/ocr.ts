@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 import { httpFetch } from './net.js'
 import { localModelCacheDir } from './embed.js'
 import { isOvisAvailable, ovisOcrPdfPages } from './ovis.js'
-import { pageMarker } from './page-markers.js'
+import { createPageToken, pageMarker } from './page-markers.js'
 import { ocrError } from './ocr-protocol.js'
 
 /** Cap on OCR work per PDF (Cherry refuses >300 pages; images are capped similarly). */
@@ -565,8 +565,10 @@ function crc32(buffer: Buffer): number {
 export async function ocrPdfText(bytes: Uint8Array): Promise<string> {
   const pages = await ovisOcrPdfPages(bytes)
   // Mark each recognized page so ingestion can attach pageIndex to its parsed
-  // blocks and chunks. The marker is stripped before any text is stored.
-  return pages.map(page => `${pageMarker(page.page)}\n${page.text}`).join('\n\n')
+  // blocks and chunks. The token keeps the marker unforgeable by document text;
+  // it is stripped before any text is stored.
+  const token = createPageToken()
+  return pages.map(page => `${pageMarker(page.page, token)}\n${page.text}`).join('\n\n')
 }
 
 /** Nearest-neighbour 2x upscale for low-resolution rasters (pure JS). */

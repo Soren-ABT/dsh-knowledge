@@ -7,6 +7,7 @@
  */
 
 import { errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
+import { readJsonResponse } from './response-body.js'
 
 export interface OllamaPullStatus {
   status: 'idle' | 'pulling' | 'ready' | 'error'
@@ -48,7 +49,7 @@ export interface OllamaModelInfo {
 export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo[]> {
   const response = await httpFetchPinnedNoRedirect(`${ollamaBase(baseUrl)}/api/tags`, { timeoutMs: 30000 })
   if (!response.ok) throw new Error(`ollama tags failed: HTTP ${response.status}`)
-  const json = (await response.json()) as { models?: Array<{ name?: string; size?: number }> }
+  const json = await readJsonResponse<{ models?: Array<{ name?: string; size?: number }> }>(response, undefined, AbortSignal.timeout(30_000))
   return (json.models ?? [])
     .map(model => ({
       name: model.name ?? '',

@@ -128,8 +128,21 @@ interface TokenBox {
  *  CJK quote. A no-space quote (a single Latin word, a URL fragment) has the
  *  same failure mode; both use the character-level path. */
 function characterMatching(text: string): boolean {
-  const normalized = text.normalize('NFKC').trim()
-  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(normalized) || !/\s/.test(normalized)
+  // Only ideographic scripts need character matching. A short no-space Latin
+  // chunk must stay on the token path; its glyph boxes all share the enclosing
+  // word rectangle, which made a three-letter quote highlight an unrelated word.
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text.normalize('NFKC'))
+}
+
+/** Pick the installed traineddata that match the quoted script. */
+export function selectTesseractLanguages(text: string, available: readonly string[]): string[] {
+  const installed = new Set(available.map(language => language.trim().toLowerCase()).filter(Boolean))
+  const requested: string[] = ['eng']
+  if (/[\p{Script=Han}]/u.test(text)) requested.push('chi_sim')
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) requested.push('jpn')
+  if (/[\p{Script=Hangul}]/u.test(text)) requested.push('kor')
+  const usable = requested.filter(language => installed.has(language))
+  return usable.length > 0 ? usable : ['eng']
 }
 
 function normalizedCharacters(text: string): string[] {
@@ -225,8 +238,19 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
   return boxForRun(boxes, start, length)
 }
 
+let tesseractLanguageProbe: Promise<string[]> | undefined
+async function tesseractLanguages(): Promise<string[]> {
+  tesseractLanguageProbe ??= run('tesseract', ['--list-langs'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, encoding: 'utf8' })
+    .then(result => result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '' && !/^List of available languages/i.test(line)))
+    .catch(() => ['eng'])
+  return tesseractLanguageProbe
+}
+
+/** Test hook: forget the language probe. */
+export function resetTesseractLanguageCache(): void { tesseractLanguageProbe = undefined }
+
 /** Run the system tesseract binary on a rendered page image. */
-export async function ocrPageWords(png: Uint8Array): Promise<OcrPage | undefined> {
+export async function ocrPageWords(png: Uint8Array, quotedText = ''): Promise<OcrPage | undefined> {
   if (!(await tesseractAvailable())) return undefined
   await acquireTesseractSlot()
   let directory: string | undefined
@@ -234,9 +258,10 @@ export async function ocrPageWords(png: Uint8Array): Promise<OcrPage | undefined
     directory = await mkdtemp(join(tmpdir(), 'kb-citation-ocr-'))
     const imagePath = join(directory, 'page.png')
     await writeFile(imagePath, png)
+    const languages = selectTesseractLanguages(quotedText, await tesseractLanguages())
     const { stdout } = await run(
       'tesseract',
-      [imagePath, 'stdout', '--psm', '6', 'tsv'],
+      [imagePath, 'stdout', '--psm', '6', '-l', languages.join('+'), 'tsv'],
       { timeout: TESSERACT_TIMEOUT_MS, maxBuffer: MAX_TSV_BYTES, encoding: 'utf8' },
     )
     const size = readPngSize(png)

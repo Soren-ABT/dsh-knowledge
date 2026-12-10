@@ -1,3 +1,12 @@
+## 0.9.21
+
+- Scanned-PDF OCR citations select `eng+chi_sim`/`eng+jpn`/`eng+kor` from the installed traineddata; character matching is limited to Han/Kana so short Latin quotes do not match inside unrelated words.
+- Per-run page-marker tokens prevent document text from spoofing citation pages or disappearing from `rawText`.
+- `citation-view` returns the matched page's dimensions.
+- Ollama tags, rerank, and SharePoint JSON bodies are byte-capped.
+- AD login throttle keys by account name, so aliases share one budget.
+- Import duplicate checks use indexed SQLite lookups instead of full document scans.
+
 ## 0.9.20
 
 - Scanned PDF citations resolve the cited page through page markers on OCR text and page-indexed chunks.

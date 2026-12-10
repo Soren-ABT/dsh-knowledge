@@ -26,6 +26,7 @@ import { clampInt } from './bounds.js'
 import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
+import { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
 import { webhookSinks, type NotificationSink } from './notify.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { DirectorySyncScheduler } from './directory-sync-scheduler.js'
@@ -2126,7 +2127,7 @@ export class KnowledgeService extends Service {
       // covers a placeholder whose parse is still running (its sourceHash is
       // already persisted) and a failed parse (the raw source remains for an
       // explicit reindex).
-      const duplicate = store.listDocuments(request.baseId).find(doc => doc.sourceHash === sourceHash)
+      const duplicate = store.findDocumentBySourceHash(request.baseId, sourceHash)
       if (duplicate !== undefined) return { skippedDoc: duplicate }
       // Re-run the conflict check against the freshest document list (a
       // concurrent add may have landed since the first pass above).
@@ -2135,12 +2136,12 @@ export class KnowledgeService extends Service {
         // Cherry's "keep both" auto-renames; dsh's keep keeps the EXISTING
         // item and skips the incoming duplicate, reporting it via `skipped`
         // so the UI can tell the user instead of silently dropping the file.
-        const existing = store.listDocuments(request.baseId).find(doc => doc.fileName === request.fileName)
+        const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
           return { skippedDoc: existing }
         }
       } else {
-        const existing = store.listDocuments(request.baseId).find(doc => doc.fileName === request.fileName)
+        const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
           if (conflictStrategyNow === 'replace') {
             await store.deleteChunks(existing.id, request.baseId)
@@ -2154,7 +2155,7 @@ export class KnowledgeService extends Service {
       let resolvedFileName = request.fileName
       let resolvedTitle = request.title?.trim() || request.fileName
       if (conflictStrategyNow === 'rename') {
-        const taken = new Set(store.listDocuments(request.baseId).map(doc => doc.fileName))
+        const taken = new Set(store.listDocumentFileNames(request.baseId))
         let candidate = resolvedFileName
         let counter = 1
         while (taken.has(candidate)) {
@@ -2312,11 +2313,7 @@ export class KnowledgeService extends Service {
         throw new Error(`Unsupported knowledge file type: ${file.fileName}`)
       }
     }
-    const existingNames = new Set(
-      store.listDocuments(request.baseId)
-        .filter(doc => doc.sourceType === 'file')
-        .map(doc => doc.fileName),
-    )
+    const existingNames = new Set(store.listDocumentFileNames(request.baseId))
     const seen = new Set<string>()
     const conflicts: string[] = []
     for (const file of request.files) {
@@ -5029,12 +5026,13 @@ export class KnowledgeService extends Service {
         reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
       }
     }
+    const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
     const result = {
       kind: match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
       page,
       pageCount: first.pageCount,
-      width: first.width,
-      height: first.height,
+      width: finalPage.width,
+      height: finalPage.height,
       boxes,
       ...(reason === undefined ? {} : { reason }),
       ...(source === undefined ? {} : { source }),
@@ -5070,7 +5068,7 @@ export class KnowledgeService extends Service {
       try {
         const image = await this.getDocumentPageImage(documentId, page)
         if (image === undefined) return undefined
-        const ocr = await ocrPageWords(image.png)
+        const ocr = await ocrPageWords(image.png, chunkText)
         if (ocr === undefined) return undefined
         this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()
@@ -5318,6 +5316,52 @@ export class KnowledgeService extends Service {
    */
   async search(request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
     return this.searchAuthorized(undefined, request, execution)
+  }
+
+  /**
+   * Multi-round retrieval for broad questions. The first pass widens the query,
+   * the second follows the strongest documents, and the merged set is capped
+   * per document so one file cannot crowd out the rest.
+   */
+  async deepResearch(
+    request: SearchRequest,
+    execution: SearchExecutionOptions = {},
+    user?: SessionUser,
+  ): Promise<SearchResult & { research: { queries: string[]; rounds: number; notes: string[] } }> {
+    const run = (next: SearchRequest): Promise<SearchResult> =>
+      this.searchAuthorized(user, next, execution)
+    const queries = deepResearchQueries(request.query)
+    const first = await run({
+      ...request,
+      ...(queries.length > 1 ? { queries: queries.slice(1) } : { queries: undefined }),
+      topK: Math.max(12, request.topK ?? 12),
+    })
+    const rounds: SearchHit[][] = [first.hits]
+    const notes: string[] = []
+    for (const follow of followUpQueries(request.query, first.hits)) {
+      const baseFilter = request.filter ?? {}
+      const result = await run({
+        ...request,
+        query: follow.query,
+        queries: undefined,
+        topK: 4,
+        filter: { ...baseFilter, docIds: [follow.docId] },
+      })
+      rounds.push(result.hits)
+      notes.push(`Follow-up inside "${result.hits[0]?.documentTitle ?? follow.docId}"`)
+    }
+    const hits = mergeDeepHits(rounds, request.topK ?? 20)
+    return {
+      ...first,
+      query: request.query,
+      hits,
+      total: hits.length,
+      research: {
+        queries,
+        rounds: rounds.length,
+        notes: hits.length === 0 ? ['No passages matched the deep pass.'] : notes,
+      },
+    }
   }
 
   /** Restrict a search to bases the caller may see (private bases of others hidden). */
@@ -5740,8 +5784,10 @@ export class KnowledgeService extends Service {
   }
 
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {
-    const duplicate = this.requireStore().listDocuments(baseId).find(doc => doc.id !== exceptId && doc.contentHash === hash)
-    if (duplicate) throw new Error(`duplicate document: "${duplicate.title}" already contains identical content`)
+    const duplicate = this.requireStore().findDocumentByContentHash(baseId, hash)
+    if (duplicate !== undefined && duplicate.id !== exceptId) {
+      throw new Error(`duplicate document: "${duplicate.title}" already contains identical content`)
+    }
   }
 
   /**

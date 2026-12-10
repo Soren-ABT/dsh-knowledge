@@ -1,14 +1,19 @@
 /**
  * Page boundaries for text produced by an OCR engine that recognizes a PDF
- * page by page. The marker is an HTML comment so it survives a plain-text
- * hand-off without being rendered, but it is always removed before the text is
- * indexed or shown: the ingestion layer turns it into ParsedBlock.pageIndex
- * and DocumentSourceSpan.pageIndex instead.
+ * page by page. Markers are HTML comments so they survive a plain-text hand-off
+ * without being rendered, but they are always removed before the text is
+ * indexed or shown.
+ *
+ * A marker is only honored while its per-OCR token is live. Ordinary document
+ * text containing `<!-- page: 7 -->` is preserved as content instead of being
+ * consumed as metadata, so a source file cannot spoof citation pages or hide
+ * text from its own index.
  *
  * `N` is a one-based document page number. `pageIndex` in parsed blocks and
  * source spans is zero-based, so page 2 becomes index 1.
  * @module dsh-knowledge/knowledge/page-markers
  */
+import { randomUUID } from 'node:crypto'
 
 export interface MarkedPage {
   /** Zero-based page index; undefined for text before the first marker. */
@@ -16,25 +21,51 @@ export interface MarkedPage {
   readonly text: string
 }
 
-const MARKER_SOURCE = '<!--\\s*page:\\s*(\\d+)\\s*-->'
+const TOKEN_TTL_MS = 10 * 60_000
+const liveTokens = new Map<string, number>()
 
-/** Serialize one page boundary. `page` is a one-based document page number. */
-export function pageMarker(page: number): string {
-  if (!Number.isSafeInteger(page) || page < 1) throw new Error('page marker requires a one-based page number')
-  return `<!-- page: ${page} -->`
+function pruneTokens(now: number): void {
+  for (const [token, expiresAt] of liveTokens) if (expiresAt <= now) liveTokens.delete(token)
 }
 
-/** Remove every page marker from display text. */
+/** Register a marker token for one OCR result. */
+export function createPageToken(): string {
+  const token = randomUUID()
+  const now = Date.now()
+  pruneTokens(now)
+  liveTokens.set(token, now + TOKEN_TTL_MS)
+  return token
+}
+
+/** Test/cleanup hook: forget every live token. */
+export function clearPageTokens(): void {
+  liveTokens.clear()
+}
+
+/** Serialize one page boundary. `page` is a one-based document page number. */
+export function pageMarker(page: number, token: string): string {
+  if (!Number.isSafeInteger(page) || page < 1) throw new Error('page marker requires a one-based page number')
+  if (!liveTokens.has(token)) throw new Error('page marker token is not live')
+  return `<!-- dsh-page:${token}:${String(page)} -->`
+}
+
+function markerPattern(): RegExp {
+  const tokens = [...liveTokens.keys()]
+  if (tokens.length === 0) return /$^/g
+  return new RegExp(`<!--\\s*dsh-page:(?:${tokens.join('|')}):(\\d+)\\s*-->`, 'g')
+}
+
+/** Remove every live page marker from display text. */
 export function stripPageMarkers(text: string): string {
-  return text.replace(new RegExp(MARKER_SOURCE, 'g'), '')
+  return text.replace(markerPattern(), '')
 }
 
 /**
  * Split marked text into non-empty pages. Returns undefined when the text has
- * no marker at all, which lets plain text keep its old single-block path.
+ * no live marker at all, which lets plain text keep its old single-block path.
  */
 export function splitMarkedPages(text: string): MarkedPage[] | undefined {
-  const pattern = new RegExp(MARKER_SOURCE, 'g')
+  const pattern = markerPattern()
   const pages: MarkedPage[] = []
   let found = false
   let cursor = 0

@@ -14,7 +14,7 @@
 
 import { createHash } from 'node:crypto'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
-import { readResponseBytes } from './response-body.js'
+import { readJsonResponse, readResponseBytes } from './response-body.js'
 import { errorBodyText } from './net.js'
 import type {
   SharePointAclEntry,
@@ -166,7 +166,7 @@ export class GraphClient {
       const detail = await errorBodyText(response, 300)
       throw new Error(`SharePoint sign-in failed (${response.status})${detail ? `: ${detail}` : ''}`)
     }
-    const body = (await response.json()) as { access_token?: unknown; expires_in?: unknown }
+    const body = await readJsonResponse<{ access_token?: unknown; expires_in?: unknown }>(response, undefined, AbortSignal.timeout(30_000))
     if (typeof body.access_token !== 'string' || body.access_token === '') {
       throw new Error('SharePoint sign-in returned no access token')
     }
@@ -207,7 +207,7 @@ export class GraphClient {
       const detail = await errorBodyText(response, 300)
       throw new Error(`Graph ${path} failed (${response.status})${detail ? `: ${detail}` : ''}`)
     }
-    return (await response.json()) as T
+    return await readJsonResponse<T>(response, undefined, AbortSignal.timeout(60_000))
   }
 
   /** Download one item's bytes (`/content` follows Graph's redirect). */

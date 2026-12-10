@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { matchOcrCitation, ocrPageWords, parseOcrTsv, resetTesseractProbeCache } from '../src/knowledge/citation-ocr.js'
+import { matchOcrCitation, ocrPageWords, parseOcrTsv, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
   return ['5', '1', '1', String(line), '1', '95', String(left), String(top), String(width), String(height), '90', text].join('\t')
@@ -112,5 +112,28 @@ printf 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidt
     await expect(ocrPageWords(pngHeader())).resolves.toBeUndefined()
     const invocations = (await readFile(calls, 'utf8')).trim().split('\n').filter(Boolean)
     expect(invocations).toEqual(['--version'])
+  })
+})
+
+describe('selectTesseractLanguages', () => {
+  it('adds the installed traineddata for the quoted script', () => {
+    expect(selectTesseractLanguages('中文测试', ['eng', 'chi_sim', 'jpn'])).toEqual(['eng', 'chi_sim'])
+    expect(selectTesseractLanguages('ひらがな', ['eng', 'chi_sim', 'jpn'])).toEqual(['eng', 'jpn'])
+    expect(selectTesseractLanguages('plain latin', ['eng', 'chi_sim'])).toEqual(['eng'])
+  })
+
+  it('falls back to English when the needed traineddata is absent', () => {
+    expect(selectTesseractLanguages('中文测试', ['eng'])).toEqual(['eng'])
+  })
+})
+
+describe('short latin quotes', () => {
+  it('does not match inside a longer word', () => {
+    const page = parseOcrTsv(
+      ['level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+        '5\t1\t1\t1\t1\t1\t100\t100\t200\t40\t95\tquick'].join('\n'),
+      1000, 1000,
+    )
+    expect(matchOcrCitation(page, 'q')).toEqual([])
   })
 })

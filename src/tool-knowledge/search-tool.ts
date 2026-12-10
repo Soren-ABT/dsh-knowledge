@@ -26,8 +26,12 @@ export function registerSearchTool(ctx: Context): void {
       + '资料/知识/文档 (look up, review, or search "my materials") are direct commands to search. '
       + 'If nothing relevant comes back, say so instead of guessing; for a hard query try 2–3 phrasings '
       + 'via extraQueries. Each hit carries a source line whose Markdown link opens the original uploaded '
-      + 'file; for PDFs it targets the cited page. Quote that source link beside the claim it supports.',
+      + 'file; for PDFs it targets the cited page. Quote that source link beside the claim it supports. '
+      + 'DEPTH: run a light search first for any factual question. When the question is broad, comparative, or asks for a report, '
+      + 'ask the user whether they want a deep research pass (slower, multi-round, more sources) before doing it. '
+      + 'If the user asked for deep research upfront, set depth to "deep" on the first call instead of asking again.',
     parameters: {
+      depth: { type: 'string', enum: ['light', 'deep'], description: 'Use "deep" for a multi-round research pass across more sources; "light" for the normal single-pass search.' },
       query: { type: 'string', description: 'A model-written search query. Either query or userMessage is required.' },
       userMessage: { type: 'string', description: 'Use the user\'s latest message verbatim as the vector-search query (no rewriting).' },
       keywords: { type: 'array', items: { type: 'string' }, description: 'A few extra keywords/phrases added as query variants.' },
@@ -125,6 +129,15 @@ export function registerSearchTool(ctx: Context): void {
               },
             },
           },
+          research: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              queries: { type: 'array', items: { type: 'string' }, required: true },
+              rounds: { type: 'number', required: true },
+              notes: { type: 'array', items: { type: 'string' }, required: true },
+            },
+          },
           citations: {
             type: 'array',
             items: { type: 'string' },
@@ -132,10 +145,13 @@ export function registerSearchTool(ctx: Context): void {
           },
         },
       },
-      render: (_args, value: SearchResult & { citations?: string[] }) => {
+      render: (_args, value: SearchResult & { citations?: string[]; research?: { queries: string[]; rounds: number; notes: string[] } }) => {
         const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
         const citationFor = (hit: SearchHit) => knowledge.citationFor(hit)
-        return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), citationFor) }]
+        const heading = value.research === undefined
+          ? ''
+          : `Deep research: ${String(value.research.rounds)} rounds, queries: ${value.research.queries.join(' | ')}\n\n`
+        return [{ type: 'text', text: heading + renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), citationFor) }]
       },
     },
     async execute(args, exec: { agent?: { id?: string } }) {
@@ -162,16 +178,27 @@ export function registerSearchTool(ctx: Context): void {
         ...(args.extraQueries ?? []),
         ...(args.keywords ?? []),
       ].filter((variant): variant is string => typeof variant === 'string' && variant.trim() !== '')
-      const value = await knowledge.search({
-        query,
-        ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
-        ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
-        ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
-        ...(args.topK !== undefined ? { topK: args.topK } : {}),
-        ...(args.mode !== undefined ? { mode: args.mode } : {}),
-        ...(Object.keys(filter).length > 0 ? { filter } : {}),
-      })
-      // Traceable citations: quote blocks + source line, one per top hit —
+      const deep = args.depth === 'deep'
+      const value = deep
+        ? await knowledge.deepResearch({
+            query,
+            ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
+            ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
+            ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
+            ...(args.topK !== undefined ? { topK: args.topK } : {}),
+            ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(Object.keys(filter).length > 0 ? { filter } : {}),
+          })
+        : await knowledge.search({
+            query,
+            ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
+            ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
+            ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
+            ...(args.topK !== undefined ? { topK: args.topK } : {}),
+            ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(Object.keys(filter).length > 0 ? { filter } : {}),
+          })
+      // Traceable citations: render quote blocks + source line, one per top hit —
       // the model can quote them verbatim so answers stay grounded.
       const omitted = knowledge.omittedFor(exec.agent?.id)
       const visible = value.hits.filter(hit => !omitted.has(hit.chunkId))

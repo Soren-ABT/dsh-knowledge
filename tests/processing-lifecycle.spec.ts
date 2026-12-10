@@ -7,6 +7,7 @@ import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
 import { chunkParsedDocument } from '../src/knowledge/structured-chunk.js'
 import { ProcessingQueue } from '../src/knowledge/processing-queue.js'
 import { composeDocumentEvidence } from '../src/knowledge/evidence.js'
+import { createPageToken, pageMarker } from '../src/knowledge/page-markers.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
 
 const dirs: string[] = []
@@ -57,7 +58,8 @@ describe('processing lifecycle', () => {
   })
 
   it('turns OCR page markers into page-mapped blocks and strips them from text', () => {
-    const marked = '<!-- page: 1 -->\nFirst scanned page.\n\n<!-- page: 2 -->\nSecond scanned page.'
+    const token = createPageToken()
+    const marked = `${pageMarker(1, token)}\nFirst scanned page.\n\n${pageMarker(2, token)}\nSecond scanned page.`
     const parsed = parsedTextDocument(marked, new Uint8Array([1]), 'builtin', 'options').document
     expect(parsed.text).toBe('First scanned page.\n\nSecond scanned page.')
     expect(parsed.text).not.toContain('<!-- page')

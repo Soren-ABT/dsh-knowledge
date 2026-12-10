@@ -169,6 +169,11 @@ export interface Store {
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
   getDocument(id: string): KnowledgeDocument | undefined
+  /** Indexed dedupe lookups: never scan every document payload per imported file. */
+  findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined
+  findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined
+  findDocumentByFileName(baseId: string, fileName: string): KnowledgeDocument | undefined
+  listDocumentFileNames(baseId: string): string[]
   putDocument(doc: KnowledgeDocument): Promise<void>
   deleteDocument(id: string): Promise<void>
   /** Delete every document row of one base (chunk rows are swept separately). */
@@ -520,6 +525,25 @@ class DomainStore implements Store {
     const pending = this.chunkDb.pendingDocumentGeneration(id)
     return pending !== undefined && pending.previousCreatedAt === current.createdAt && pending.document.baseId === current.baseId
       ? pending.document : current
+  }
+
+  findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined {
+    const id = this.chunkDb.documentIdBySourceHash(baseId, sourceHash)
+    return id === undefined ? undefined : this.getDocument(id)
+  }
+
+  findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined {
+    const id = this.chunkDb.documentIdByContentHash(baseId, contentHash)
+    return id === undefined ? undefined : this.getDocument(id)
+  }
+
+  findDocumentByFileName(baseId: string, fileName: string): KnowledgeDocument | undefined {
+    const id = this.chunkDb.documentIdByFileName(baseId, fileName)
+    return id === undefined ? undefined : this.getDocument(id)
+  }
+
+  listDocumentFileNames(baseId: string): string[] {
+    return this.chunkDb.documentFileNames(baseId)
   }
 
   /**
@@ -1095,6 +1119,27 @@ class MemoryStore implements Store {
 
   getDocument(id: string): KnowledgeDocument | undefined {
     return this.documents.get(id)
+  }
+
+  findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined {
+    for (const doc of this.documents.values()) if (doc.baseId === baseId && doc.sourceHash === sourceHash) return doc
+    return undefined
+  }
+
+  findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined {
+    for (const doc of this.documents.values()) if (doc.baseId === baseId && doc.contentHash === contentHash) return doc
+    return undefined
+  }
+
+  findDocumentByFileName(baseId: string, fileName: string): KnowledgeDocument | undefined {
+    for (const doc of this.documents.values()) if (doc.baseId === baseId && doc.sourceType === 'file' && doc.fileName === fileName) return doc
+    return undefined
+  }
+
+  listDocumentFileNames(baseId: string): string[] {
+    return [...this.documents.values()]
+      .filter(doc => doc.baseId === baseId && doc.sourceType === 'file' && doc.fileName !== undefined)
+      .map(doc => doc.fileName as string)
   }
 
   async putDocument(doc: KnowledgeDocument): Promise<void> {

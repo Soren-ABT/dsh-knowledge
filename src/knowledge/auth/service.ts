@@ -212,7 +212,7 @@ export class AuthService {
     // Local mode has exactly one account and ignores the submitted username;
     // keying the limiter on that ignored value would let a caller rotate
     // usernames to get an unlimited password-guessing budget.
-    const throttleUser = mode === 'local' ? '' : username
+    const throttleUser = mode === 'local' ? '' : username.trim().toLowerCase().split('@')[0] ?? ''
     this.assertNotRateLimited(throttleUser, peer)
     let user: SessionUser
     let maxAgeSeconds: number

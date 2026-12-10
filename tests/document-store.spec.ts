@@ -431,4 +431,28 @@ describe('document metadata in SQLite', () => {
     expect(store.documentsWithoutChunks(['b1'])).toBe(1)
     expect(store.documentsWithoutChunks(['missing'])).toBe(0)
   })
+
+  it('finds duplicates through indexed lookups instead of a full document scan', async () => {
+    const path = await storagePath()
+    const { domain } = fakeDomain()
+    const store = await mount(path, domain)
+    stores.push(store)
+    await store.putBase({ id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
+    const doc: KnowledgeDocument = {
+      id: 'd1', baseId: 'b1', title: 'handbook', sourceType: 'file', fileName: 'handbook.md',
+      sourceHash: 'source-1', contentHash: 'content-1', charCount: 4, chunkCount: 0, createdAt: 1,
+    }
+    await store.putDocument(doc)
+
+    // A full scan would parse every payload; the import path must not depend on it.
+    const scan = vi.spyOn(store, 'listDocuments').mockImplementation(() => {
+      throw new Error('full document scan must not run during dedupe')
+    })
+    expect(store.findDocumentBySourceHash('b1', 'source-1')?.id).toBe('d1')
+    expect(store.findDocumentByContentHash('b1', 'content-1')?.id).toBe('d1')
+    expect(store.findDocumentByFileName('b1', 'handbook.md')?.id).toBe('d1')
+    expect(store.listDocumentFileNames('b1')).toEqual(['handbook.md'])
+    expect(store.findDocumentBySourceHash('b1', 'other')).toBeUndefined()
+    scan.mockRestore()
+  })
 })

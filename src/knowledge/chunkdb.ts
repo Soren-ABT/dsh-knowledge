@@ -407,6 +407,14 @@ export class ChunkDatabase implements RetrievalLane {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS document_base_idx ON document(base_id);
+      -- Import dedupe must not list/parse every document payload per file.
+      -- Expression indexes keep a 50k-document import at O(log n).
+      CREATE INDEX IF NOT EXISTS document_source_hash_idx
+        ON document(base_id, json_extract(payload, '$.sourceHash'));
+      CREATE INDEX IF NOT EXISTS document_content_hash_idx
+        ON document(base_id, json_extract(payload, '$.contentHash'));
+      CREATE INDEX IF NOT EXISTS document_file_name_idx
+        ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'));
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
         search_text, content='chunk', content_rowid='fts_rowid', tokenize='trigram'
       );
@@ -852,6 +860,36 @@ export class ChunkDatabase implements RetrievalLane {
       if (doc !== undefined) documents.push(doc)
     }
     return documents
+  }
+
+  documentIdBySourceHash(baseId: string, sourceHash: string): string | undefined {
+    const row = this.db.prepare(
+      `SELECT id FROM document WHERE base_id = ? AND json_extract(payload, '$.sourceHash') = ? LIMIT 1`,
+    ).get(baseId, sourceHash) as { id?: string } | undefined
+    return row?.id
+  }
+
+  documentIdByContentHash(baseId: string, contentHash: string): string | undefined {
+    const row = this.db.prepare(
+      `SELECT id FROM document WHERE base_id = ? AND json_extract(payload, '$.contentHash') = ? LIMIT 1`,
+    ).get(baseId, contentHash) as { id?: string } | undefined
+    return row?.id
+  }
+
+  documentIdByFileName(baseId: string, fileName: string): string | undefined {
+    const row = this.db.prepare(
+      `SELECT id FROM document WHERE base_id = ? AND json_extract(payload, '$.sourceType') = 'file'
+         AND json_extract(payload, '$.fileName') = ? LIMIT 1`,
+    ).get(baseId, fileName) as { id?: string } | undefined
+    return row?.id
+  }
+
+  documentFileNames(baseId: string): string[] {
+    const rows = this.db.prepare(
+      `SELECT json_extract(payload, '$.fileName') AS fileName FROM document
+         WHERE base_id = ? AND json_extract(payload, '$.sourceType') = 'file'`,
+    ).all(baseId) as Array<{ fileName?: string }>
+    return rows.map(row => row.fileName).filter((name): name is string => typeof name === 'string')
   }
 
   /** Delete one document row; true when the row existed. */
