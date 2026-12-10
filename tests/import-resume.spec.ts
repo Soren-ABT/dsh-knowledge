@@ -17,6 +17,7 @@ import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
 import type { Config } from '../src/knowledge/config.js'
+import type { KnowledgeDocument } from '../src/knowledge/types.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const BASE_CONFIG = {
@@ -316,6 +317,101 @@ describe('directory import resume', () => {
     expect(service.listBases()).toHaveLength(0)
     expect(await pendingRecords()).toContain(`${jobId}.json`)
   }, 15_000)
+
+  it('keeps the record when a graceful teardown interrupts a running flat import', async () => {
+    const source = join(home, 'teardown-source')
+    await mkdir(source, { recursive: true })
+    for (let index = 0; index < 150; index += 1) {
+      await writeFile(join(source, `doc-${String(index).padStart(3, '0')}.md`), `# Doc ${index}\n\n${'body '.repeat(400)}`)
+    }
+    const first = await mountService({ importConcurrency: 1 } as Partial<Config>)
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'teardown' })
+    const job = await first.service.importDirectory({ baseId: base.id, path: source })
+    // Dispose without waiting for the scan: teardown cancels the job, but the
+    // durable intent must survive so the next boot can finish the same files.
+    await first.fiber.dispose()
+    await waitFor(() => first.service.importJobs().find(entry => entry.jobId === job.jobId)?.done === true)
+    expect(await pendingRecords()).toContain(`${job.jobId}.json`)
+
+    const second = await mountService({ importConcurrency: 1 } as Partial<Config>)
+    await waitFor(() => second.service.listDocuments(base.id).filter(doc => doc.sourceType === 'file').length === 150, 60_000)
+    await waitFor(async () => !(await pendingRecords()).includes(`${job.jobId}.json`), 30_000)
+  }, 90_000)
+
+  it('repairs an incomplete same-hash document when recovery is disabled but directory resume is enabled', async () => {
+    const source = join(home, 'repair-source')
+    const file = await writeSourceFile(source, 'a.md', '# A\n\nrecoverable body')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'repair' })
+    const started = await first.service.importDirectory({ baseId: base.id, path: source })
+    await waitFor(() => first.service.importJobs().find(job => job.jobId === started.jobId)?.done === true)
+    const documents = first.service.listDocuments(base.id)
+    expect(documents).toHaveLength(1)
+    const original = documents[0]!
+    expect(original.chunkCount).toBeGreaterThan(0)
+
+    // Simulate a crash after the placeholder was durable but before the index
+    // settled: bytes/hash/raw copy are intact, only the document state is not.
+    const store = (first.service as unknown as {
+      store: { getDocument(id: string): KnowledgeDocument | undefined; putDocument(doc: KnowledgeDocument): Promise<void> }
+    }).store
+    const current = store.getDocument(original.id)!
+    await store.putDocument({ ...current, chunkCount: 0, incomplete: true, embeddingError: undefined, errorCode: undefined })
+    // Document recovery stays global (disabled); the base opts directory resume
+    // in so boot must repair the file through the flat-import resume path.
+    await first.service.renameBase(base.id, { config: { resumeInterruptedOnStartup: true } })
+    const jobId = randomUUID()
+    await records().remember({ jobId, kind: 'flat', baseId: base.id, path: await realpath(source) })
+    await first.fiber.dispose()
+
+    const second = await mountService({ resumeInterruptedOnStartup: false })
+    await waitFor(() => {
+      const doc = second.service.listDocuments(base.id)[0]
+      // Lexical-only chunks have no vectors, so `status` stays "pending" by
+      // design; the repair contract here is a non-empty, settled row.
+      return doc !== undefined && doc.chunkCount > 0
+    }, 30_000)
+    await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`), 30_000)
+    expect(second.service.getDocument(original.id).sourcePath).toBe(await realpath(file))
+    expect(second.service.getDocument(original.id).rawText).toContain('recoverable body')
+  }, 60_000)
+
+  it('drops a tree record whose persisted sourceId no longer matches the root', async () => {
+    const source = join(home, 'stale-tree-source')
+    await writeSourceFile(source, 'a.md', '# A')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'stale-tree' })
+    const canonical = await realpath(source)
+    const jobId = randomUUID()
+    await records().remember({
+      jobId,
+      kind: 'tree',
+      baseId: base.id,
+      path: canonical,
+      sourceId: 'root-that-no-longer-exists',
+    })
+    await first.fiber.dispose()
+
+    const second = await mountService()
+    await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`))
+    expect(second.service.listDocuments(base.id)).toHaveLength(0)
+  }, 30_000)
+
+  it('refuses to start a flat import once a base delete has begun', async () => {
+    const source = join(home, 'delete-race-source')
+    await writeSourceFile(source, 'a.md', '# A')
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'delete-race' })
+    const deleting = service.deleteBase(base.id)
+    await expect(service.importDirectory({ baseId: base.id, path: source }))
+      .rejects.toThrow(/being deleted|not found/)
+    await deleting
+    expect(service.listBases()).toHaveLength(0)
+  })
 
   it('does not let a finished concurrent import remove another job record', async () => {
     const slow = join(home, 'slow-source')

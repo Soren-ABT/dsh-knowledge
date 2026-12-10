@@ -39,6 +39,21 @@ export function hasCompletedEmptyIndex(doc: KnowledgeDocument): boolean {
     && doc.embeddingError === undefined && doc.errorCode === undefined
 }
 
+/** True only when a document has a settled, fully usable index.
+ *
+ * "Unchanged" shortcuts compare a source file with the stored copy, but bytes
+ * matching does not prove the index is finished: a crash can leave the row
+ * incomplete (or with zero chunks) while the raw snapshot is intact, and a
+ * terminal embedding/parse error leaves `embeddingError`/`errorCode` set. Such
+ * a row must be reindexed, not skipped, or the shortcut would preserve a
+ * document the user can never retrieve from. */
+export function hasCompleteIndex(doc: KnowledgeDocument): boolean {
+  return doc.chunkCount > 0
+    && doc.incomplete !== true
+    && doc.embeddingError === undefined
+    && doc.errorCode === undefined
+}
+
 export interface ChunkStats {
   count: number
   embedded: boolean

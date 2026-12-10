@@ -91,7 +91,7 @@ import {
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
-import { completedChunkState, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
+import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure } from './metadata-write.js'
 import {
@@ -302,6 +302,14 @@ interface BackgroundJob {
   errors: Array<{ file: string; error: string }>
   done: boolean
   startedAt: number
+  /** An operator cancelled this job through {@link cancelDirectoryImport};
+   *  unlike a shutdown or base-delete cancellation, that is explicit intent to
+   *  abandon the durable resume record too. */
+  explicitCancel?: boolean
+  /** A resumed file could not be repaired (for example an incomplete document
+   *  whose source cannot be re-read). Keep the record so the next boot can
+   *  retry it instead of silently finishing the job. */
+  retainResumeRecord?: boolean
   /** Rebuild only documents whose chunk rows are missing. */
   readonly damagedOnly?: boolean
 }
@@ -431,6 +439,10 @@ export class KnowledgeService extends Service {
   private readonly storeReady: Promise<void>
   private resolveStore: () => void = () => {}
   private readonly jobs = new Map<string, BackgroundJob>()
+  /** Bases whose delete has begun. A boot-resumed import must not start (or
+   *  queue) after this is set; the eventual delete would otherwise wait behind
+   *  hours of work it is about to discard. */
+  private readonly deletingBases = new Set<string>()
   /** One durable intent file per in-flight directory import (flat or tree). */
   private readonly resumeStore: DirectoryImportResumeStore
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController }>()
@@ -1134,6 +1146,19 @@ export class KnowledgeService extends Service {
       await this.recordResumeFailure(record, error)
       return
     }
+    // The tree record carries the root container it was written for. Verify
+    // that identity before re-entering the sync: a deleted container, a
+    // repointed root, or a root that no longer belongs to this base makes the
+    // record stale, and resuming it would silently import into the wrong tree.
+    if (record.kind === 'tree' && record.sourceId !== undefined) {
+      const root = store.getDocument(record.sourceId)
+      if (root === undefined || root.baseId !== record.baseId || root.sourceType !== 'directory'
+        || root.sourcePath === undefined || !this.sameSourcePath(root.sourcePath, canonical)) {
+        this.ctx.logger.warn(`knowledge: dropping a stale tree resume record ${record.jobId}: root ${record.sourceId} no longer matches ${canonical}`)
+        await this.forgetResumeJob(record.jobId)
+        return
+      }
+    }
     let files: string[]
     try {
       files = await scanDirectory(canonical)
@@ -1799,8 +1824,16 @@ export class KnowledgeService extends Service {
   }
 
   async deleteBase(id: string): Promise<void> {
-    this.cancelWorkForBase(id)
-    return this.withDirectorySyncLock(id, () => this.deleteBaseUnlocked(id))
+    // Publish the tombstone before cancelling or waiting for the base lock. A
+    // boot-resumed flat import wakes inside that lock, so without this check it
+    // could start a multi-hour scan for a base the delete has already claimed.
+    this.deletingBases.add(id)
+    try {
+      this.cancelWorkForBase(id)
+      return await this.withDirectorySyncLock(id, () => this.deleteBaseUnlocked(id))
+    } finally {
+      this.deletingBases.delete(id)
+    }
   }
 
   /**
@@ -2617,6 +2650,9 @@ export class KnowledgeService extends Service {
   ): Promise<{ jobId: string; total: number; done: Promise<void> }> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    if (this.deletingBases.has(request.baseId)) {
+      throw new Error(`knowledge base is being deleted: ${request.baseId}`)
+    }
     // Persist the canonical source identity, never the caller's spelling.
     const path = await this.canonicalDirectoryPath(request.path)
     const files = resume?.files ?? await scanDirectory(path)
@@ -2773,7 +2809,10 @@ export class KnowledgeService extends Service {
 
   cancelDirectoryImport(jobId: string): void {
     const job = this.jobs.get(jobId)
-    if (job !== undefined && !job.done) job.cancelled = true
+    if (job !== undefined && !job.done) {
+      job.cancelled = true
+      job.explicitCancel = true
+    }
   }
 
   /**
@@ -2808,7 +2847,11 @@ export class KnowledgeService extends Service {
         if (doc.sourcePath === undefined) continue
         const key = this.sourcePathKey(doc.sourcePath)
         pathIds.set(key, doc.id)
-        if (doc.chunkCount === 0) continue
+        // Only a settled, fully usable row may satisfy the size+mtime shortcut.
+        // A crash can leave bytes intact while chunkCount is zero, and a failed
+        // embedding/parse keeps an error marker; skipping either would keep the
+        // document unsearchable forever.
+        if (!hasCompleteIndex(doc)) continue
         known.set(key, { id: doc.id, chunkCount: doc.chunkCount, fileSize: doc.fileSize, fileMtime: doc.fileMtime })
       }
       const failedByIndex: Array<string | undefined> = new Array(files.length)
@@ -2875,9 +2918,34 @@ export class KnowledgeService extends Service {
           if (options.resumed === true) {
             try {
               prefetched = await readFile(file)
-              if (store.findDocumentBySourceHash(job.baseId, sha256Bytes(prefetched)) !== undefined) {
-                job.skipped += 1
-                failedByIndex[index] = undefined
+              const existing = store.findDocumentBySourceHash(job.baseId, sha256Bytes(prefetched))
+              if (existing !== undefined) {
+                if (hasCompleteIndex(existing)) {
+                  job.skipped += 1
+                  failedByIndex[index] = undefined
+                  flushErrors()
+                  continue
+                }
+                // Same bytes, but the row is a crash/failure remnant: repair it
+                // from the persisted raw source instead of counting it skipped.
+                try {
+                  if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
+                  const repaired = await this.reindexDocument(existing.id, { mode: 'reparse' })
+                  if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
+                  let fileSize: number | undefined
+                  let fileMtime: number | undefined
+                  try {
+                    const info = await stat(file)
+                    fileSize = info.size
+                    fileMtime = Math.floor(info.mtimeMs)
+                  } catch { /* stat backfill is best-effort */ }
+                  known.set(this.sourcePathKey(file), { id: repaired.id, chunkCount: repaired.chunkCount, fileSize, fileMtime })
+                  job.imported += 1
+                  failedByIndex[index] = undefined
+                } catch (error) {
+                  job.retainResumeRecord = true
+                  failedByIndex[index] = error instanceof Error ? error.message : String(error)
+                }
                 flushErrors()
                 continue
               }
@@ -2937,9 +3005,13 @@ export class KnowledgeService extends Service {
     } finally {
       job.done = true
       job.current = ''
-      // The job reached its end (finished, cancelled or thrown). Remove only
-      // this job's durable intent so a restart cannot rerun completed work.
-      await this.forgetResumeJob(jobId)
+      // A graceful host stop is not a completion: the same files must be
+      // resumed on the next boot. Keep the record on shutdown, on a non-explicit
+      // cancellation (delete/cancelWorkForBase may race the delete) and when a
+      // repair failed; remove it only for real completion or an operator cancel.
+      const retainRecord = job.explicitCancel !== true
+        && (this.shutdown.signal.aborted || job.cancelled || job.retainResumeRecord === true)
+      if (!retainRecord) await this.forgetResumeJob(jobId)
     }
   }
 
@@ -4264,7 +4336,11 @@ export class KnowledgeService extends Service {
     const bound = await this.bindDocumentSourcePath(document, sourcePath)
     const stored = bound.rawFilePath !== undefined ? await store.raw?.read(bound.rawFilePath) : undefined
     const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && Buffer.from(stored).equals(buffer)
-    if (unchanged && document.embeddingError === undefined) return bound === document ? 'unchanged' : 'updated'
+    // Identical bytes do not prove the index is finished. A crash can leave the
+    // row incomplete (or with zero chunks) while the raw snapshot is intact,
+    // and an embedding/parse error is a settled failure that still needs a
+    // retry. Only a complete row may take the unchanged shortcut.
+    if (unchanged && hasCompleteIndex(bound)) return bound === document ? 'unchanged' : 'updated'
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
     await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true })

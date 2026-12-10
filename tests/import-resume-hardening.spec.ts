@@ -1,0 +1,130 @@
+/**
+ * Resume-store hardening: lock reclamation is a compare-and-swap, and the
+ * record directory is refused when a symlink/non-directory would redirect
+ * writes. These are unit tests over the durable store (no service mount).
+ */
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { hostname, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { DirectoryImportResumeStore, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
+
+const homes: string[] = []
+
+afterEach(async () => {
+  while (homes.length > 0) await rm(homes.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
+
+const sourcePath = (home: string): string => join(home, 'source')
+
+async function fixture(): Promise<{ home: string; identity: ResumeStoreIdentity; logs: string[]; store: DirectoryImportResumeStore; lockPath: string }> {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-resume-hardening-'))
+  homes.push(home)
+  const identity = { home: resolve(home), chunkStorePath: resolve(join(home, 'storages', 'chunks.sqlite')) }
+  const logs: string[] = []
+  const store = new DirectoryImportResumeStore(identity, message => { logs.push(message) })
+  const key = createHash('sha256').update(identity.chunkStorePath).digest('hex').slice(0, 16)
+  const lockPath = join(home, 'storages', 'knowledge-resume', `.resume-${key}.lock`)
+  return { home, identity, logs, store, lockPath }
+}
+
+describe('resume lock reclamation', () => {
+  it('reclaims a stale lock from a dead PID exactly once under a concurrent boot', async () => {
+    const { home, identity, lockPath } = await fixture()
+    await mkdir(join(home, 'storages', 'knowledge-resume'), { recursive: true })
+    await writeFile(lockPath, JSON.stringify({
+      token: 'stale-token',
+      pid: 2_147_483_646, // outside Linux pid_max, so kill(pid, 0) is ESRCH
+      host: hostname(),
+      createdAt: Date.now() - 2 * 24 * 60 * 60_000,
+      store: identity,
+    }))
+    const first = new DirectoryImportResumeStore(identity, () => undefined)
+    const second = new DirectoryImportResumeStore(identity, () => undefined)
+    const contenders = await Promise.all([first.acquireLock(), second.acquireLock()])
+    const held = contenders.filter((lock): lock is NonNullable<typeof lock> => lock !== undefined)
+    expect(held).toHaveLength(1)
+    await held[0]!.release()
+    const again = await first.acquireLock()
+    expect(again).toBeDefined()
+    await again!.release()
+    expect(existsSync(lockPath)).toBe(false)
+  })
+
+  it('does not remove a lock whose bytes were replaced after the stale read', async () => {
+    const { home, identity, lockPath } = await fixture()
+    await mkdir(join(home, 'storages', 'knowledge-resume'), { recursive: true })
+    await writeFile(lockPath, JSON.stringify({
+      token: 'stale-token',
+      pid: 2_147_483_646,
+      host: hostname(),
+      createdAt: Date.now() - 2 * 24 * 60 * 60_000,
+      store: identity,
+    }))
+    const store = new DirectoryImportResumeStore(identity, () => undefined)
+    const internals = store as unknown as {
+      snapshotLock(file: string): Promise<{ dev: number; ino: number; mtimeMs: number; text: string } | undefined>
+    }
+    const snapshot = internals.snapshotLock.bind(store)
+    let replaced = false
+    // Deterministic race: the stale snapshot is taken, then another boot
+    // installs a fresh live lease before the rename. The reclaimer must verify
+    // the moved inode and put the live lease back rather than deleting it.
+    internals.snapshotLock = async (file: string) => {
+      const result = await snapshot(file)
+      if (result !== undefined && !replaced) {
+        replaced = true
+        await writeFile(file, JSON.stringify({
+          token: 'live-token', pid: process.pid, host: hostname(), createdAt: Date.now(), store: identity,
+        }))
+      }
+      return result
+    }
+    const lock = await store.acquireLock()
+    expect(lock).toBeUndefined()
+    expect(replaced).toBe(true)
+    const content = JSON.parse(await readFile(lockPath, 'utf8')) as { token?: string }
+    expect(content.token).toBe('live-token')
+  })
+})
+
+describe('resume directory hardening', () => {
+  it('creates the record directory owner-only (0700)', async () => {
+    if (process.platform === 'win32') return
+    const { home, store } = await fixture()
+    await store.remember({ jobId: randomUUID(), kind: 'flat', baseId: 'base', path: sourcePath(home) })
+    expect((await stat(join(home, 'storages', 'knowledge-resume'))).mode & 0o777).toBe(0o700)
+  })
+
+  it('refuses a symlinked resume directory instead of writing through it', async () => {
+    if (process.platform === 'win32') return
+    const { home, store } = await fixture()
+    const outside = join(home, 'outside')
+    await mkdir(outside, { recursive: true })
+    await mkdir(join(home, 'storages'), { recursive: true })
+    await symlink(outside, join(home, 'storages', 'knowledge-resume'), 'dir')
+    const jobId = randomUUID()
+    await expect(store.remember({ jobId, kind: 'flat', baseId: 'base', path: sourcePath(home) }))
+      .rejects.toThrow(/symbolic link/)
+    expect(existsSync(join(outside, `${jobId}.json`))).toBe(false)
+  })
+
+  it('refuses a resume path that is a regular file', async () => {
+    const { home, store } = await fixture()
+    await mkdir(join(home, 'storages'), { recursive: true })
+    await writeFile(join(home, 'storages', 'knowledge-resume'), 'not a directory')
+    await expect(store.remember({ jobId: randomUUID(), kind: 'flat', baseId: 'base', path: sourcePath(home) }))
+      .rejects.toThrow(/not a directory/)
+  })
+
+  it('warns when an existing resume directory is group/other-accessible', async () => {
+    if (process.platform === 'win32') return
+    const { home, logs, store } = await fixture()
+    const directory = join(home, 'storages', 'knowledge-resume')
+    await mkdir(directory, { recursive: true, mode: 0o755 })
+    await store.remember({ jobId: randomUUID(), kind: 'flat', baseId: 'base', path: sourcePath(home) })
+    expect(logs.some(message => message.includes('accessible by group/others'))).toBe(true)
+  })
+})

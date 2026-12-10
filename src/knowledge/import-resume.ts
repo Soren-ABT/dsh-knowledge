@@ -16,7 +16,7 @@
 
 import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises'
 import type { Dirent, Stats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { hostname } from 'node:os'
@@ -72,6 +72,13 @@ const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 export interface ResumeLock {
   release(): Promise<void>
+}
+
+interface LockSnapshot {
+  readonly dev: number
+  readonly ino: number
+  readonly mtimeMs: number
+  readonly text: string
 }
 
 function normalizedIdentity(identity: ResumeStoreIdentity): ResumeStoreIdentity {
@@ -132,6 +139,7 @@ function isErrno(error: unknown, code: string): boolean {
  */
 export class DirectoryImportResumeStore {
   private readonly identity: ResumeStoreIdentity
+  private permissionsWarned = false
 
   constructor(
     identity: ResumeStoreIdentity,
@@ -287,11 +295,18 @@ export class DirectoryImportResumeStore {
    * Acquire the per-store resume lock. Returns `undefined` when another live
    * process owns it; a lock from a dead PID (same host) or one older than a
    * day is reclaimed.
+   *
+   * Reclamation is a compare-and-swap, not read-then-`rm`: the stale file is
+   * renamed to a unique tombstone and its inode + bytes are re-checked against
+   * the snapshot that was judged stale. If a concurrent boot replaced the lock
+   * in between, the tombstone is the *new* lock; it is linked back (never
+   * clobbering a still newer file) and this attempt gives up. An unconditional
+   * `rm` after a stale read could therefore never delete a live lease.
    */
   async acquireLock(): Promise<ResumeLock | undefined> {
     await this.ensureDirectory()
     const file = this.lockPath()
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       const token = randomUUID()
       let handle: FileHandle | undefined
       try {
@@ -313,8 +328,11 @@ export class DirectoryImportResumeStore {
           this.log(`could not acquire the import resume lock: ${error instanceof Error ? error.message : String(error)}`)
           return undefined
         }
-        if (attempt > 0 || !(await this.lockIsStale(file))) return undefined
-        await rm(file, { force: true }).catch(() => undefined)
+        if (attempt >= 2) return undefined
+        const snapshot = await this.snapshotLock(file)
+        if (snapshot === undefined) continue // vanished; retry the O_EXCL create
+        if (!this.snapshotIsStale(snapshot)) return undefined
+        if (!(await this.reclaimStaleLock(file, snapshot))) return undefined
         continue
       }
       await handle.close()
@@ -340,21 +358,35 @@ export class DirectoryImportResumeStore {
     return join(this.directory, `.resume-${key}.lock`)
   }
 
-  private async lockIsStale(file: string): Promise<boolean> {
-    let info: Stats
+  /** Consistent inode + bytes snapshot; `open` keeps the same inode even if the
+   *  path is renamed underneath us. */
+  private async snapshotLock(file: string): Promise<LockSnapshot | undefined> {
+    let handle: FileHandle | undefined
     try {
-      info = await stat(file)
-    } catch {
-      return true
+      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+      const info = await handle.stat()
+      const text = await handle.readFile('utf8')
+      return { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, text }
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return undefined
+      // An unreadable/symlinked lock is left for the age fallback on the next
+      // pass instead of being removed blind.
+      this.log(`could not inspect the import resume lock: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    } finally {
+      if (handle !== undefined) await handle.close().catch(() => undefined)
     }
+  }
+
+  private snapshotIsStale(snapshot: LockSnapshot): boolean {
     let parsed: { pid?: unknown; host?: unknown; createdAt?: unknown } | undefined
     try {
-      parsed = JSON.parse(await readFile(file, 'utf8')) as typeof parsed
+      parsed = JSON.parse(snapshot.text) as typeof parsed
     } catch {
       // A crash between O_EXCL creation and the write leaves an empty file.
-      return Date.now() - info.mtimeMs > UNREADABLE_LOCK_STALE_MS
+      return Date.now() - snapshot.mtimeMs > UNREADABLE_LOCK_STALE_MS
     }
-    const createdAt = isFiniteNumber(parsed?.createdAt) ? parsed!.createdAt! : info.mtimeMs
+    const createdAt = isFiniteNumber(parsed?.createdAt) ? parsed!.createdAt! : snapshot.mtimeMs
     // PID liveness wins over age on the same host: a 50k-file import can run
     // longer than the age fallback, and stealing a live lock would resume the
     // same tree twice. The age fallback is only for another host, where PID
@@ -370,6 +402,44 @@ export class DirectoryImportResumeStore {
     return Date.now() - createdAt > LOCK_STALE_MS
   }
 
+  /**
+   * Rename the judged-stale lock aside, then prove the moved inode/bytes are
+   * still the snapshot. Returns true only when it is safe to retry creation.
+   */
+  private async reclaimStaleLock(file: string, snapshot: LockSnapshot): Promise<boolean> {
+    const tombstone = `${file}.stale-${process.pid}-${randomUUID()}`
+    try {
+      await rename(file, tombstone)
+    } catch (error) {
+      // Someone else already reclaimed it; the next O_EXCL attempt decides.
+      return isErrno(error, 'ENOENT')
+    }
+    let moved: Stats
+    let text: string
+    try {
+      moved = await stat(tombstone)
+      text = await readFile(tombstone, 'utf8')
+    } catch (error) {
+      this.log(`could not verify a reclaimed import resume lock: ${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
+    const same = moved.ino === snapshot.ino && moved.dev === snapshot.dev && text === snapshot.text
+    if (!same) {
+      // We raced another boot and moved its fresh lock. Put it back without
+      // overwriting a newer lease; if one already exists, leave it alone.
+      try {
+        await link(tombstone, file)
+      } catch {
+        // A newer lock is already in place; this temporary absence is harmless.
+      }
+      await unlink(tombstone).catch(() => undefined)
+      this.log('kept a concurrently replaced import resume lock; this boot will not reclaim it')
+      return false
+    }
+    await unlink(tombstone).catch(() => undefined)
+    return true
+  }
+
   private async readOne(jobId: string): Promise<ResumeRecord | undefined> {
     try {
       return parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
@@ -381,8 +451,49 @@ export class DirectoryImportResumeStore {
   private async ensureDirectory(): Promise<void> {
     // `storages` is shared with the rest of DSH; only set its mode when this
     // process creates it, never chmod a directory another component owns.
-    await mkdir(join(this.identity.home, 'storages'), { recursive: true, mode: 0o700 })
-    await mkdir(this.directory, { recursive: true, mode: 0o700 })
+    const storages = join(this.identity.home, 'storages')
+    await mkdir(storages, { recursive: true, mode: 0o700 })
+    await this.ensureDirectoryEntry(storages, 'storages')
+    await this.ensureDirectoryEntry(this.directory, 'knowledge-resume', true)
+  }
+
+  /**
+   * Harden the resume directory on every use, not only on first creation. A
+   * symlink (or a planted regular file) in the storage tree must not redirect
+   * record writes; an existing world/group-readable directory is warned about
+   * so an operator can fix permissions without the plugin silently writing
+   * private source paths into it.
+   */
+  private async ensureDirectoryEntry(path: string, label: string, ownerOnly = false): Promise<void> {
+    let info
+    try {
+      info = await lstat(path)
+    } catch (error) {
+      if (!isErrno(error, 'ENOENT')) throw error
+      info = undefined
+    }
+    if (info === undefined) {
+      try {
+        await mkdir(path, { mode: 0o700 })
+        await chmod(path, 0o700)
+      } catch (error) {
+        if (!isErrno(error, 'EEXIST')) throw error
+        // Another boot created it between lstat and mkdir; verify that entry.
+        info = await lstat(path)
+      }
+    }
+    if (info !== undefined) {
+      if (info.isSymbolicLink()) {
+        throw new Error(`refusing to use the ${label} directory ${path}: it is a symbolic link`)
+      }
+      if (!info.isDirectory()) {
+        throw new Error(`refusing to use the ${label} path ${path}: it is not a directory`)
+      }
+      if (ownerOnly && (info.mode & 0o077) !== 0 && !this.permissionsWarned) {
+        this.permissionsWarned = true
+        this.log(`the ${label} directory ${path} is accessible by group/others (mode ${(info.mode & 0o777).toString(8)}); consider chmod 700`)
+      }
+    }
   }
 
   private async writeRecord(record: ResumeRecord): Promise<void> {

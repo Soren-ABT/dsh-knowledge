@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hashEmbeddingText } from '../src/knowledge/chunkdb.js'
@@ -118,6 +118,30 @@ async function waitFor(predicate: () => boolean, timeoutMs = 30_000): Promise<vo
     if (Date.now() > deadline) throw new Error('timed out waiting for directory import')
     await new Promise(resolve => setTimeout(resolve, 20))
   }
+}
+
+/** Wait for the detached boot resume pass: a tree import writes its intent
+ *  record before its sync, and a still-running boot pass could otherwise pick
+ *  that record up and race the same tree. */
+async function waitForBootResumePass(service: KnowledgeServiceType): Promise<void> {
+  const directory = (service as unknown as { resumeStore: { directory: string } }).resumeStore.directory
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    try {
+      const names = await readdir(directory)
+      if (!names.some(name => name.startsWith('.resume-'))) {
+        // Give the detached pass one more turn to start before declaring it
+        // done (it may not have reached acquireLock yet).
+        await new Promise(resolve => setTimeout(resolve, 50))
+        const again = await readdir(directory)
+        if (!again.some(name => name.startsWith('.resume-'))) return
+      }
+    } catch {
+      // Directory not created yet: the pass has not reached acquireLock.
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw new Error('timed out waiting for the boot resume pass')
 }
 
 async function makeScanDir(name: string, files: Record<string, string>): Promise<string> {
@@ -278,5 +302,32 @@ describe('directory import concurrency', () => {
     // half-written: the stored rows are exactly the imported count.
     expect(job.imported).toBe(finished)
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(job.imported)
+  })
+
+  it('reindexes a tree file whose bytes match but whose row is incomplete', async () => {
+    const scanDir = await makeScanDir('tree-incomplete', { 'a.md': markdownFor(7) })
+    const { service } = await mount(2)
+    await waitForBootResumePass(service)
+    const base = await service.createBase({ name: 'tree-incomplete' })
+    const imported = await service.importDirectoryTree(base.id, scanDir)
+    const file = service.listDocuments(base.id).find(doc => doc.sourceType === 'file')!
+    expect(service.listChunks(file.id).length).toBeGreaterThan(0)
+
+    // A crash can leave the raw snapshot intact while the document row is not
+    // settled. The next rescan must not call that "unchanged" and skip it.
+    const store = (service as unknown as {
+      store: {
+        getDocument(id: string): { chunkCount: number; incomplete?: boolean } | undefined
+        putDocument(doc: unknown): Promise<void>
+      }
+    }).store
+    const current = store.getDocument(file.id)!
+    await store.putDocument({ ...current, chunkCount: 0, incomplete: true })
+    const synced = await service.importDirectoryTree(base.id, scanDir)
+    expect(synced.sync?.items.some(item => item.documentId === file.id && item.action === 'updated')).toBe(true)
+    expect(store.getDocument(file.id)?.chunkCount).toBeGreaterThan(0)
+    expect(store.getDocument(file.id)?.incomplete).toBeUndefined()
+    expect(service.listChunks(file.id).length).toBeGreaterThan(0)
+    expect(imported.sourceId).toBe(synced.sourceId)
   })
 })
