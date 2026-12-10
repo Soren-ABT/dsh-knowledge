@@ -537,6 +537,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(invalid.status).toBe(400)
   }, 30_000)
 
+  it('runs detect without file contents and keeps the clean/conflicts result', async () => {
+    const { root } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const created = await call(root, 'POST', '/bases', { cookie: alice, body: { name: 'detect-private' } })
+    const baseId = (created.body.value as { id: string }).id
+    const payload = Buffer.from('detect me').toString('base64')
+    const first = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice,
+      body: { files: [{ fileName: 'same.txt', contentBase64: payload }] },
+    })
+    expect(first.status, JSON.stringify(first.body)).toBe(200)
+    const detect = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice,
+      body: { conflict: 'detect', files: [{ fileName: 'same.txt' }] },
+    })
+    expect(detect.status, JSON.stringify(detect.body)).toBe(200)
+    expect((detect.body.value as { status: string }).status === 'clean' || (detect.body.value as { status: string }).status === 'conflicts').toBe(true)
+  }, 30_000)
+
   it('rejects a batch atomically when the whole batch exceeds the quota', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
