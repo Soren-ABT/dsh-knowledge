@@ -36,8 +36,6 @@
         # local (scrypt admin password), or ad (Kerberos + Samba LDAP groups).
         # See docs/authentication.md.
         authMode: none
-        # Per-user ACL strategy in AD mode: postfilter (default) or prefilter.
-        aclMode: postfilter
         # AD settings file (realm/domainController/groupPolicyFile/sessionMinutes).
         adConfigPath: ''
         # samba (production) or mock (JSON test backend).
