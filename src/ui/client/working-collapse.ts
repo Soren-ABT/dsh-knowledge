@@ -353,18 +353,17 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
     if (disposed) return
     const desiredHidden = new Set<HTMLElement>()
     const desiredStart = new Set<HTMLElement>()
+    // One label for the whole conversation. During a live turn the client can
+    // mount several nested flows; labelling each one stacks identical rows.
+    const rows: HTMLElement[] = []
     for (const flow of document.querySelectorAll('[data-chat-flow]')) {
-      const id = flowIdOf(flow)
       const sessionId = sessionIdOf(flow)
       const enabled = shouldCollapseWorking(globalEnabled, readThreadShow(sessionId))
       if (!enabled) continue
-      // One label per conversation: every working row belongs to the same
-      // folded block, regardless of how the client groups its turns. Labelling
-      // one row per group produced a stack of identical `Working` lines when a
-      // single answer was split across groups.
-      const rows = collectCandidates(flow).map(candidate => candidate.element)
-      const firstVisible = rows.find(isVisible)
-      if (firstVisible === undefined) continue
+      for (const candidate of collectCandidates(flow)) rows.push(candidate.element)
+    }
+    const firstVisible = rows.find(isVisible)
+    if (firstVisible !== undefined) {
       for (const row of rows) {
         if (row === firstVisible) {
           // Turn the first working row itself into the inert label. DOM the
