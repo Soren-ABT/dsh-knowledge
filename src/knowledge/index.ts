@@ -62,6 +62,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
+import { matchOcrCitation, ocrPageWords, type OcrWord } from './citation-ocr.js'
 import {
   isPdfBytes,
   matchCitation,
@@ -462,6 +463,8 @@ export class KnowledgeService extends Service {
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
   private readonly citationPageTextPending = new Map<string, Promise<(PdfPageText & { pageCount: number }) | undefined>>()
   private readonly citationImagePending = new Map<string, Promise<PdfPageImage | undefined>>()
+  private readonly citationOcr = new Map<string, { at: number; words: readonly OcrWord[]; width: number; height: number }>()
+  private readonly citationOcrPending = new Map<string, Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined>>()
   private activeCitationScans = 0
   private activeRawReads = 0
   private readonly rawReadWaiters: Array<() => void> = []
@@ -4895,6 +4898,7 @@ export class KnowledgeService extends Service {
     boxes: readonly CitationRect[]
     reason?: string
     imageUrl?: string
+    source?: 'text' | 'ocr'
   }> {
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) throw new Error(`document not found: ${documentId}`)
@@ -5004,17 +5008,74 @@ export class KnowledgeService extends Service {
         match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Use Prev/Next to inspect the rest.` }
       }
     }
+    let boxes = match.boxes
+    let reason = match.reason
+    let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
+    if (match.kind === 'scan' && chunkText !== undefined) {
+      const ocr = await this.ocrCitationBoxes(documentId, page, revision, chunkText)
+      if (ocr !== undefined && ocr.boxes.length > 0) {
+        boxes = ocr.boxes
+        source = 'ocr'
+        reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
+      }
+    }
     const result = {
       kind: match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
       page,
       pageCount: first.pageCount,
       width: first.width,
       height: first.height,
-      boxes: match.boxes,
-      ...(match.reason === undefined ? {} : { reason: match.reason }),
+      boxes,
+      ...(reason === undefined ? {} : { reason }),
+      ...(source === undefined ? {} : { source }),
       imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}`,
     }
     return result
+  }
+
+  /**
+   * OCR word boxes for a scanned page, view-time only. Reuses the page image
+   * cache; a page is recognized at most once per document revision.
+   */
+  private async ocrCitationBoxes(
+    documentId: string,
+    page: number,
+    revision: string,
+    chunkText: string,
+  ): Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined> {
+    const key = `${documentId}:${revision}:${page}`
+    const cached = this.citationOcr.get(key)
+    if (cached !== undefined) {
+      cached.at = Date.now()
+      return { boxes: matchOcrCitation({ width: cached.width, height: cached.height, words: cached.words }, chunkText), width: cached.width, height: cached.height }
+    }
+    const pending = this.citationOcrPending.get(key)
+    if (pending !== undefined) return pending
+    const work = (async () => {
+      try {
+        const image = await this.getDocumentPageImage(documentId, page)
+        if (image === undefined) return undefined
+        const ocr = await ocrPageWords(image.png)
+        if (ocr === undefined) return undefined
+        const boxes = matchOcrCitation(ocr, chunkText)
+        this.citationOcr.set(key, { at: Date.now(), words: ocr.words, width: ocr.width, height: ocr.height })
+        this.pruneCitationOcr()
+        return { boxes, width: ocr.width, height: ocr.height }
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: OCR citation boxes failed for ${documentId} page ${page}: ${error instanceof Error ? error.message : String(error)}`)
+        return undefined
+      }
+    })()
+    this.citationOcrPending.set(key, work)
+    try { return await work } finally { this.citationOcrPending.delete(key) }
+  }
+
+  private pruneCitationOcr(): void {
+    pruneBoundedCache(this.citationOcr, value => value.words.length * 96 + 128, {
+      maxEntries: 40,
+      maxBytes: 8 * 1024 * 1024,
+      ttlMs: 10 * 60_000,
+    })
   }
 
   private pruneCitationTexts(): void {
@@ -5036,7 +5097,7 @@ export class KnowledgeService extends Service {
   /** Drop every cached view of a document (delete or a new revision). */
   private evictCitationCaches(documentId: string): void {
     const prefix = `${documentId}:`
-    for (const map of [this.citationPageTexts, this.citationPageImages]) {
+    for (const map of [this.citationPageTexts, this.citationPageImages, this.citationOcr]) {
       for (const key of map.keys()) {
         if (key.startsWith(prefix)) map.delete(key)
       }
