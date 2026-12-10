@@ -401,7 +401,7 @@ pnpm run test           # full suite; see current failures before releasing
 The plugin's patch inserts the rows; do not edit the profile's
 `cordis.patch.yml` by hand unless you are intentionally overriding deployment
 defaults. The Browser panel can override runtime settings (persisted in the
-knowledge domain); `authMode`, `aclMode`, and `ad*` are deployment-only.
+knowledge domain); `authMode` and `ad*` are deployment-only.
 
 ### 3.3 Health checks
 
@@ -1036,7 +1036,7 @@ Precedence, highest last:
    domain; `ConfigOverrides` in `src/knowledge/domain.ts`).
 4. Per-base `config` (`BaseConfig`), for fields the base supports.
 
-`authMode`, `aclMode`, `adConfigPath`, `adBackend`, `adMockFile`,
+`authMode`, `adConfigPath`, `adBackend`, `adMockFile`,
 `adGroupPolicyFile`, and `chunkStorePath` are deployment settings; the runtime
 override schema does not include them. `rerankCandidates` is **not** in the
 runtime override schema either: it can be set in `cordis.patch.yml` or per base
@@ -1117,7 +1117,6 @@ the panel.
 | Key | Default | Notes |
 |---|---|---|
 | `authMode` | `none` | Deployment; `none`/`local`/`ad`. |
-| `aclMode` | `postfilter` | Deployment; `postfilter`/`prefilter`. |
 | `adConfigPath` | `''` | Deployment; JSON path. |
 | `adBackend` | `samba` | `samba`/`mock`. |
 | `adMockFile` | `''` | Mock principal map. |
@@ -1598,7 +1597,7 @@ performance shortcut for a sensitive one.
       absolute and is the parent of the imported `sourcePath` values.
 - [ ] If per-file deny ACLs matter, set `verifyFiles: true` and reindex so
       `sourceHash` exists.
-- [ ] `authMode: ad`, `aclMode` chosen (start `postfilter`), `adBackend: samba`.
+- [ ] `authMode: ad`, `adBackend: samba`.
 - [ ] HTTPS reverse proxy configured; do not expose the raw HTTP port.
 - [ ] Test two users: one allowed, one denied; verify base list, document list,
       search, chunk/raw 404, shared-base bypass, tool invisibility.
@@ -1658,19 +1657,13 @@ printf '%s' '{"action":"access","items":[{"server":"files01","share":"Data","par
 
 **Short answer: no, not as a native SMB ACL predicate/index.** The plugin's
 index knows chunks, documents, and (for folder bases) local source paths; it
-does not store SMB ACLs. It implements two retrieval-time strategies:
+does not store SMB ACLs. Retrieval filters before ranking: it resolves the
+requested document scope, probes every candidate document's permission before
+ranking, intersects the search's document filter with the allowed set, then
+ranks. A hidden document never consumes a retrieval seat. Cost scales with the
+whole scope, mitigated by the 60-second probe cache.
 
-1. **Prefilter** (`aclMode: prefilter`): resolve the requested document scope,
-   probe every candidate document's permission before ranking, intersect the
-   search's document filter with the allowed set, then rank. A hidden document
-   never consumes a retrieval seat. Cost scales with the whole scope.
-2. **Postfilter** (`aclMode: postfilter`, default): rank a candidate pool
-   first, then probe the ranked documents and keep the visible ones. If fewer
-   than `topK` survive, it expands once to a 50-hit window and re-checks. Cost
-   scales with the ranked candidates, but a hidden document can consume a
-   candidate seat before filtering; the expansion mitigates this.
-
-Neither is an SMB "search only folder X" query. The closest thing to "only
+This is not an SMB "search only folder X" query. The closest thing to "only
 permitted folders" is:
 
 - `baseId`/`baseIds` + `docIds`/`filter` to restrict the scope, then ACL
@@ -1679,18 +1672,11 @@ permitted folders" is:
 - internal/uploaded content, which has no share identity and is visible to every
   authenticated reader.
 
-### 8.1 `aclMode`
+The `SearchResult.acl` object reports `mode: 'prefilter'`, `checked`, `hidden`,
+and `elapsedMs` (after cache reuse).
 
-| Mode | Order | What the user experiences | Cost |
-|---|---|---|---|
-| `prefilter` | Resolve scope → probe all candidate docs → filter → rank | Hidden docs never occupy a seat; results are complete for the visible set. | Probes the entire requested scope (could be thousands), cached 60 s; slower first search on large bases. |
-| `postfilter` (default) | Rank candidate pool → probe ranked docs → keep topK → expand once to 50 if short → final re-check | Usually correct, but a base full of hidden docs can return fewer than `topK`; the expansion gives more chances. | Probes only ranked docs (distinct ids), plus a second window when short; cheaper than prefilter on large scopes. |
+### 8.1 `smb.verifyFiles`
 
-`aclMode` is deployment-only. `src/knowledge/index.ts` implements both branches;
-the `SearchResult.acl` object reports `mode`, `checked`, `hidden`, `elapsedMs`
-(after cache reuse).
-
-### 8.2 `smb.verifyFiles`
 
 | Value | Probe | Enforces | Cost |
 |---|---|---|---|
@@ -1767,7 +1753,7 @@ There is no "fail open" fallback. The corollary is that an SMB outage looks like
 
 ### 8.7 Shared bases bypass
 
-`shared: true` is checked before SMB probing in both prefilter and postfilter,
+`shared: true` is checked before SMB probing in the prefilter ACL pass,
 in base visibility, document lists, and Graph ACL checks. It is a publication
 switch, not an ACL. A settings administrator can flip it; the panel labels it
 "Available to everyone".
@@ -1969,7 +1955,7 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 | Artifact | A parsed document generation (manifest/blocks/assets) under `knowledge-artifacts`. |
 | Chunk | An indexed passage; the retrieval unit. |
 | Context window | Ordered before/anchor/after excerpts attached to a hit, token-bounded. |
-| Prefilter/postfilter | When per-user ACL checks run relative to ranking. |
+| Prefilter | Per-user ACL checks always run before ranking. |
 | Shared base | A base flagged for every authenticated reader; bypasses SMB/Graph checks. |
 | OvisOCR3 | The managed local OCR pipeline. |
 | MinerU | External document-understanding service (cloud or self-hosted). |

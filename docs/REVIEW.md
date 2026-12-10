@@ -533,7 +533,7 @@ correctness bug, not just docs.
 
 | Aspect | Implementation |
 |---|---|
-| Strategy switch | `aclMode: prefilter \| postfilter` (deployment-only; default postfilter). |
+| Strategy switch | Historical: `aclMode` was removed; retrieval always prefilters. |
 | Prefilter | `scopeDocuments(request)` → `access.allowed(user, ids)` for the whole scope → `intersectFilter` → `searchEngine.search` → result with `acl.mode/checked/hidden/elapsedMs`. |
 | Postfilter | `searchEngine.search` with `topK = max(topK*4, topK+10)` capped 50 → `access.allowed` on hit docIds → filter/slice topK → if short and window < 50, expand to 50 and repeat → final re-check on the final hits. |
 | SMB probe | Folder by default; file + SHA-256 with `verifyFiles`; ancestors must be listable; unsafe path/digest/missing ticket fails closed. |

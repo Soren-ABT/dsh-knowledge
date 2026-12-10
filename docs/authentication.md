@@ -17,7 +17,6 @@ from the browser.
   name: dsh-knowledge/knowledge
   config:
     authMode: none            # none | local | ad
-    aclMode: postfilter       # postfilter | prefilter (authMode: ad)
     adConfigPath: ''          # JSON: realm/DC/policy/session settings
     adBackend: samba          # samba | mock (development/tests)
     adMockFile: ''            # JSON principal map when adBackend: mock
@@ -95,10 +94,9 @@ probe. Decisions are cached for about 60 seconds; every failure (missing
 ticket, SMB error, unmappable path, missing digest when verifying files)
 hides the document.
 
-- `aclMode: postfilter` (default) ranks first and checks ranked candidates,
-  expanding once to a 50-hit window when too few visible hits survive.
-- `aclMode: prefilter` resolves the requested scope before ranking, so a hidden
-  document can never consume a retrieval seat.
+- Retrieval always filters before ranking: the requested scope is resolved,
+  every document is checked, and the request filter is intersected before the
+  search runs, so a hidden document never consumes a retrieval seat.
 
 The same filtering applies to `GET /bases/:id/documents`, document/chunk/
 evidence endpoints, raw citation downloads and search. Global statistics stay

@@ -98,9 +98,7 @@ Graph roles `read`, `write`, `owner`/`fullControl` map to `read`, `write`,
 entry whose principal equals their account id, or a group entry whose principal
 equals one of their group ids (case-insensitive). All roles grant read access.
 
-The existing ACL layer applies this snapshot to search hits (prefilter and
-postfilter), base/document lists, document details, chunk/evidence access and
-the raw citation download. A base marked **Available to everyone** (`shared:
+The existing ACL layer applies this snapshot to search hits (prefilter), base/document lists, document details, chunk/evidence access and the raw citation download. A base marked **Available to everyone** (`shared:
 true`) bypasses the graph check entirely. An absent or empty snapshot on a
 non-shared graph base is denied for every reader (fail closed), and the
 ticketless model-facing service context cannot read non-shared graph bases.

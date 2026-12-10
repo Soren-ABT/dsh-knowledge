@@ -130,8 +130,7 @@ indexing.
 5. The reranker, when configured, re-scores the candidate pool.
 6. Thresholds and the Top K cut are applied, then token-bounded context windows
    are attached to each surviving hit.
-7. AD mode applies prefilter or postfilter permission checks and reports
-   `acl` diagnostics.
+7. AD mode applies prefilter permission checks and reports `acl` diagnostics.
 
 ### 1.6 Tool layer
 
@@ -920,24 +919,16 @@ allows neighbors across heading boundaries.
 
 AD mode only (`authMode: ad`); `none` and `local` skip ACL filtering.
 
-Prefilter (`aclMode: prefilter`):
+AD retrieval always filters before ranking:
 
 - Enumerates every document in the requested scope, calls `access.allowed`,
   intersects the request filter with the allowed ids, then searches.
-- Reports `acl.mode`, `checked` (distinct documents in scope), `hidden`
-  (checked minus allowed), and elapsed time.
+- Reports `acl.mode: 'prefilter'`, `checked` (distinct documents in scope),
+  `hidden` (checked minus allowed), and elapsed time.
 - Avoids hidden documents consuming retrieval seats; cost scales with the
   whole scope on a cold cache.
-
-Postfilter (`aclMode: postfilter`, default):
-
-- Searches with `topK = min(50, max(topK * 4, topK + 10))`.
-- Checks only the ranked documents, filters, and slices to `topK`.
-- If too few survive and the window is below 50, searches once more with
-  `topK = 50`, checks those, and keeps the larger visible result.
-- Re-checks the final hits after threshold and rerank so a permission change
-  racing the search cannot surface a stale hit.
-- Reports `acl.mode`, `checked`, `hidden`, and elapsed time.
+- The alternative rank-first strategy was removed: it sent forbidden passages
+  to the reranker and exposed their titles through the score path.
 
 Shared bases bypass both SMB and Graph checks. A Graph base is visible in the
 base list but its documents are filtered individually by their ACL snapshot.
@@ -1408,12 +1399,14 @@ return one.
   `authenticate` returns the local admin directly, and local login does not
   check `managed_user`.
 - A storage limit is enforced only on `POST /bases/:id/files-batch` when the
-  caller lacks `settings` and owns the base. The incoming estimate is
-  `ceil(base64 length * 0.75)` summed over the batch. Usage is the same
-  estimate shown in `usageOverview`: stored raw file bytes (or source chars
-  when no raw file exists) plus source chars plus
-  `chunks * (1024 * 4 + 256)` plus 512 bytes per document. Single-document
-  adds, path imports, URL imports, and SharePoint sync are not quota-checked.
+  caller lacks `settings` and owns the base. The batch is added one file at a
+  time under a per-user lock and each file is checked against the limit before
+  it is accepted, so one stale reading cannot let a whole batch through. The
+  incoming estimate is `ceil(base64 length * 0.75) * 2 + 8192` per file. Usage
+  is the same estimate shown in `usageOverview`: stored raw file bytes (or
+  source chars when no raw file exists) plus source chars plus
+  `chunks * (1024 * 4 + 256)` plus 512 bytes per document. Path imports, URL
+  imports, and SharePoint sync are not quota-checked.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map
@@ -2143,7 +2136,6 @@ parentheses when different. "Base" means the field exists in
 |---|---|---|---|---|---|
 | `chunkStorePath` | string | `''` | No | No | Chunk SQLite path; empty uses `<DSH_HOME>/storages/knowledge-chunks.sqlite`. |
 | `authMode` | `none`, `local`, `ad` | `none` | No | No | Authentication mode. Deployment only. |
-| `aclMode` | `prefilter`, `postfilter` | `postfilter` | No | No | AD ACL strategy. Deployment only. |
 | `adConfigPath` | string | `''` | No | No | AD JSON config path. Deployment only. |
 | `adBackend` | `samba`, `mock` | `samba` | No | No | AD backend. Deployment only. |
 | `adMockFile` | string | `''` | No | No | Mock principal map. Deployment only. |
@@ -2189,7 +2181,7 @@ parentheses when different. "Base" means the field exists in
   back to its global value becomes `''` and is deleted from the base config.
 - The panel shows the effective values, not just the overrides.
 - `rerankCandidates`, `chunkStorePath`, `hfEndpoint`, the AD keys, and the
-  `authMode`/`aclMode` keys are not present in the panel. Of those,
+  `authMode` and `ad*` keys are not present in the panel. Of those,
   `rerankCandidates` and `hfEndpoint` are runtime-settable through the API.
 
 ---

@@ -471,7 +471,6 @@ The panel sections are document processing, embedding, reranking, retrieval tuni
 Deployment-only settings are not editable in the panel:
 
 - `authMode`;
-- `aclMode`;
 - `adConfigPath`, `adBackend`, `adMockFile`, `adGroupPolicyFile`;
 - the default chunk store path and other process-level defaults.
 
@@ -641,7 +640,7 @@ Enforcement is narrow:
 - it applies only when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns;
 - the incoming estimate is the base64 payload length times 0.75;
 - the used estimate is the same storage estimate shown in the usage dashboard;
-- exceeding it returns 413 `storage_quota_exceeded` with `This account's storage limit does not allow <n> more bytes`.
+- files in a batch are checked one by one, so a late file cannot ride in on an earlier reading; exceeding it returns 413 `storage_quota_exceeded` with `This account's storage limit does not allow <n> more bytes`.
 
 The current check does not cover directory/path imports, URL imports, administrator uploads, or uploads to an unowned base. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 
@@ -728,7 +727,6 @@ Deployment keys:
 
 ```yaml
 authMode: ad
-aclMode: postfilter
 adConfigPath: /etc/dsh-knowledge/ad.json
 adBackend: samba
 adGroupPolicyFile: ''
