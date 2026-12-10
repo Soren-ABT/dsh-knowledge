@@ -50,6 +50,10 @@ const base: Config = {
 }
 
 describe('resolveConfig', () => {
+  it('ignores the removed aclMode key in an old deployment config', () => {
+    expect(() => resolveConfig(base, { aclMode: 'postfilter' } as never)).not.toThrow()
+  })
+
   it('uses deployment defaults with empty overrides', () => {
     const { chunkStorePath: _chunkStorePath, ...expected } = base
     expect(resolveConfig(base, {})).toEqual({

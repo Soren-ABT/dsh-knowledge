@@ -183,7 +183,28 @@ export async function httpFetchPinned(
   const addresses = await resolve(parsed.hostname)
   if (addresses.length === 0) throw new Error(`host does not resolve: ${parsed.hostname}`)
   const { resolve: _resolve, ...rest } = options
-  return httpFetch(url, { ...rest, dispatcher: pinAddress(addresses[0]!.address, addresses[0]!.family) })
+  return httpFetch(url, { ...rest, dispatcher: pinnedDispatcher(addresses[0]!.address, addresses[0]!.family) })
+}
+
+/**
+ * One agent per pinned address. A fresh agent per request left sockets open
+ * until GC; this keeps at most 32 and destroys the oldest.
+ */
+const pinnedDispatchers = new Map<string, Dispatcher>()
+function pinnedDispatcher(address: string, family: 4 | 6): Dispatcher {
+  const key = `${address}/${family}`
+  const existing = pinnedDispatchers.get(key)
+  if (existing !== undefined) return existing
+  const created = pinAddress(address, family)
+  pinnedDispatchers.set(key, created)
+  while (pinnedDispatchers.size > 32) {
+    const oldest = pinnedDispatchers.keys().next().value
+    if (oldest === undefined) break
+    const agent = pinnedDispatchers.get(oldest)
+    pinnedDispatchers.delete(oldest)
+    void agent?.destroy().catch(() => {})
+  }
+  return created
 }
 
 /** Pinned fetch that rejects a redirect instead of following it. */

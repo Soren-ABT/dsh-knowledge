@@ -5452,12 +5452,17 @@ export class KnowledgeService extends Service {
       // mixed tree or private directory base.
       const allDocs = this.requireStore().listDocuments(base.id)
       const docs = await this.filterDocuments(user, allDocs)
-      if (docs.length === allDocs.length) { visible.push(base); continue }
+      // Absolute source paths are server layout; readers get basenames whether
+      // or not this particular base happens to be fully visible to them.
       const sourceInfo = baseSourceLines(stored, docs).map(line => ({
         ...line,
         text: basename(line.text),
         ...(line.sourcePath === undefined ? {} : { sourcePath: undefined }),
       }))
+      if (docs.length === allDocs.length) {
+        visible.push({ ...base, sourceInfo: sourceInfo.length > 0 ? sourceInfo : undefined })
+        continue
+      }
       visible.push({
         ...base,
         documentCount: docs.length,
