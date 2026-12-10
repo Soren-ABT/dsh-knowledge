@@ -987,6 +987,10 @@ export class KnowledgeService extends Service {
         } else {
           const staged = store.getStagedDocumentGeneration(id)
           if (staged?.document.processing !== undefined) {
+            // Claim the document before loading artifacts as well: another
+            // reindex could otherwise start while recovery is still reading.
+            this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'embedding', total: 0, progress: 0, controller: new AbortController() })
+            reserved = true
             const parsed = await this.artifacts.load(doc.baseId, id, staged.document.processing)
             await this.finishRecoveredGeneration(doc, staged.document, { text: parsed.text, parsed, processing: staged.document.processing })
           } else {
