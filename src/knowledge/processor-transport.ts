@@ -83,6 +83,7 @@ export class ProcessorTransport {
           headers: Object.fromEntries(headers.entries()),
           body: options.body,
           signal: this.signal,
+          retries: 0,
         })
       } catch {
         checkProcessingAbort(this.signal)

@@ -62,7 +62,7 @@ describe('proxy and hostname handling', () => {
     expect(normalizeHostname('[FD00::1].')).toBe('fd00::1')
   })
 
-  it('leaves the dispatcher to the configured proxy', async () => {
+  it('pins addresses when proxy config exists but no dispatcher is installed', async () => {
     const previous = process.env.HTTPS_PROXY
     process.env.HTTPS_PROXY = 'http://127.0.0.1:1'
     try {
@@ -76,7 +76,7 @@ describe('proxy and hostname handling', () => {
           return [{ address: '127.0.0.1', family: 4 as const }]
         },
       })).rejects.toThrow()
-      expect(resolved).toBe(0)
+      expect(resolved).toBe(1)
     } finally {
       if (previous === undefined) delete process.env.HTTPS_PROXY
       else process.env.HTTPS_PROXY = previous

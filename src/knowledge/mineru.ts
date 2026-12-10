@@ -31,13 +31,18 @@ const MAX_RESULT_BYTES = 64 * 1024 * 1024
  * embedded credentials, blocked literal hosts, and names resolving to a
  * private address. Pin the validated addresses so DNS cannot rebind.
  */
-async function safeProcessorUrl(raw: string, label: string): Promise<string> {
+async function safeProcessorUrl(raw: string, label: string, allowPrivate: boolean): Promise<string> {
   let url: URL
   try { url = new URL(raw) } catch { throw new Error(`mineru returned an invalid ${label}`) }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`mineru returned a non-http ${label}`)
   if (url.username !== '' || url.password !== '') throw new Error(`mineru returned a ${label} with embedded credentials`)
-  if (isBlockedUrlHost(normalizeHostname(url.hostname))) throw new Error(`mineru returned a ${label} pointing at a private address`)
-  const addresses = await resolveAllAddresses(url.hostname, isBlockedUrlHost)
+  // A self-hosted MinerU is configured with a private address and legitimately
+  // returns upload/artifact URLs on the same private network. A public service
+  // must never redirect the server into one.
+  if (!allowPrivate && isBlockedUrlHost(normalizeHostname(url.hostname))) {
+    throw new Error(`mineru returned a ${label} pointing at a private address`)
+  }
+  const addresses = await resolveAllAddresses(url.hostname, allowPrivate ? () => false : isBlockedUrlHost)
   rememberValidatedHost(url.toString(), addresses)
   return url.toString()
 }
@@ -95,6 +100,7 @@ export async function extractPdfWithMineru(
   signal?: AbortSignal,
 ): Promise<string> {
   const host = settings.apiHost.trim() === '' ? 'https://mineru.net' : settings.apiHost.trim().replace(/\/+$/, '')
+  const hostPrivate = isBlockedUrlHost(normalizeHostname(new URL(host).hostname))
 
   // 1. Create the batch task and get a signed upload URL.
   const batch = await apiJson<BatchData>(`${host}/api/v4/file-urls/batch`, settings, {
@@ -109,7 +115,7 @@ export async function extractPdfWithMineru(
   }
   const uploadUrl = batch.data.file_urls[0]
   if (!uploadUrl) throw new Error('mineru batch create returned no upload URL')
-  const safeUploadUrl = await safeProcessorUrl(uploadUrl, 'upload URL')
+  const safeUploadUrl = await safeProcessorUrl(uploadUrl, 'upload URL', hostPrivate)
 
   // 2. PUT the file bytes to the signed URL.
   const upload = await httpFetchPinnedNoRedirect(safeUploadUrl, {
@@ -140,7 +146,7 @@ export async function extractPdfWithMineru(
     if (fileResult.state === 'done') {
       if (!fileResult.full_zip_url) throw new Error('mineru extract done without a result zip')
       // 4. Download the zip and pull the Markdown out of it.
-      const safeZipUrl = await safeProcessorUrl(fileResult.full_zip_url, 'result URL')
+      const safeZipUrl = await safeProcessorUrl(fileResult.full_zip_url, 'result URL', hostPrivate)
       const zipResponse = await httpFetchPinnedNoRedirect(safeZipUrl, {
         timeoutMs: 120000,
         ...(signal !== undefined ? { signal } : {}),
