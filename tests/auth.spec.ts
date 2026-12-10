@@ -183,6 +183,23 @@ describe('AuthService local mode', () => {
     await expect(service.login('ignored-final', 'bad password')).rejects.toMatchObject({ status: 429 })
   })
 
+  it('clears the account-wide failure budget after a successful sign-in', async () => {
+    const { service, setupToken } = await authService({ authMode: 'local' })
+    await service.setAdminPassword('a sufficiently long password', undefined, setupToken())
+    // Each failure increments both the peer key and the account-wide key. A
+    // successful login must clear both, or the next attempt is throttled even
+    // though it is the correct password from the same client.
+    for (let attempt = 0; attempt < 9; attempt++) {
+      await expect(service.login('', 'bad password', '10.0.0.7')).rejects.toMatchObject({ status: 401 })
+    }
+    await expect(service.login('', 'a sufficiently long password', '10.0.0.7')).resolves.toBeDefined()
+    // One more failure reaches the account-wide threshold. Before the fix the
+    // successful login left that counter at 9, so this failure made it 10 and
+    // the correct password below was refused with 429.
+    await expect(service.login('', 'bad password', '10.0.0.7')).rejects.toMatchObject({ status: 401 })
+    await expect(service.login('', 'a sufficiently long password', '10.0.0.7')).resolves.toBeDefined()
+  })
+
   it('only marks the session cookie Secure for TLS requests', () => {
     const plain = sessionCookie('token-value', 60)
     expect(plain).toContain('HttpOnly')

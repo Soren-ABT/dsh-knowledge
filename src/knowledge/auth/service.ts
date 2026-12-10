@@ -283,7 +283,11 @@ export class AuthService {
     }
     const ttlMs = maxAgeSeconds * 1_000
     const record = this.sessions.create(user, ttlMs)
-    this.failures.delete(attemptKey(throttleUser, peer))
+    // A successful sign-in clears the failure budget for the whole account, not
+    // just this peer: every failure also increments the account-wide key, so
+    // deleting only the peer key left the next successful session throttled by
+    // an earlier attacker (or by its own earlier typos).
+    for (const key of attemptKeys(throttleUser, peer)) this.failures.delete(key)
     this.recordAuth(user.id, true, 'login')
     return { token: record.token, expiresAt: record.expiresAt, user, maxAgeSeconds }
   }
@@ -436,10 +440,6 @@ export class AuthService {
       for (const [key, entry] of this.failures) if (entry.until <= now) this.failures.delete(key)
     }
   }
-}
-
-function attemptKey(username: string, peer: string): string {
-  return `${username.trim().toLowerCase()}\u0000${peer}`
 }
 
 function attemptKeys(username: string, peer: string): string[] {
