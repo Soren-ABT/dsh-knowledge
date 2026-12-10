@@ -544,15 +544,21 @@ export class KnowledgeService extends Service {
     if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setSearchActive(active)
   }
 
-  beginInteractiveEmbedding(): { paused: boolean } {
+  private readonly activeInteractiveAgents = new Set<string>()
+
+  beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
     if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { paused: false }
+    this.activeInteractiveAgents.add(agentId)
+    if (this.activeInteractiveAgents.size > 1) return { paused: true }
     this.localEmbedder.preemptForInteractive()
     return { paused: true }
   }
 
   /** Resume bulk work after the interactive model call finishes. */
-  endInteractiveEmbedding(): { resumed: boolean } {
+  endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
     if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { resumed: false }
+    this.activeInteractiveAgents.delete(agentId)
+    if (this.activeInteractiveAgents.size > 0) return { resumed: false }
     this.localEmbedder.resumeAfterInteractive()
     return { resumed: true }
   }
@@ -712,15 +718,17 @@ export class KnowledgeService extends Service {
     // A model request needs the discrete GPU and CPU cores immediately. Park
     // bulk lanes for the request and resume when the turn goes idle.
     const events = this.ctx as unknown as { on(name: string, listener: (...args: never[]) => unknown): unknown }
-    events.on('agent/request', (async (_payload: unknown, next: () => Promise<{ provider?: string } | undefined>) => {
+    events.on('agent/request', (async (payload: { agent?: { id?: string } }, next: () => Promise<{ provider?: string } | undefined>) => {
       const selected = await next()
       // Only a local model actually needs this machine's GPU and cores. Remote
       // providers (DeepSeek's API, for example) must not interrupt indexing.
-      if (shouldPreemptForProvider(selected?.provider)) this.beginInteractiveEmbedding()
+      if (shouldPreemptForProvider(selected?.provider)) {
+        this.beginInteractiveEmbedding(payload.agent?.id ?? 'service')
+      }
       return selected
     }) as never)
-    events.on('agent/status', ((payload: { status?: string }) => {
-      if (payload.status === 'idle') this.endInteractiveEmbedding()
+    events.on('agent/status', ((payload: { agent?: { id?: string }; status?: string }) => {
+      if (payload.status === 'idle') this.endInteractiveEmbedding(payload.agent?.id ?? 'service')
     }) as never)
     void this.repairChunklessDocuments()
     this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
@@ -1419,11 +1427,25 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     }
-    // Two statements: the base record plus one chunk sweep by base id.
-    await store.deleteChunksByBase(id)
-    await store.raw?.deleteBase(id)
+    // Remove the base record first. If a later cleanup fails, the base is
+    // already gone and the leftovers are collectable storage, not a base that
+    // still lists documents without chunks or raw files.
     await store.deleteBase(id)
-    await this.artifacts.deleteBase(id)
+    try {
+      await store.deleteChunksByBase(id)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not remove chunks for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      await store.raw?.deleteBase(id)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not remove raw files for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      await this.artifacts.deleteBase(id)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not remove artifacts for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
     this.access.clear()
     // A whole-base delete frees a large chunk of pages; hand them back to the
     // OS (threshold-gated, so a small base never pays for a VACUUM).
@@ -2940,11 +2962,14 @@ export class KnowledgeService extends Service {
     // Fall back to the persisted text (then to reconstructed chunks) when the
     // file is gone or unreadable — a reindex must never wipe vectors for a
     // source that cannot be rebuilt.
-    const restored = await this.restoreRawFromText(document)
     const controller = new AbortController()
+    // Reserve the slot before any await: two callers that pass the check above
+    // before either sets `indexing` would otherwise reindex the same document
+    // concurrently and race their generation commits.
     this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
     let rebuilt: RebuiltSource
     try {
+      await this.restoreRawFromText(document)
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
           ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined
@@ -4730,7 +4755,8 @@ export class KnowledgeService extends Service {
     let totalMatches = 0
     let lineNumber = 0
     let lineStart = 0
-    while (lineStart <= text.length) {
+    const SCAN_MATCH_LIMIT = 50_000
+    scan: while (lineStart <= text.length) {
       lineNumber += 1
       const newlineIndex = text.indexOf('\n', lineStart)
       const lineEnd = newlineIndex === -1 ? text.length : newlineIndex
@@ -4753,6 +4779,7 @@ export class KnowledgeService extends Service {
         }
         // Zero-width match: advance past the same position so exec() moves on.
         if (matchLength === 0) regex.lastIndex = match.index + 1
+        if (totalMatches >= SCAN_MATCH_LIMIT) break scan
       }
       lineStart = lineEnd + 1
     }

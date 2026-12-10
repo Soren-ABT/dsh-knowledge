@@ -71,6 +71,7 @@ let queue: QueueEntry[] = []
 let requestSequence = 0
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 let intentionalExit = false
+let servedModel: string | undefined
 let childGeneration = 0
 let progressListener: ((event: LocalRerankProgressEvent) => void) | undefined
 /** Notified when the child that was serving a model is gone. Callers use it to
@@ -210,7 +211,10 @@ function spawnChild(): ChildProcess {
       && !argument.startsWith('--input-type')
       && !argument.startsWith('--inspect')),
   })
-  spawned.on('message', message => onMessage(message, generation))
+  spawned.on('message', message => {
+    if (active !== null) servedModel = active.request.modelId
+    onMessage(message, generation)
+  })
   // Every other spawn site (embed, ocr, pdf-parse) unrefs its handle. With an
   // `ipc` stdio channel the parent otherwise holds a referenced handle, so a live
   // rerank child keeps the host event loop alive — and `localWorkerIdleTimeoutMs: 0`
@@ -220,7 +224,7 @@ function spawnChild(): ChildProcess {
     if (child !== spawned || intentionalExit) return
     child = null
     childWarm = false
-    notifyChildGone(active?.request.modelId)
+    notifyChildGone(servedModel ?? active?.request.modelId)
     finishActive(new LocalRerankError('process_crash', `local rerank process failed: ${error.message}`, true))
   })
   spawned.on('exit', (code, signal) => {
@@ -228,7 +232,7 @@ function spawnChild(): ChildProcess {
     child = null
     childWarm = false
     clearIdleTimer()
-    notifyChildGone(active?.request.modelId)
+    notifyChildGone(servedModel ?? active?.request.modelId)
     if (!intentionalExit && active !== null) {
       finishActive(new LocalRerankError('process_crash', `local rerank process exited (${signal ?? code ?? 'unknown'})`, true))
     }
@@ -241,7 +245,7 @@ function spawnChild(): ChildProcess {
 function terminateChild(): void {
   clearIdleTimer()
   const running = child
-  const served = active?.request.modelId
+  const served = servedModel ?? active?.request.modelId
   child = null
   childWarm = false
   childGeneration += 1

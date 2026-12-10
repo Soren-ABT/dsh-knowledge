@@ -47,6 +47,18 @@ const UPLOAD_BODY_BYTES = 128 * 1024 * 1024
 const JSON_BODY_BYTES = 2 * 1024 * 1024
 /** Credential routes are unauthenticated: a login body is a few hundred bytes. */
 const AUTH_BODY_BYTES = 16 * 1024
+/** Serialize one user's quota check and upload: a parallel pair could both read
+ *  the same usage and jointly exceed the limit. */
+const quotaLocks = new Map<string, Promise<unknown>>()
+function withQuotaLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
+  const previous = quotaLocks.get(userId) ?? Promise.resolve()
+  const next = previous.then(work, work)
+  const tracked = next.finally(() => {
+    if (quotaLocks.get(userId) === tracked) quotaLocks.delete(userId)
+  })
+  quotaLocks.set(userId, tracked)
+  return next
+}
 
 export function knowledgeRoute(service: KnowledgeService): WebRoute {
   return {
@@ -820,27 +832,14 @@ async function route(
         if (!Array.isArray(bodyRequest.files)) {
           throw new InvalidRequestError('files-batch requires a "files" array')
         }
+        // Capture after the check: closures below lose the narrowing.
+        const files = bodyRequest.files
         // Quota applies to the owner's own private files. The estimate uses the
         // same accounting as the admin dashboard, so the number the admin sees
         // is the number that is enforced.
-        if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
-          const limit = service.storageLimitFor(user.id)
-          if (limit !== undefined) {
-            const incoming = bodyRequest.files.reduce((total, file) => {
-              const encoded = typeof file === 'object' && file !== null && typeof (file as AddFilesItem).contentBase64 === 'string'
-                ? (file as AddFilesItem).contentBase64!.length
-                : 0
-              return total + Math.ceil(encoded * 0.75)
-            }, 0)
-            const used = service.usageOverview().users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
-            if (used + incoming > limit) {
-              throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow ${incoming} more bytes`)
-            }
-          }
-        }
-        return service.addFiles({
+        const add = () => service.addFiles({
           baseId,
-          files: bodyRequest.files
+          files: files
             .filter((file): file is AddFilesItem => typeof file === 'object' && file !== null && typeof (file as AddFilesItem).fileName === 'string')
             .map(file => ({
               fileName: file.fileName,
@@ -852,6 +851,25 @@ async function route(
             : {}),
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
         })
+        if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
+          const limit = service.storageLimitFor(user.id)
+          if (limit !== undefined) {
+            return withQuotaLock(user.id, async () => {
+              const incoming = files.reduce((total, file) => {
+                const encoded = typeof file === 'object' && file !== null && typeof (file as AddFilesItem).contentBase64 === 'string'
+                  ? (file as AddFilesItem).contentBase64!.length
+                  : 0
+                return total + Math.ceil(encoded * 0.75)
+              }, 0)
+              const used = service.usageOverview().users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+              if (used + incoming > limit) {
+                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow ${incoming} more bytes`)
+              }
+              return add()
+            })
+          }
+        }
+        return add()
       }
       if (segments[2] === 'restore' && method === 'POST') {
         // Restore re-embeds every document and copies its raw bytes into a new
