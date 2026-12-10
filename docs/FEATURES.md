@@ -2281,6 +2281,9 @@ minutes, after which one half-open probe is allowed.
 The child releases its model after the idle timeout (same
 `localWorkerIdleTimeoutMs`, default 60 s) and is disposed on teardown. A cold
 child is granted a 120 s load allowance on top of the local rerank budget.
+When a configured local reranker is ready and healthy at startup, the plugin
+warms its child in the background so the first search does not include the
+model load.
 
 Remote rerank APIs are used when the model id does not start with `local:`.
 
