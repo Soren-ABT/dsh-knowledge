@@ -16,6 +16,7 @@ import { isIP } from 'node:net'
 import { readResponseBytes } from './response-body.js'
 
 let proxyApplied = false
+let proxyDispatcherInstalled = false
 
 /** Test hook: replace the DNS resolution used by pinned fetches. */
 let testResolver: AddressResolver | undefined
@@ -31,10 +32,11 @@ export function setAddressResolver(resolver: AddressResolver | undefined): void 
 export function applyGlobalProxy(): void {
   if (proxyApplied) return
   proxyApplied = true
-  const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY
+  const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? process.env.https_proxy ?? process.env.http_proxy
   if (proxy === undefined || proxy.trim() === '') return
   try {
     setGlobalDispatcher(new EnvHttpProxyAgent())
+    proxyDispatcherInstalled = true
   } catch {
     // A malformed proxy env must never break plugin load — fetch stays direct.
   }
@@ -156,6 +158,11 @@ export function isProxyConfigured(): boolean {
   return Boolean(process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? process.env.https_proxy ?? process.env.http_proxy)
 }
 
+/** True only when applyGlobalProxy actually installed a proxy dispatcher. */
+export function isProxyDispatcherInstalled(): boolean {
+  return proxyDispatcherInstalled
+}
+
 export async function resolveAllAddresses(
   hostname: string,
   blocked: (address: string) => boolean,
@@ -179,11 +186,19 @@ interface ValidatedHost {
 
 const validatedHosts = new Map<string, ValidatedHost>()
 const VALIDATED_HOST_TTL_MS = 5 * 60_000
+const VALIDATED_HOSTS_MAX = 256
 
 /** Remember the addresses a URL check already approved (rebinding guard). */
 export function rememberValidatedHost(url: string, addresses: ReadonlyArray<{ address: string; family: 4 | 6 }>): void {
   if (addresses.length === 0) return
-  validatedHosts.set(new URL(url).origin, { addresses: [...addresses], at: Date.now() })
+  const origin = new URL(url).origin
+  validatedHosts.delete(origin)
+  validatedHosts.set(origin, { addresses: [...addresses], at: Date.now() })
+  while (validatedHosts.size > VALIDATED_HOSTS_MAX) {
+    const oldest = validatedHosts.keys().next().value
+    if (oldest === undefined) break
+    validatedHosts.delete(oldest)
+  }
 }
 
 function validatedHost(url: string): ReadonlyArray<{ address: string; family: 4 | 6 }> | undefined {
@@ -193,6 +208,10 @@ function validatedHost(url: string): ReadonlyArray<{ address: string; family: 4 
     validatedHosts.delete(new URL(url).origin)
     return undefined
   }
+  // Promote on use so a repeatedly fetched host survives the LRU trim.
+  const origin = new URL(url).origin
+  validatedHosts.delete(origin)
+  validatedHosts.set(origin, entry)
   return entry.addresses
 }
 
@@ -209,7 +228,7 @@ export async function httpFetchPinned(
   const parsed = new URL(url)
   // A proxy already chooses the connection and applies NO_PROXY; installing a
   // pinned dispatcher would bypass it. Validation still ran before this call.
-  if (isProxyConfigured()) return httpFetch(url, options)
+  if (isProxyDispatcherInstalled()) return httpFetch(url, options)
   if (isIP(normalizeHostname(parsed.hostname)) !== 0) return httpFetch(url, options)
   const cached = options.resolve === undefined && testResolver === undefined ? validatedHost(url) : undefined
   if (cached !== undefined) {
@@ -256,6 +275,7 @@ export async function httpFetchPinnedNoRedirect(
 ): Promise<Response> {
   const response = await httpFetchPinned(url, { ...options, redirect: 'manual' })
   if (response.status >= 300 && response.status < 400) {
+    if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined)
     throw new Error(`model endpoint returned a redirect (HTTP ${response.status}); redirects are not followed`)
   }
   return response

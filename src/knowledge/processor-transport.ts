@@ -1,5 +1,7 @@
 /** Bounded transport for optional document processors. Never retries mutations. */
 import { readResponseBytes } from './response-body.js'
+import { httpFetchPinnedNoRedirect, rememberValidatedHost, resolveAllAddresses } from './net.js'
+import { isBlockedUrlHost } from './url-document.js'
 
 export class ProcessorError extends Error {
   constructor(readonly code: string, message: string) {
@@ -76,9 +78,11 @@ export class ProcessorTransport {
       if (url.origin === this.base.origin && this.apiKey) headers.set('authorization', `Bearer ${this.apiKey}`)
       let response: Response
       try {
-        response = await fetch(url, {
-          method: options.method ?? 'GET', headers,
-          body: options.body as BodyInit | undefined, redirect: 'manual', signal: this.signal,
+        response = await httpFetchPinnedNoRedirect(url.toString(), {
+          method: options.method ?? 'GET',
+          headers: Object.fromEntries(headers.entries()),
+          body: options.body,
+          signal: this.signal,
         })
       } catch {
         checkProcessingAbort(this.signal)
@@ -93,6 +97,15 @@ export class ProcessorTransport {
         }
         const next = processorUrl(location, url)
         if (url.protocol === 'https:' && next.protocol !== 'https:') throw new ProcessorError('invalid_response', 'Refused an insecure artifact redirect.')
+        if (next.origin !== this.base.origin && next.origin !== url.origin) {
+          // Cross-origin artifact redirects are allowed only from a public
+          // service to a public address. A local MinerU service must keep its
+          // replies on its own origin, or it becomes an SSRF pivot.
+          if (isBlockedUrlHost(this.base.hostname)) throw new ProcessorError('invalid_response', 'Refused a cross-origin redirect from a local MinerU service.')
+          if (isBlockedUrlHost(next.hostname)) throw new ProcessorError('invalid_response', 'Refused an artifact redirect to a private address.')
+          const addresses = await resolveAllAddresses(next.hostname, isBlockedUrlHost)
+          rememberValidatedHost(next.toString(), addresses)
+        }
         url = next
         continue
       }

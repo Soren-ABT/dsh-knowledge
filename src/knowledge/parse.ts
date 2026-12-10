@@ -681,51 +681,89 @@ const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024
 const MAX_ZIP_ENTRIES = 10_000
 
-async function inflateZipEntry(entry: ZipEntry, type: 'string' | 'uint8array'): Promise<string | Uint8Array> {
+interface ZipEntrySource {
+  async(type: 'string' | 'uint8array'): Promise<string | Uint8Array>
+  nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void }
+}
+
+interface ZipBudget { used: number }
+
+async function inflateZipEntry(
+  entry: ZipEntrySource,
+  type: 'string' | 'uint8array',
+  budget: ZipBudget = { used: 0 },
+): Promise<string | Uint8Array> {
   const stream = entry.nodeStream?.('nodebuffer')
   if (stream === undefined) {
-    // Fallback for a loader without streaming: cap the returned value, but the
-    // allocation already happened. JSZip in Node always exposes nodeStream.
-    const value = await (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type)
-    const size = typeof value === 'string' ? Buffer.byteLength(value) : (value as Uint8Array).byteLength
-    if (size > MAX_ZIP_ENTRY_BYTES) throw new Error(`archive entry too large to unpack (${Math.round(size / 1024 / 1024)} MB)`)
-    return value
+    // Without a stream the loader has already inflated the entry in memory, so
+    // a declared-size check cannot stop a zip bomb. Refuse rather than call an
+    // unbounded async().
+    throw new Error('archive entry cannot be safely unpacked: the loader exposes no stream')
   }
   const chunks: Buffer[] = []
   let total = 0
   const collect = (piece: Buffer | string): void => {
-    const chunk = typeof piece === 'string' ? Buffer.from(piece) : piece
-    total += chunk.length
-    if (total > MAX_ZIP_ENTRY_BYTES) {
-      stream.destroy?.()
+    total += typeof piece === 'string' ? Buffer.byteLength(piece) : piece.byteLength
+    budget.used += typeof piece === 'string' ? Buffer.byteLength(piece) : piece.byteLength
+    if (total > MAX_ZIP_ENTRY_BYTES || budget.used > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
       throw new Error(`archive entry too large to unpack (over ${Math.round(MAX_ZIP_ENTRY_BYTES / 1024 / 1024)} MB)`)
     }
-    chunks.push(chunk)
+    chunks.push(typeof piece === 'string' ? Buffer.from(piece) : piece)
   }
   if (typeof (stream as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
-    for await (const piece of stream as AsyncIterable<Buffer | string>) collect(piece)
+    try {
+      for await (const piece of stream as AsyncIterable<Buffer | string>) collect(piece)
+    } catch (error) {
+      stream.destroy?.()
+      throw error instanceof Error ? error : new Error(String(error))
+    }
   } else {
     // JSZip's NodejsStreamOutputAdapter exposes an EventEmitter instead of an
-    // async iterator in some Node builds; stream it with the same byte budget.
+    // async iterator in some Node builds. A throwing data listener would escape
+    // the promise and crash the host, so record the failure and destroy the
+    // stream instead.
     const emitter = stream as unknown as {
       on(event: 'data', listener: (piece: Buffer | string) => void): unknown
-      once(event: 'end' | 'error', listener: (...args: never[]) => void): unknown
+      once(event: 'end' | 'error' | 'close', listener: (...args: never[]) => void): unknown
+      removeListener?(event: string, listener: (...args: never[]) => void): unknown
       destroy?(): void
     }
     await new Promise<void>((resolve, reject) => {
-      emitter.on('data', collect)
-      emitter.once('end', () => resolve())
-      emitter.once('error', ((error: unknown) => reject(error)) as never)
+      let settled = false
+      let ended = false
+      const fail = (error: Error): void => {
+        if (settled) return
+        settled = true
+        emitter.destroy?.()
+        reject(error)
+      }
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      emitter.on('data', piece => {
+        if (settled) return
+        try { collect(piece) } catch (error) { fail(error instanceof Error ? error : new Error(String(error))) }
+      })
+      emitter.once('end', () => { ended = true; finish() })
+      emitter.once('error', ((error: unknown) => fail(error instanceof Error ? error : new Error(String(error)))) as never)
+      emitter.once('close', () => {
+        if (!ended) fail(new Error('archive entry stream closed before it ended'))
+      })
     })
   }
   const buffer = Buffer.concat(chunks)
   return type === 'string' ? buffer.toString('utf8') : new Uint8Array(buffer)
 }
 
-
 /** Read one archive entry as text through the same actual-byte cap. */
 export async function readZipEntryText(entry: { async(type: 'string'): Promise<string>; nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void } }): Promise<string> {
-  return (await inflateZipEntry(entry as ZipEntry, 'string')) as string
+  const source: ZipEntrySource = {
+    async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
+    ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
+  }
+  return (await inflateZipEntry(source, 'string')) as string
 }
 
 async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
@@ -751,11 +789,16 @@ async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
   if (declared > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
     throw new Error(`archive too large to unpack (${Math.round(declared / 1024 / 1024)} MB declared)`)
   }
+  const budget: ZipBudget = { used: 0 }
   for (const entry of entries) {
-    const original = entry.async.bind(entry)
-    const source: ZipEntry = { ...entry, async: original }
-    entry.async = async () => (await inflateZipEntry(source, 'string')) as string
-    entry.bytes = async () => (await inflateZipEntry(source, 'uint8array')) as Uint8Array
+    // Preserve the prototype methods: spreading a JSZip entry drops async and
+    // nodeStream, which made the streaming path unreachable.
+    const source: ZipEntrySource = {
+      async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
+      ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
+    }
+    entry.async = async () => (await inflateZipEntry(source, 'string', budget)) as string
+    entry.bytes = async () => (await inflateZipEntry(source, 'uint8array', budget)) as Uint8Array
   }
   return zip
 }

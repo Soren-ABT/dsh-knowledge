@@ -1,5 +1,6 @@
+import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
-import { averageLineLength, extractFromHtml, parseDocumentBuffer } from '../src/knowledge/parse.js'
+import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
 function makePdf(text: string): Buffer {
@@ -132,4 +133,27 @@ describe('archive inflation guard', () => {
     await expect(parseDocumentBuffer(bytes, 'bomb.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))
       .rejects.toThrow(/archive too large|too many entries/)
   }, 60_000)
+})
+
+describe('zip entry streaming guards', () => {
+  it('refuses an entry whose loader exposes no stream', async () => {
+    const entry = { async: async () => 'payload' }
+    await expect(readZipEntryText(entry)).rejects.toThrow(/no stream/)
+  })
+
+  it('rejects an oversized event stream without throwing out of the listener', async () => {
+    const emitter = new EventEmitter() as EventEmitter & { destroy(): void }
+    let destroyed = false
+    emitter.destroy = () => { destroyed = true }
+    const entry = {
+      async: async () => '',
+      nodeStream: () => emitter,
+    }
+    setImmediate(() => {
+      emitter.emit('data', Buffer.alloc(65 * 1024 * 1024))
+      emitter.emit('end')
+    })
+    await expect(readZipEntryText(entry as never)).rejects.toThrow(/too large/)
+    expect(destroyed).toBe(true)
+  }, 30_000)
 })
