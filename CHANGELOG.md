@@ -17,6 +17,18 @@
 
 ## Unreleased
 
+- Flat-import resume and tree sync only treat a byte-identical document as "unchanged" when its index is complete (`chunkCount > 0`, no `incomplete`/`embeddingError`/`errorCode`); a crash remnant is reindexed from the persisted raw source instead of being skipped forever. A repair failure keeps the resume record for the next boot.
+- A missing `storageDomain` now reports 503 `storage_unavailable` instead of silently opening an in-memory library. The memory fallback is opt-in through `DSH_KNOWLEDGE_ALLOW_MEMORY=1` (set by the vitest config); deployment config keeps setup/status answerable while the store is unavailable.
+- A graceful host shutdown no longer deletes a running flat import's resume record; the next boot resumes it. Explicit `cancelDirectoryImport` still removes it, and a base delete publishes a tombstone so a boot-resumed flat import cannot start behind it.
+- Resume-lock reclamation renames the judged-stale lock aside and verifies its inode/bytes before use, so a concurrent boot's fresh lease is never removed by an unconditional `rm`.
+- The resume record directory is lstat-checked on every use: a symlink or non-directory is refused, newly created directories are chmodded 0700, and group/other-accessible directories log a warning.
+- Tree-import resume verifies the persisted `sourceId` still exists, is a directory, and has the recorded canonical path before re-entering the sync; a stale root drops the record instead of importing into the wrong tree.
+- HTTP document list/detail and base-summary source lines omit absolute `sourcePath` values for callers without the `settings` permission; administrators and model tools keep them.
+- Non-settings sync operators must pass a pre-scan quota estimate before a server-side path import starts, closing the `files-batch`-only quota bypass. SharePoint/OneDrive sync remains explicitly exempt and the admin usage panel states that scope.
+- One OCR document failure no longer disposes the shared OvisOCR3 worker: only a genuinely dead child is replaced, the failed request rejects alone, and queued callers are retried on the replacement.
+- Removed the retired `aclMode` key from the shipped `cordis.patch.yml` (the schema had already dropped it), and corrected `docs/FEATURES.md` §1.2/§12.4 to match the storage policy, quota scope, and the global-versus-base split for startup flags.
+- Tests: added resume repair/teardown/tombstone/stale-root coverage, resume-store hardening and lock-reclamation races, missing-storage 503, reader path redaction, path-import quota, and a fake-worker Ovis concurrency regression.
+
 - Directory imports now resume after a hard kill for both the flat `POST /bases/:id/import-directory` job and the panel's tree/Path import, not only the flat job. Each job writes one record under `<DSH_HOME>/storages/knowledge-resume/<jobId>.json` with its kind, canonical path, base and store identity; boot waits for document recovery, gates on the base's `resumeInterruptedOnStartup` and `autoRepairMaxDocuments`, and keeps the record for a later boot on transient failures. Completion removes only that job's record, and a per-store lock plus a three-attempt cap prevents duplicate or endless retries.
 - Import resume records are written with `O_EXCL|O_NOFOLLOW` temp files, mode 0600, and atomic rename; corrupt JSON is quarantined and stale temp files are removed.
 - `importConcurrency` accepts 1–64 at the durable boundary and clamps to the effective 1–8 at runtime, so a legacy store with a higher value still opens.

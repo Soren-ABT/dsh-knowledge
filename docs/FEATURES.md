@@ -55,11 +55,16 @@ browser panel.
 `Service.init` does the following, in order:
 
 1. Applies `localModelCacheDir` and `hfEndpoint` to the local-model layer.
-2. Calls `openStore()` with the optional `storageDomain` facility and the
-   configured `chunkStorePath`.
-3. If the durable store cannot be opened, records `storageError` and keeps the
-   plugin alive. It does not substitute an in-memory library; every store-backed
-   call then raises `StorageUnavailableError` and HTTP answers 503.
+2. Calls `openStore()` with the `storageDomain` facility and the configured
+   `chunkStorePath`. The `MemoryStore` fallback is explicit opt-in only: set
+   `DSH_KNOWLEDGE_ALLOW_MEMORY=1` for tests/headless development (the vitest
+   config sets it). A production host is required to provide `storageDomain`.
+3. If `storageDomain` is absent without that opt-in, or the durable store cannot
+   be opened, records `storageError` and keeps the plugin alive. It never
+   substitutes an in-memory library; every store-backed call then raises
+   `StorageUnavailableError` and HTTP answers 503 `storage_unavailable`.
+   `setupStatus()` and startup provisioning still read deployment config so the
+   panel can explain the failure.
 4. Starts a 30-second `store.checkpoint()` timer and registers teardown.
 5. Creates the processing queue with `min(8, importConcurrency)` lanes.
 6. Starts local-model auto-provisioning, iGPU configuration, chunkless repair,
@@ -297,6 +302,9 @@ Single file path (`importFromPath` with a file, `importFileFromPath`):
 - Persists a placeholder with `incomplete: true` before parsing.
 - Records `fileSize` and floor(mtime) after success so the flat directory job
   can fast-skip unchanged files later.
+- HTTP document list/detail and base-summary source lines omit `sourcePath`
+  unless the caller holds the `settings` permission; model-facing tool output is
+  unchanged. The absolute path is server layout, not reader information.
 
 Directory path (`importFromPath` with a directory, `importDirectoryTree`):
 
@@ -323,7 +331,9 @@ Flat directory job (`importDirectory` via `POST /bases/:id/import-directory`):
 - Cancellation is checked before claiming the next file; files already in
   flight finish and commit.
 - Skips a file when an existing document with the same `sourcePath` has the
-  same size and floor(mtime). A changed stat falls through to normal import.
+  same size and floor(mtime) AND a complete index (`chunkCount > 0`,
+  `incomplete` unset, no `embeddingError`/`errorCode`). A changed stat or an
+  incomplete/error row falls through to normal import/reindex.
 - Counts a duplicate-content error as skipped rather than failed.
 - Records per-file errors in file order, up to the 50 shown in the pipeline
   snapshot.
@@ -338,26 +348,42 @@ Interrupted import resume (`import-resume.ts`):
   recovery instead; they do not write this record.
 - A record stores `kind` (`flat` or `tree`), base id, canonical real path, tree
   root id and parent (for `tree`), store/profile identity, and an attempt
-  counter.
+  counter. Tree resume verifies the recorded `sourceId` still exists in the
+  base, is a directory, and has the recorded canonical path; a stale identity
+  drops the record instead of importing into the wrong tree.
 - Boot waits for interrupted-document recovery to settle, then acquires a
   per-store resume lock (a lock from a dead PID on the same host or older than
-  a day is reclaimed). A record written by another store/profile is left
-  untouched. A deleted base is permanent: its record is dropped with a
-  warning.
-- Per-base `resumeInterruptedOnStartup: false` and `autoRepairMaxDocuments`
-  gate the retry. The skip is logged and the record is kept. Three failed
-  attempts also stop automatic retries while keeping the record.
+  a day is reclaimed). Reclamation is atomic: the judged-stale file is renamed
+  to a unique tombstone and its inode/bytes are re-checked before use, so a
+  fresh lease installed by a concurrent boot is never deleted.
+  A record written by another store/profile is left untouched. A deleted base
+  is permanent: its record is dropped with a warning. A base delete publishes a
+  tombstone before waiting for the base lock, so a boot-resumed flat import
+  cannot start (or queue) after the delete claims the base.
+- Directory resume reads the base's effective `resumeInterruptedOnStartup` and
+  `autoRepairMaxDocuments`; document recovery/repair reads the global values.
+  The skip is logged and the record is kept. Three failed attempts also stop
+  automatic retries while keeping the record.
 - A relative path, an existing path that is not a directory, or a malformed
   record is rejected. A missing or unreadable path is treated as transient:
   the record is kept and the error is logged for the next boot.
 - Flat resume keeps the size+mtime fast path, skips files already owned by
-  `indexing`, and skips a file whose source hash already has a document. Tree
-  resume re-enters `syncDirectorySource` under the base's directory lock and
-  reuses the existing root.
-- Completion or cancellation removes only that job's record. Corrupt JSON is
-  renamed to `.corrupt-<timestamp>`; stale temp files are removed. Writes use
+  `indexing`, and skips a file whose source hash belongs to a COMPLETE document.
+  If the same-hash row is incomplete or carries an embedding/parse error, resume
+  reindexes it from the persisted raw source in place; a repair failure is
+  recorded and the resume record is retained for the next boot. Tree resume
+  re-enters `syncDirectorySource` under the base's directory lock and reuses the
+  existing root; a file whose bytes match but whose row is incomplete is
+  reindexed rather than reported `unchanged`.
+- Completion or an explicit `cancelDirectoryImport` removes that job's record. A
+  graceful host shutdown (shutdown signal) keeps it, as does a non-explicit
+  cancellation (for example a base delete racing the job); the next boot drops a
+  record whose base is gone. Corrupt JSON is renamed to `.corrupt-<timestamp>`;
+  stale temp files are removed. Writes use
   an `O_EXCL|O_NOFOLLOW` temp file, are chmodded to 0600, and are renamed into
-  place.
+  place. The record directory is lstat-checked on every use: a symlink or
+  non-directory is refused, a newly created directory is chmodded 0700, and an
+  existing group/other-accessible directory logs a warning.
 
 URL (`addUrlDocument`, `refreshUrlDocument`):
 
@@ -2490,7 +2516,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Tool base scope wording | `knowledge_list_bases` and `knowledge_stats` descriptions say every or all bases; they use the enabled, service-visible scope. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Local admin disable | `managed_user.disabled` is checked for AD login and for session authentication, but local-mode authentication returns the local admin without checking it. |
-| Quotas | Enforced only on `files-batch` for non-settings owners. Other import routes are not checked. |
+| Quotas | Enforced on `files-batch` for non-settings owners, and on server-side path imports by non-settings sync operators through a pre-scan estimate (twice the source bytes plus 8 KiB per file, taken under the per-user quota lock). SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | Base statistics in AD | Base stats and pipeline counts are not document-filtered. A reader who can see a base can infer hidden document and chunk counts, and pipeline active titles. |
 | UI permission gating | Settings gear, New group, group menus, and save buttons remain visible to readers without `settings`; their requests answer 403. `canConfigure` is true for a `policy`-only account, which then sees the admin usage panel load-failed. |
 | OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |
@@ -2548,7 +2574,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | `docs/REVIEW.md` KB-01: mutating tools bypass permissions in AD. | Fixed in this revision: `knowledgeToolWriteBlocked` exposes only read-only tools in AD. |
 | `docs/REVIEW.md` KB-07: panel 22 MiB versus server 128 MiB. | Still true. |
 | `docs/REVIEW.md` KB-09: rerank default mismatch. | Still true. |
-| `docs/REVIEW.md` KB-10: per-base auto-retrieve mode, resume, acknowledge ignored. | `acknowledgeFirst` is now global-only in the panel; `autoRetrieveMode` and the startup per-base flags are still ignored. |
+| `docs/REVIEW.md` KB-10: per-base auto-retrieve mode, resume, acknowledge ignored. | `acknowledgeFirst` is global-only in the panel and `autoRetrieveMode` is still global-only, but the startup flags are split: interrupted-document recovery/repair read the global `resumeInterruptedOnStartup`/`autoRepairMaxDocuments`, while directory-import resume reads the base's effective value (and the planned file count). Per-base values are therefore effective, not ignored, for directory resume. |
 
 ---
 

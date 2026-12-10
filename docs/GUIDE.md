@@ -147,9 +147,11 @@ failure is reported rather than silently serving an empty library
 
 - `KnowledgeService` extends Cordis `Service`; it injects `webServer` and opens
   the knowledge storage domain when the plugin initialises.
-- If `storageDomain` is absent, `openStore` returns an in-memory store
-  (`src/knowledge/store.ts`). This is useful for tests but is a silent
-  data-loss path in a misconfigured host; see the review.
+- If `storageDomain` is absent, the service records a storage error and every
+  store-backed request answers 503 `storage_unavailable`; it does not open an
+  empty in-memory library. The `MemoryStore` fallback is opt-in only through
+  `DSH_KNOWLEDGE_ALLOW_MEMORY=1` (tests and headless development; the vitest
+  config sets it).
 - Startup does, in order: open the domain; open/heal the chunk SQLite; migrate
   legacy chunks from `knowledge.json`; move any documents the domain unit still
   holds into the SQLite document table (one time, marker
