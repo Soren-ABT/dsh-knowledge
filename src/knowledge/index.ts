@@ -2265,7 +2265,7 @@ export class KnowledgeService extends Service {
       .filter(([, candidate]) => candidate.kind === kind)
       .sort((a, b) => {
         if (a[1].done !== b[1].done) return a[1].done ? 1 : -1
-        return b[1].startedAt - a[1].startedAt
+        return a[1].startedAt - b[1].startedAt
       })[0]
     const queued = jobs
       .filter(([, candidate]) => !candidate.done && !candidate.cancelled)
