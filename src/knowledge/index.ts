@@ -5475,6 +5475,8 @@ export class KnowledgeService extends Service {
         boxes = ocr.boxes
         source = 'ocr'
         reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
+      } else {
+        reason = 'This page has no text layer, and OCR did not locate the quoted passage. Showing the page image; use Prev/Next or the Markdown view.'
       }
     }
     const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
