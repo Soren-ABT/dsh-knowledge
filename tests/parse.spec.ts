@@ -118,3 +118,18 @@ describe('parseDocumentBuffer — PDF', () => {
       .rejects.toThrow(/no extractable text|PDF parsing failed/)
   })
 })
+
+describe('archive inflation guard', () => {
+  it('rejects a docx entry that declares more than the cap', async () => {
+    const mod = await import('jszip')
+    const JSZip = (mod.default ?? mod) as unknown as new () => {
+      file(name: string, data: string): void
+      generateAsync(options: { type: 'uint8array'; compression: 'DEFLATE' }): Promise<Uint8Array>
+    }
+    const zip = new JSZip()
+    zip.file('word/document.xml', 'x'.repeat(65 * 1024 * 1024))
+    const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
+    await expect(parseDocumentBuffer(bytes, 'bomb.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))
+      .rejects.toThrow(/archive too large|too many entries/)
+  }, 60_000)
+})

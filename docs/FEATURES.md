@@ -103,7 +103,11 @@ The path is shared by files, directories, URLs, and SharePoint items:
    existing row is reused for a reindex).
 3. `extractDocumentText` runs the configured processor chain inside a
    processing-queue slot: MinerU local or cloud for PDFs when selected, then
-   the built-in parser; artifacts are written.
+   the built-in parser; artifacts are written. Office and EPUB containers are
+   read through a streaming inflater capped at 64 MiB of actual bytes per
+   entry and per archive (10,000 entries), so a forged central directory
+   cannot bypass the declared-size check. DOCX inflates every entry once
+   through that guard before handing the archive to mammoth.
 4. `chunkText` (or `chunkParsedDocument` for structured MinerU results, or
    semantic merging) produces chunk pieces. Each piece gets `context` = title,
    or title plus heading path.

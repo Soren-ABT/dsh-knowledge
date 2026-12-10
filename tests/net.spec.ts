@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
-import { httpFetch, httpFetchPinned, httpFetchPinnedNoRedirect, isProxyConfigured, normalizeHostname } from '../src/knowledge/net.js'
+import { httpFetch, httpFetchPinned, httpFetchPinnedNoRedirect, isProxyConfigured, normalizeHostname, rememberValidatedHost } from '../src/knowledge/net.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -99,6 +99,18 @@ describe('pinned model fetches', () => {
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+})
+
+describe('validated host pinning', () => {
+  it('pins the address a prior check approved', async () => {
+    rememberValidatedHost('http://approved.test/base', [{ address: '127.0.0.1', family: 4 }])
+    const fetchMock = vi.fn(async () => new Response('ok'))
+    vi.stubGlobal('fetch', fetchMock)
+    const response = await httpFetchPinned('http://approved.test/v1/embeddings', { retries: 0 })
+    expect(await response.text()).toBe('ok')
+    const options = fetchMock.mock.calls[0]?.[1] as { dispatcher?: unknown } | undefined
+    expect(options?.dispatcher).toBeDefined()
   })
 })
 
