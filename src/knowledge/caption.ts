@@ -19,6 +19,7 @@
  */
 
 import { httpFetchPinned, errorBodyText } from './net.js'
+import { MAX_PROVIDER_JSON_BYTES, readJsonResponse } from './response-body.js'
 import { extractPdfImages, rgbaToPng } from './ocr.js'
 
 export interface CaptionConfig {
@@ -119,9 +120,9 @@ async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<str
     timeoutMs: 120000,
   })
   if (!response.ok) throw new Error(`caption request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
-  const json = (await response.json()) as {
+  const json = await readJsonResponse<{
     choices?: Array<{ message?: { content?: string } }>
-  }
+  }>(response, MAX_PROVIDER_JSON_BYTES)
   const content = json.choices?.[0]?.message?.content
   if (typeof content !== 'string') throw new Error('caption response missing content')
   return content
@@ -141,7 +142,7 @@ async function captionViaOllama(png: Buffer, config: CaptionConfig): Promise<str
     timeoutMs: 180000,
   })
   if (!response.ok) throw new Error(`ollama caption failed: HTTP ${response.status} ${await errorBodyText(response)}`)
-  const json = (await response.json()) as { message?: { content?: string } }
+  const json = await readJsonResponse<{ message?: { content?: string } }>(response, MAX_PROVIDER_JSON_BYTES)
   const content = json.message?.content
   if (typeof content !== 'string') throw new Error('ollama caption response missing content')
   return content

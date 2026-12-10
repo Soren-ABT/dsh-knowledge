@@ -17,6 +17,7 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { applyGlobalProxy, errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
+import { MAX_PROVIDER_JSON_BYTES, readJsonResponse } from './response-body.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
   isLocalEmbedProgress,
@@ -910,7 +911,7 @@ async function embedOpenAI(
   if (!response.ok) {
     throw new Error(`embedding request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
-  const json = (await response.json()) as { data?: Array<{ embedding?: number[] }> }
+  const json = await readJsonResponse<{ data?: Array<{ embedding?: number[] }> }>(response, MAX_PROVIDER_JSON_BYTES, signal)
   const vectors = (json.data ?? []).map(entry => entry.embedding)
   if (vectors.length !== texts.length || vectors.some(v => v === undefined || v.length === 0)) {
     throw new Error('embedding response did not return one vector per input')
@@ -937,7 +938,7 @@ async function embedOllama(
     ...(redirect !== undefined ? { redirect } : {}),
   })
   if (response.ok) {
-    const json = (await response.json()) as { embeddings?: number[][] }
+    const json = await readJsonResponse<{ embeddings?: number[][] }>(response, MAX_PROVIDER_JSON_BYTES, signal)
     if (json.embeddings?.length === texts.length) return json.embeddings.map(normalize)
   } else if (response.status !== 404 && response.status !== 405) {
     // Only a missing modern endpoint justifies the legacy fallback. A 401,
@@ -957,7 +958,7 @@ async function embedOllama(
       ...(redirect !== undefined ? { redirect } : {}),
     })
     if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await legacy.text()}`)
-    const json = (await legacy.json()) as { embedding?: number[] }
+    const json = await readJsonResponse<{ embedding?: number[] }>(legacy, MAX_PROVIDER_JSON_BYTES, signal)
     if (json.embedding === undefined || json.embedding.length === 0) {
       throw new Error('ollama embedding response missing a vector')
     }

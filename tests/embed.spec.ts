@@ -43,6 +43,14 @@ describe('embedding provider URL defaults', () => {
     expect(texts).toEqual(['before\uD83Dafter', 'valid📝and\uDCDDtail'])
   })
 
+  it('rejects an unbounded embedding response body before buffering it', async () => {
+    const huge = JSON.stringify({ data: [], padding: 'x'.repeat(8 * 1024 * 1024 + 1) })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(huge, { status: 200, headers: { 'content-type': 'application/json' } })))
+
+    await expect(embedTexts('openai', 'http://127.0.0.1:11434', 'model', '', ['hello']))
+      .rejects.toThrow(/8 MiB/)
+  })
+
   it('keeps repaired text in the legacy Ollama fallback', async () => {
     const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => new Response(
       String(input).endsWith('/api/embed') ? '{}' : JSON.stringify({ embedding: [1, 0] }),

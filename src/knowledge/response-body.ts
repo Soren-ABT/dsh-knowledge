@@ -37,3 +37,34 @@ export async function readResponseBytes(
   }
   return bytes.subarray(0, size)
 }
+
+/** Shared safety ceiling for provider JSON bodies (embeddings, captions). */
+export const MAX_PROVIDER_JSON_BYTES = 8 * 1024 * 1024
+
+/**
+ * Read and parse a provider JSON response under a byte ceiling. `response.json()`
+ * buffers whatever the endpoint sends (or streams, when the length is absent),
+ * so a broken or hostile provider could exhaust the host heap before any model
+ * output is validated.
+ */
+export async function readJsonResponse<T>(
+  response: Response,
+  maximum: number = MAX_PROVIDER_JSON_BYTES,
+  signal?: AbortSignal,
+): Promise<T> {
+  // A body can outlive the request timeout; bound the read itself as well.
+  const readSignal = signal ?? AbortSignal.timeout(30_000)
+  const bytes = await readResponseBytes(response, maximum, readSignal, () =>
+    new Error(`provider JSON response exceeds the ${Math.round(maximum / (1024 * 1024))} MiB limit`))
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new Error('provider JSON response is not valid UTF-8')
+  }
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new Error('provider JSON response is not valid JSON')
+  }
+}
