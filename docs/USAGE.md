@@ -431,7 +431,7 @@ If the client sees a chunk link without an adjacent original link, it inserts th
 
 Citations scale with the amount of source material. A sentence can carry more than one link when it draws on more than one passage. When several bullets come from the same passage or section, the model is instructed to cite once at the section heading or once at the end of the section instead of repeating the same link after every bullet.
 
-Clicking the `↗ original` link opens the Original tab in the right sidebar. For a PDF, the tab renders the cited page and overlays the cited passage; the header shows the document, page number, Prev/Next, and Open file. If the page has no text layer, the tab says exact highlighting is unavailable and points at the Markdown Source tab for the extracted OCR text. Non-PDF files open the Markdown Source tab instead. PDF links can also include `#page=N` for the cited page.
+Clicking the `↗ original` link opens the Original tab in the right sidebar. For a PDF, the tab renders the cited page and overlays the cited passage; the header shows the document, page number, Prev/Next, and Open file. If the page has no text layer, the tab says exact highlighting is unavailable and points at the Markdown Source tab for the extracted OCR text. Non-PDF files open the Original tab with an unsupported-file note and no page image; the Markdown Source tab remains available for extracted text. PDF links can also include `#page=N` for the cited page.
 
 ### 3.4 The document viewer
 

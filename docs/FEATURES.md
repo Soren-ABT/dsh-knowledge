@@ -1170,15 +1170,14 @@ view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
 the caches prune to 60 entries. Nothing in this path runs during ingestion.
 
-The highlight starts as an amber pulse and settles to a persistent translucent
-amber with a left border. `prefers-reduced-motion` disables the animation but
-keeps the background.
+The cited passage draws as a persistent translucent amber block with a left
+border. There is no animation, so the overlay does not move or pulse.
 
 If the cited chunk id is not in the first 2,000 chunks, `chunk` is undefined,
 the text is shown from the top, and the "could not be located" message is not
 shown because it is gated on a chunk having been found.
 
-### 5.6 DOM dependencies and failure modes
+### 5.7 DOM dependencies and failure modes
 
 The citation experience is partly DOM-driven and depends on host contracts:
 
@@ -1572,6 +1571,8 @@ never as filesystem paths.
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot; starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `sync` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
+| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?` (alphanumeric, `_`, `-`; max 160), `page?` (0–100,000) | Citation view: page, pageCount, width, height, normalized boxes, kind (`pdf`, `scan`, `no-match`, `unsupported`), reason, imageUrl. |
+| `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?` (0–100,000; default 0) | `image/png` render of the page. |
 
 ### 7.6 Search, import, pipeline, jobs, notifications
 
@@ -2237,7 +2238,7 @@ dead the embed call rejects. Disposal kills all children. The parent applies a
 `GET /knowledge/embeddings/status` reports `configured`, `modelDir`, `device`,
 `lastDevice`, `interactivePaused`, `ocrActive`, `lanes[]{device, enabled, qualified, calibrated,
 cosine?, pending, completed, lastError?, blockedReason?, freeMiB?}`, `texts`, and
-`throughput` (texts per second, exponential moving average). `localEmbeddingDevice` set to `cpu`, `igpu`, or `npu` restricts the
+`throughput` (texts per second over a five-second sliding window). `localEmbeddingDevice` set to `cpu`, `igpu`, or `npu` restricts the
 pool to that device; any other explicit mode uses the single-device worker from
 section 11.1.
 
