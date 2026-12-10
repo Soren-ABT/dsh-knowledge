@@ -185,6 +185,13 @@ export function assertManagedOcr3Root(root: string): string {
   if (inside(target, legacy) || inside(legacy, target)) {
     throw new OcrInstallError('invalid_root', 'The managed OCR install must not overlap the legacy OCR install.', 400)
   }
+  // Only the dedicated default may live under DSH home/storages. A configured
+  // path like storages/<library>/raw would otherwise let remove() delete the
+  // knowledge store it sits in.
+  const managedDefault = canonical(defaultOcr3Root())
+  if (target !== managedDefault && (inside(home, target) || inside(storages, target))) {
+    throw new OcrInstallError('invalid_root', 'The OCR install directory must be outside DSH home and its storages unless it is the default managed root.', 400)
+  }
   return resolved
 }
 

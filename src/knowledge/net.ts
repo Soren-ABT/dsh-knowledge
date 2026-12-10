@@ -9,7 +9,9 @@
  * @module dsh-knowledge/knowledge/net
  */
 
-import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
+import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
+import type { Dispatcher } from 'undici'
+import { lookup } from 'node:dns/promises'
 
 let proxyApplied = false
 
@@ -48,11 +50,13 @@ export interface HttpFetchOptions {
   redirect?: 'follow' | 'manual'
   /** External abort (e.g. a delete cancelling an in-flight paid request). */
   signal?: AbortSignal
+  /** Pin the transport (URL imports resolve every address before connecting). */
+  dispatcher?: Dispatcher
 }
 
 /** fetch through the global (proxy-aware) dispatcher with timeout + one retry. */
 export async function httpFetch(url: string, options: HttpFetchOptions = {}): Promise<Response> {
-  const { method, headers, body, redirect, signal } = options
+  const { method, headers, body, redirect, signal, dispatcher } = options
   const timeoutMs = positiveDuration(options.timeoutMs, 30000)
   const retries = nonNegativeInteger(options.retries, 1)
   const deadlineAt = options.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)
@@ -76,6 +80,7 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
           ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)])
           : AbortSignal.timeout(attemptTimeoutMs),
         ...(redirect !== undefined ? { redirect } : {}),
+        ...(dispatcher !== undefined ? { dispatcher } : {}),
       })
     } catch (error) {
       // An owner-initiated cancellation is terminal. In particular, never
@@ -131,3 +136,32 @@ export function describeNetworkError(error: unknown): string {
 
 /** Guidance appended to network failures surfaced in the panel. */
 export const NETWORK_HINT = '若无法访问 huggingface.co：在「本地模型」页面设置镜像站（如 https://hf-mirror.com），或配置 HTTP(S)_PROXY 代理后重启服务。'
+
+
+/** Resolve every address for a host and reject the set if any is private. */
+export async function resolveAllAddresses(
+  hostname: string,
+  blocked: (address: string) => boolean,
+): Promise<Array<{ address: string; family: 4 | 6 }>> {
+  const addresses = await lookup(hostname, { all: true, verbatim: true })
+  if (addresses.length === 0) throw new Error(`host does not resolve: ${hostname}`)
+  if (addresses.some(entry => blocked(entry.address))) {
+    throw new Error(`host resolves to a private address: ${hostname}`)
+  }
+  return addresses.map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 : 4 }))
+}
+
+/** An undici agent whose DNS lookup always returns one resolved address. */
+export function pinAddress(address: string, family: 4 | 6): Dispatcher {
+  return new Agent({
+    connect: {
+      lookup: ((_hostname: string, options: unknown, callback: (...args: unknown[]) => void) => {
+        if (typeof options === 'object' && options !== null && (options as { all?: boolean }).all === true) {
+          callback(null, [{ address, family }])
+        } else {
+          callback(null, address, family)
+        }
+      }) as never,
+    },
+  })
+}

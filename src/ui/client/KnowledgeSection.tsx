@@ -295,8 +295,10 @@ function SignInScreen(props: {
               {t('setupToken')}
               <input
                 style={style.input}
+                type="password"
                 value={setupToken}
                 autoComplete="one-time-code"
+                spellCheck={false}
                 onChange={event => setSetupToken(event.target.value)}
               />
             </label>
@@ -510,6 +512,10 @@ function KnowledgeWorkspace(props: {
     setRawTextTruncated(false)
     setHits([])
     setSearchMeta(null)
+    // Clear the previous base's rows before the fetch resolves so a slow
+    // response cannot show A's documents and counts under B's name.
+    setDocuments([])
+    setStats(null)
     setRagOpen(false)
     setRecallOpen(false)
     setDocLimit(100)

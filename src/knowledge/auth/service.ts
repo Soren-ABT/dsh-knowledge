@@ -226,6 +226,9 @@ export class AuthService {
         throw new AuthError(401, 'invalid_credentials', 'Incorrect password')
       }
       user = this.localAdminUser()
+      if (this.accountDisabled(user.id)) {
+        throw new AuthError(403, 'account_disabled', 'Your account is disabled by an administrator')
+      }
       maxAgeSeconds = Math.floor(LOCAL_SESSION_MS / 1_000)
     } else {
       if (this.ad === undefined) {
@@ -333,17 +336,19 @@ export class AuthService {
     if (existing !== undefined && (actor === undefined || !actor.permissions.includes('settings'))) {
       throw new AuthError(403, 'forbidden', 'Sign in as the administrator to change the password')
     }
+    if (existing === undefined && !this.setupTokenMatches(setupToken)) {
+      throw new AuthError(403, 'setup_token_required', 'first-run setup requires the token printed to the service log')
+    }
     let hash: string
     try {
       hash = hashPassword(String(password ?? ''))
     } catch (error) {
       throw new AuthError(400, 'invalid_request', error instanceof Error ? error.message : String(error))
     }
-    if (existing === undefined && !this.setupTokenMatches(setupToken)) {
-      throw new AuthError(403, 'setup_token_required', 'first-run setup requires the token printed to the service log')
-    }
     await store.setAdminPasswordHash(hash)
     if (existing === undefined) {
+      // The one-time token is spent once the password exists.
+      this.setupToken = undefined
       // First-run setup signs the operator in immediately.
       return this.localAdminUser()
     }

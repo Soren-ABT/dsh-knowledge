@@ -939,6 +939,11 @@ async function embedOllama(
   if (response.ok) {
     const json = (await response.json()) as { embeddings?: number[][] }
     if (json.embeddings?.length === texts.length) return json.embeddings.map(normalize)
+  } else if (response.status !== 404 && response.status !== 405) {
+    // Only a missing modern endpoint justifies the legacy fallback. A 401,
+    // 403, 429 or 5xx must surface instead of turning into N legacy calls that
+    // fail with a less useful message.
+    throw new Error(`ollama embedding failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
   }
   // Legacy Ollama: one prompt at a time -> { embedding: [..] }
   const vectors: number[][] = []
@@ -949,6 +954,7 @@ async function embedOllama(
       body: JSON.stringify({ model, prompt: text }),
       timeoutMs: 60000,
       ...(signal !== undefined ? { signal } : {}),
+      ...(redirect !== undefined ? { redirect } : {}),
     })
     if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await legacy.text()}`)
     const json = (await legacy.json()) as { embedding?: number[] }

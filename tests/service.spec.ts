@@ -1135,6 +1135,39 @@ describe('KnowledgeService', () => {
     }
   })
 
+  it('preserves SMB source identity outside localRoot and without a localRoot', async () => {
+    const service = await mountService()
+    const internals = service as unknown as {
+      store: {
+        putDocument(doc: unknown): Promise<void>
+        getDocument(id: string): { sourcePath?: string } | undefined
+        listDocuments(baseId: string): Array<{ id: string; title: string }>
+      }
+    }
+    for (const config of [
+      { smb: { server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: '/srv/dept' } },
+      { smb: { server: 'fs01', share: 'Dept', prefix: 'Eng' } },
+    ]) {
+      const source = await service.createBase({ name: `smb-${config.smb.localRoot ?? 'nolocal'}`, config: config as never })
+      await internals.store.putDocument({
+        id: `doc-${config.smb.localRoot ?? 'nolocal'}`,
+        baseId: source.id,
+        title: 'outside.md',
+        sourceType: 'file',
+        sourcePath: '/srv/elsewhere/outside.md',
+        rawText: 'outside the mounted root',
+        charCount: 24,
+        chunkCount: 0,
+        incomplete: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      const restored = await service.restoreBase(source.id, `restored-${config.smb.localRoot ?? 'nolocal'}`)
+      const document = internals.store.listDocuments(restored.id).map(doc => internals.store.getDocument(doc.id))[0]
+      expect(document?.sourcePath).toBe('/srv/elsewhere/outside.md')
+    }
+  })
+
   it('refreshes the stored source hash when reindexing a changed file', async () => {
     const service = await mountService()
     const dir = await mkdtemp(join(tmpdir(), 'kb-hash-'))

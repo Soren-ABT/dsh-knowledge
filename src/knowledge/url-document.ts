@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import { httpFetch } from './net.js'
+import { httpFetch, pinAddress, resolveAllAddresses } from './net.js'
 import { extractHtmlDocument } from './parse.js'
 import { readResponseBytes } from './response-body.js'
 
@@ -44,6 +44,12 @@ function isBlockedIpv6(host: string): boolean {
     const low = Number.parseInt(mappedHex[2]!, 16)
     return isBlockedIpv4(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`)
   }
+  // NAT64, 6to4 and the deprecated IPv4-compatible forms all reach IPv4
+  // addresses through an IPv6 literal; resolve-to-private checks would miss
+  // them because they are syntactically public.
+  if (/^64:ff9b::/i.test(host)) return true
+  if (/^2002:/i.test(host)) return true
+  if (/^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host)) return true
   const firstGroup = host.split(':').find(part => part.length > 0)
   const first = firstGroup === undefined ? 0 : Number.parseInt(firstGroup, 16)
   if (Number.isNaN(first)) return true
@@ -81,9 +87,18 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
   for (let hop = 0; hop <= 5; hop++) {
     if (current.protocol !== 'http:' && current.protocol !== 'https:') throw new Error(`URL protocol not allowed: ${current.protocol}`)
     if (isBlockedUrlHost(current.hostname)) throw new Error(`URL host not allowed: ${current.hostname}`)
+    // Resolve once, reject the whole set if any address is private, then pin
+    // the connection to that address. Without this a second DNS answer could
+    // point at a private host between the check and the connect (rebinding).
+    let dispatcher: ReturnType<typeof pinAddress> | undefined
+    if (isIP(current.hostname) === 0) {
+      const addresses = await resolveAllAddresses(current.hostname, isBlockedUrlHost)
+      dispatcher = pinAddress(addresses[0]!.address, addresses[0]!.family)
+    }
     const response = await httpFetch(current.toString(), {
       method: 'GET', headers: { 'user-agent': 'dsh-knowledge/0.1 (+knowledge-base-import)' },
       signal, redirect: 'manual',
+      ...(dispatcher !== undefined ? { dispatcher } : {}),
     })
     try {
       if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -107,6 +122,7 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
     } finally {
       // Redirects and rejected MIME/status responses may still own a connection.
       if (!response.bodyUsed) await response.body?.cancel().catch(() => {})
+      await dispatcher?.close().catch(() => {})
     }
   }
   throw new Error('URL redirect limit exceeded')

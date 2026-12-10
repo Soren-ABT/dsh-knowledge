@@ -1571,6 +1571,8 @@ performance shortcut for a sensitive one.
 - `action: "groups"`: uses the signed-in user's Kerberos credentials
   (`KRB5CCNAME`), Samba `SamDB` over sealed LDAP, and the user's `tokenGroups`;
   returns the policy groups the user actually holds.
+- `action: "member-groups"`: same token, but resolves every effective group SID
+  to its `sAMAccountName`, so SharePoint ACLs can match ordinary AD groups.
 - `action: "access"`: for each item, opens SMB3 with signing/encryption
   required, verifies every ancestor is listable, and either lists the target
   folder or opens/hashes the target file.
@@ -1639,9 +1641,9 @@ printf '%s' '{"action":"access","items":[{"server":"files01","share":"Data","par
   lab validation before production.
 - The worker uses sealed LDAP on 389, not LDAPS; some environments require
   LDAPS or a firewall exception for 389.
-- The session's `groups` are only the **policy groups**, not all AD groups.
-  Graph group ACLs that reference other groups therefore will not match (see
-  review); AD account names/SIDs are not Entra object ids.
+- The session's `groups` include the policy groups plus every AD group the
+  account holds. A Graph group ACL still needs the Entra group name to equal
+  the AD `sAMAccountName`; Samba does not return Entra object ids.
 - Session lifetime is fixed; there is no refresh/renewal. Restart clears all.
 - Cookie has no `Secure` attribute; use HTTPS and consider HSTS.
 - `smb` coordinates are editable through the API by a `settings` administrator;

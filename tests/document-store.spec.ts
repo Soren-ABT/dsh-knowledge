@@ -65,6 +65,28 @@ function documentOf(index: number, payloadLength = 800): KnowledgeDocument {
 }
 
 describe('document metadata in SQLite', () => {
+  it('keeps documents and chunks when the base table is empty at open', async () => {
+    const path = await storagePath()
+    const seededDomain = fakeDomain()
+    const seeded = await mount(path, seededDomain.domain)
+    const base = { id: 'base-empty-guard', name: 'Guard', kind: 'internal' as const, createdAt: 1, updatedAt: 1 }
+    const doc = documentOf(1)
+    const guarded: KnowledgeDocument = { ...doc, id: 'doc-guard', baseId: base.id }
+    await seeded.putBase(base as never)
+    await seeded.putDocument(guarded)
+    await seeded.putChunks([{ id: 'chunk-guard', docId: guarded.id, baseId: base.id, index: 0, text: 'guarded passage' }])
+    await seeded.close()
+
+    // The domain unit lost its base rows (partial write, restored backup, or a
+    // transient read failure). Opening must not treat every document as an
+    // orphan and wipe the index.
+    const emptyDomain = fakeDomain().domain
+    const store = await mount(path, emptyDomain)
+    stores.push(store)
+    expect(store.getDocument(guarded.id)?.title).toBe(guarded.title)
+    expect(store.listChunksByDoc(guarded.id)).toHaveLength(1)
+  })
+
   it('writes 5,000 documents in linear time without touching the domain unit', async () => {
     const path = await storagePath()
     const { domain, documents } = fakeDomain()

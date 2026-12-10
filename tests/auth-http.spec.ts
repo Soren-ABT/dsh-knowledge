@@ -332,7 +332,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(search.status, JSON.stringify(search.body)).toBe(200)
     const value = search.body.value as { hits: Array<{ docId: string }>; acl?: { mode: string; hidden: number } }
     expect(new Set(value.hits.map(hit => hit.docId))).toEqual(new Set([pubId, noteId]))
-    expect(value.acl).toMatchObject({ mode: 'postfilter' })
+    expect(value.acl).toMatchObject({ mode: 'prefilter' })
 
     expect((await call(root, 'GET', `/documents/${secretId}`, { cookie: alice })).status).toBe(404)
     expect((await call(root, 'GET', `/documents/${secretId}/raw`, { cookie: alice })).status).toBe(404)
@@ -388,6 +388,29 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     await call(root, 'POST', '/auth/logout', { cookie: alice, body: {} })
     expect((await call(root, 'POST', '/search', { cookie: alice, body: { query: 'needle' } })).status).toBe(401)
     expect((await call(root, 'GET', '/auth/status', { cookie: alice })).body.value).toMatchObject({ signedIn: false })
+  }, 30_000)
+
+  it('never sends ACL-denied passages to the reranker', async () => {
+    const { service, root, secretId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const engine = (service as unknown as {
+      searchEngine: { reranker: { apply: (...args: unknown[]) => Promise<unknown> } }
+    }).searchEngine
+    const original = engine.reranker.apply
+    let seen: Array<{ docId: string; text: string; title?: string }> = []
+    engine.reranker.apply = (async (...args: unknown[]) => {
+      seen = args[3] as Array<{ docId: string; text: string; title?: string }>
+      return { hits: seen, reranked: false }
+    }) as never
+    try {
+      const search = await call(root, 'POST', '/search', { cookie: alice, body: { query: 'needle', topK: 10 } })
+      expect(search.status).toBe(200)
+    } finally {
+      engine.reranker.apply = original
+    }
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every(hit => hit.docId !== secretId)).toBe(true)
+    expect(JSON.stringify(seen)).not.toContain('needle secret')
   }, 30_000)
 
   it('applies prefilter mode before ranking and still hides denied documents', async () => {

@@ -982,6 +982,14 @@ export class KnowledgeService extends Service {
             ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
             rawFilePath: doc.rawFilePath,
             text,
+            // A resumed import keeps the identity its placeholder was created
+            // with; recomputing from the extracted text would change the hash
+            // that dedupe and rescan rely on.
+            ...(processed.processing?.sourceHash !== undefined || doc.sourceHash !== undefined
+              ? { sourceHash: processed.processing?.sourceHash ?? doc.sourceHash }
+              : {}),
+            ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
+            ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
             processed,
           })
         } else {
@@ -1398,14 +1406,53 @@ export class KnowledgeService extends Service {
     if (source === undefined) throw new Error(`knowledge base not found: ${sourceBaseId}`)
     // Cherry's restore flow rebuilds with a (possibly different) embedding
     // model: an explicit config overrides the source's (used when the user
-    // switches models), otherwise the source config carries over — without its
-    // owner, which would make the rebuilt base someone else's private base.
+    // switches models), otherwise the source config carries over. A private
+    // source keeps its owner: stripping ownerId turned an admin restore into a
+    // public copy of private material.
+    const mergedConfig = mergeRestoreConfig(source.config, config)
+    const restoredOwner = mergedConfig?.ownerId
     const base = await this.createBase({
       name: name.trim() || `${source.name} (恢复)`,
       description: source.description,
       group: source.group,
-      config: withoutBaseOwnership(mergeRestoreConfig(source.config, config)),
+      config: withoutBaseOwnership(mergedConfig) === undefined && restoredOwner === undefined
+        ? undefined
+        : {
+            ...withoutBaseOwnership(mergedConfig),
+            ...(restoredOwner !== undefined ? { ownerId: restoredOwner } : {}),
+          },
     })
+    const isSmb = source.config?.smb !== undefined
+    const sourceLocalRoot = source.config?.smb?.localRoot
+    // Preserve folder containers first so restored files keep their parent
+    // chain and therefore their SMB path identity for ACL probes.
+    const directoryIds = new Map<string, string>()
+    const directories = store.listDocuments(sourceBaseId)
+      .filter(doc => doc.sourceType === 'directory')
+      .sort((a, b) => (a.sourcePath?.split('/').length ?? 0) - (b.sourcePath?.split('/').length ?? 0))
+    for (const doc of directories) {
+      const restoredPath = isSmb ? doc.sourcePath : (sourceLocalRoot === undefined ? undefined : withinLocalRoot(sourceLocalRoot, doc.sourcePath))
+      if (restoredPath === undefined) continue
+      const id = crypto.randomUUID()
+      directoryIds.set(doc.id, id)
+      await store.putDocument({
+        id,
+        baseId: base.id,
+        title: doc.title,
+        sourceType: 'directory',
+        sourcePath: restoredPath,
+        ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
+          ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
+          : {}),
+        charCount: 0,
+        chunkCount: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    }
+    let restored = 0
+    const failures: string[] = []
+    try {
     for (const doc of store.listDocuments(sourceBaseId)) {
       if (doc.sourceType === 'directory') continue
       const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
@@ -1420,9 +1467,18 @@ export class KnowledgeService extends Service {
           rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
         }
       }
+      // An SMB document's source path is part of its identity: the per-user
+      // probe needs the exact share path later. Preserve it even when it sits
+      // outside the configured local mount; the probe then denies that reader.
       const localRoot = source.config?.smb?.localRoot
-      const restoredSourcePath = localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
-      await this.ingestDocument({
+      const restoredSourcePath = isSmb
+        ? doc.sourcePath
+        : localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
+      // Never restore an SMB document without the path its ACL is derived
+      // from; dropping identity would silently turn it into an unrestricted doc.
+      if (isSmb && restoredSourcePath === undefined) continue
+      try {
+        await this.ingestDocument({
         baseId: base.id,
         title: doc.title,
         sourceType: doc.sourceType,
@@ -1430,6 +1486,9 @@ export class KnowledgeService extends Service {
         ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
         ...(doc.url !== undefined ? { url: doc.url } : {}),
         ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
+        ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
+          ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
+          : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         // A graph-backed base keeps its drive coordinates and permission
         // snapshots in the rebuilt library, so future delta syncs still map
@@ -1443,7 +1502,23 @@ export class KnowledgeService extends Service {
         ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
         ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
         text,
-      })
+        })
+        restored += 1
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failures.push(`${doc.title}: ${message}`)
+        this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
+      }
+    }
+    } catch (error) {
+      // A fatal failure (storage, raw copy) must not leave a half-restored base
+      // visible. Remove it before surfacing the error.
+      await this.deleteBase(base.id).catch(() => undefined)
+      throw error
+    }
+    if (restored === 0 && failures.length > 0) {
+      await this.deleteBase(base.id).catch(() => undefined)
+      throw new Error(`restore failed for every document: ${failures[0]}`)
     }
     return base
   }
@@ -5087,50 +5162,18 @@ export class KnowledgeService extends Service {
     request = this.scopedToVisibleBases(user, request)
     if (this.authMode !== 'ad') return this.searchEngine.search(request, execution)
     const startedAt = Date.now()
-    if (this.aclMode === 'prefilter') {
-      // Resolve the whole candidate scope before ranking so an invisible hit
-      // can never consume a retrieval seat.
-      const documents = this.scopeDocuments(request)
-      const allowed = await this.access.allowed(user, documents.map(doc => doc.id))
-      const checked = new Set(documents.map(doc => doc.id)).size
-      const filter = intersectFilter(request.filter, allowed)
-      const result = await this.searchEngine.search({ ...request, filter }, execution)
-      return {
-        ...result,
-        acl: { mode: 'prefilter', checked, hidden: Math.max(0, checked - allowed.size), elapsedMs: Date.now() - startedAt },
-      }
-    }
-    // Postfilter: rank first, then check only the ranked documents, expanding
-    // the result window once when too few visible hits survive.
-    const config = this.getConfigFor(request.baseId)
-    const topK = Math.min(50, Math.max(1, request.topK ?? config.topK))
-    const wideTopK = Math.min(50, Math.max(topK * 4, topK + 10))
-    let result = await this.searchEngine.search({ ...request, topK: wideTopK }, execution)
-    let allowed = await this.access.allowed(user, result.hits.map(hit => hit.docId))
-    let hits = result.hits.filter(hit => allowed.has(hit.docId)).slice(0, topK)
-    let checked = new Set(result.hits.map(hit => hit.docId)).size
-    if (hits.length < topK && wideTopK < 50) {
-      const expanded = await this.searchEngine.search({ ...request, topK: 50 }, execution)
-      const moreAllowed = await this.access.allowed(user, expanded.hits.map(hit => hit.docId))
-      const expandedHits = expanded.hits.filter(hit => moreAllowed.has(hit.docId)).slice(0, topK)
-      if (expandedHits.length > hits.length) {
-        result = expanded
-        allowed = moreAllowed
-        hits = expandedHits
-        checked = new Set(expanded.hits.map(hit => hit.docId)).size
-      }
-    }
-    // Final re-check after threshold/top-K (and any rerank) so a permission
-    // change racing the search cannot surface a stale hit.
-    if (hits.length > 0) {
-      const fresh = await this.access.allowed(user, hits.map(hit => hit.docId))
-      hits = hits.filter(hit => fresh.has(hit.docId))
-    }
+    // Security wins over latency: resolve every candidate before retrieval so
+    // a denied passage can never reach the reranker. The old postfilter ranked
+    // first and only checked hits afterwards, which sent forbidden text to the
+    // cross-encoder and exposed passage titles in its score path.
+    const documents = this.scopeDocuments(request)
+    const allowed = await this.access.allowed(user, documents.map(doc => doc.id))
+    const checked = new Set(documents.map(doc => doc.id)).size
+    const filter = intersectFilter(request.filter, allowed)
+    const result = await this.searchEngine.search({ ...request, filter }, execution)
     return {
       ...result,
-      total: hits.length,
-      hits,
-      acl: { mode: 'postfilter', checked, hidden: Math.max(0, checked - allowed.size), elapsedMs: Date.now() - startedAt },
+      acl: { mode: 'prefilter', checked, hidden: Math.max(0, checked - allowed.size), elapsedMs: Date.now() - startedAt },
     }
   }
 
@@ -5352,6 +5395,14 @@ export class KnowledgeService extends Service {
     }
     if (limit !== undefined && limit !== null) {
       if (!Number.isFinite(limit) || limit < 0) throw new Error('storageLimitBytes must be zero or a positive number')
+    }
+    if (disabled === true) {
+      // The trusted-local administrator is the only recovery identity in
+      // `authMode: none`; disabling it would make the panel unreachable.
+      if (id === 'local-admin' || id === 'public') {
+        throw new Error('The built-in local administrator cannot be disabled')
+      }
+      if (actor?.id === id) throw new Error('An administrator cannot disable their own account')
     }
     this.requireStore().setManagedUser(id, {
       ...(disabled === undefined ? {} : { disabled }),

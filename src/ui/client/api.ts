@@ -938,7 +938,9 @@ export class KnowledgeApi {
   }
 
   restoreBase(baseId: string, name: string, config?: BaseConfig): Promise<{ id: string; name: string }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/restore`, { name, config })
+    // Restore re-parses and re-embeds every document. The default 60 s budget
+    // would report failure while the server keeps working; give it 30 minutes.
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/restore`, { name, config }, 30 * 60_000)
   }
 
   getReindexJob(jobId: string): Promise<DirectoryImportStatus> {

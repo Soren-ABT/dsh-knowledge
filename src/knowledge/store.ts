@@ -335,7 +335,12 @@ export async function openStore(
     const store = new DomainStore(domain, chunkDb, raw)
     await store.initialize()
     let recovery: InterruptedImportRecovery | undefined
-    try {
+    // A load that returns documents while the base table is empty is a partial
+    // read, not a deleted library. Touch nothing: every reconciliation below
+    // assumes base metadata is authoritative and would delete real work.
+    if (store.listBases().length === 0 && store.listDocuments().length > 0) {
+      console.warn('dsh-knowledge: refusing startup recovery: base metadata is empty while documents exist')
+    } else try {
       await store.recoverDocumentGenerations()
       // Startup self-healing: drop documents a crashed import left behind
       // (pure placeholders with no recoverable text), then reconcile stale
@@ -377,7 +382,7 @@ export async function openStore(
     } catch {
       // best effort: the original failure is the one worth reporting
     }
-    await domain.close().catch(() => {})
+    await (domain as { close?: () => Promise<void> } | undefined)?.close?.().catch(() => {})
     throw new StorageUnavailableError(
       `knowledge storage could not be opened: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
@@ -611,6 +616,10 @@ class DomainStore implements Store {
   }
 
   recoverDocumentGenerations(): Promise<number> {
+    if (this.listBases().length === 0 && this.listDocuments().length > 0) {
+      console.warn('dsh-knowledge: refusing generation recovery: base metadata is empty')
+      return Promise.resolve(0)
+    }
     return this.writeDocuments(async () => {
       let recovered = 0
       for (const pending of this.chunkDb.pendingDocumentGenerations()) {
@@ -806,6 +815,7 @@ class DomainStore implements Store {
    * drifted from the chunk store (historical stale metadata).
    */
   async reconcileChunkCounts(actual: ReadonlyMap<string, number>): Promise<void> {
+    if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) return
     for (const doc of this.chunkDb.listDocumentRows()) {
       if ((doc.chunkCount ?? 0) !== (actual.get(doc.id) ?? 0)) {
         await this.writeDocumentRow({ ...doc, chunkCount: actual.get(doc.id) ?? 0 })
@@ -818,6 +828,10 @@ class DomainStore implements Store {
   }
 
   async reconcileOrphanRaws(): Promise<number> {
+    if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) {
+      console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
+      return 0
+    }
     const referenced = new Set<string>()
     for (const doc of this.listDocuments()) {
       if (doc.rawFilePath !== undefined && this.getBase(doc.baseId) !== undefined) referenced.add(doc.rawFilePath)
@@ -850,6 +864,10 @@ class DomainStore implements Store {
   }
 
   async reconcileOrphanChunks(): Promise<number> {
+    if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) {
+      console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
+      return 0
+    }
     const documents = this.chunkDb.listDocumentRows()
     const known = new Set<string>()
     for (const doc of documents) {

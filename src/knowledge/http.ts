@@ -110,6 +110,14 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     if (permission !== undefined && !user.permissions.includes(permission)) {
       throw new AuthError(403, 'forbidden', `Your account lacks the "${permission}" permission`)
     }
+    // Refuse a private-base upload before buffering the (up to 128 MiB) body.
+    // The route repeats this check, but only after readJson has already paid
+    // the memory cost for a caller who cannot write to the base.
+    if (method === 'POST' && segments[0] === 'bases' && segments[2] === 'files-batch' && segments[1] !== undefined) {
+      if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, segments[1])) {
+        throw new AuthError(403, 'forbidden', 'You can only add files to your own private base')
+      }
+    }
     const body = method === 'GET' ? undefined : await readJson(req, bodyLimitFor(segments))
     const value = await route(service, method, segments, body ?? {}, url.searchParams, user)
     if (value === undefined) {
@@ -899,15 +907,19 @@ async function route(
           const limit = service.storageLimitFor(user.id)
           if (limit !== undefined) {
             return withQuotaLock(user.id, async () => {
+              // A file costs the raw upload plus the extracted text, chunk
+              // rows and 1024-float vectors. The dashboard estimate uses the
+              // same multiplier, so the number shown and the number enforced
+              // stay in one unit; 8 KiB per file covers row and FTS overhead.
               const incoming = files.reduce((total, file) => {
                 const encoded = typeof file === 'object' && file !== null && typeof (file as AddFilesItem).contentBase64 === 'string'
                   ? (file as AddFilesItem).contentBase64!.length
                   : 0
-                return total + Math.ceil(encoded * 0.75)
+                return total + Math.ceil(encoded * 0.75) * 2 + 8192
               }, 0)
               const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
               if (used + incoming > limit) {
-                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow ${incoming} more bytes`)
+                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
               }
               return add()
             })
@@ -1276,18 +1288,68 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
 
 /** Readers get retrieval settings, never provider credentials or storage
  *  paths. Administrators (and trusted local installs) get the full config. */
+/** Remove credentials embedded in a URL and drop its query/fragment. */
+function safeEndpoint(value: string): string {
+  if (value.trim() === '') return ''
+  try {
+    const url = new URL(value)
+    url.username = ''
+    url.password = ''
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  } catch {
+    return ''
+  }
+}
+
 function configFor(service: KnowledgeService, user: SessionUser): unknown {
   const config = service.getConfig()
   if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return config
+  // Readers get the behavior settings their client uses (chunking, modes,
+  // toggles) and nothing that reveals server paths, AD files, storage
+  // locations, or credentials. Endpoints lose userinfo and query strings.
   return {
-    ...config,
-    embeddingApiKey: '',
-    rerankApiKey: '',
-    mineruApiKey: '',
-    mineruLocalApiKey: '',
-    imageCaptionApiKey: '',
-    sharepointClientSecret: '',
-    notificationWebhookUrl: '',
+    embeddingProvider: config.embeddingProvider,
+    embeddingBaseUrl: safeEndpoint(config.embeddingBaseUrl),
+    embeddingModel: config.embeddingModel,
+    rerankModel: config.rerankModel,
+    rerankCandidates: config.rerankCandidates,
+    rerankBaseUrl: safeEndpoint(config.rerankBaseUrl),
+    localEmbeddingDevice: config.localEmbeddingDevice,
+    localEmbeddingLanes: config.localEmbeddingLanes,
+    localEmbeddingCpuInstances: config.localEmbeddingCpuInstances,
+    localEmbeddingCpuThreads: config.localEmbeddingCpuThreads,
+    localEmbeddingCpuReserve: config.localEmbeddingCpuReserve,
+    localEmbeddingMainGpu: config.localEmbeddingMainGpu,
+    localEmbeddingMainGpuMinFreeMiB: config.localEmbeddingMainGpuMinFreeMiB,
+    localRerankTimeoutMs: config.localRerankTimeoutMs,
+    localWorkerIdleTimeoutMs: config.localWorkerIdleTimeoutMs,
+    chunkSeparator: config.chunkSeparator,
+    chunkSize: config.chunkSize,
+    chunkOverlap: config.chunkOverlap,
+    smartChunk: config.smartChunk,
+    structuredChunking: config.structuredChunking,
+    documentProcessorProvider: config.documentProcessorProvider,
+    topK: config.topK,
+    searchMode: config.searchMode,
+    similarityThreshold: config.similarityThreshold,
+    mmrDiversity: config.mmrDiversity,
+    rrfVectorWeight: config.rrfVectorWeight,
+    embeddingBatchSize: config.embeddingBatchSize,
+    siblingChunks: config.siblingChunks,
+    semanticChunk: config.semanticChunk,
+    semanticChunkThreshold: config.semanticChunkThreshold,
+    chunkTokenLimit: config.chunkTokenLimit,
+    importConcurrency: config.importConcurrency,
+    urlRefreshHours: config.urlRefreshHours,
+    autoRetrieve: config.autoRetrieve,
+    autoRetrieveMode: config.autoRetrieveMode,
+    autoRetrieveWeight: config.autoRetrieveWeight,
+    autoRetrieveCitation: config.autoRetrieveCitation,
+    acknowledgeFirst: config.acknowledgeFirst,
+    injectUsagePrompt: config.injectUsagePrompt,
+    collapseWorking: config.collapseWorking,
   }
 }
 

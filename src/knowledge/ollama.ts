@@ -24,6 +24,11 @@ const ollamaPullAborts = new Map<string, AbortController>()
 
 /** 6h ceiling for a slow full-model pull (no per-attempt timeout in practice). */
 const PULL_TIMEOUT_MS = 6 * 60 * 60_000
+/** A pull stream that produces no bytes for this long is abandoned. */
+const PULL_IDLE_MS = (() => {
+  const raw = Number(process.env.DSH_KNOWLEDGE_PULL_IDLE_MS ?? '')
+  return Number.isFinite(raw) && raw > 0 ? raw : 120_000
+})()
 
 export function getOllamaPullStatus(model: string): OllamaPullStatus {
   return ollamaPullStatus.get(model) ?? { status: 'idle', progress: 0, message: '' }
@@ -91,6 +96,7 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, stream: true }),
+        timeoutMs: PULL_TIMEOUT_MS,
         signal: controller.signal,
       })
       if (!response.ok) {
@@ -101,7 +107,13 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
       // surfaces as an AbortError from the stream iterator.
       const decoder = new TextDecoder()
       let buffer = ''
+      // Header timeout is not enough: a server can send headers and then stall
+      // the body forever. Abort the pull when the stream goes silent.
+      let idle = setTimeout(() => { timedOut = true; controller.abort() }, PULL_IDLE_MS)
+      try {
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        clearTimeout(idle)
+        idle = setTimeout(() => { timedOut = true; controller.abort() }, PULL_IDLE_MS)
         buffer += decoder.decode(chunk, { stream: true })
         // Defensive bound: a misbehaving server streaming an endless line must
         // not grow the buffer without limit.
@@ -129,6 +141,9 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
           }
           newline = buffer.indexOf('\n')
         }
+      }
+      } finally {
+        clearTimeout(idle)
       }
       // Stream ended without a success event (some servers omit it on cached pulls).
       const current = ollamaPullStatus.get(model)
