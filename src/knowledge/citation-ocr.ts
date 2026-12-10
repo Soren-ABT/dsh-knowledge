@@ -200,9 +200,12 @@ function longestRun(wanted: readonly string[], boxes: readonly TokenBox[]): { st
   return { start: bestStart, length: bestLength }
 }
 
-function boxForRun(boxes: readonly TokenBox[], start: number, length: number): CitationRect[] {
+function boxForRun(boxes: readonly TokenBox[], start: number, length: number, expandLines = false): CitationRect[] {
+  const matched = boxes.slice(start, start + length)
+  const lines = expandLines ? new Set(matched.map(item => item.line)) : undefined
+  const source = lines === undefined ? matched : boxes.filter(item => lines.has(item.line))
   const byLine = new Map<number, CitationRect>()
-  for (const item of boxes.slice(start, start + length)) {
+  for (const item of source) {
     const existing = byLine.get(item.line)
     if (existing === undefined) {
       byLine.set(item.line, item.rect)
@@ -224,18 +227,81 @@ function boxForRun(boxes: readonly TokenBox[], start: number, length: number): C
  * CJK (and no-space quotes) match characters, because tesseract may emit one
  * box per glyph/word and a whole CJK quote is a single token.
  */
+/** Split a chunk into independent evidence units. Court filings and OCR
+ *  tables produce one long chunk with tags, line breaks and repeated rows; a
+ *  single longest-run match over the whole chunk fails as soon as one OCR
+ *  word differs. Matching each sentence/row separately keeps the surviving
+ *  runs and lets the viewer draw every relevant box. */
+function citationSegments(text: string): string[] {
+  const normalized = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:tr|p|li|h[1-6]|div|td)>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\|/g, '\n')
+  return normalized
+    .split(/\n+|(?<=[.!?。！？])\s+/)
+    .map(segment => segment.trim())
+    .filter(segment => segment !== '')
+}
+
+function dedupeRects(rects: readonly CitationRect[]): CitationRect[] {
+  const seen = new Set<string>()
+  const unique: CitationRect[] = []
+  for (const rect of rects) {
+    const key = [rect.x, rect.y, rect.w, rect.h].map(value => value.toFixed(4)).join(':')
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(rect)
+  }
+  return unique
+}
+
 export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): CitationRect[] {
   if (chunkText === undefined || chunkText.trim() === '') return []
   const characterMode = characterMatching(chunkText)
-  const wanted = characterMode ? normalizedCharacters(chunkText) : tokenize(chunkText)
-  if (wanted.length === 0) return []
   const boxes = characterMode ? characterBoxes(page) : tokenBoxes(page)
   if (boxes.length === 0) return []
 
+  const scored: Array<{ score: number; numeric: boolean; rects: CitationRect[] }> = []
+  for (const segment of citationSegments(chunkText)) {
+    const wanted = characterMode ? normalizedCharacters(segment) : tokenize(segment)
+    if (wanted.length === 0) continue
+    const { start, length } = longestRun(wanted, boxes)
+    const minimum = wanted.length <= 2 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.6))
+    if (start < 0 || length < minimum) continue
+    scored.push({
+      score: length,
+      numeric: /\d/.test(segment),
+      rects: boxForRun(boxes, start, length, true),
+    })
+  }
+
+  if (scored.length > 0) {
+    // Court captions and page headers repeat the court name. When a matched
+    // table row or numbered paragraph exists, prefer those over the caption
+    // so the overlay lands on the cited facts, not the boilerplate.
+    const numeric = scored.filter(match => match.numeric)
+    const chosen = numeric.length > 0 ? numeric : scored
+    chosen.sort((first, second) => second.score - first.score)
+    const rects: CitationRect[] = []
+    for (const match of chosen.slice(0, 12)) rects.push(...match.rects)
+    const unique = dedupeRects(rects)
+    if (unique.length > 0) return unique.slice(0, 40)
+  }
+
+  // Fall back to the old whole-chunk behaviour for a single paragraph whose
+  // sentences were not separated cleanly.
+  const wanted = characterMode ? normalizedCharacters(chunkText) : tokenize(chunkText)
+  if (wanted.length === 0) return []
   const { start, length } = longestRun(wanted, boxes)
   const minimum = wanted.length <= 4 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.4))
   if (start < 0 || length < minimum) return []
-  return boxForRun(boxes, start, length)
+  return dedupeRects(boxForRun(boxes, start, length))
 }
 
 let tesseractLanguageProbe: Promise<string[]> | undefined
@@ -267,7 +333,7 @@ export async function ocrPageWords(png: Uint8Array, quotedText = ''): Promise<Oc
     const size = readPngSize(png)
     if (size === undefined) return undefined
     return parseOcrTsv(stdout, size.width, size.height)
-  } catch {
+  } catch (error) {
     return undefined
   } finally {
     await releaseTesseractSlot()

@@ -62,6 +62,36 @@ describe('citation OCR boxes', () => {
     expect(boxes[0]!.w).toBeCloseTo(0.46)
   })
 
+  it('prefers table rows over repeated court captions and expands to the full line', () => {
+    const tsv = [
+      'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+      word('SUPREME', 100, 100, 90, 20, 1),
+      word('COURT', 200, 100, 60, 20, 1),
+      word('OF', 270, 100, 20, 20, 1),
+      word('THE', 300, 100, 30, 20, 1),
+      word('STATE', 340, 100, 50, 20, 1),
+      word('OF', 400, 100, 20, 20, 1),
+      word('NEW', 430, 100, 35, 20, 1),
+      word('YORK', 475, 100, 45, 20, 1),
+      word('25', 100, 400, 20, 20, 2),
+      word('FALSIFYING', 130, 400, 90, 20, 2),
+      word('BUSINESS', 230, 400, 80, 20, 2),
+      word('RECORDS', 320, 400, 75, 20, 2),
+      word('-1ST', 405, 400, 40, 20, 2),
+      word('DEGREE', 455, 400, 60, 20, 2),
+      word('(Check', 525, 400, 50, 20, 2),
+      word('No.', 585, 400, 30, 20, 2),
+      word('002908;', 625, 400, 60, 20, 2),
+      word('$35,000)', 695, 400, 70, 20, 2),
+    ].join('\n')
+    const page = parseOcrTsv(tsv, 1000, 500)
+    const boxes = matchOcrCitation(page, 'SUPREME COURT OF THE STATE OF NEW YORK\n25 FALSIFYING BUSINESS RECORDS -1ST DEGREE (Check No. 002908; $35,000)')
+    expect(boxes).toHaveLength(1)
+    expect(boxes[0]!.y).toBeCloseTo(0.8)
+    expect(boxes[0]!.x).toBeCloseTo(0.1)
+    expect(boxes[0]!.w).toBeCloseTo(0.66)
+  })
+
   it('matches CJK quotes character by character and merges boxes per line', () => {
     const tsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
