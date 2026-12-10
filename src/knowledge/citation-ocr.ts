@@ -235,7 +235,8 @@ function boxForRun(boxes: readonly TokenBox[], start: number, length: number, ex
 function citationSegments(text: string): string[] {
   const normalized = text
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:tr|p|li|h[1-6]|div|td)>/gi, '\n')
+    .replace(/<\/td>/gi, ' ')
+    .replace(/<\/(?:tr|p|li|h[1-6]|div)>/gi, '\n')
     .replace(/<[^>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -274,8 +275,11 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
     const { start, length } = longestRun(wanted, boxes)
     const minimum = wanted.length <= 2 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.6))
     if (start < 0 || length < minimum) continue
+    // A table row or list item that starts exactly where the quote starts is a
+    // stronger signal than a longer match in the middle of a repeated header.
+    const anchored = boxes[start]?.token === wanted[0]
     scored.push({
-      score: length,
+      score: length + (anchored ? 4 : 0),
       numeric: /\d/.test(segment),
       rects: boxForRun(boxes, start, length, true),
     })
@@ -288,6 +292,10 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
     const numeric = scored.filter(match => match.numeric)
     const chosen = numeric.length > 0 ? numeric : scored
     chosen.sort((first, second) => second.score - first.score)
+    // Keep the strongest matches only. A page-sized chunk often contains many
+    // table rows with the same charge text; highlighting all of them buries the
+    // cited row. Retain rows close to the best score so the overlay stays on
+    // the passage the quote actually came from.
     const rects: CitationRect[] = []
     for (const match of chosen.slice(0, 12)) rects.push(...match.rects)
     const unique = dedupeRects(rects)
