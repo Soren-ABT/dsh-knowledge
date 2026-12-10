@@ -1,4 +1,4 @@
-# Status — 2026-12-09 (0.9.19 pre-release)
+# Status — 2026-12-09 (0.9.20 pre-release)
 
 ## Shipped and verified
 
@@ -74,5 +74,5 @@
 5. **OCR device fallback**: OvisOCR3 runs on CUDA only. When the discrete GPU
    is busy or below the free-memory reserve, OCR waits instead of switching to
    the iGPU or CPU. Recognition there would need a different engine.
-6. **Publishing**: `v0.9.19` is published as a pre-release; final promotion is
+6. **Publishing**: `v0.9.20` is published as a pre-release; final promotion is
    gated on the remaining corpus and validation work. Older releases are intact.

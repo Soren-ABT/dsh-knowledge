@@ -1,3 +1,11 @@
+## 0.9.20
+
+- Scanned PDF citations resolve the cited page through page markers on OCR text and page-indexed chunks.
+- Concurrent citation requests match their own chunk; failed page reads return the unsupported view.
+- CJK scans match characters; Tesseract runs at most two at a time (HTTP 429 beyond that).
+- Embedding and caption JSON bodies cap at 8 MiB.
+- Successful sign-in clears the account-wide failure counter.
+
 ## Unreleased
 
 - Scanned PDF citations preserve Ovis page boundaries through parsing and chunking: page-2 text now opens page index 1 instead of page 1, and page markers never appear in chunk text or rawText.
