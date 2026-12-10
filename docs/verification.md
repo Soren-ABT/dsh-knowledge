@@ -47,7 +47,7 @@ was observed; unrun checks are listed separately rather than assumed.
 
 ## OCR yields the GPU
 
-`ovisOcrPdfText` reads `nvidia-smi` before starting the worker. If less than
+`ovisOcrPdfPages` reads `nvidia-smi` before starting the worker. If less than
 4096 MiB is free, it throws `ocr_gpu_busy` with the measured free memory instead
 of competing with an interactive model for the discrete GPU. The document stays
 unprocessed and can be rescanned when the model is unloaded. No iGPU or CPU

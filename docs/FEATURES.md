@@ -233,6 +233,7 @@ only for preview and asset serving.
 | Flat directory scan | 60,000 files, depth 8 | `index.ts`; the tree sync enforces depth 8 but not the file count |
 | Legacy OCR raster path | 100 pages, 200 images, 64 MiB page raster target, 512 MiB total raster, 32 megapixels per image | `ocr.ts`; these checks belong to the legacy embedded-raster helpers and are not applied to the Ovis request |
 | OCR request | 15 minutes | `ovis.ts` per-request timer |
+| Provider JSON body | 8 MiB | `response-body.ts` for OpenAI/Ollama embeddings and image captions |
 | Processing budget | `documentProcessingTimeoutMs`, default 30 min, clamp 10 s to 2 h | `processor-transport.ts` |
 | Parsed artifact manifest | 32 MiB | `artifacts.ts` |
 | One evidence asset | 32 MiB | `artifacts.ts` |
@@ -557,7 +558,16 @@ text pages and recognizes only raster or blank pages, so the extra call costs on
 OCR pass over the scanned pages instead of the whole document. The result replaces
 the extracted text only when it retains at least 80% of the original text length,
 which prevents a weak OCR response from discarding a good text layer. Pure text
-PDFs never call OCR.
+PDFs never call OCR. The 80% comparison strips page markers before measuring, so
+the metadata cannot inflate a weak recognition result.
+
+Ovis returns page results as `{page, text}`. `ocrPdfText` serializes each page
+with a `<!-- page: N -->` boundary, `parsedTextDocument` turns those boundaries
+into per-page `ParsedBlock`s with a zero-based `pageIndex`, and page-mapped
+blocks from a non-MinerU provider now use the structured chunker. Every chunk
+gets a `sourceSpans.pageIndex`, so a citation from page 2 opens page index 1
+directly. Markers are stripped before `ParsedDocument.text`, chunk text, and
+`rawText` are stored.
 
 ### 2.12 Progress, pipeline, and ETA
 
@@ -1155,11 +1165,22 @@ The viewer:
 
 The Original viewer never relies on OCR at ingestion time. When a PDF page has no
 text layer, the viewer renders the page, runs the system `tesseract` binary in TSV
-mode, and matches the cited chunk's tokens against recognized word boxes. The
-longest contiguous token run wins, with punctuation, case, and small recognition
-differences tolerated. Matching line boxes are normalized and drawn over the page
-image. Results are cached per document revision and page for ten minutes, at most
-40 pages, and `tesseract` runs only on a citation click.
+mode, and matches the cited chunk against recognized word boxes. Spaced scripts
+use the longest contiguous token run; text containing Han/Kana (or a quote with no
+spaces) uses a character-level run over per-character boxes, merged per line. This
+is what lets a Chinese/Japanese scan match at all, because tesseract may emit one
+box per glyph and the whole CJK quote is a single token. Punctuation, case, and
+small recognition differences are tolerated. Matching line boxes are normalized
+and drawn over the page image.
+
+Recognized pages are cached per document revision and page for ten minutes, at
+most 40 pages. The cached value is the `OcrPage` word list, not a chunk-specific
+highlight; `matchOcrCitation` runs for each caller, so two chunks on one page
+cannot inherit each other's boxes even when their requests overlap. `tesseract`
+runs only on a citation click, through a gate of two processes and eight waiting
+requests; a request beyond that gets HTTP 429 `ocr_busy`. The `tesseract
+--version` probe is cached for 60 seconds, so a host without the binary skips
+temp-file creation and process starts on every click.
 
 This is a view-time fallback, not ingestion work. Scans still take the same import
 path and the same embeddings. Recognition can differ from the OvisOCR3 text that
@@ -1255,8 +1276,10 @@ responsibility.
 - Changing the admin password does not clear existing sessions. There is no
   change-password form in the panel; the API accepts `POST /auth/password`.
 - Login throttling: 10 failures per 60 seconds per account plus peer address.
-  Exceeding it answers 429 `rate_limited`. The map is in memory and resets on
-  restart.
+  Exceeding it answers 429 `rate_limited`. A successful sign-in clears both the
+  account-wide counter and the peer-specific counter, so one earlier failure
+  burst cannot throttle the next valid session. The map is in memory and
+  resets on restart.
 
 First-run bootstrap in `local` mode:
 

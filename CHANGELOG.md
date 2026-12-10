@@ -1,3 +1,11 @@
+## Unreleased
+
+- Scanned PDF citations preserve Ovis page boundaries through parsing and chunking: page-2 text now opens page index 1 instead of page 1, and page markers never appear in chunk text or rawText.
+- Citation OCR caches the recognized page rather than one chunk's boxes, so overlapping requests for different chunks each get their own highlight; CJK scans match character-by-character.
+- A rejected PDF page-text batch no longer turns the citation viewer into HTTP 500; it degrades to `unsupported` with a static reason. A full OCR queue answers 429 `ocr_busy`, and an absent `tesseract` is probed once and cached.
+- Embedding and caption JSON bodies are read through an 8 MiB cap instead of unbounded `response.json()`.
+- A successful sign-in clears the account-wide login failure counter as well as the peer counter.
+
 ## 0.9.19
 
 - Scanned PDFs: the Original sidebar can now highlight a cited passage on a raster page using OCR word boxes. OCR runs at view time and is cached; ingestion is unchanged.
