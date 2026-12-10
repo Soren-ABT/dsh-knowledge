@@ -15,5 +15,9 @@ export default defineConfig({
     // later test in the file inherited a temp directory the previous test had
     // already deleted. Restore per test instead of per file.
     unstubEnvs: true,
+    // The in-memory store is an explicit opt-in, never a production fallback.
+    // Test services mount without a storageDomain facility; this is their
+    // documented switch. Tests that assert the 503 path stub it to '0'.
+    env: { DSH_KNOWLEDGE_ALLOW_MEMORY: '1' },
   },
 })

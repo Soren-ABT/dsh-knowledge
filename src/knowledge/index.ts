@@ -775,8 +775,12 @@ export class KnowledgeService extends Service {
     setLocalModelCacheDir(this.baseConfig.localModelCacheDir)
     setHfEndpoint(this.baseConfig.hfEndpoint)
     const facility = this.ctx.get('storageDomain') as StorageDomainFacility | undefined
+    // The memory fallback is an explicit opt-in, never an implicit production
+    // behavior: a host without storageDomain must surface 503, not an empty
+    // library that discards writes on the next restart.
+    const allowMemory = process.env.DSH_KNOWLEDGE_ALLOW_MEMORY === '1'
     try {
-      this.store = await openStore(facility, { chunkStorePath: this.baseConfig.chunkStorePath })
+      this.store = await openStore(facility, { chunkStorePath: this.baseConfig.chunkStorePath, allowMemory })
     } catch (error) {
       // The durable backend exists but could not be opened or healed. Keep the
       // plugin alive so the failure is visible and diagnosable, but never
@@ -1379,7 +1383,12 @@ export class KnowledgeService extends Service {
   // ── configuration ─────────────────────────────────────────────────────────
 
   getConfig(): KnowledgeConfig {
-    return resolveConfig(this.baseConfig, this.requireStore().getConfigOverrides())
+    // Read-only callers (setup status, early init wiring) must stay answerable
+    // when the durable store failed to open; deployment defaults are exactly
+    // what the panel needs to explain the failure. Store-backed mutations
+    // still go through requireStore and surface StorageUnavailableError.
+    if (this.store === undefined) return resolveConfig(this.baseConfig, {})
+    return resolveConfig(this.baseConfig, this.store.getConfigOverrides())
   }
 
   /**

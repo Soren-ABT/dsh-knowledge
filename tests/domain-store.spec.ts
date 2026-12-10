@@ -489,7 +489,7 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
   })
 
   it('keeps explicitly failed parser imports out of automatic recovery', async () => {
-    const store = await openStore(undefined)
+    const store = await openStore(undefined, { allowMemory: true })
     // Documents belong to an existing base; a base-less row is collected by
     // recovery, which is not what this test is about.
     await store.putBase({ id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
@@ -1986,7 +1986,7 @@ describe('storage failure reporting', () => {
         .rejects.toBeInstanceOf(StorageUnavailableError)
 
       // The documented degradation still applies when there is no backend at all.
-      const memory = await openStore(undefined)
+      const memory = await openStore(undefined, { allowMemory: true })
       expect(memory.listBases()).toHaveLength(0)
       await memory.close()
     } finally {

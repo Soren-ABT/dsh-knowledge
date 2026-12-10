@@ -34,7 +34,7 @@ function config(patch: Partial<Config>): Config {
 }
 
 async function authService(patch: Partial<Config>, store?: Store): Promise<{ service: AuthService; store: Store; setupToken: () => string }> {
-  const backendStore = store ?? await openStore(undefined)
+  const backendStore = store ?? await openStore(undefined, { allowMemory: true })
   cleanups.push(() => backendStore.close())
   const messages: string[] = []
   const service = new AuthService({

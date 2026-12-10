@@ -304,6 +304,13 @@ export interface OpenStoreOptions {
   chunkStorePath?: string
   /** Legacy JSON unit file to migrate chunks from; default `<DSH_HOME>/storages/knowledge.json`. */
   legacyJsonPath?: string
+  /**
+   * Explicit opt-in for the ephemeral `MemoryStore` when no storage-domain
+   * facility was injected. Tests and headless development set this through
+   * `DSH_KNOWLEDGE_ALLOW_MEMORY=1`; a production host must not silently lose
+   * every write on restart, so its absence is a hard `StorageUnavailableError`.
+   */
+  allowMemory?: boolean
 }
 
 /** The durable backend exists but could not be opened or healed. Callers must
@@ -331,18 +338,31 @@ export class DocumentGenerationCommitError extends Error {
  * `<DSH_HOME>/storages`). A one-time migration moves any chunks still stored
  * in the legacy JSON unit file into the SQLite store.
  *
- * Falls back to memory only when there is no facility at all (headless runs and
- * tests). Once the durable backend has been opened, a later failure — a failed
- * migration or an unreadable file — throws
- * {@link StorageUnavailableError} instead of degrading: an in-memory store
- * would show an empty library while the user's data sits safely on disk, and
- * everything written that session would be lost on restart.
+ * Falls back to memory only when there is no facility at all AND the caller
+ * explicitly opted in (`allowMemory`, wired to
+ * `DSH_KNOWLEDGE_ALLOW_MEMORY=1` for tests/headless development). A production
+ * host without `storageDomain` is a misconfiguration: it throws
+ * {@link StorageUnavailableError} so the panel answers 503 instead of showing
+ * an empty library whose writes would be lost on restart. Once the durable
+ * backend has been opened, a later failure — a failed migration or an
+ * unreadable file — throws the same error instead of degrading.
  */
 export async function openStore(
   facility: StorageDomainFacility | undefined,
   options?: OpenStoreOptions,
 ): Promise<Store> {
-  if (facility === undefined) return new MemoryStore()
+  if (facility === undefined) {
+    // Never let a missing host facility look like an empty durable library:
+    // the deployment is misconfigured, and every write would be discarded on
+    // restart. The in-memory fallback is an explicit test/headless opt-in.
+    if (options?.allowMemory !== true) {
+      throw new StorageUnavailableError(
+        'knowledge storage is unavailable: the host did not provide the storageDomain service '
+        + '(set DSH_KNOWLEDGE_ALLOW_MEMORY=1 only for tests or headless development)',
+      )
+    }
+    return new MemoryStore()
+  }
   const domain = await facility.open(knowledgeDomainSpec)
   let chunkDb: ChunkDatabase | undefined
   try {

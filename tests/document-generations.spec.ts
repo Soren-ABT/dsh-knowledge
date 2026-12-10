@@ -105,7 +105,7 @@ describe('generation staging and atomic publication', () => {
   })
 
   it('supports memory stores with identical staging and replacement semantics', async () => {
-    const store = await openStore(undefined)
+    const store = await openStore(undefined, { allowMemory: true })
     stores.push(store)
     await store.putBase(base)
     await store.putDocument(document)

@@ -29,7 +29,7 @@ function eperm(): Error {
 }
 
 async function library(firstText = '') {
-  const store = await actualStore.openStore(undefined)
+  const store = await actualStore.openStore(undefined, { allowMemory: true })
   await store.putBase({ id: 'base', name: 'Saved library', description: '', createdAt: 1, updatedAt: 1 })
   const first: KnowledgeDocument = {
     id: 'first', baseId: 'base', title: 'Interrupted first document', sourceType: 'text',

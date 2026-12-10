@@ -36,7 +36,7 @@ async function domainStore(dir: string, domain: Domain<typeof knowledgeDomainSpe
 
 describe('deleting a base collects its documents', () => {
   it('drops the documents on the in-memory store and leaves other bases alone', async () => {
-    const store = await openStore(undefined)
+    const store = await openStore(undefined, { allowMemory: true })
     try {
       await store.putBase(base('b1'))
       await store.putBase(base('b2'))
