@@ -91,8 +91,16 @@ export function PopoverMenu(props: {
   return (
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex' }}>
       <span
+        role="button"
+        tabIndex={0}
         style={{ display: 'inline-flex' }}
         onClick={(e) => { e.stopPropagation(); toggle() }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return
+          e.preventDefault()
+          e.stopPropagation()
+          toggle()
+        }}
       >
         {props.trigger}
       </span>
@@ -220,7 +228,18 @@ export function ContextMenu(props: {
   onClose: () => void
 }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: props.x, top: props.y })
   useEffect(() => listenForEscape(ref.current, props.onClose), [props.onClose])
+  // Clamp after mount: a right-click near the viewport edge must not push the
+  // menu off screen (the old fixed x/y did).
+  useLayoutEffect(() => {
+    if (ref.current === null) return
+    const rect = ref.current.getBoundingClientRect()
+    setPos({
+      left: Math.max(8, Math.min(props.x, window.innerWidth - rect.width - 8)),
+      top: Math.max(8, Math.min(props.y, window.innerHeight - rect.height - 8)),
+    })
+  }, [props.x, props.y])
   useEffect(() => {
     const onDown = (event: MouseEvent): void => {
       if (ref.current !== null && !ref.current.contains(event.target as Node)) props.onClose()
@@ -234,7 +253,7 @@ export function ContextMenu(props: {
     }
   }, [props.onClose])
   return (
-    <div ref={ref} data-kb-popup="" style={{ ...style.menu, position: 'fixed', left: props.x, top: props.y, zIndex: 300 }}>
+    <div ref={ref} data-kb-popup="" style={{ ...style.menu, position: 'fixed', left: pos.left, top: pos.top, maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', zIndex: 300 }}>
       <MenuItems entries={props.entries} onCloseAll={props.onClose} />
     </div>
   )

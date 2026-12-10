@@ -492,6 +492,7 @@ export class MultiLaneEmbedder {
   private interactiveMainPaused = false
   private cpuPaused = false
   private searchPaused = false
+  private searchHolders = 0
   private lastDevice: string | undefined
   private totalTexts = 0
   private readonly completionWindow: Array<{ at: number; count: number }> = []
@@ -568,9 +569,12 @@ export class MultiLaneEmbedder {
 
   /** Frees the CPU lanes for a search rerank; iGPU, NPU and the main lane keep working. */
   setSearchActive(active: boolean): void {
-    if (this.searchPaused === active) return
-    this.searchPaused = active
-    if (active) {
+    // Searches can overlap; only the last one finishing may resume bulk work.
+    this.searchHolders = Math.max(0, this.searchHolders + (active ? 1 : -1))
+    const paused = this.searchHolders > 0
+    if (this.searchPaused === paused) return
+    this.searchPaused = paused
+    if (paused) {
       for (const lane of this.lanes) {
         // Never discard a query embedding: the search that owns it is waiting
         // on the result. Only bulk batches yield to the rerank.

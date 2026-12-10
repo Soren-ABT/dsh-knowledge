@@ -39,6 +39,7 @@ export interface SmbCoordinates {
   share: string
   prefix?: string
   localRoot?: string
+  verifyFiles?: boolean
 }
 
 /** Last completed Microsoft Graph delta reconciliation. */
@@ -912,7 +913,7 @@ export class KnowledgeApi {
     return this.call('GET', `/admin/auth-events?limit=${Math.max(1, Math.min(1_000, limit))}`)
   }
 
-  markNotificationRead(id: string): Promise<void> {
+  markNotificationRead(id: string): Promise<{ read: boolean }> {
     return this.call('POST', `/notifications/${encodeURIComponent(id)}/read`)
   }
 

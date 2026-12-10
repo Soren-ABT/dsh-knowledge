@@ -33,6 +33,8 @@ export interface Probe {
 export interface AdBackend {
   login(username: string, password: string): Promise<{ principal: string; ticket: string }>
   groups(ticket: string): Promise<string[]>
+  /** Every domain group the signed-in user belongs to, not only policy groups. */
+  memberGroups?(ticket: string): Promise<string[]>
   checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]>
   dispose(ticket: string): Promise<void>
 }
@@ -119,6 +121,16 @@ export class SambaAdBackend implements AdBackend {
     return parsed.groups.filter((group): group is string => typeof group === 'string')
   }
 
+  async memberGroups(ticket: string): Promise<string[]> {
+    const output = await run(this.python(), [this.worker()], JSON.stringify({
+      action: 'member-groups',
+      dc: this.options.domainController,
+    }), ticket, this.options.timeoutMs ?? 20_000)
+    const parsed = JSON.parse(output) as { groups?: unknown }
+    if (!Array.isArray(parsed.groups)) throw new Error('Group lookup returned no groups')
+    return parsed.groups.filter((group): group is string => typeof group === 'string')
+  }
+
   async checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]> {
     if (!probes.length) return []
     const results: boolean[] = []
@@ -194,6 +206,10 @@ export class MockAdBackend implements AdBackend {
   async groups(ticket: string): Promise<string[]> {
     const user = this.userFor(ticket)
     return user ? [...user.groups] : []
+  }
+
+  async memberGroups(ticket: string): Promise<string[]> {
+    return this.groups(ticket)
   }
 
   async checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]> {

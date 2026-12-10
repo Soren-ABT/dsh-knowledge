@@ -58,7 +58,8 @@ function parseTarget(href: string): CitationTarget | undefined {
     if (match === null || url.origin !== window.location.origin) return undefined
     const chunkId = url.searchParams.get('chunk') ?? undefined
     const pageParam = /#page=(\d+)/.exec(url.hash)?.[1]
-    const page = pageParam === undefined ? undefined : Number(pageParam)
+    // Citation fragments are one-based; the viewer and service take zero-based pages.
+    const page = pageParam === undefined ? undefined : Math.max(0, Number(pageParam) - 1)
     return { docId: match[1]!, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), href: url.href }
   } catch {
     return undefined
@@ -114,6 +115,9 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
   const [hoverLine, setHoverLine] = useState<number | undefined>()
 
   useEffect(() => {
+    setDoc(undefined)
+    setChunk(undefined)
+    setError(undefined)
     if (target === undefined) { setError('This citation is not a document source.'); return }
     let cancelled = false
     void (async () => {
@@ -147,7 +151,7 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
       lineStart = citedBlocks[0]!.start
       lineEnd = citedBlocks[citedBlocks.length - 1]!.end
     }
-    return { text, lineStart, lineEnd, blocks }
+    return { text, lineStart, lineEnd, blocks, located: located !== undefined }
   }, [doc, chunk])
 
   const citedRef = useRef<HTMLDivElement | null>(null)
@@ -162,7 +166,7 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
       <header style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid #8883' }}>
         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</strong>
         {view !== undefined && <small style={{ opacity: .65 }}>Lines {view.lineStart}–{view.lineEnd}</small>}
-        <a href={href} target="_blank" rel="noreferrer" style={{ marginLeft: 'auto', fontSize: 12 }}>Open original</a>
+        <a href={href} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto', fontSize: 12 }}>Open original</a>
       </header>
       {error !== undefined && <p style={{ padding: 12, color: '#b91c1c' }}>{error}</p>}
       {doc === undefined && error === undefined && <p style={{ padding: 12, opacity: .7 }}>Loading source…</p>}
@@ -190,7 +194,7 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
           })}
         </div>
       )}
-      {chunk !== undefined && view !== undefined && view.lineStart === 1 && view.lineEnd === 1 && (
+      {chunk !== undefined && view !== undefined && !view.located && (
         <p style={{ padding: 12, fontSize: 12, opacity: .7 }}>The cited passage could not be located; showing the document from the top.</p>
       )}
     </section>
@@ -216,15 +220,18 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
   const params = (info.tab.navigation.params ?? {}) as OriginalParams
   const target = params.href === undefined ? undefined : parseTarget(params.href)
   const docId = target?.docId
-  const initialPage = params.page ?? target?.page ?? 0
+  const initialPage = params.page ?? target?.page
   const chunkId = params.chunkId ?? target?.chunkId
-  const [page, setPage] = useState(initialPage)
+  const [page, setPage] = useState<number | undefined>(initialPage)
   const [view, setView] = useState<CitationViewResponse | undefined>()
   const [error, setError] = useState<string | undefined>()
   useEffect(() => {
     if (docId === undefined) { setError('The citation did not include a document.'); return }
     let cancelled = false
-    const query = new URLSearchParams({ page: String(page) })
+    const query = new URLSearchParams()
+    // Omit page on the first load so the service locates the cited passage;
+    // Prev/Next always send an explicit page and never re-locate.
+    if (page !== undefined) query.set('page', String(page))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     setView(undefined)
     void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`)
@@ -232,6 +239,10 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
       .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => { cancelled = true }
   }, [docId, chunkId, page])
+  // A new citation in the same tab must not inherit the old page number.
+  useEffect(() => {
+    setPage(params.page ?? target?.page)
+  }, [docId, chunkId, params.page, target?.page])
   if (error !== undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p></section>
   }
@@ -245,7 +256,7 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
         <span style={{ opacity: .7 }}>Page {view.page + 1} of {Math.max(1, view.pageCount)}</span>
         <button type="button" disabled={view.page <= 0} onClick={() => setPage(view.page - 1)}>Prev</button>
         <button type="button" disabled={view.page + 1 >= view.pageCount} onClick={() => setPage(view.page + 1)}>Next</button>
-        {target !== undefined && <a href={target.href} target="_blank" rel="noreferrer">Open file</a>}
+        {target !== undefined && <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
       </div>
       {(view.kind === 'scan' || view.kind === 'no-match' || view.kind === 'unsupported') && view.reason !== undefined && (
         <p className="kb-original-note">{view.reason}</p>

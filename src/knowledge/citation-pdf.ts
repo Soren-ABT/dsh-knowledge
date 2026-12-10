@@ -44,11 +44,13 @@ type MupdfModule = {
 type MupdfDocument = {
   countPages(): number
   loadPage(index: number): MupdfPage
+  destroy?(): void
 }
 type MupdfPage = {
   getBounds(): number[] | { x: number; y: number; w: number; h: number }
   toStructuredText(options: string): { asJSON(): string }
-  toPixmap(matrix: unknown, colorspace: unknown, alpha: boolean): { getWidth(): number; getHeight(): number; asPNG(): Uint8Array }
+  toPixmap(matrix: unknown, colorspace: unknown, alpha: boolean): { getWidth(): number; getHeight(): number; asPNG(): Uint8Array; destroy?(): void }
+  destroy?(): void
 }
 
 let modulePromise: Promise<MupdfModule> | undefined
@@ -100,9 +102,47 @@ export async function readPdfPageText(bytes: Uint8Array, pageIndex: number): Pro
   const pageCount = doc.countPages()
   const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
   const page = doc.loadPage(index)
-  const lines = linesOf(page)
-  const bounds = boundsOf(page)
-  return { width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount }
+  try {
+    const bounds = boundsOf(page)
+    // Structured-text boxes are in page space; translate to the page's own
+    // origin so the renderer (which crops to that origin) and the overlay use
+    // one coordinate system.
+    const lines = linesOf(page).map(line => ({
+      ...line,
+      x: line.x - bounds.x,
+      y: line.y - bounds.y,
+    }))
+    return { width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount }
+  } finally {
+    page.destroy?.()
+    doc.destroy?.()
+  }
+}
+
+/** Read several pages from one parsed document (one open per request). */
+export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> {
+  const lib = await mupdf()
+  const doc = lib.Document.openDocument(bytes, 'application/pdf')
+  const pageCount = doc.countPages()
+  const results: Array<(PdfPageText & { pageCount: number }) | undefined> = []
+  try {
+    for (const requested of pages) {
+      const index = Math.max(0, Math.min(pageCount - 1, requested))
+      const page = doc.loadPage(index)
+      try {
+        const bounds = boundsOf(page)
+        const lines = linesOf(page).map(line => ({ ...line, x: line.x - bounds.x, y: line.y - bounds.y }))
+        results.push({ width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount })
+      } catch {
+        results.push(undefined)
+      } finally {
+        page.destroy?.()
+      }
+    }
+    return results
+  } finally {
+    doc.destroy?.()
+  }
 }
 
 /** Render one page at 1.5x for the sidebar image. */
@@ -112,8 +152,25 @@ export async function renderPdfPage(bytes: Uint8Array, pageIndex: number): Promi
   const pageCount = doc.countPages()
   const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
   const page = doc.loadPage(index)
-  const pixmap = page.toPixmap(lib.Matrix.scale(1.5, 1.5), lib.ColorSpace.DeviceRGB, false)
-  return { width: pixmap.getWidth(), height: pixmap.getHeight(), png: pixmap.asPNG(), pageCount }
+  try {
+    const bounds = boundsOf(page)
+    // Bound the raster budget: a large-format page at 1.5x can exceed a
+    // sensible heap (an RGB pixmap costs 3 bytes per pixel). 12 MP keeps one
+    // page under ~36 MB while preserving 1.5x for ordinary pages.
+    const MAX_PIXELS = 12_000_000
+    const ideal = 1.5
+    const limit = bounds.w > 0 && bounds.h > 0 ? Math.sqrt(MAX_PIXELS / (bounds.w * bounds.h)) : ideal
+    const scale = Math.max(0.25, Math.min(ideal, Number.isFinite(limit) ? limit : ideal))
+    const pixmap = page.toPixmap(lib.Matrix.scale(scale, scale), lib.ColorSpace.DeviceRGB, false)
+    try {
+      return { width: pixmap.getWidth(), height: pixmap.getHeight(), png: pixmap.asPNG(), pageCount }
+    } finally {
+      pixmap.destroy?.()
+    }
+  } finally {
+    page.destroy?.()
+    doc.destroy?.()
+  }
 }
 
 function rectForLines(lines: readonly PdfTextLine[], bounds: { x: number; y: number; w: number; h: number }): CitationRect | undefined {

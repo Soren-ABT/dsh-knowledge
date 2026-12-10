@@ -50,10 +50,15 @@ const AUTH_BODY_BYTES = 16 * 1024
 /** Serialize one user's quota check and upload: a parallel pair could both read
  *  the same usage and jointly exceed the limit. */
 const quotaLocks = new Map<string, Promise<unknown>>()
-function withQuotaLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
+/** Exported for the regression test that a rejected upload leaves no
+ *  unhandled rejection behind (DSH exits the process on those). */
+export function withQuotaLock<T>(userId: string, work: () => Promise<T>): Promise<T> {
   const previous = quotaLocks.get(userId) ?? Promise.resolve()
   const next = previous.then(work, work)
-  const tracked = next.finally(() => {
+  // The map must hold a promise that never rejects. A rejected tracked promise
+  // with no handler is an unhandled rejection, and DSH treats one as fatal.
+  const settled = next.then(() => undefined, () => undefined)
+  const tracked = settled.finally(() => {
     if (quotaLocks.get(userId) === tracked) quotaLocks.delete(userId)
   })
   quotaLocks.set(userId, tracked)
@@ -881,13 +886,17 @@ async function route(
           : undefined
         return service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config)
       }
-      if (segments[2] === 'import-directory' && method === 'POST') {
-        return service.importDirectory({ baseId, path: typeof body.path === 'string' ? body.path : '' })
-      }
-      if (segments[2] === 'import-directory-tree' && method === 'POST') {
-        return service.importDirectoryTree(baseId, typeof body.path === 'string' ? body.path : '')
-      }
-      if (segments[2] === 'import-path' && method === 'POST') {
+      if (['import-directory', 'import-directory-tree', 'import-path'].includes(segments[2] ?? '') && method === 'POST') {
+        // `sync` is deployment-wide; the base still has to be visible to this
+        // account, so a sync operator cannot write into another user's private
+        // base by guessing its id.
+        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+        if (segments[2] === 'import-directory') {
+          return service.importDirectory({ baseId, path: typeof body.path === 'string' ? body.path : '' })
+        }
+        if (segments[2] === 'import-directory-tree') {
+          return service.importDirectoryTree(baseId, typeof body.path === 'string' ? body.path : '')
+        }
         return service.importFromPath(baseId, typeof body.path === 'string' ? body.path : '')
       }
       if (segments[2] === 'source-path' && method === 'POST') {

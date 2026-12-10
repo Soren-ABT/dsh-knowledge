@@ -200,6 +200,37 @@ def group_membership(dc, wanted):
     return [group for group in wanted if group.lower() in found]
 
 
+def member_group_names(dc):
+    """Return every domain group the signed-in user belongs to."""
+    import ldb
+    from samba import gensec
+    from samba.dcerpc import security
+    from samba.ndr import ndr_unpack
+    from samba.param import LoadParm
+    from samba.samdb import SamDB
+
+    settings = LoadParm()
+    settings.set("client ldap sasl wrapping", "seal")
+    creds = credentials()
+    creds.set_gensec_features(creds.get_gensec_features() | gensec.FEATURE_SEAL)
+    db = SamDB(url="ldap://" + dc, credentials=creds, lp=settings)
+    root = db.search(base="", scope=ldb.SCOPE_BASE, attrs=["tokenGroups"])[0]
+    token = [str(ndr_unpack(security.dom_sid, value)) for value in root["tokenGroups"]]
+    user = db.search(base="<SID=" + token[0] + ">", scope=ldb.SCOPE_BASE,
+                     attrs=["tokenGroups", "objectClass"])[0]
+    current = {str(ndr_unpack(security.dom_sid, value)) for value in user["tokenGroups"]}
+    effective = set(token) & current
+    rows = db.search(base=db.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                     expression="(objectClass=group)",
+                     attrs=["objectSid", "sAMAccountName"])
+    names = []
+    for row in rows:
+        sid = str(ndr_unpack(security.dom_sid, bytes(row["objectSid"][0])))
+        if sid in effective:
+            names.append(str(row["sAMAccountName"]))
+    return names
+
+
 def main():
     try:
         request = json.load(sys.stdin)
@@ -212,6 +243,8 @@ def main():
         if not isinstance(items, list):
             items = []
         print(json.dumps({"allowed": check_access(items)}))
+    elif action == "member-groups":
+        print(json.dumps({"groups": member_group_names(request["dc"])}))
     elif action == "groups":
         wanted = request.get("groups", [])
         if not isinstance(wanted, list):

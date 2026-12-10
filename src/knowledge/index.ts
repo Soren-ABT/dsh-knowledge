@@ -64,7 +64,7 @@ import { originalCitationFor, type OriginalSourceCitation } from './citations.js
 import {
   isPdfBytes,
   matchCitation,
-  readPdfPageText,
+  readPdfPagesText,
   renderPdfPage,
   type CitationMatch,
   type CitationRect,
@@ -575,6 +575,10 @@ export class KnowledgeService extends Service {
       return
     }
     const python = resolveIgpuPython(config.ovPython ?? '')
+    if (python === '') {
+      this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no trusted Python interpreter was found (set ovPython or run scripts/setup-local-embeddings.sh); using CPU')
+      return
+    }
     const workerPath = defaultIgpuWorkerPath()
     const lanes = (config.localEmbeddingLanes ?? 'auto').trim()
     const multi = config.localEmbeddingDevice === 'auto' && lanes !== ''
@@ -4542,13 +4546,15 @@ export class KnowledgeService extends Service {
    * no ingestion code calls this, and the PNG is cached per document revision.
    */
   async getDocumentPageImage(documentId: string, pageIndex: number): Promise<PdfPageImage | undefined> {
-    const raw = await this.getRawFile(documentId)
-    if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) return undefined
+    // Check the cache before reading the raw file: repeated Prev/Next must not
+    // re-read a large PDF from disk just to hit the same cache entry.
     const key = `${documentId}:${document.processing?.revision ?? String(document.updatedAt)}:${pageIndex}`
     const cached = this.citationPageImages.get(key)
     if (cached !== undefined) { cached.at = Date.now(); return cached.image }
+    const raw = await this.getRawFile(documentId)
+    if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
     let image: PdfPageImage
     try {
       image = await renderPdfPage(raw.bytes, pageIndex)
@@ -4590,34 +4596,49 @@ export class KnowledgeService extends Service {
       }
     }
     const revision = document.processing?.revision ?? String(document.updatedAt)
-    const load = async (page: number): Promise<PdfPageText & { pageCount: number } | undefined> => {
-      const key = `${documentId}:${revision}:${page}`
-      const cached = this.citationPageTexts.get(key)
-      if (cached !== undefined) { cached.at = Date.now(); return cached.page }
-      try {
-        const text = await readPdfPageText(raw.bytes, page)
-        this.citationPageTexts.set(key, { at: Date.now(), page: text })
-        this.pruneCitationCache(this.citationPageTexts)
-        return text
-      } catch (error) {
-        this.ctx.logger.warn(`knowledge: page text failed for ${documentId} page ${page}: ${error instanceof Error ? error.message : String(error)}`)
+    const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
+      const missing: number[] = []
+      const results = pages.map(page => {
+        const cached = this.citationPageTexts.get(`${documentId}:${revision}:${page}`)
+        if (cached !== undefined) { cached.at = Date.now(); return cached.page }
+        missing.push(page)
         return undefined
+      })
+      if (missing.length === 0) return results
+      try {
+        const loaded = await readPdfPagesText(raw.bytes, missing)
+        missing.forEach((page, index) => {
+          const text = loaded[index]
+          if (text === undefined) return
+          this.citationPageTexts.set(`${documentId}:${revision}:${page}`, { at: Date.now(), page: text })
+        })
+        this.pruneCitationCache(this.citationPageTexts)
+        return pages.map((page, index) => results[index] ?? this.citationPageTexts.get(`${documentId}:${revision}:${page}`)?.page)
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${missing.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
+        return results
       }
     }
-    const first = await load(requested)
+    const first = (await loadMany([requested]))[0]
     if (first === undefined) {
       return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
     }
     let page = Math.max(0, Math.min(first.pageCount - 1, requested))
     let match: CitationMatch = matchCitation(first, chunkText)
-    if (match.kind !== 'match' && chunkText !== undefined) {
-      const limit = Math.min(first.pageCount, 25)
-      for (let candidate = 0; candidate < limit; candidate += 1) {
-        if (candidate === page) continue
-        const text = await load(candidate)
+    // Only an initial citation click (no explicit page) searches other pages.
+    // Prev/Next pass a page and must show that page, never snap back to a match.
+    if (pageIndex === undefined && match.kind !== 'match' && chunkText !== undefined) {
+      const limit = Math.min(first.pageCount, 200)
+      const order = [
+        ...Array.from({ length: Math.max(0, limit - page - 1) }, (_, offset) => page + offset + 1),
+        ...Array.from({ length: page }, (_, index) => index),
+      ]
+      const texts = await loadMany(order)
+      for (let index = 0; index < order.length; index += 1) {
+        const text = texts[index]
         if (text === undefined) continue
         const found = matchCitation(text, chunkText)
-        if (found.kind === 'match') { page = candidate; match = found; break }
+        if (found.kind === 'match') { page = order[index]!; match = found; break }
       }
     }
     const result = {

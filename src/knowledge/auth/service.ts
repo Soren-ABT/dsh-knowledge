@@ -234,7 +234,13 @@ export class AuthService {
       const ticket = result.ticket
       let groups: string[]
       try {
-        groups = await this.ad.groups(ticket)
+        const policyGroups = await this.ad.groups(ticket)
+        // SharePoint ACLs carry Entra group display names, not policy names.
+        // Keep every domain group in the session so those checks can match.
+        const directoryGroups = this.ad.memberGroups === undefined
+          ? policyGroups
+          : await this.ad.memberGroups(ticket).catch(() => policyGroups)
+        groups = [...new Set([...policyGroups, ...directoryGroups])]
       } catch {
         // A reachable KDC but an unavailable LDAP/group service is an outage,
         // not a wrong password. Fail closed either way.

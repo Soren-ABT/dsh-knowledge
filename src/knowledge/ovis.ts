@@ -237,8 +237,14 @@ function gpuFreeMiB(): Promise<number | undefined> {
           resolve(undefined)
           return
         }
-        const [total, used] = stdout.trim().split('\n')[0]?.split(',').map(Number) ?? []
-        resolve(total !== undefined && used !== undefined && Number.isFinite(total) && Number.isFinite(used) ? total - used : undefined)
+        // Ovis chooses its CUDA device itself; use the tightest GPU so a
+        // multi-GPU host cannot pass the check on the idle card and then
+        // contend on the busy one.
+        const free = stdout.trim().split('\n').map(line => {
+          const [total, used] = line.split(',').map(Number)
+          return total !== undefined && used !== undefined && Number.isFinite(total) && Number.isFinite(used) ? total - used : undefined
+        }).filter((value): value is number => value !== undefined)
+        resolve(free.length === 0 ? undefined : Math.min(...free))
       },
     )
   })
@@ -256,20 +262,25 @@ export async function ovisOcrPdfText(bytes: Uint8Array): Promise<string> {
   if (install === undefined) {
     throw ocrError('ocr_unavailable', 'OvisOCR3 is not installed for this Harness')
   }
-  const limit = ocrMinFreeGpuMiB()
-  const free = limit > 0 ? await gpuFreeMiB() : undefined
-  if (free !== undefined && free < limit) {
-    throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
-  }
-  worker ??= new OvisWorker(install)
   try {
+    // Park bulk GPU lanes before the memory probe: the lane's in-flight batch
+    // must be killed and release VRAM first, or OCR sees a false "too busy".
     ocrActivityListener?.(true)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const limit = ocrMinFreeGpuMiB()
+    const free = limit > 0 ? await gpuFreeMiB() : undefined
+    if (free !== undefined && free < limit) {
+      throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
+    }
+    worker ??= new OvisWorker(install)
     const result = await worker.recognize(bytes)
     return result.pages.map(page => page.text.trim()).filter(Boolean).join('\n\n')
   } catch (error) {
-    worker.dispose()
+    worker?.dispose()
     worker = undefined
-    throw ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
+    throw error instanceof Error && (error as { code?: unknown }).code !== undefined
+      ? error
+      : ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
   } finally {
     ocrActivityListener?.(false)
   }

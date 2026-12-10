@@ -19,9 +19,10 @@ Three routines touch the index at boot, and each fails closed:
 
 1. `recoverDocumentGenerations` replays the journal. It deletes chunks only for
    a missing target, a missing base, or a stale `createdAt`.
-2. `recoverInterruptedImports` deletes documents only when their base is
-   absent, and caps one pass at `max(50, 10% of documents)`. It refuses to
-   remove anything when the base table is empty while documents exist.
+2. `recoverInterruptedImports` deletes documents when their base is absent or
+   when a placeholder never persisted a source; both cases are unrecoverable.
+   It caps one pass at `max(50, 10% of documents)` and refuses to remove
+   anything when the base table is empty while documents exist.
 3. `reconcileOrphanChunks` refuses to delete chunk sets when document metadata
    is empty, or when a pass would remove more than `max(50, 10%)` of them.
 

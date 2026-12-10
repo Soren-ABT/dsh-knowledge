@@ -220,11 +220,14 @@ export function resolveIgpuModelDir(configured: string): string | undefined {
 }
 
 export function resolveIgpuPython(configured: string): string {
+  // Only a configured interpreter or the managed virtual environment is
+  // trusted. A world-writable path such as /tmp/ov/bin/python would let any
+  // local user replace the embedding worker and run code as this service.
   const candidates: string[] = []
   if (configured.trim() !== '') candidates.push(configured.trim())
-  candidates.push(join(managedIgpuRoot(), 'venv', 'bin', 'python'), '/tmp/ov/bin/python')
+  candidates.push(join(managedIgpuRoot(), 'venv', 'bin', 'python'))
   for (const executable of candidates) {
     if (existsSync(executable)) return executable
   }
-  return candidates[0] ?? '/tmp/ov/bin/python'
+  return ''
 }
