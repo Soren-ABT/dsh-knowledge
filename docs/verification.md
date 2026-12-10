@@ -27,6 +27,7 @@ was observed; unrun checks are listed separately rather than assumed.
 | 2026-12-09 | Mixed text and scan PDF | 11-page PDF, 10 text pages plus one raster sentinel: all text retained and the raster page recognized without a text layer |
 | 2026-12-09 | Citation integrity after rebuild | 250 lexical + 50 hybrid queries: every top hit had an existing document and chunk, and chunk text matched the stored raw text |
 | 2026-12-09 | Browser citation click on rebuilt corpus | `Abbey Road` answer carried three chunk links; the first opened the Source sidebar at Lines 3–5 with the paragraph highlighted and the document rendered as Markdown |
+| 2026-12-10 | OCR word-box highlight | Raster-only PDF cited by OCR text: Original tab drew an amber box over the recognized words, with the note that OCR text and bounds can differ |
 | 2026-12-10 | Scanned PDF original fallback | Raster-only PDF: Original tab rendered page 1, showed the OCR text as an image, and displayed the no-text-layer note instead of a fake highlight |
 | 2026-12-09 | Original PDF highlight | Clicking `↗ original` on a text-layer PDF opened the Original tab at page 1 and drew the cited line's highlight |
 | 2026-12-09 | OCR citation click | `mixed-raster.pdf` answer cited the OCR document; the Source sidebar showed Lines 1–21 including `MIXED OCR SENTINEL`, highlighted, with working `Open original` |
