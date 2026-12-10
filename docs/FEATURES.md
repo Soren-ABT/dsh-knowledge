@@ -1360,9 +1360,11 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 - A missing or empty snapshot fails closed for a non-shared graph base.
 - A `shared` base bypasses the check.
 
-The session's `groups` are the policy groups resolved at sign-in, not every
-directory group. A Graph ACL that grants a group not listed in the policy file
-therefore cannot match. This is narrower than "AD groups" in general.
+The session's `groups` include the policy groups resolved at sign-in plus every
+directory group the account belongs to (resolved from the Kerberos PAC). A Graph
+ACL can therefore match an ordinary group whose name equals the AD
+`sAMAccountName`; it still cannot match an Entra object id because Samba does not
+return one.
 
 ### 6.7 Private and shared bases
 
@@ -2386,7 +2388,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | `getDocument` payload | With no `rawTextLimit`, the full `rawText` is returned; the 5M cap applies only when a limit is passed. |
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
 | Multi-query cap | HTTP accepts 16 variants; the engine keeps 4 and silently drops the rest. |
-| Graph group ACLs | Only policy groups are in the session's group list, so a Graph ACL granting another group cannot match. |
+| Graph group ACLs | Session groups carry AD group names, not Entra object ids; a Graph ACL must use the matching name to hit. |
 | Orphan raw cleanup | It has no empty-library guard, unlike orphan chunk cleanup. |
 | iGPU scope | The iGPU decision is global at startup. A per-base `localEmbeddingDevice: igpu` does not change routing, and a runtime change requires a restart. |
 | Structured chunking | Only applies to `mineru-local` results with parsed blocks. Cloud MinerU output is chunked by the regular chunker. |
