@@ -537,7 +537,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(invalid.status).toBe(400)
   }, 30_000)
 
-  it('stops a batch at the per-file quota instead of trusting one stale reading', async () => {
+  it('rejects a batch atomically when the whole batch exceeds the quota', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
     const created = await call(root, 'POST', '/bases', { cookie: alice, body: { name: 'quota-private' } })
@@ -552,7 +552,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(response.status, JSON.stringify(response.body)).toBe(413)
     await service.waitForIdle()
     const docs = await call(root, 'GET', `/bases/${baseId}/documents`, { cookie: alice })
-    expect((docs.body.value as unknown[]).length).toBe(1)
+    expect((docs.body.value as unknown[]).length).toBe(0)
   }, 30_000)
 
   it('ignores endpoint configuration supplied by a reader creating a private base', async () => {

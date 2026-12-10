@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { applyGlobalProxy, errorBodyText, httpFetchPinned } from './net.js'
+import { applyGlobalProxy, errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
   isLocalEmbedProgress,
@@ -896,7 +896,7 @@ async function embedOpenAI(
   redirect?: 'follow' | 'manual',
 ): Promise<number[][]> {
   const url = `${trimBase(baseUrl)}/embeddings`
-  const response = await httpFetchPinned(url, {
+  const response = await httpFetchPinnedNoRedirect(url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -928,7 +928,7 @@ async function embedOllama(
 ): Promise<number[][]> {
   const base = trimBase(baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl)
   // Modern Ollama: POST /api/embed { model, input: [..] } -> { embeddings: [[..]] }
-  const response = await httpFetchPinned(`${base}/api/embed`, {
+  const response = await httpFetchPinnedNoRedirect(`${base}/api/embed`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, input: texts }),
@@ -948,7 +948,7 @@ async function embedOllama(
   // Legacy Ollama: one prompt at a time -> { embedding: [..] }
   const vectors: number[][] = []
   for (const text of texts) {
-    const legacy = await httpFetchPinned(`${base}/api/embeddings`, {
+    const legacy = await httpFetchPinnedNoRedirect(`${base}/api/embeddings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, prompt: text }),

@@ -19,6 +19,7 @@ import { OcrInstallError } from './ocr3-release.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
+import { rememberValidatedHost } from './net.js'
 import { AuthError } from './auth/service.js'
 import {
   canConfigure,
@@ -349,7 +350,7 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
     return url.toString()
   }
   if (!privileged) {
-    let addresses: Array<{ address: string }>
+    let addresses: Array<{ address: string; family: number }>
     try {
       addresses = await lookup(url.hostname, { all: true, verbatim: true })
     } catch {
@@ -359,6 +360,7 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
     if (addresses.some(entry => isBlockedUrlHost(entry.address))) {
       throw new AuthError(403, 'forbidden', `${label} resolves to a local or private address; the settings permission is required`)
     }
+    rememberValidatedHost(url.toString(), addresses.map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 as const : 4 as const })))
   }
   return url.toString()
 }

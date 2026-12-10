@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
-import { httpFetch, httpFetchPinned, isProxyConfigured, normalizeHostname } from '../src/knowledge/net.js'
+import { httpFetch, httpFetchPinned, httpFetchPinnedNoRedirect, isProxyConfigured, normalizeHostname } from '../src/knowledge/net.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -80,6 +80,24 @@ describe('proxy and hostname handling', () => {
     } finally {
       if (previous === undefined) delete process.env.HTTPS_PROXY
       else process.env.HTTPS_PROXY = previous
+    }
+  })
+})
+
+describe('pinned model fetches', () => {
+  it('refuses a redirect instead of following it', async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(302, { location: 'http://127.0.0.1:9/private' })
+      response.end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('no server address')
+    try {
+      await expect(httpFetchPinnedNoRedirect(`http://127.0.0.1:${address.port}/v1/embeddings`, { retries: 0 }))
+        .rejects.toThrow(/redirects are not followed/)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
 })

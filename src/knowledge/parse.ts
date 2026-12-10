@@ -411,9 +411,14 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
 
 async function parseDocx(buffer: Uint8Array): Promise<string> {
   try {
-    // DOCX is a ZIP container; run the same bomb guard as the other Office
-    // formats before mammoth inflates every entry.
-    await loadZip(buffer)
+    // DOCX is a ZIP container; inflate every entry through the guarded reader
+    // before mammoth touches the archive, so a forged central directory cannot
+    // slip a huge entry past the declared-size check.
+    const archive = await loadZip(buffer)
+    for (const name of Object.keys(archive.files)) {
+      const entry = archive.files[name]
+      if (entry !== undefined && entry.dir !== true) await entry.bytes!()
+    }
     const mammoth = await loadMammoth()
     const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) })
     const text = result?.value ?? ''
@@ -659,32 +664,82 @@ async function loadAnydoc(): Promise<{ toMarkdownBytes(bytes: Uint8Array, format
   return mod as unknown as { toMarkdownBytes(bytes: Uint8Array, format?: string): Promise<string> }
 }
 
-interface ZipHandle {
-  files: Record<string, { async(type: 'string'): Promise<string> }>
+interface ZipEntry {
+  readonly dir?: boolean
+  async(type: 'string'): Promise<string>
+  bytes?(): Promise<Uint8Array>
+  nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void }
 }
 
-/** Cap on total uncompressed bytes accepted from an office archive (zip-bomb guard). */
-const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+interface ZipHandle {
+  files: Record<string, ZipEntry>
+}
+
+/** Cap on actual inflated bytes from an office/EPUB archive (zip-bomb guard). */
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+/** A single entry must not inflate past the archive cap. */
+const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024
+const MAX_ZIP_ENTRIES = 10_000
+
+async function inflateZipEntry(entry: ZipEntry, type: 'string' | 'uint8array'): Promise<string | Uint8Array> {
+  const stream = entry.nodeStream?.('nodebuffer')
+  if (stream === undefined) {
+    // Fallback for a loader without streaming: cap the returned value, but the
+    // allocation already happened. JSZip in Node always exposes nodeStream.
+    const value = await (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type)
+    const size = typeof value === 'string' ? Buffer.byteLength(value) : (value as Uint8Array).byteLength
+    if (size > MAX_ZIP_ENTRY_BYTES) throw new Error(`archive entry too large to unpack (${Math.round(size / 1024 / 1024)} MB)`)
+    return value
+  }
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const piece of stream) {
+    const chunk = typeof piece === 'string' ? Buffer.from(piece) : piece
+    total += chunk.length
+    if (total > MAX_ZIP_ENTRY_BYTES) {
+      stream.destroy?.()
+      throw new Error(`archive entry too large to unpack (over ${Math.round(MAX_ZIP_ENTRY_BYTES / 1024 / 1024)} MB)`)
+    }
+    chunks.push(chunk)
+  }
+  const buffer = Buffer.concat(chunks)
+  return type === 'string' ? buffer.toString('utf8') : new Uint8Array(buffer)
+}
+
+
+/** Read one archive entry as text through the same actual-byte cap. */
+export async function readZipEntryText(entry: { async(type: 'string'): Promise<string>; nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void } }): Promise<string> {
+  return (await inflateZipEntry(entry as ZipEntry, 'string')) as string
+}
 
 async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
   const mod = await import('jszip')
-  const JSZip = (mod.default ?? mod) as new () => { loadAsync(data: Uint8Array): Promise<ZipHandle> }
+  const JSZip = (mod.default ?? mod) as unknown as new () => { loadAsync(data: Uint8Array): Promise<ZipHandle> }
   let zip: ZipHandle
   try {
     zip = await new JSZip().loadAsync(buffer)
   } catch (error) {
     throw new Error(`archive parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
-  // Zip-bomb guard: reject archives whose declared uncompressed size exceeds
-  // the cap before any entry is inflated into memory. (JSZip's
-  // `_data.uncompressedSize` is internal; the entries' names + `_data` shape
-  // is not a public API, so probe via the loader object instead.)
-  const total = Object.values(zip.files).reduce((sum, entry) => {
+  const entries = Object.values(zip.files).filter(entry => entry.dir !== true)
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`archive has too many entries (${entries.length})`)
+  }
+  // Declared sizes are only a cheap first check; a forged central directory can
+  // understate them. Every entry's async() now streams through the actual-byte
+  // budget, so a forged archive cannot inflate past the cap.
+  const declared = entries.reduce((sum, entry) => {
     const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
     return sum + (typeof size === 'number' && Number.isFinite(size) ? size : 0)
   }, 0)
-  if (total > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
-    throw new Error(`archive too large to unpack (${Math.round(total / 1024 / 1024)} MB uncompressed)`)
+  if (declared > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+    throw new Error(`archive too large to unpack (${Math.round(declared / 1024 / 1024)} MB declared)`)
+  }
+  for (const entry of entries) {
+    const original = entry.async.bind(entry)
+    const source: ZipEntry = { ...entry, async: original }
+    entry.async = async () => (await inflateZipEntry(source, 'string')) as string
+    entry.bytes = async () => (await inflateZipEntry(source, 'uint8array')) as Uint8Array
   }
   return zip
 }

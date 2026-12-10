@@ -12,6 +12,7 @@
 
 import JSZip from 'jszip'
 import { httpFetchPinned, errorBodyText } from './net.js'
+import { readZipEntryText } from './parse.js'
 
 export interface MineruSettings {
   apiKey: string
@@ -128,7 +129,7 @@ export async function extractPdfWithMineru(
         entry => !entry.dir && /\.md$/i.test(entry.name) && !entry.name.includes('__assets__'),
       )
       if (markdownEntry === undefined) throw new Error('mineru result zip contains no markdown')
-      const markdown = await markdownEntry.async('string')
+      const markdown = await readZipEntryText(markdownEntry)
       if (markdown.trim().length === 0) throw new Error('mineru returned empty markdown')
       return markdown
     }

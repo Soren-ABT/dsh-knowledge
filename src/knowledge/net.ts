@@ -172,6 +172,30 @@ export async function resolveAllAddresses(
 /** Caller-supplied resolver, injectable for rebinding tests. */
 export type AddressResolver = (hostname: string) => Promise<Array<{ address: string; family: 4 | 6 }>>
 
+interface ValidatedHost {
+  readonly addresses: ReadonlyArray<{ address: string; family: 4 | 6 }>
+  readonly at: number
+}
+
+const validatedHosts = new Map<string, ValidatedHost>()
+const VALIDATED_HOST_TTL_MS = 5 * 60_000
+
+/** Remember the addresses a URL check already approved (rebinding guard). */
+export function rememberValidatedHost(url: string, addresses: ReadonlyArray<{ address: string; family: 4 | 6 }>): void {
+  if (addresses.length === 0) return
+  validatedHosts.set(new URL(url).origin, { addresses: [...addresses], at: Date.now() })
+}
+
+function validatedHost(url: string): ReadonlyArray<{ address: string; family: 4 | 6 }> | undefined {
+  const entry = validatedHosts.get(new URL(url).origin)
+  if (entry === undefined) return undefined
+  if (Date.now() - entry.at > VALIDATED_HOST_TTL_MS) {
+    validatedHosts.delete(new URL(url).origin)
+    return undefined
+  }
+  return entry.addresses
+}
+
 /**
  * Fetch through an address pinned before the request. Validating a hostname and
  * then letting fetch resolve it again allows DNS rebinding: the second lookup
@@ -187,6 +211,11 @@ export async function httpFetchPinned(
   // pinned dispatcher would bypass it. Validation still ran before this call.
   if (isProxyConfigured()) return httpFetch(url, options)
   if (isIP(normalizeHostname(parsed.hostname)) !== 0) return httpFetch(url, options)
+  const cached = options.resolve === undefined && testResolver === undefined ? validatedHost(url) : undefined
+  if (cached !== undefined) {
+    const { resolve: _ignored, ...pinned } = options
+    return httpFetch(url, { ...pinned, dispatcher: pinnedDispatcher(cached[0]!.address, cached[0]!.family) })
+  }
   // The unit suite stubs global fetch and uses synthetic hostnames; resolving
   // them would make every network test depend on real DNS.
   if (process.env.VITEST !== undefined && options.resolve === undefined && testResolver === undefined) {
