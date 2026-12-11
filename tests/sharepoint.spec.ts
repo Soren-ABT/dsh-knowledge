@@ -56,6 +56,10 @@ function startFakeGraph(): {
       seen.tokenRequests += 1
       return json({ access_token: 'fixture-token', expires_in: 3600 })
     }
+    if (pathname === '/v1.0/sites/contoso-my.sharepoint.com:/personal/alice_j_research_contoso_com:/') {
+      json({ id: 'personal-site' }); return
+    }
+    if (pathname === '/v1.0/sites/personal-site/drive') { json({ id: 'personal-drive', driveType: 'business' }); return }
     if (pathname === '/v1.0/sites/contoso.sharepoint.com:/sites/HR:/') {
       return json({ id: 'site-hr' })
     }
@@ -479,9 +483,9 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(client.get('/drive?token=secret')).rejects.toThrow(/^Graph request failed \(403\)$/)
   })
 
-  it('extracts UPNs from personal-site URLs', () => {
+  it('keeps opaque personal-site paths separate from explicit UPNs', () => {
     expect(oneDriveUpn('alice@contoso.com')).toBe('alice@contoso.com')
-    expect(oneDriveUpn('https://contoso-my.sharepoint.com/personal/alice_contoso_com')).toBe('alice@contoso.com')
+    expect(oneDriveUpn('https://contoso-my.sharepoint.com/personal/alice_research_contoso_com')).toBeUndefined()
     expect(oneDriveUpn('https://contoso.sharepoint.com/sites/HR')).toBeUndefined()
   })
 
@@ -588,6 +592,9 @@ describe('SharePoint Graph vocabulary', () => {
     const client = new GraphClient({
       tenantId: 'tenant', clientId: 'client', clientSecret: 'secret',
       baseUrl: `http://127.0.0.1:${address.port}/v1.0`, tokenUrl: `http://127.0.0.1:${address.port}/token`,
+    })
+    expect(await client.resolveDrive('https://contoso-my.sharepoint.com/personal/alice_j_research_contoso_com')).toMatchObject({
+      siteId: 'personal-site', driveId: 'personal-drive', oneDrive: true,
     })
     expect(await client.resolveDrive('alice@contoso.com')).toMatchObject({ driveId: 'drive-alice', oneDrive: true })
     expect(await client.resolveDrive('https://contoso.sharepoint.com')).toMatchObject({ siteId: 'site-root', driveId: 'drive-root' })

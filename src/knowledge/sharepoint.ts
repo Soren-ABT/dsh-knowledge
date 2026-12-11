@@ -393,16 +393,9 @@ function roleOf(roles: readonly string[]): SharePointAclEntry['permission'] | un
   return undefined
 }
 
-/** OneDrive UPN from a bare address or a personal-site URL, else undefined. */
+/** URL slugs are opaque Graph site paths. Only literal addresses are UPNs. */
 export function oneDriveUpn(target: string): string | undefined {
-  if (/^[^/@\s]+@[^/@\s]+\.[^/@\s]+$/.test(target)) return target
-  const match = /-my\.sharepoint\.com\/personal\/([^/?#]+)/i.exec(target)
-  if (match === null) return undefined
-  const tail = match[1]!.replace(/\/+$/, '')
-  // Personal-site paths encode alice_contoso_com for alice@contoso.com.
-  const parts = tail.split('_')
-  if (parts.length < 3) return undefined
-  return `${parts[0]}@${parts.slice(1, -1).join('')}.${parts[parts.length - 1]}`
+  return /^[^/@\s]+@[^/@\s]+\.[^/@\s]+$/.test(target) ? target : undefined
 }
 
 /** Drive-relative path of a delta item; `name` alone when the parent is unknown. */
