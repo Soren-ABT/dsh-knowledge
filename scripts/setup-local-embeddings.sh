@@ -2,14 +2,14 @@
 # Prepare the managed local-embedding runtime used by the OpenVINO worker.
 #
 # Creates a private virtual environment, installs the OpenVINO runtime, and
-# exports Qwen3-Embedding-0.6B to OpenVINO IR when the model directory is
+# restores the pinned Qwen3-Embedding-0.6B OpenVINO IR when the model directory is
 # missing. The plugin then discovers the runtime and model automatically:
 #
 #   <DSH_HOME>/storages/knowledge-igpu/venv/bin/python
 #   <DSH_HOME>/storages/knowledge-igpu/model/openvino_model.xml
 #
 # Usage:
-#   scripts/setup-local-embeddings.sh [--npu-driver] [--model-dir DIR]
+#   scripts/setup-local-embeddings.sh [--npu-driver] [--model-dir DIR] [--artifact-dir DIR]
 #
 # --npu-driver also installs the bundled Intel NPU packages (needs sudo).
 # Optional environment: HF_ENDPOINT, PIP_INDEX_URL.
@@ -21,10 +21,12 @@ managed="$dsh_home/storages/knowledge-igpu"
 venv="$managed/venv"
 model="$managed/model"
 install_npu=0
+artifact_dir=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --npu-driver) install_npu=1; shift ;;
+    --artifact-dir) artifact_dir="$2"; shift 2 ;;
     --model-dir) model="$2"; shift 2 ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
@@ -45,8 +47,8 @@ if [ ! -x "$venv/bin/python" ]; then
   echo "creating virtual environment at $venv"
   python3 -m venv "$venv"
 fi
-"$venv/bin/pip" install --upgrade pip >/dev/null
-"$venv/bin/pip" install --progress-bar off openvino transformers numpy
+"$venv/bin/python" -m pip --disable-pip-version-check install --progress-bar off -r "$root/scripts/embedding-runtime-requirements.txt"
+"$venv/bin/python" -m pip check
 
 validate_model() {
   "$venv/bin/python" - "$1" <<'MODEL_CHECK'
@@ -64,13 +66,14 @@ AutoTokenizer.from_pretrained(str(root), local_files_only=True, trust_remote_cod
 MODEL_CHECK
 }
 
-if ! validate_model "$model"; then
+if ! validate_model "$model" || { [ -n "$artifact_dir" ] && ! "$venv/bin/python" "$root/scripts/restore-embedding-model.py" verify "$model"; }; then
   mkdir -p -- "$(dirname -- "$model")"
   stage="$(mktemp -d -- "$(dirname -- "$model")/.kb-model.XXXXXXXX")"
   trap 'rm -rf -- "$stage"' EXIT
-  echo "exporting Qwen3-Embedding-0.6B to a staging directory"
-  "$venv/bin/pip" install --progress-bar off "optimum[openvino]"
-  "$venv/bin/optimum-cli" export openvino --model Qwen/Qwen3-Embedding-0.6B --task feature-extraction "$stage/model"
+  echo "restoring pinned model and tokenizer files to a staging directory"
+  inputs=()
+  if [ -n "$artifact_dir" ]; then inputs+=(--from-directory "$artifact_dir"); fi
+  "$venv/bin/python" "$root/scripts/restore-embedding-model.py" restore "$stage/model" "${inputs[@]}"
   validate_model "$stage/model"
   "$venv/bin/python" - "$stage" "$model" <<'PUBLISH_MODEL'
 import fcntl, os, pathlib, sys, tempfile

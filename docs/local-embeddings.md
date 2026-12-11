@@ -109,10 +109,7 @@ and propagates failure. It never runs a system-wide package repair.
 <DSH_HOME>/storages/knowledge-igpu/model/openvino_model.xml
 ```
 
-Pass `--npu-driver` to install the driver in the same run. Without the model
-the script exports it with `optimum-cli` (about 1.2 GB of downloads); you can
-also copy an existing OpenVINO IR directory with `openvino_model.xml`,
-`openvino_model.bin` and the tokenizer files and point `ovModelDir` at it.
+Pass `--npu-driver` to install the driver in the same run. When the model is missing, setup downloads about 1.2 GB of immutable model and tokenizer files. To use your own OpenVINO export, point `ovModelDir` at its directory with `openvino_model.xml`, `openvino_model.bin` and the tokenizer files.
 
 The plugin auto-discovers the managed paths. If the model is missing while an
 accelerated device is requested, the service logs a warning and keeps the CPU
@@ -137,3 +134,11 @@ whole inference pool.
 The encoder fingerprint covers the role, filename and contents of each model and tokenizer artifact. Moving identical artifacts leaves vectors searchable without inference. The runtime separately checks the open files for changes while it is serving work.
 
 For a database created by an older integration build, start this version once with the original model paths before moving them. It verifies the old fingerprint and updates matching vector labels in resumable batches. Other model generations remain untouched. If an old model directory was already moved, restore its original layout for this one-time upgrade or rebuild the affected base. The plugin cannot verify an unknown legacy fingerprint from its model name alone.
+
+## Restore the same embedding generation
+
+The managed Linux setup pins its Python runtime dependencies and downloads an already exported [OpenVINO model](https://huggingface.co/OpenVINO/Qwen3-Embedding-0.6B-fp16-ov/tree/1a1f1664caac487257b9dc7226cf01e6dae3fbb0) and [Qwen tokenizer](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3). These six files match the measured primary model byte for byte. The download is staged and each file is checked against `scripts/embedding-generation.json` before publication. The runtime dependency list in `scripts/embedding-runtime-requirements.txt` records the tested Linux x86-64 environment. Sites using a different Python or OS must check wheel availability and run their hardware acceptance tests.
+
+Keep the exact model directory with the database backup. If a weight file is a symlink, back up the file it points to as well. Keep any separate static NPU, short INT8 and native CUDA directories used by the profile. Preserve each directory's filenames, tokenizer and provenance records. A custom export can have a different fingerprint even when it uses the same model name. Restore that export from its own backup.
+
+To check a managed generation offline, run `python3 scripts/restore-embedding-model.py verify /path/to/model`. To install from a verified local copy, set the intended `DSH_HOME` and run `bash scripts/setup-local-embeddings.sh --artifact-dir /path/to/backup/model`. Use `PIP_NO_INDEX=1` and `PIP_FIND_LINKS=/path/to/wheelhouse` when installing the runtime on an offline host. An existing usable custom model is preserved during ordinary setup. Explicit restoration retains the previous model in a neighboring backup directory when it replaces one. After restoring, check the encoder identity and perform a known-answer search in the isolated profile before switching traffic.

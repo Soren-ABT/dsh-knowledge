@@ -38,6 +38,7 @@ const REQUIRED_FILES = [
   'lib/knowledge/mineru-deployment.mjs',
   'lib/knowledge/embed-process.mjs',
   'lib/knowledge/rerank-process.mjs',
+  'scripts/embedding-generation.json', 'scripts/embedding-runtime-requirements.txt', 'scripts/restore-embedding-model.py',
   'lib/knowledge/pdf-parse-worker.mjs',
   'lib/knowledge/citation-pdf-worker.mjs',
   'lib/knowledge/grep-worker.mjs',

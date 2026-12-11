@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "artifacts": [
+    {
+      "repo": "OpenVINO/Qwen3-Embedding-0.6B-fp16-ov",
+      "revision": "1a1f1664caac487257b9dc7226cf01e6dae3fbb0",
+      "files": {
+        "openvino_model.xml": {
+          "sha256": "b24c9523eae4ac0929ad68960c1027bc0000c2510c7a71356935e99f3add2f58",
+          "bytes": 2225454
+        },
+        "openvino_model.bin": {
+          "sha256": "e34b23fa0e0ba14f87007be2727248817cb2ef4cc6609596508d367441e40a33",
+          "bytes": 1191553413
+        }
+      }
+    },
+    {
+      "repo": "Qwen/Qwen3-Embedding-0.6B",
+      "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+      "files": {
+        "merges.txt": {
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+          "bytes": 1671853
+        },
+        "vocab.json": {
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "bytes": 2776833
+        },
+        "tokenizer.json": {
+          "sha256": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+          "bytes": 11423705
+        },
+        "tokenizer_config.json": {
+          "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0",
+          "bytes": 9706
+        }
+      }
+    }
+  ]
+}
