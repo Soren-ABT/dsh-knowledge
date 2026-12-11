@@ -43,6 +43,25 @@ describe('embedding provider URL defaults', () => {
     expect(texts).toEqual(['before\uD83Dafter', 'valid📝and\uDCDDtail'])
   })
 
+  it('restores indexed provider order and rejects ambiguous assignments', async () => {
+    const request = (data: unknown[]) => {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data })))
+      return embedTexts('openai', 'http://127.0.0.1:11434', 'model', '', ['a', 'b'])
+    }
+    const last = { index: 1, embedding: [0, 2] }
+    await expect(request([last, { index: 0, embedding: [3, 0] }])).resolves.toEqual([[1, 0], [0, 1]])
+    for (const index of [undefined, -1, 1, 2, 0.5]) {
+      await expect(request([last, { index, embedding: [1, 0] }])).rejects.toThrow(/indices/)
+    }
+  })
+
+  it.each(['openai', 'ollama'] as const)('rejects unusable %s vectors before normalization', async provider => {
+    for (const embedding of [[0, 0], ['5', 2], [null, 1], [1e308, 1e308], []]) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding }], embeddings: [embedding] })))
+      await expect(embedTexts(provider, 'http://127.0.0.1:11434', 'model', '', ['a'])).rejects.toThrow(/vector/)
+    }
+  })
+
   it('rejects an unbounded embedding response body before buffering it', async () => {
     const huge = JSON.stringify({ data: [], padding: 'x'.repeat(8 * 1024 * 1024 + 1) })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(huge, { status: 200, headers: { 'content-type': 'application/json' } })))

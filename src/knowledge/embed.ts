@@ -911,12 +911,19 @@ async function embedOpenAI(
   if (!response.ok) {
     throw new Error(`embedding request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
-  const json = await readJsonResponse<{ data?: Array<{ embedding?: number[] }> }>(response, MAX_PROVIDER_JSON_BYTES, signal)
-  const vectors = (json.data ?? []).map(entry => entry.embedding)
-  if (vectors.length !== texts.length || vectors.some(v => v === undefined || v.length === 0)) {
-    throw new Error('embedding response did not return one vector per input')
+  const json = await readJsonResponse<{ data?: Array<{ index?: number; embedding?: number[] }> }>(response, MAX_PROVIDER_JSON_BYTES, signal)
+  const entries = json.data
+  if (!Array.isArray(entries) || entries.length !== texts.length) throw new Error('embedding response did not return one vector per input')
+  const indexed = entries.some(entry => entry?.index !== undefined)
+  const vectors: number[][] = []
+  for (const [position, entry] of entries.entries()) {
+    const index = indexed ? entry?.index : position
+    if (index === undefined || !Number.isInteger(index) || index < 0 || index >= texts.length || vectors[index]) {
+      throw new Error('embedding response has invalid or duplicate input indices')
+    }
+    vectors[index] = providerVector(entry?.embedding)
   }
-  return (vectors as number[][]).map(normalize)
+  return vectors
 }
 
 async function embedOllama(
@@ -939,13 +946,15 @@ async function embedOllama(
   })
   if (response.ok) {
     const json = await readJsonResponse<{ embeddings?: number[][] }>(response, MAX_PROVIDER_JSON_BYTES, signal)
-    if (json.embeddings?.length === texts.length) return json.embeddings.map(normalize)
+    if (!Array.isArray(json.embeddings) || json.embeddings.length !== texts.length) throw new Error('ollama did not return one vector per input')
+    return json.embeddings.map(providerVector)
   } else if (response.status !== 404 && response.status !== 405) {
     // Only a missing modern endpoint justifies the legacy fallback. A 401,
     // 403, 429 or 5xx must surface instead of turning into N legacy calls that
     // fail with a less useful message.
     throw new Error(`ollama embedding failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
+  await response.body?.cancel().catch(() => {})
   // Legacy Ollama: one prompt at a time -> { embedding: [..] }
   const vectors: number[][] = []
   for (const text of texts) {
@@ -957,14 +966,26 @@ async function embedOllama(
       ...(signal !== undefined ? { signal } : {}),
       ...(redirect !== undefined ? { redirect } : {}),
     })
-    if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await legacy.text()}`)
+    if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await errorBodyText(legacy)}`)
     const json = await readJsonResponse<{ embedding?: number[] }>(legacy, MAX_PROVIDER_JSON_BYTES, signal)
     if (json.embedding === undefined || json.embedding.length === 0) {
       throw new Error('ollama embedding response missing a vector')
     }
-    vectors.push(normalize(json.embedding))
+    vectors.push(providerVector(json.embedding))
   }
   return vectors
+}
+
+function providerVector(input: unknown): number[] {
+  if (!Array.isArray(input) || input.length === 0) throw new Error('embedding response missing a vector')
+  let squared = 0
+  for (const value of input) {
+    if (!Number.isFinite(value)) throw new Error('embedding response contains a non-numeric vector')
+    squared += value * value
+  }
+  if (!Number.isFinite(squared) || squared <= 0) throw new Error('embedding response contains an invalid vector norm')
+  const norm = Math.sqrt(squared)
+  return input.map(value => value / norm)
 }
 
 /** L2-normalize a vector in place. */
