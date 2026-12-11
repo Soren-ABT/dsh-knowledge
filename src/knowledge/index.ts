@@ -3924,7 +3924,7 @@ export class KnowledgeService extends Service {
         ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
       })
     } catch (error) {
-      if (prepared.mode === 'created') await this.withBaseWriteLock(baseId, () => this.deleteDocumentRecursive(prepared.root.id))
+      if (prepared.mode === 'created') await this.deleteTrackedSyncSubtree(prepared.root, prepared.sourcePath, [])
       throw error
     }
     try {
@@ -4564,11 +4564,13 @@ export class KnowledgeService extends Service {
     this.assertDeleteImpacts([id], options?.recursive === true)
     await this.withDirectoryDeleteLock(existing.baseId, async () => {
       if (!store.getDocument(id)) return
-      this.assertDeleteImpacts([id], options?.recursive === true)
       // Serialize the row lookup + marker credit with `conflict: 'replace'` and
       // a base delete. Without this lock both operations could capture the same
       // document and credit its marker twice.
-      await this.withBaseWriteLock(existing.baseId, () => this.deleteDocumentRecursive(id))
+      await this.withBaseWriteLock(existing.baseId, () => {
+        this.assertDeleteImpacts([id], options?.recursive === true)
+        return this.deleteDocumentRecursive(id)
+      })
       // One updatedAt write per delete, not per descendant.
       await this.touchBase(existing.baseId)
       await this.reconcileAfterDelete()
@@ -5487,7 +5489,7 @@ export class KnowledgeService extends Service {
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
       if (expectedKind === undefined || actualKind === expectedKind) continue
       try {
-        await this.deleteTrackedSyncSubtree(child, rootPath, items, childrenByParent)
+        await this.deleteTrackedSyncSubtree(child, rootPath, items)
         removed.add(child.id)
       } catch (error) {
         items.push({
@@ -5844,30 +5846,50 @@ export class KnowledgeService extends Service {
 
   private async deleteTrackedSyncSubtree(
     document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[],
-    byParent: ReadonlyMap<string, readonly KnowledgeDocument[]>,
   ): Promise<void> {
-    // The scan already has the complete hierarchy for reporting. The delete
-    // itself still validates the live rows while holding the base write lock.
-    const nodes: KnowledgeDocument[] = []
-    const collect = (node: KnowledgeDocument): void => {
-      nodes.push(node)
-      for (const child of byParent.get(node.id) ?? []) collect(child)
-    }
-    collect(document)
-    // A rescan removal still credits markers; hold the same per-base lock as a
-    // manual delete so a concurrent replace cannot credit the same row twice.
+    const store = this.requireStore()
     await this.withBaseWriteLock(document.baseId, async () => {
       this.processingGate.assertJobActive()
-      await this.deleteDocumentRecursive(document.id)
-    })
-    for (const node of nodes) {
-      items.push({
+      const live = documentHeaderById(store, document.id)
+      if (!live || !samePublication(document, live) || live.parentDirectoryId !== document.parentDirectoryId)
+        throw new ConflictError('Directory membership changed during rescan')
+      const tracked = new Map<string, string[]>(), moved: string[] = [], pending = [live]
+      const nodes: DocumentHeader[] = [], visited = new Set<string>()
+      while (pending.length) {
+        const node = pending.pop()!
+        if (visited.has(node.id)) throw new ConflictError('Directory contains a parent cycle')
+        visited.add(node.id)
+        nodes.push(node)
+        if (node.sourceType !== 'directory') continue
+        const ids = store.childDocumentIds?.(node.baseId, node.id)
+          ?? documentHeaders(store, node.baseId).filter(child => child.parentDirectoryId === node.id).map(child => child.id)
+        const bound: string[] = []
+        tracked.set(node.id, bound)
+        for (const id of ids) {
+          const child = documentHeaderById(store, id)
+          if (!child || child.baseId !== node.baseId || child.parentDirectoryId !== node.id) continue
+          if ((child.sourceType === 'directory' || child.sourceType === 'file') && child.sourcePath && node.sourcePath
+            && this.sourcePathKey(dirname(child.sourcePath)) === this.sourcePathKey(node.sourcePath)) {
+            bound.push(id)
+            pending.push(child)
+          } else moved.push(id)
+        }
+      }
+      // Preserve independent sources and manual notes under the nearest
+      // surviving parent. Move them before deleting their former containers.
+      for (const id of moved) {
+        const current = store.getDocument(id)
+        if (current && current.baseId === live.baseId && visited.has(current.parentDirectoryId ?? '')) {
+          await store.putDocument({ ...current, parentDirectoryId: live.parentDirectoryId,
+            updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
+        }
+      }
+      await this.deleteDocumentRecursive(document.id, tracked)
+      for (const node of nodes) items.push({
         relativePath: node.sourcePath !== undefined ? this.relativeSourcePath(rootPath, node.sourcePath) : node.title,
-        kind: node.sourceType === 'directory' ? 'directory' : 'file',
-        documentId: node.id,
-        action: 'deleted',
+        kind: node.sourceType === 'directory' ? 'directory' : 'file', documentId: node.id, action: 'deleted',
       })
-    }
+    })
   }
 
   /** Reindex a whole base synchronously. Collects per-root failures instead of
@@ -6138,12 +6160,13 @@ export class KnowledgeService extends Service {
       if (document === undefined) continue
       await this.withDirectoryDeleteLock(document.baseId, async () => {
         if (store.getDocument(id) === undefined) return
-        this.assertDeleteImpacts([id], options?.recursive === true)
-        const impact = this.getDeleteImpact(id)
-        // Same marker-credit boundary as a single delete: a batch delete must
-        // not capture a marker concurrently with `conflict: 'replace'`.
-        await this.withBaseWriteLock(document.baseId, () => this.deleteDocumentRecursive(id))
-        deleted += impact.directories + impact.files
+        await this.withBaseWriteLock(document.baseId, async () => {
+          if (!store.getDocument(id)) return
+          this.assertDeleteImpacts([id], options?.recursive === true)
+          const impact = this.getDeleteImpact(id)
+          await this.deleteDocumentRecursive(id)
+          deleted += impact.directories + impact.files
+        })
         touched.add(document.baseId)
         removedRoots += 1
       })

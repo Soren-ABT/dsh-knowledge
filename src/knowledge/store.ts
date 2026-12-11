@@ -238,6 +238,7 @@ export interface Store {
 
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
+  childDocumentIds?(baseId: string, parentId: string): string[]
   headerGeneration?(): string
   documentPageIds?(baseId: string, offset: number, limit: number): { totalItems: number; ids: string[] }
   listDocumentHeaders?(baseId?: string): DocumentHeader[]
@@ -639,6 +640,7 @@ class DomainStore implements Store {
     return documents
   }
 
+  childDocumentIds(baseId: string, parentId: string) { return this.chunkDb.childDocumentIds(baseId, parentId) }
   headerGeneration() { return this.chunkDb.headerGeneration() }
   documentPageIds(baseId: string, offset: number, limit: number) { return this.chunkDb.documentPageIds(baseId, offset, limit) }
   listDocumentHeaders(baseId?: string): DocumentHeader[] {

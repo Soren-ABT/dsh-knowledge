@@ -1045,6 +1045,30 @@ describe('KnowledgeService', () => {
     expect(service.getConfigFor(base.id).embeddingModel).toBe('')
   })
 
+  it.each(['removed', 'replaced with a file'])('preserves manual documents when their tracked folder is %s', async transition => {
+    const service = await mountService(), base = await service.createBase({ name: 'mixed hierarchy' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-mixed-tree-')), child = join(root, 'sources')
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    await mkdir(child)
+    await writeFile(join(child, 'tracked.md'), 'Disk content')
+    const { sourceId } = await service.importDirectoryTree(base.id, root)
+    const sub = service.listDocuments(base.id).find(d => d.sourcePath === child)!
+    const upload = await service.addFileDocument({ baseId: base.id, fileName: 'manual.md', parentDirectoryId: sub.id,
+      contentBase64: Buffer.from('Manual upload survives').toString('base64') })
+    const folder = await service.createDirectory(base.id, 'Manual folder', sub.id)
+    const note = await service.addTextDocument({ baseId: base.id, title: 'Note', content: 'Independent note survives', parentDirectoryId: folder.id })
+    await service.waitForIdle()
+    await rm(child, { recursive: true })
+    if (transition !== 'removed') await writeFile(child, 'Replacement disk content')
+    const result = await service.reindexDocument(sourceId)
+    expect(result.sync?.items.filter(i => i.action === 'deleted').map(i => i.documentId)).not.toContain(upload.id)
+    expect(service.getDocumentHeader(upload.id).parentDirectoryId).toBe(sourceId)
+    expect(service.getDocumentHeader(folder.id).parentDirectoryId).toBe(sourceId)
+    expect(service.getDocumentHeader(note.id).parentDirectoryId).toBe(folder.id)
+    expect(service.listChunks(upload.id)[0]?.text).toContain('Manual upload survives')
+    expect(service.listDocuments(base.id).some(d => d.id === sub.id || d.title === 'tracked.md')).toBe(false)
+  })
+
   it('imports a directory as a nested tree and deletes it recursively', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'tree' })

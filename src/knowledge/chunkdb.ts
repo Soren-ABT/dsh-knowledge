@@ -443,6 +443,7 @@ export class ChunkDatabase implements RetrievalLane {
       CREATE INDEX IF NOT EXISTS document_folder_file_idx
         ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'),
                     json_extract(payload, '$.parentDirectoryId'));
+      CREATE INDEX IF NOT EXISTS document_parent_idx ON document(base_id, json_extract(payload, '$.parentDirectoryId'));
       DROP INDEX IF EXISTS document_file_name_idx;
       -- The pipeline polls this projection. Keep full document text out of
       -- the aggregate even when the working set exceeds the payload cache.
@@ -990,6 +991,11 @@ export class ChunkDatabase implements RetrievalLane {
     const remote = (this.db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version
     const local = (this.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n
     return `${remote}/${local}`
+  }
+
+  childDocumentIds(baseId: string, parentId: string): string[] {
+    return (this.db.prepare("SELECT id FROM document WHERE base_id=? AND json_extract(payload,'$.parentDirectoryId')=?")
+      .all(baseId, parentId) as { id: string }[]).map(row => row.id)
   }
 
   documentPageIds(baseId: string, offset: number, limit: number) {
