@@ -36,6 +36,16 @@ def pci_tuple(value):
     return (value.domain, value.bus, value.device, value.function)
 
 
+def verified_integrated(core, device):
+    """Do not treat the first adapter or an unavailable property as an iGPU."""
+    try:
+        name = str(core.get_property(device, "FULL_DEVICE_NAME")).upper()
+        kind = core.get_property(device, "DEVICE_TYPE")
+        return name.startswith("INTEL") and kind.name == "INTEGRATED"
+    except Exception:
+        return False
+
+
 def verified_main(core, device, identify=cuda_identity):
     try:
         if "NVIDIA" not in str(core.get_property(device, "FULL_DEVICE_NAME")).upper():

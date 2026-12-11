@@ -49,7 +49,7 @@ if affinity and len(sys.argv) > 2 and sys.argv[2].lower() == 'cpu' and hasattr(o
 import numpy as np
 import openvino as ov
 from transformers import AutoTokenizer
-from ov_adapter import verified_main
+from ov_adapter import verified_integrated, verified_main
 
 MODEL_DIR = sys.argv[1]
 REQUESTED = (sys.argv[2] if len(sys.argv) > 2 else 'auto').strip().lower()
@@ -72,13 +72,6 @@ core = ov.Core()
 tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, padding_side="right", local_files_only=True)
 
 
-def full_name(device: str) -> str:
-    try:
-        return str(core.get_property(device, 'FULL_DEVICE_NAME'))
-    except Exception:
-        return device
-
-
 def main_gpu_allowed() -> bool:
     return os.environ.get(MAIN_GPU_ENV, '').strip() == '1'
 
@@ -86,7 +79,7 @@ def main_gpu_allowed() -> bool:
 def usable(device: str) -> bool:
     if device not in core.available_devices:
         return False
-    if device == 'GPU.0' and 'NVIDIA' in full_name(device).upper():
+    if device == 'GPU.0' and not verified_integrated(core, device):
         return False
     if device == 'GPU.1' and (not main_gpu_allowed() or not verified_main(core, device)):
         return False

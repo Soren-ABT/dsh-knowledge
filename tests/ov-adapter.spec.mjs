@@ -5,7 +5,20 @@ it.skipIf(spawnSync('python3', ['-V']).status !== 0)('requires a matching physic
   const result = spawnSync('python3', ['-B', '-c', `
 import sys
 sys.path.insert(0, 'src/runtime/embed')
-from ov_adapter import verified_main
+from ov_adapter import verified_main, verified_integrated
+from enum import Enum
+class Type(Enum):
+    INTEGRATED = 0
+    DISCRETE = 1
+class IntegratedCore:
+    def __init__(self, **props): self.props = props
+    def get_property(self, device, key): return self.props[key]
+def integrated(**props): return verified_integrated(IntegratedCore(**props), 'GPU.0')
+assert integrated(FULL_DEVICE_NAME='Intel(R) Graphics (iGPU)', DEVICE_TYPE=Type.INTEGRATED)
+assert not integrated(FULL_DEVICE_NAME='Intel Arc', DEVICE_TYPE=Type.DISCRETE)
+assert not integrated(FULL_DEVICE_NAME='NVIDIA RTX', DEVICE_TYPE=Type.INTEGRATED)
+assert not integrated(FULL_DEVICE_NAME='Intel(R) Graphics')
+assert not integrated(DEVICE_TYPE=Type.INTEGRATED)
 class Core:
     def __init__(self, name, uid=None, pci=None):
         self.properties = dict(FULL_DEVICE_NAME=name, DEVICE_UUID=uid, DEVICE_PCI_INFO=pci)
