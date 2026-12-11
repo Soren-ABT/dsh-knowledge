@@ -34,13 +34,15 @@ export function hashPassword(password: string): string {
 export function verifyPassword(password: string, stored: string): boolean {
   try {
     if (typeof stored !== 'string' || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return false
-    const [scheme, N, r, p, salt, hash] = stored.split('$')
-    if (scheme !== 'scrypt' || !salt || !hash) return false
+    if (stored.length > 256) return false
+    const [scheme, N, r, p, salt, hash, extra] = stored.split('$')
+    if (extra !== undefined || scheme !== 'scrypt' || N !== String(PARAMS.N) || r !== String(PARAMS.r)
+      || p !== String(PARAMS.p) || !salt || !hash) return false
     const expected = Buffer.from(hash, 'base64url')
-    if (expected.length === 0) return false
-    const actual = scryptSync(password, Buffer.from(salt, 'base64url'), expected.length, {
-      N: Number(N), r: Number(r), p: Number(p),
-    })
+    const decodedSalt = Buffer.from(salt, 'base64url')
+    if (expected.length !== PARAMS.keylen || decodedSalt.length !== 16
+      || expected.toString('base64url') !== hash || decodedSalt.toString('base64url') !== salt) return false
+    const actual = scryptSync(password, decodedSalt, PARAMS.keylen, { N: PARAMS.N, r: PARAMS.r, p: PARAMS.p })
     return actual.length === expected.length && timingSafeEqual(actual, expected)
   } catch {
     return false

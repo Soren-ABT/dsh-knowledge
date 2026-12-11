@@ -195,13 +195,17 @@ def group_membership(dc, wanted):
         expression="(&(objectClass=group)(|" + "".join(clauses) + "))",
         attrs=["objectSid", "sAMAccountName"],
     )
-    found = set()
+    found_sids = set()
+    found_names = set()
     for row in rows:
         sid = str(ndr_unpack(security.dom_sid, bytes(row["objectSid"][0])))
         if sid in effective:
-            found.add(sid.lower())
-            found.add(str(row["sAMAccountName"]).lower())
-    identity["groups"] = [group for group in wanted if group.lower() in found]
+            found_sids.add(sid.lower())
+            found_names.add(str(row["sAMAccountName"]).lower())
+    # sAMAccountName is not an identity namespace. A group can be named
+    # after another group's SID without conferring that group's privileges.
+    identity["groups"] = [group for group in wanted
+                          if group.lower() in (found_sids if group.upper().startswith("S-1-") else found_names)]
     return identity
 
 

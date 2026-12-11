@@ -1587,9 +1587,8 @@ performance shortcut for a sensitive one.
 - Reads one JSON request from stdin; writes one JSON response.
 - `action: "groups"`: uses the signed-in user's Kerberos credentials
   (`KRB5CCNAME`), Samba `SamDB` over sealed LDAP, and the user's `tokenGroups`;
-  returns the policy groups the user actually holds.
-- `action: "member-groups"`: same token, but resolves every effective group SID
-  to its `sAMAccountName`, so SharePoint ACLs can match ordinary AD groups.
+  returns the user's SID, effective group SIDs and matching policy groups.
+  SID rules match only directory SIDs, even if a group name resembles a SID.
 - `action: "access"`: for each item, opens SMB3 with signing/encryption
   required, verifies every ancestor is listable, and either lists the target
   folder or opens/hashes the target file.

@@ -60,6 +60,11 @@ describe('local admin password', () => {
     expect(hash).not.toContain('correct horse')
     expect(verifyPassword('correct horse battery staple', hash)).toBe(true)
     expect(verifyPassword('wrong password', hash)).toBe(false)
+    const fields = hash.split('$')
+    const short = Buffer.from(fields[5]!, 'base64url').subarray(0, 1).toString('base64url')
+    for (const bad of [hash + '$', hash + '=', hash.replace('$16384$', '$016384$'), [...fields.slice(0, 5), short].join('$')]) {
+      expect(verifyPassword('correct horse battery staple', bad)).toBe(false)
+    }
     expect(verifyPassword('x', 'not-a-hash')).toBe(false)
     expect(verifyPassword('x', 'scrypt$bad$0$0$$')).toBe(false)
   })
@@ -234,6 +239,18 @@ describe('AuthService AD mode', () => {
     })
     return { service, dir }
   }
+
+  it('bounds concurrent domain helpers and throttles username rotation by peer', async () => {
+    const { service } = await adSetup()
+    const backend = service as unknown as { ad: MockAdBackend }
+    const login = vi.spyOn(backend.ad, 'login').mockRejectedValue(new Error('denied'))
+    const burst = await Promise.allSettled(Array.from({ length: 32 }, (_, i) => service.login('u' + i, 'pw', 'peer')))
+    expect(login).toHaveBeenCalledTimes(10)
+    expect(burst.filter(r => r.status === 'rejected' && r.reason.status === 429)).toHaveLength(22)
+    for (let i = 0; i < 20; i++) await expect(service.login('new' + i, 'pw', 'peer')).rejects.toMatchObject({ status: 401 })
+    await expect(service.login('new-name', 'pw', 'peer')).rejects.toMatchObject({ status: 429 })
+    await expect(service.login('new-name', 'pw', 'other')).rejects.toMatchObject({ status: 401 })
+  })
 
   it('maps nested group membership to permissions and rejects outsiders', async () => {
     const { service } = await adSetup()

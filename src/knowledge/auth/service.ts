@@ -95,6 +95,7 @@ export class AuthService {
   private initError: string | undefined
   private setupToken: string | undefined
   private timer: NodeJS.Timeout | undefined
+  private activeLogins = 0
   private readonly failures = new Map<string, { count: number; until: number }>()
 
   constructor(private readonly deps: AuthDeps) {}
@@ -244,7 +245,22 @@ export class AuthService {
     // keying the limiter on that ignored value would let a caller rotate
     // usernames to get an unlimited password-guessing budget.
     const throttleUser = mode === 'local' ? '' : username.trim().toLowerCase().split('@')[0] ?? ''
-    this.assertNotRateLimited(throttleUser, peer)
+    // Reserve before starting kinit. Concurrent guesses and usernames rotated
+    // by one peer must consume the same finite budgets as serial attempts.
+    this.reserveLogin(throttleUser, peer)
+    this.activeLogins++
+    try {
+      const result = await this.performLogin(username, password, mode, throttleUser)
+      this.failures.delete('user:' + throttleUser)
+      const source = this.failures.get('peer:' + peer)
+      if (source && --source.count <= 0) this.failures.delete('peer:' + peer)
+      return result
+    } finally {
+      this.activeLogins--
+    }
+  }
+
+  private async performLogin(username: string, password: string, mode: 'local' | 'ad', throttleUser: string): Promise<LoginResult> {
     let user: SessionUser
     let maxAgeSeconds: number
     if (mode === 'local') {
@@ -253,7 +269,7 @@ export class AuthService {
         throw new AuthError(409, 'password_required', 'Set the admin password before signing in')
       }
       if (!verifyPassword(String(password ?? ''), stored)) {
-        this.recordFailure(throttleUser, peer, 'invalid_credentials')
+        this.recordAuth(throttleUser || 'local-admin', false, 'invalid_credentials')
         throw new AuthError(401, 'invalid_credentials', 'Incorrect password')
       }
       user = this.localAdminUser()
@@ -269,7 +285,7 @@ export class AuthService {
       try {
         result = await this.ad.login(username, password)
       } catch {
-        this.recordFailure(throttleUser, peer, 'invalid_credentials')
+        this.recordAuth(throttleUser || 'local-admin', false, 'invalid_credentials')
         throw new AuthError(401, 'invalid_credentials', 'Domain sign-in failed')
       }
       const ticket = result.ticket
@@ -295,7 +311,7 @@ export class AuthService {
       const permissions = permissionsFor(groups, this.policy)
       if (permissions.length === 0) {
         await this.ad.dispose(ticket).catch(() => undefined)
-        this.recordFailure(throttleUser, peer, 'no_permissions')
+        this.recordAuth(throttleUser || 'local-admin', false, 'no_permissions')
         throw new AuthError(403, 'no_permissions', 'Your account is not in a Knowledge group')
       }
       // Neither the supplied login spelling nor a reassigned UPN may select
@@ -320,11 +336,6 @@ export class AuthService {
     }
     const ttlMs = maxAgeSeconds * 1_000
     const record = this.sessions.create(user, ttlMs)
-    // A successful sign-in clears the failure budget for the whole account, not
-    // just this peer: every failure also increments the account-wide key, so
-    // deleting only the peer key left the next successful session throttled by
-    // an earlier attacker (or by its own earlier typos).
-    for (const key of attemptKeys(throttleUser, peer)) this.failures.delete(key)
     this.recordAuth(user.id, true, 'login')
     return { token: record.token, expiresAt: record.expiresAt, user, maxAgeSeconds }
   }
@@ -440,13 +451,25 @@ export class AuthService {
     return this.deps.store()?.getAdminPasswordHash()
   }
 
-  private assertNotRateLimited(username: string, peer: string): void {
+  private reserveLogin(username: string, peer: string): void {
+    const reject = (): never => { throw new AuthError(429, 'rate_limited', 'Too many sign-in attempts. Try again in a minute.') }
+    if (this.activeLogins >= MAX_LOGIN_FAILURES || username.length > 512 || peer.length > 512) reject()
     const now = Date.now()
-    for (const key of attemptKeys(username, peer)) {
+    const keys = new Map([['user:' + username, MAX_LOGIN_FAILURES], ['peer:' + peer, 3 * MAX_LOGIN_FAILURES]])
+    let additions = 0
+    for (const [key, limit] of keys) {
       const entry = this.failures.get(key)
-      if (entry !== undefined && entry.until > now && entry.count >= MAX_LOGIN_FAILURES) {
-        throw new AuthError(429, 'rate_limited', 'Too many sign-in attempts; wait a minute and try again')
-      }
+      if (!entry) additions++
+      else if (entry.until > now && entry.count >= limit) reject()
+    }
+    // The periodic sweep reclaims expired slots. Never evict another live
+    // account's throttle to make room for a rotating set of guesses.
+    if (this.failures.size + additions > 10_000) reject()
+    for (const key of keys.keys()) {
+      const entry = this.failures.get(key)
+      this.failures.set(key, entry && entry.until > now
+        ? { count: entry.count + 1, until: entry.until }
+        : { count: 1, until: now + LOGIN_WINDOW_MS })
     }
   }
 
@@ -457,26 +480,6 @@ export class AuthService {
     } catch { /* audit is best-effort */ }
   }
 
-  private recordFailure(username: string, peer: string, detail = 'invalid_credentials'): void {
-    const now = Date.now()
-    this.recordAuth(username || 'local-admin', false, detail)
-    for (const key of attemptKeys(username, peer)) {
-      const entry = this.failures.get(key)
-      this.failures.set(key, entry !== undefined && entry.until > now
-        ? { count: entry.count + 1, until: entry.until }
-        : { count: 1, until: now + LOGIN_WINDOW_MS })
-    }
-    // Keep the failure map bounded even between scheduled sweeps. Keep
-    // it bounded under a spray of distinct usernames/peers.
-    if (this.failures.size > 10_000) {
-      for (const [key, entry] of this.failures) if (entry.until <= now) this.failures.delete(key)
-    }
-  }
-}
-
-function attemptKeys(username: string, peer: string): string[] {
-  const account = username.trim().toLowerCase()
-  return peer === '' ? [`${account}\u0000`] : [`${account}\u0000${peer}`, `${account}\u0000`]
 }
 
 function clampMinutes(value: number | undefined): number {
