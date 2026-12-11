@@ -25,6 +25,7 @@ const REQUIRED_FILES = [
   'scripts/benchmark-hardware.mjs',
   'scripts/verify-corpus.mjs',
   'scripts/compare-hardware.py',
+  'scripts/build-if-source.mjs',
   'scripts/smoke-mineru-local.mjs',
   'scripts/smoke-cuda-embedding.py',
   'docs/mineru-self-hosted.md',

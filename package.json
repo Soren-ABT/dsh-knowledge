@@ -96,6 +96,7 @@
     "scripts/benchmark-hardware.mjs",
     "scripts/benchmark-import-concurrency.mjs",
     "scripts/benchmark-retrieval.mjs",
+    "scripts/build-if-source.mjs",
     "scripts/compare-hardware.py",
     "scripts/eval-questions.example.json",
     "scripts/eval-rag.example.json",
@@ -129,7 +130,7 @@
     "docs/screenshots/*.png"
   ],
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node scripts/build-if-source.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "audit:prod": "node scripts/audit-production.mjs",
@@ -151,8 +152,8 @@
     "smoke:local-rerank": "npm run build --silent && node scripts/smoke-local-rerank.mjs",
     "release:check": "node scripts/release-check.mjs",
     "check": "pnpm run typecheck && pnpm run test && pnpm run build",
-    "prepack": "node build.mjs",
-    "prepare": "node build.mjs"
+    "prepack": "node scripts/build-if-source.mjs",
+    "prepare": "node scripts/build-if-source.mjs"
   },
   "keywords": [
     "dsh",

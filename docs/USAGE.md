@@ -91,6 +91,7 @@ pnpm run build
 ```
 
 `pnpm run build` emits the host bundles, `lib/client.js`, type declarations, and the SMB worker. Installing a source directory without building leaves the package without its runtime bundles.
+In a published package the build step verifies the existing bundles so that benchmark and worker smoke commands run directly. Run type checks, Vitest, structured tests and release checks in a source checkout with development dependencies.
 
 If the install stops on registry timeouts, it is a network failure, not a policy failure. Check the pnpm log under `$DSH_HOME/profiles/web/.plugin-manager/logs/`, then rerun the same command. The isolated install attempted for this guide downloaded part of the graph before stopping on `ETIMEDOUT`.
 
