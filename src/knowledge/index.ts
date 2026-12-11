@@ -6432,10 +6432,15 @@ export class KnowledgeService extends Service {
         pending.delete(id)
         if (pending.size > 0 && pending.size % every === 0) await snapshot()
       })
+    } catch (error) {
+      job.partial = true
+      job.unprocessed = pending.size
+      job.errors.push({ file: '.', error: 'Reindex stopped before all roots were processed. Check profile storage and permissions.' })
+      throw error
     } finally {
       try {
         if (this.store?.raw && !job.explicitCancel) {
-          if (!pending.size) await this.forgetResumeJob(jobId)
+          if (!pending.size) await this.resumeStore.forget(jobId, true)
           else await snapshot()
         }
       } catch (error) {
@@ -6443,6 +6448,7 @@ export class KnowledgeService extends Service {
         job.errors.push({ file: '.', error: 'Could not update the saved processing job. The previous checkpoint is retained.' })
         throw error
       } finally {
+        if (!job.explicitCancel && this.store?.raw && (pending.size || job.partial)) job.retainResumeRecord = true
         job.done = true
         job.current = ''
       }
@@ -6468,10 +6474,12 @@ export class KnowledgeService extends Service {
     // files; overlap independent roots the same way directory import does.
     const concurrency = clampInt(this.getConfigFor(baseId).importConcurrency, 1, 8, 2)
     let cursor = 0
+    let stopped = false
     const worker = async (): Promise<void> => {
       for (;;) {
-        if (job.cancelled || this.shutdown.signal.aborted) return
+        if (stopped || job.cancelled || this.shutdown.signal.aborted) return
         if (this.processingGate.paused && !await this.waitForJobResume(job)) return
+        if (stopped) return
         const id = roots[cursor++]
         if (id === undefined) return
         const doc = store.getDocument(id)
@@ -6497,7 +6505,16 @@ export class KnowledgeService extends Service {
         await settled(id)
       }
     }
-    await Promise.all(Array.from({ length: Math.min(concurrency, roots.length) }, () => this.processingGate.withJob(job, worker)))
+    // Stop claiming roots on a fatal checkpoint error. The final snapshot
+    // must include the outcome of every already-started root.
+    const workers = Array.from({ length: Math.min(concurrency, roots.length) }, async () => {
+      try { await this.processingGate.withJob(job, worker) } catch (error) {
+        stopped = true
+        throw error
+      }
+    })
+    const results = await Promise.allSettled(workers)
+    for (const result of results) if (result.status === 'rejected') throw result.reason
     if (this.shutdown.signal.aborted) return
     try {
       const base = this.requireStore().getBase(job.baseId)

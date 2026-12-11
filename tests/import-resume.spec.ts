@@ -212,6 +212,40 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toEqual([])
   })
 
+  it('drains in-flight roots after a checkpoint failure and leaves only unclaimed roots cancellable', async () => {
+    const { service } = await mountService({ importConcurrency: 2 })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'checkpoint' })
+    const docs = await Promise.all([1, 2].map(i => service.addTextDocument({
+      baseId: base.id, title: `item ${i}`, content: `payload ${i}`,
+    })))
+    const roots = [...docs.map(doc => doc.id), ...Array.from({ length: 127 }, (_, i) => 'missing-' + i)]
+    const internal = service as unknown as { resumeStore: DirectoryImportResumeStore
+      launchReindex(baseId: string, plan: { roots: string[]; mode: 'full' },
+        record: { jobId: string; startedAt: number; attempts: number }): Promise<void> }
+    const jobId = 'checkpoint-failure'
+    let release!: () => void
+    const sibling = new Promise<void>(resolve => { release = resolve })
+    const original = service.reindexDocument.bind(service)
+    const reindex = vi.spyOn(service, 'reindexDocument').mockImplementation(async id => {
+      if (id === docs[1]!.id) await sibling
+      return original(id)
+    })
+    const save = vi.spyOn(internal.resumeStore, 'remember').mockRejectedValueOnce(new Error('disk full'))
+    const running = internal.launchReindex(base.id, { roots, mode: 'full' }, { jobId, startedAt: Date.now(), attempts: 0 })
+    const failed = expect(running).rejects.toThrow('Could not save')
+    try {
+      await waitFor(() => save.mock.calls.length > 0)
+      expect(service.reindexJobStatus(jobId)?.done).toBe(false)
+    } finally { release() }
+    await failed
+    expect(reindex).toHaveBeenCalledTimes(2)
+    expect(service.reindexJobStatus(jobId)).toMatchObject({ partial: true, done: true, unprocessed: 127 })
+    expect((await records().list())[0]?.plan?.roots).toEqual(roots.slice(2))
+    await service.cancelReindexJob(jobId)
+    expect(await pendingRecords()).toEqual([])
+  })
+
   it('drains paused uploads during shutdown without turning them into settled parser failures', async () => {
     const first = await mountService({ importConcurrency: 1 })
     await waitForBootResumePass()
