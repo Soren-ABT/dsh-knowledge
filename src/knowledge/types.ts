@@ -427,11 +427,9 @@ export interface KnowledgeDocument {
    */
   readonly importedBy?: string
   /**
-   * Account whose storage ledger paid for this committed generation, and the
-   * exact bytes charged. Set only when an actual-bytes charge succeeded; a
-   * document without both fields was never charged (admin/URL/legacy rows) and
-   * must credit zero on delete/replace. Never recompute this from current row
-   * fields: a failed or quota-less commit never charged them.
+   * Exact storage reserved for this row, its source and any published chunks.
+   * A failed upload can retain a paid source. Rows counted when an account
+   * first enables limits can instead have an in-memory opening balance.
    */
   readonly quotaUserId?: string
   readonly quotaChargedBytes?: number

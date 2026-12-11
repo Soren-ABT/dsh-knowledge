@@ -1611,12 +1611,8 @@ export class KnowledgeService extends Service {
       } catch (error) {
         if (quota && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
           await store.discardStagedDocumentGeneration(id)
-          if (doc.chunkCount === 0 && !doc.quotaChargedBytes) {
-            // The startup seed contains this raw placeholder. Return those
-            // bytes only after the row has actually been removed.
-            const charged = storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
-            await this.discardQuotaRejectedImport(doc)
-            if (!store.getDocument(id)) await this.creditStorageQuota(quota, charged)
+          if (doc.chunkCount === 0) {
+            await this.withBaseWriteLock(doc.baseId, () => this.discardQuotaRejectedImport(doc))
           } else {
             const live = store.getDocument(id)
             if (live) {
@@ -2904,12 +2900,22 @@ export class KnowledgeService extends Service {
       // base keeps its own stable source copy, reindex can re-read and re-parse
       // it, and a crash before/during parse is recoverable from the file
       // instead of being a lost upload.
-      const newRawFilePath = store.raw !== undefined
-        ? await store.raw.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), sourceBytes)
-        : undefined
-      const storedDoc = { ...placeholder, ...(newRawFilePath !== undefined ? { rawFilePath: newRawFilePath } : {}) }
-      await store.putDocument(storedDoc)
-      return { stored: storedDoc }
+      const initialBytes = storedDocumentBytes(store.raw ? sourceBytes.byteLength : undefined, 0, 0)
+      if (quota) await this.chargeStorageQuota(quota, initialBytes)
+      let newRawFilePath: string | undefined
+      try {
+        newRawFilePath = await store.raw?.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), sourceBytes)
+        const storedDoc: KnowledgeDocument = { ...placeholder, rawFilePath: newRawFilePath,
+          ...(quota ? { importedBy: quota.userId, quotaUserId: quota.userId, quotaChargedBytes: initialBytes } : {}) }
+        await store.putDocument(storedDoc)
+        return { stored: storedDoc }
+      } catch (error) {
+        if (!store.getDocument(newDocId)) {
+          if (newRawFilePath) await store.raw?.delete(newRawFilePath).catch(() => {})
+          if (quota) await this.creditStorageQuota(quota, initialBytes)
+        }
+        throw error
+      }
     })
     if ('replacement' in lockResult && lockResult.replacement) {
       return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota)
@@ -7442,7 +7448,7 @@ export class KnowledgeService extends Service {
         for (const base of store.listBases()) {
           const owner = base.config?.ownerId || 'public'
           for (const doc of documentHeaders(store, base.id)) {
-            if ((doc.importedBy || owner) !== userId) continue
+            if ((doc.quotaUserId || doc.importedBy || owner) !== userId) continue
             // A charge taken just before publication may still be in flight.
             // On renewal only add settled unmarked rows, never all usage again.
             if (!initial && (doc.quotaUserId || ledger.baseline.has(doc.id) || doc.incomplete || this.indexing.has(doc.id))) continue
@@ -7498,7 +7504,6 @@ export class KnowledgeService extends Service {
 
   /** Credit only bytes from a published charge or the initial usage snapshot. */
   private quotaCreditOf(document: KnowledgeDocument): PendingQuotaCredit | undefined {
-    if (document.incomplete === true) return undefined
     const userId = document.quotaUserId
     const bytes = document.quotaChargedBytes
     if (userId && bytes && bytes > 0) return { userId, bytes: Math.floor(bytes) }
@@ -7778,7 +7783,7 @@ export class KnowledgeService extends Service {
       // re-embeds the batches that never landed. Without this write a crash
       // would leave either a raw placeholder (no text to rebuild from) or an
       // old complete record, both losing the in-flight work.
-      const halfDoc: KnowledgeDocument = {
+      let halfDoc: KnowledgeDocument = {
         id: docId,
         baseId: input.baseId,
         title: prior?.title ?? input.title,
@@ -7792,7 +7797,8 @@ export class KnowledgeService extends Service {
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
         ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
-        ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : {}),
+        ...((input.importedBy ?? prior?.importedBy ?? input.quota?.userId) !== undefined
+          ? { importedBy: input.importedBy ?? prior?.importedBy ?? input.quota?.userId } : {}),
         ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : {}),
         ...(input.fileMtime !== undefined ? { fileMtime: input.fileMtime } : {}),
         ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),
@@ -7802,7 +7808,7 @@ export class KnowledgeService extends Service {
         // Recovery/reindex of a previously charged row runs without a new
         // reservation. Keep the old marker on the incomplete generation so
         // completing it cannot silently drop the only record of paid bytes.
-        ...(input.quota === undefined && prior?.quotaUserId !== undefined && prior.quotaChargedBytes !== undefined
+        ...(prior?.quotaUserId !== undefined && prior.quotaChargedBytes !== undefined
           ? { quotaUserId: prior.quotaUserId, quotaChargedBytes: prior.quotaChargedBytes }
           : {}),
         contentHash,
@@ -7814,11 +7820,30 @@ export class KnowledgeService extends Service {
         createdAt,
         updatedAt: Math.max(Date.now(), (prior?.updatedAt ?? 0) + 1),
       }
+      // A retained raw file, extracted text and row are billable even if
+      // parsing or embedding fails, pauses or is interrupted by shutdown.
+      let added = 0
+      if (input.quota) {
+        const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), halfDoc.charCount, 0)
+        const paid = prior && this.quotaCreditOf(prior)
+        added = Math.max(0, actual - (paid?.userId === input.quota.userId ? paid.bytes : 0))
+        try {
+          await this.chargeStorageQuota(input.quota, added)
+        } catch (error) {
+          if (prior) await this.discardQuotaRejectedImport(prior)
+          if (snapshot && snapshot !== prior?.rawFilePath) await store.raw?.delete(snapshot)
+          throw error
+        }
+        halfDoc = { ...halfDoc, quotaUserId: input.quota.userId, quotaChargedBytes: actual }
+      }
       try {
         signal?.throwIfAborted()
         await store.putDocument(halfDoc)
+        if (input.quota) this.quotaLedgerOf(input.quota).baseline.delete(docId)
       } catch (error) {
-        if (snapshot !== undefined && store.getDocument(docId)?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
+        const live = store.getDocument(docId)
+        if (input.quota && added && live?.updatedAt !== halfDoc.updatedAt) await this.creditStorageQuota(input.quota, added)
+        if (snapshot !== undefined && live?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
         throw error
       }
       return halfDoc
@@ -7852,6 +7877,7 @@ export class KnowledgeService extends Service {
       // This runs after chunking/embedding staged the generation and before the
       // atomic commit, using the same per-document formula `usageOverview`
       // reports, and charges the account's shared ledger under its commit lock.
+      let publicationCharge = 0
       let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
       if (input.quota !== undefined) {
         const rawBytes = half.rawFilePath === undefined
@@ -7859,9 +7885,10 @@ export class KnowledgeService extends Service {
           : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
         const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
         try {
-          await this.chargeStorageQuota(input.quota, actualBytes)
+          publicationCharge = actualBytes - (half.quotaUserId === input.quota.userId ? half.quotaChargedBytes ?? 0 : 0)
+          await this.chargeStorageQuota(input.quota, publicationCharge)
         } catch (error) {
-          await this.discardQuotaRejectedImport(half)
+          await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
           throw error
         }
         // Record exactly what this committed generation paid, so a later delete or
@@ -7893,8 +7920,8 @@ export class KnowledgeService extends Service {
           return next
         })
       } catch (error) {
-        if (input.quota && quotaMarker?.quotaChargedBytes && (error as { published?: boolean } | null)?.published !== true) {
-          await this.creditRemovedStorage(input.quota, quotaMarker.quotaChargedBytes, input.quota.userId)
+        if (input.quota && publicationCharge > 0 && (error as { published?: boolean } | null)?.published !== true) {
+          await this.creditRemovedStorage(input.quota, publicationCharge, input.quota.userId)
         }
         throw error
       }
@@ -7914,6 +7941,9 @@ export class KnowledgeService extends Service {
    */
   private async discardQuotaRejectedImport(document: KnowledgeDocument): Promise<void> {
     const store = this.requireStore()
+    const live = store.getDocument(document.id)
+    if (!live || live.baseId !== document.baseId || live.createdAt !== document.createdAt) return
+    const credits = await this.captureQuotaCredits([live])
     const steps: Array<[string, () => Promise<unknown>]> = [
       ['staged generation', () => store.discardStagedDocumentGeneration(document.id)],
       ['chunks', () => store.deleteChunks(document.id, document.baseId)],
@@ -7932,6 +7962,7 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: quota rejection could not remove ${label} for ${document.id}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    if (!store.getDocument(document.id)) await this.applyQuotaCredits(credits)
   }
 
   private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {

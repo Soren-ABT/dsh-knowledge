@@ -2,6 +2,8 @@
 
 ### Processing and indexing
 
+- Uploaded files count against the owner’s storage limit while queued and after a parse failure. Publishing or deleting them settles the remaining balance.
+
 - Native PDF page numbers survive extraction and reassembly. Mixed PDFs send scanned pages to OCR, require a complete recognition response and preserve the native pages. Canceling a queued scan releases its input. Each parser thread owns one active PDF.
 - The embedding pool loads saved model settings before provisioning. A damaged accelerator inventory leaves the settings panel available. Queries include startup in their deadlines.
 - Cold vector searches yield between reads. A shared byte budget bounds cached vectors, and over-budget data still participates in scoring. Durable lexical searches run on a read-only SQLite worker.

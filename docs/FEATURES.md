@@ -1580,19 +1580,13 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
   matching `fileSize`/`fileMtime` and a complete index contributes nothing),
   adds 512 bytes per new directory container, and sums a chunk ceiling per file
   instead of rounding one aggregate.
-- Actual enforcement runs before each document commit, after chunks are built:
-  the importer's shared account ledger (seeded once from
-  `usageOverview(importedBy)` and serialized by a per-account commit lock) is
-  increased by the document's actual raw bytes (or source chars when no raw
-  file exists) plus source chars, `chunks * (1024 * 4 + 256)`, and the 512-byte
-  row. If that total exceeds the limit, the import answers 413
-  `storage_quota_exceeded` and removes the staged generation, chunk rows, copied
-  raw source and placeholder row, so a rejected document is neither searchable
-  nor charged. This is what catches a compressed DOCX/PDF whose small file
-  extracts to a large text; the estimate alone would pass it. A queued upload is
-  parsed in the background, so an actual-bytes rejection happens after the
-  request returned: its placeholder and staging are removed instead of leaving
-  a charged, unsearchable row.
+- Each upload reserves its raw bytes and 512-byte document row before parsing.
+  Failed files remain available for reindex and still count toward the limit.
+  Saving extracted text and publishing the finished chunks each reserve the
+  increase. All imports by one account use the same serialized ledger.
+  A quota rejection removes the candidate, including its raw source and
+  chunks, and credits the storage released. A queued upload can reach its
+  ceiling after the HTTP request returns.
 - Usage is the same per-document number shown in `usageOverview`: stored raw
   file bytes (or source chars when no raw file exists) plus source chars plus
   `chunks * (1024 * 4 + 256)` plus 512 bytes per document.

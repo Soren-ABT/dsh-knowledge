@@ -676,14 +676,14 @@ curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
 
 Use `null` to clear the limit. The value must be zero or a positive finite number; zero is allowed.
 
-Enforcement:
+The following rules apply.
 
-- it applies when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns, and when a non-settings sync operator starts a server-side path import (the directory is pre-scanned before a job is registered);
+- A quota applies when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns, and when a non-settings sync operator starts a server-side path import (the directory is pre-scanned before a job is registered);
 - the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / (3.5 * chunkSize))`), and the 512-byte document row per file; a path pre-scan charges only new/changed files, adds 512 bytes per new directory, and sums a per-file chunk ceiling;
 - the used value is the same storage estimate shown in the usage dashboard;
-- actual bytes are re-checked before every document commit: the job's running total starts at the importer's `usageOverview` storage and is charged with real raw bytes + source chars + chunk vectors + the row. A compressed DOCX/PDF that passes the estimate still returns 413 `storage_quota_exceeded` and has its staged raw copy, chunks and placeholder row removed;
+- Uploads reserve the raw file and 512-byte row before parsing. A failed upload keeps its source for reindexing and counts against the same limit. Extracted text is charged when it is saved. Publication charges the additional chunk storage. A quota rejection removes the candidate and returns the bytes released.
 - each successful actual-bytes charge records its exact account and amount on the document (`quotaUserId`/`quotaChargedBytes`);
-- deleting a document, a selected batch, or a whole base credits only that recorded marker, so a delete-then-import is not rejected by a stale running total. Rows that never charged (administrator/URL/legacy rows, failed placeholders) and incomplete placeholders credit nothing, so deleting one cannot manufacture headroom; the ledger is seeded while marked rows still exist so the credit is never applied to a post-delete total;
+- Deleting documents or a base returns the amount actually charged. An older document counted when the account ledger was opened returns its recorded starting balance. Uncounted documents do not increase headroom.
 - a same-name replacement reserves only the additional charge against the old row's marker. A rejected upload leaves the old file, chunks and charge intact. Successful replacement issues a new document ID. Conflict detection without content consumes no quota.
 - the batch pre-check runs before anything is added; a queued upload's actual-bytes rejection happens in the background and removes the placeholder instead of leaving a charged, unsearchable row.
 

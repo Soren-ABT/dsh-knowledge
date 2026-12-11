@@ -113,6 +113,34 @@ describe('H1 exact quota markers', () => {
     expect(later?.usedBytes).toBe(await usageOf(service, 'dave'))
   })
 
+  it('charges retained uploads before parsing, limits later files, and credits deletion exactly once', async () => {
+    const service = await mount()
+    const { id: baseId } = await service.createBase({ name: 'retained uploads', config: { ownerId: 'dave' } })
+    const data = Buffer.from('Document fixture without Office content.')
+    const retained = 512 + data.length
+    service.setUserControls('dave', { storageLimitBytes: retained + 10 })
+    const quota = (await service.beginStorageQuota('dave'))!
+    const add = (name: string, body: Buffer) => service.addFileDocument({
+      baseId, fileName: name, contentBase64: body.toString('base64'),
+    }, quota)
+    const first = await add('first.docx', data)
+    expect(quota.usedBytes).toBe(retained)
+    await service.waitForIdle()
+    expect(storeOf(service).getDocument(first.id)).toMatchObject({ errorCode: 'parse_failed' })
+    expect(await usageOf(service, 'dave')).toBe(retained)
+    const next = Buffer.from('Second document fixture without Office content.')
+    await expect(add('next.docx', next)).rejects.toMatchObject({ status: 413 })
+    expect(service.listDocuments(baseId)).toHaveLength(1)
+    await service.deleteDocument(first.id)
+    expect(quota.usedBytes).toBe(0)
+    await add('fits.md', Buffer.from('fits'))
+    await service.waitForIdle()
+    // The extracted text fits but the finished chunk cannot. The rejected
+    // upload releases its raw bytes, extracted text and placeholder charge.
+    expect(service.listDocuments(baseId)).toHaveLength(0)
+    expect(quota.usedBytes).toBe(0)
+  })
+
   it('does not credit a failed path import that never charged', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-failed-import-'))
