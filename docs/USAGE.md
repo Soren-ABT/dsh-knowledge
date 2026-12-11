@@ -687,6 +687,7 @@ Private base behavior:
 - `visibleBaseIds` includes a base only when it is shared, unowned, or owned by the caller.
 - The owner can add files to the private base.
 - A settings administrator cannot read the private content merely by being an administrator.
+- A settings administrator can rename, reconfigure, publish or delete a private base for maintenance. This is an explicit administrative capability, not a read path: content, raw files and document lists still enforce ownership and ACL rules.
 - An administrator can mark another user's private base as shared. That is a deliberate publication action; after it, the base is a catalog entry and bypasses per-file SMB and Graph checks.
 - Ownership is assigned at creation. `PATCH /knowledge/bases/<id>` rejects a payload that tries to change `ownerId`.
 
