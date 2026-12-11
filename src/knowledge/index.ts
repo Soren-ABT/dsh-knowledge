@@ -349,7 +349,8 @@ interface BackgroundJob {
   /** Actual-storage reservation shared by every file in this job. */
   readonly quota?: ImportQuota
   /** A bounded scan omitted at least one supported file or subtree. */
-  readonly partial?: boolean
+  partial?: boolean
+  unprocessed?: number
   /** The job hit its actual-storage ceiling: stop claiming new files instead
    *  of parsing every remaining file just to reject it. */
   quotaExhausted?: boolean
@@ -1301,6 +1302,8 @@ export class KnowledgeService extends Service {
     }
   }
 
+  private readonly flatCompletions = new Map<string, Promise<void>>()
+
   private async rememberResumeJob(input: ResumeRecordInput): Promise<void> {
     // An in-memory store cannot survive the process that would resume it, and
     // a test using it must not write records into the operator's DSH_HOME.
@@ -1309,8 +1312,9 @@ export class KnowledgeService extends Service {
     try {
       await this.resumeStore.remember(input)
     } catch (error) {
-      // A read-only home must not block an otherwise valid import.
-      this.ctx.logger.warn(`knowledge: could not persist the import job ${input.jobId}: ${error instanceof Error ? error.message : String(error)}`)
+      this.newJobsDuringRecovery?.delete(input.jobId)
+      this.ctx.logger.warn(`knowledge: could not persist job ${input.jobId}: ${error instanceof Error ? error.message : String(error)}`)
+      throw new Error('Could not save the processing job. Check free space and permissions in the profile storage.', { cause: error })
     }
   }
 
@@ -1441,10 +1445,10 @@ export class KnowledgeService extends Service {
       if (next) await this.launchReindex(record.baseId, record.plan, next)
       return
     }
-    if ([...this.jobs.values()].some(job => job.kind === 'directory' && !job.done && job.baseId === record.baseId)) {
-      this.ctx.logger.info(`knowledge: skipping interrupted import resume for ${record.path}: a directory job is already running for this base`)
-      return
-    }
+    if (this.jobs.get(record.jobId)?.done === false) return
+    const active = [...this.flatCompletions].filter(([id]) => this.jobs.get(id)?.baseId === record.baseId)
+    await Promise.allSettled(active.map(([, done]) => done))
+    if (this.shutdown.signal.aborted) return
     if (!isAbsolute(record.path)) {
       this.ctx.logger.warn(`knowledge: dropping an invalid import resume record ${record.jobId}: path is not absolute: ${record.path}`)
       await this.forgetResumeJob(record.jobId)
@@ -3245,6 +3249,15 @@ export class KnowledgeService extends Service {
     await this.processingGate.wait(request.baseId)
     if (!store.getBase(request.baseId)) throw new NotFoundError('knowledge base no longer exists')
     this.pruneJobs()
+    await this.rememberResumeJob({
+      jobId,
+      kind: 'flat',
+      baseId: request.baseId,
+      path,
+      ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
+      attempts: resume?.attempts ?? 0,
+      ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
+    })
     this.jobs.set(jobId, {
       baseId: request.baseId,
       kind: 'directory',
@@ -3260,16 +3273,9 @@ export class KnowledgeService extends Service {
       ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
       ...(quota !== undefined ? { quota } : {}),
     })
-    await this.rememberResumeJob({
-      jobId,
-      kind: 'flat',
-      baseId: request.baseId,
-      path,
-      ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
-      attempts: resume?.attempts ?? 0,
-      ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
-    })
-    return { jobId, total: files.length, partial: limits.length > 0, done: this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }) }
+    const done = this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }).finally(() => { this.flatCompletions.delete(jobId) })
+    this.flatCompletions.set(jobId, done)
+    return { jobId, total: files.length, partial: limits.length > 0, done }
   }
 
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
@@ -3339,6 +3345,7 @@ export class KnowledgeService extends Service {
       return {
         imported: entry.imported, skipped: entry.skipped, failed: entry.errors.length, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
+        partial: entry.partial ?? false, unprocessed: entry.unprocessed ?? 0,
         startedAt: entry.startedAt, queuePosition: queuePosition(id),
         etaSeconds: !this.processingGate.paused && doneCount && !entry.done && !entry.cancelled
           ? Math.round((entry.total - doneCount) * elapsed / doneCount) : null,
@@ -3596,6 +3603,13 @@ export class KnowledgeService extends Service {
       // Files cancelled before they were claimed stay holes; every claimed file
       // has settled, so this appends any failure still waiting on an earlier one.
       flushErrors()
+      if (job.quotaExhausted) {
+        job.partial = true
+        job.unprocessed = Math.max(0, files.length - cursor)
+        job.retainResumeRecord = true
+        if (job.unprocessed && job.errors.length) job.errors[job.errors.length - 1]!.error +=
+          `. ${job.unprocessed} files were not started. Free space or raise the limit, then retry the import.`
+      }
       try {
         const base = this.requireStore().getBase(job.baseId)
         this.notify(
@@ -3715,17 +3729,22 @@ export class KnowledgeService extends Service {
     // Persist the canonical source identity (prepareDirectoryImport resolved
     // it) before the first file is read. The record carries the tree root id
     // and parent so boot can re-enter syncDirectorySource instead of guessing.
-    await this.rememberResumeJob({
-      jobId,
-      kind: 'tree',
-      baseId,
-      path: prepared.sourcePath,
-      sourceId: prepared.root.id,
-      ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
-      ...(importedBy !== undefined ? { importedBy } : {}),
-      attempts: resume?.attempts ?? 0,
-      ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
-    })
+    try {
+      await this.rememberResumeJob({
+        jobId,
+        kind: 'tree',
+        baseId,
+        path: prepared.sourcePath,
+        sourceId: prepared.root.id,
+        ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
+        ...(importedBy !== undefined ? { importedBy } : {}),
+        attempts: resume?.attempts ?? 0,
+        ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
+      })
+    } catch (error) {
+      if (prepared.mode === 'created') await this.withBaseWriteLock(baseId, () => this.deleteDocumentRecursive(prepared.root.id))
+      throw error
+    }
     try {
       const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
       this.shutdown.signal.throwIfAborted()
@@ -5686,14 +5705,19 @@ export class KnowledgeService extends Service {
         if (pending.size > 0 && pending.size % every === 0) await snapshot()
       })
     } finally {
-      if (this.store?.raw) {
-        if (!job.explicitCancel) {
+      try {
+        if (this.store?.raw && !job.explicitCancel) {
           if (!pending.size) await this.forgetResumeJob(jobId)
           else await snapshot()
         }
+      } catch (error) {
+        job.partial = true
+        job.errors.push({ file: '.', error: 'Could not update the saved processing job. The previous checkpoint is retained.' })
+        throw error
+      } finally {
+        job.done = true
+        job.current = ''
       }
-      job.done = true
-      job.current = ''
     }
   }
 

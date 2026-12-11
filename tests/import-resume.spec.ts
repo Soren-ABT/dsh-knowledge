@@ -624,6 +624,22 @@ describe('directory import resume', () => {
     expect(second.service.listDocuments(base.id)).toHaveLength(0)
   }, 30_000)
 
+  it('rejects admission before exposing a job when the journal cannot be written', async () => {
+    const source = join(home, 'registration-source')
+    await writeSourceFile(source, 'a.md', '# Document')
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'durable admission' })
+    const denied = vi.spyOn(DirectoryImportResumeStore.prototype, 'remember').mockRejectedValue(new Error('journal unavailable'))
+    try {
+      await expect(service.importDirectory({ baseId: base.id, path: source })).rejects.toThrow(/journal unavailable/)
+      await expect(service.startReindexBase(base.id)).rejects.toThrow(/journal unavailable/)
+      await expect(service.importDirectoryTree(base.id, source)).rejects.toThrow(/journal unavailable/)
+      expect(service.importJobs()).toHaveLength(0)
+      expect(service.listDocuments(base.id)).toHaveLength(0)
+    } finally { denied.mockRestore() }
+  })
+
   it('refuses to start a flat import once a base delete has begun', async () => {
     const source = join(home, 'delete-race-source')
     await writeSourceFile(source, 'a.md', '# A')
