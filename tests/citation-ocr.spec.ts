@@ -92,6 +92,28 @@ exit 1
     expect(invocations.filter(line => line === '--version')).toHaveLength(2)
   }, 15_000)
 
+  it('shares one in-flight binary probe between concurrent lookups', async () => {
+    const { dir, bin } = await fakeTesseract('exit 1')
+    const calls = join(dir, 'probe-calls.log')
+    const path = join(bin, 'tesseract')
+    await writeFile(path, `#!/bin/sh
+echo "$@" >> '${calls}'
+if [ "$1" = "--version" ]; then sleep 0.25; echo 'tesseract 5'; exit 0; fi
+if [ "$1" = "--list-langs" ]; then printf 'List of available languages (1):\neng\n'; exit 0; fi
+exit 1
+`)
+    await chmod(path, 0o755)
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
+    resetTesseractCaches()
+    // Both callers start while the first `--version` child is still running;
+    // they must join that probe instead of spawning a second process.
+    const keys = await Promise.all([ocrLanguageKey('plain latin'), ocrLanguageKey('plain latin')])
+    expect(keys).toEqual(['eng', 'eng'])
+    const invocations = (await readFile(calls, 'utf8')).trim().split('\n')
+    expect(invocations.filter(line => line === '--version')).toHaveLength(1)
+    expect(invocations.filter(line => line === '--list-langs')).toHaveLength(1)
+  }, 15_000)
+
   it('resetTesseractCaches invalidates both the binary and language probes', async () => {
     const { dir, bin } = await fakeTesseract('exit 1')
     const calls = join(dir, 'probe-calls.log')

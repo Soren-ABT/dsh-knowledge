@@ -47,12 +47,18 @@ function releaseTesseractSlot(): void {
  *  (and does not create a temp directory) on every citation click. */
 let tesseractProbe: { at: number; available: boolean } | undefined
 let probingTesseract: Promise<boolean> | undefined
+/** Generation that owns {@link probingTesseract}; an older in-flight probe is
+ *  never joined after a reset because its answer describes the pre-install host. */
+let probingTesseractGeneration = -1
 /** Incremented by every cache reset so an in-flight probe cannot repopulate a
  *  cache that the install/removal hook already invalidated. */
 let tesseractProbeGeneration = 0
 
 async function tesseractAvailable(): Promise<boolean> {
   if (tesseractProbe !== undefined && Date.now() - tesseractProbe.at < TESSERACT_PROBE_TTL_MS) return tesseractProbe.available
+  // Share one child process between callers that start together, but only
+  // while the in-flight probe belongs to the current cache generation.
+  if (probingTesseract !== undefined && probingTesseractGeneration === tesseractProbeGeneration) return probingTesseract
   const generation = tesseractProbeGeneration
   const probe = run('tesseract', ['--version'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 })
     .then(() => true, () => false)
@@ -65,9 +71,13 @@ async function tesseractAvailable(): Promise<boolean> {
     .finally(() => {
       // Only clear the single-flight slot if it still points at this probe; a
       // reset + new caller may already have installed a newer one.
-      if (probingTesseract === probe) probingTesseract = undefined
+      if (probingTesseract === probe) {
+        probingTesseract = undefined
+        probingTesseractGeneration = -1
+      }
     })
   probingTesseract = probe
+  probingTesseractGeneration = generation
   return probe
 }
 
@@ -75,6 +85,7 @@ async function tesseractAvailable(): Promise<boolean> {
 export function resetTesseractProbeCache(): void {
   tesseractProbe = undefined
   probingTesseract = undefined
+  probingTesseractGeneration = -1
   tesseractProbeGeneration += 1
 }
 
