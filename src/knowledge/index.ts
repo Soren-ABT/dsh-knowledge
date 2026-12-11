@@ -4365,13 +4365,18 @@ export class KnowledgeService extends Service {
     const refreshing = this.urlTasks.get(id)
     if (refreshing) await refreshing.catch(() => {})
     const store = this.requireStore()
-    const existing = store.getDocument(id)
-    if (existing === undefined) throw new Error(`document not found: ${id}`)
-    const next = { ...existing, title: title.trim() || existing.title, updatedAt: Date.now(),
-      ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
-    }
-    await store.putDocument(next)
-    return next
+    const baseId = store.getDocument(id)?.baseId
+    if (!baseId) throw new NotFoundError('document not found')
+    return this.withBaseWriteLock(baseId, async () => {
+      const existing = store.getDocument(id)
+      if (!existing || existing.baseId !== baseId) throw new NotFoundError('document not found')
+      const next = { ...existing, title: title.trim() || existing.title,
+        updatedAt: Math.max(Date.now(), (existing.updatedAt ?? 0) + 1),
+        ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
+      }
+      await store.putDocument(next)
+      return next
+    })
   }
 
   /**
@@ -7695,7 +7700,7 @@ export class KnowledgeService extends Service {
       const halfDoc: KnowledgeDocument = {
         id: docId,
         baseId: input.baseId,
-        title: input.title,
+        title: prior?.title ?? input.title,
         sourceType: input.sourceType,
         ...(input.processed !== undefined ? { processing: input.processed.processing } : {}),
         ...(input.fileName !== undefined ? { fileName: input.fileName } : {}),
@@ -7726,7 +7731,7 @@ export class KnowledgeService extends Service {
         chunkCount: 0,
         incomplete: true,
         createdAt,
-        updatedAt: Date.now(),
+        updatedAt: Math.max(Date.now(), (prior?.updatedAt ?? 0) + 1),
       }
       try {
         signal?.throwIfAborted()
@@ -7748,69 +7753,75 @@ export class KnowledgeService extends Service {
       this.indexing.set(half.id, { baseId: input.baseId, title: input.title, phase: 'embedding', total: 0, progress: 0, controller })
       signal = controller.signal
     }
-    const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision)
-      .catch(error => { this.indexing.delete(half.id); throw error })
-    signal.throwIfAborted()
-    // A delete that landed mid-embedding must not resurrect the row nor write
-    // chunks under a deleted base (Cherry's deleting-guard).
-    if (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined) {
-      // A delete landed mid-embedding: the row is gone, so any batch that had
-      // already passed its liveness check must not survive as orphan chunks
-      // that keep matching the retrieval lanes.
-      await store.deleteChunks(half.id).catch(() => {})
-      this.indexing.delete(half.id)
-      return half
-    }
-    // Enforce the storage ceiling on ACTUAL bytes, not the pre-import estimate:
-    // a compressed DOCX/PDF is small on disk but can extract to hundreds of
-    // kilobytes of text, so an estimate-based check is only a fast reject.
-    // This runs after chunking/embedding staged the generation and before the
-    // atomic commit, using the same per-document formula `usageOverview`
-    // reports, and charges the account's shared ledger under its commit lock.
-    let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
-    if (input.quota !== undefined) {
-      const rawBytes = half.rawFilePath === undefined
-        ? undefined
-        : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
-      const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
+    try {
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision)
+      signal.throwIfAborted()
+      // A delete that landed mid-embedding must not resurrect the row nor write
+      // chunks under a deleted base (Cherry's deleting-guard).
+      if (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined) {
+        // A delete landed mid-embedding: the row is gone, so any batch that had
+        // already passed its liveness check must not survive as orphan chunks
+        // that keep matching the retrieval lanes.
+        await store.deleteChunks(half.id).catch(() => {})
+        return half
+      }
+      // Enforce the storage ceiling on ACTUAL bytes, not the pre-import estimate:
+      // a compressed DOCX/PDF is small on disk but can extract to hundreds of
+      // kilobytes of text, so an estimate-based check is only a fast reject.
+      // This runs after chunking/embedding staged the generation and before the
+      // atomic commit, using the same per-document formula `usageOverview`
+      // reports, and charges the account's shared ledger under its commit lock.
+      let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
+      if (input.quota !== undefined) {
+        const rawBytes = half.rawFilePath === undefined
+          ? undefined
+          : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
+        const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
+        try {
+          await this.chargeStorageQuota(input.quota, actualBytes)
+        } catch (error) {
+          await this.discardQuotaRejectedImport(half)
+          throw error
+        }
+        // Record exactly what this committed generation paid, so a later delete or
+        // replace credits the ledger without recomputing bytes that were never
+        // charged. Only a successful charge writes the marker.
+        quotaMarker = { quotaUserId: input.quota.userId, quotaChargedBytes: actualBytes }
+      }
+      // Accept metadata edits made during parsing or embedding without
+      // publishing on top of a different source generation.
+      let document: KnowledgeDocument
       try {
-        await this.chargeStorageQuota(input.quota, actualBytes)
+        document = await this.withBaseWriteLock(half.baseId, async () => {
+          signal.throwIfAborted()
+          const current = store.getDocument(half.id)
+          if (!current || current.baseId !== half.baseId || current.createdAt !== half.createdAt
+            || current.contentHash !== half.contentHash || current.rawFilePath !== half.rawFilePath
+            || current.incomplete !== true) throw new Error('document_changed_during_generation')
+          const { incomplete: _resumableMarker, ...completed } = current
+          const next: KnowledgeDocument = {
+            ...completed,
+            ...(quotaMarker ?? {}),
+            ...completedChunkState(chunks.length),
+            ...(embeddingError !== undefined
+              ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
+              : {}),
+            updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
+          }
+          await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: current.updatedAt })
+          return next
+        })
       } catch (error) {
-        await this.discardQuotaRejectedImport(half)
+        if (input.quota && quotaMarker?.quotaChargedBytes && (error as { published?: boolean } | null)?.published !== true) {
+          await this.creditRemovedStorage(input.quota, quotaMarker.quotaChargedBytes, input.quota.userId)
+        }
         throw error
       }
-      // Record exactly what this committed generation paid, so a later delete or
-      // replace credits the ledger without recomputing bytes that were never
-      // charged. Only a successful charge writes the marker.
-      quotaMarker = { quotaUserId: input.quota.userId, quotaChargedBytes: actualBytes }
+      await this.touchBase(input.baseId)
+      return document
+    } finally {
+      this.indexing.delete(half.id)
     }
-    // `half` carries the crash-resumable `incomplete` marker written before
-    // embedding. The completing write must drop it: leaving it set made startup
-    // recovery treat every imported document as an interrupted import, so a
-    // default restart re-indexed the whole library — and with auto-resume off,
-    // re-marked it failed on every start. `reindexDocument` clears it the same
-    // way.
-    const { incomplete: _resumableMarker, ...completed } = half
-    const document: KnowledgeDocument = {
-      ...completed,
-      ...(quotaMarker ?? {}),
-      ...completedChunkState(chunks.length),
-      ...(embeddingError !== undefined
-        ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
-        : {}),
-      updatedAt: Date.now(),
-    }
-    try {
-      await store.commitDocumentGeneration(document, chunks)
-    } catch (error) {
-      if (input.quota && quotaMarker?.quotaChargedBytes && (error as { published?: boolean } | null)?.published !== true) {
-        await this.creditRemovedStorage(input.quota, quotaMarker.quotaChargedBytes, input.quota.userId)
-      }
-      throw error
-    }
-    this.indexing.delete(half.id)
-    await this.touchBase(input.baseId)
-    return document
   }
 
   /**

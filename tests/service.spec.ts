@@ -1347,6 +1347,24 @@ describe('KnowledgeService', () => {
     expect(outline.nodes.find(n => n.docId === doc.id)?.depth).toBe(1)
   })
 
+  it('preserves a rename during first publication and releases rejected indexing tasks', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'in flight' })
+    const store = (service as unknown as { store: Store }).store
+    const build = service as unknown as { buildChunks(...args: unknown[]): Promise<unknown> }
+    const original = build.buildChunks.bind(build)
+    vi.spyOn(build, 'buildChunks').mockImplementationOnce(async (...args) => {
+      await service.renameDocument(String(args[1]), 'edited')
+      return original(...args)
+    })
+    const saved = await service.addTextDocument({ baseId: base.id, title: 'original', content: 'body' })
+    expect(saved.title).toBe('edited')
+    expect(service.getDocument(saved.id).title).toBe('edited')
+    vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('disk full'))
+    await expect(service.addTextDocument({ baseId: base.id, title: 'reject', content: 'failed' })).rejects.toThrow('disk full')
+    expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0)
+  })
+
   it('keeps a concurrent rename when a reindex fails after marking the document incomplete', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'concurrent-rename' })
