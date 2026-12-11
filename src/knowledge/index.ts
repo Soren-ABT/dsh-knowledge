@@ -1700,8 +1700,6 @@ export class KnowledgeService extends Service {
         // Re-read and verify the live object with this sign-in. A staged copy
         // is never proof of current permission to send its bytes to a model.
         await this.sourceActor.run(actor, async () => {
-          const signal = this.delegatedLifetime(doc.baseId)
-          if (!await this.canAccessDocument(actor, id, signal)) return
           const candidate = store.getStagedDocument(id)
           const path = candidate?.sourcePath ?? doc.sourcePath
           const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? account)
@@ -5119,16 +5117,24 @@ export class KnowledgeService extends Service {
     // concurrently and race their generation commits.
     this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
     let rebuilt: RebuiltSource
+    // A strict rescan can read only the freshly verified named file. An
+    // authorized edit changes its digest, so it cannot prove the old bytes.
+    const liveOnly = !!actor && options.strictSource === true && options.mode !== 'rechunk'
+      && document.sourceType === 'file' && !!document.sourcePath
     try {
       if (actor) {
-        if (!await this.canAccessDocument(actor, id, signal)) throw new NotFoundError('document not found')
+        if (liveOnly) {
+          const root = store.getBase(document.baseId)?.config?.smb?.localRoot
+          if (!root || !withinLocalRoot(root, document.sourcePath!)) throw new NotFoundError('document not found')
+          await this.authorizedImportPath(actor, document.baseId, options.replacementPath ?? document.sourcePath!, signal)
+        } else if (!await this.canAccessDocument(actor, id, signal)) throw new NotFoundError('document not found')
         if (options.mode === 'rechunk' && document.sourcePath) {
           if (!document.sourceHash) throw new AuthError(403, 'forbidden', 'The source digest could not be verified')
           await this.verifyImportDigest(document.baseId, document.sourcePath, document.sourceHash, signal)
         }
       }
       signal.throwIfAborted()
-      document = await this.restoreRawFromText(document, signal)
+      if (!liveOnly) document = await this.restoreRawFromText(document, signal)
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
           ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined

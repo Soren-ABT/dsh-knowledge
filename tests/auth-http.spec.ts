@@ -1082,6 +1082,38 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     } finally { release(); check.mockRestore() }
   }, 15_000)
 
+  it.each(['rescan', 'recovery'] as const)('can refresh an authorized edited SMB file during %s when its old digest is denied', async mode => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-changed-file-')), path = join(dir, 'allowed.md')
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(path, 'Old source under yesterday’s digest.')
+    const { root, service, engineeringBaseId: base } = await adFixture(dir)
+    const cookie = await login(root, 'dave', 'dave-pw'), user = service.auth.userForToken(tokenFromCookie(cookie)!)!
+    const internal = service as unknown as { store: Store; access: { clear(): void }; resumeInterruptedDocument(id: string): Promise<void> }
+    await service.withSourceAccess(user, () => service.importFileFromPath(base, path, user.id))
+    const old = internal.store.findDocumentBySourcePath(base, path)!
+    const text = 'New source with an independent digest.'
+    await writeFile(path, text)
+    const liveDigest = createHash('sha256').update(text).digest('hex')
+    const backend = service.auth.backend!, check = backend.checkAccess.bind(backend)
+    const probe = vi.spyOn(backend, 'checkAccess').mockImplementation(async (ticket, files, signal) => {
+      const allowed = await check(ticket, files, signal)
+      return files.map((file, index) => allowed[index] === true && (!file.digest || file.digest === liveDigest))
+    })
+    internal.access.clear()
+    expect(await service.canAccessDocument(user, old.id)).toBe(false)
+    if (mode === 'rescan') {
+      await service.withSourceAccess(user, () => service.importFileFromPath(base, path, user.id))
+    } else {
+      await internal.store.putDocument({ ...old, incomplete: true, processingAccountId: user.id })
+      await internal.resumeInterruptedDocument(old.id)
+    }
+    const current = internal.store.getDocument(old.id)!
+    expect(current.rawText).toBe(text)
+    expect(current.sourceHash).toBe(liveDigest)
+    expect(current.incomplete).toBeFalsy()
+    expect(probe.mock.calls.some(([, files]) => files.some(file => file.digest === liveDigest))).toBe(true)
+  }, 15_000)
+
   it('waits for the delegated account at startup and re-verifies the live source before recovery', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
