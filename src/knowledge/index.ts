@@ -5593,12 +5593,15 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
     // reuse them instead of reading a large file twice.
-    if (!prefetched) {
-      const owned = await this.importSnapshot(baseId, sourcePath)
-      try { return await this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, owned, importedBy, quota) }
-      finally { owned.release() }
-    }
-    const { bytes: buffer, sourceHash, fileSize, fileMtime } = prefetched
+    const source = prefetched ?? await this.importSnapshot(baseId, sourcePath)
+    try {
+      return await this.ingestCapturedFile(store, source, baseId, sourcePath, fileName, parentDirectoryId, importedBy, quota)
+    } finally { if (!prefetched) source.release() }
+  }
+
+  private async ingestCapturedFile(store: Store, source: PathSnapshot, baseId: string, sourcePath: string, fileName: string,
+    parentDirectoryId?: string, importedBy?: string, quota?: ImportQuota): Promise<KnowledgeDocument> {
+    const { bytes: buffer, sourceHash, fileSize, fileMtime } = source
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
