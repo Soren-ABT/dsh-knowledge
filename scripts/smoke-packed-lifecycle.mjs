@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 const DEFAULT_TERMINATION_GRACE_MS = 5_000
 
 function waitForExit(child, timeoutMs) {
-  if (child.exitCode !== null) return Promise.resolve(true)
+  if (child.exitCode !== null || child.signalCode != null) return Promise.resolve(true)
   return new Promise(resolve => {
     let timer
     const finish = (exited) => {
@@ -20,10 +20,10 @@ function waitForExit(child, timeoutMs) {
 
 /** Terminate only the process tree rooted at a child this runner spawned. */
 export async function terminateProcessTree(child, graceMs = DEFAULT_TERMINATION_GRACE_MS) {
-  if (child.pid === undefined || child.exitCode !== null) return
+  if (child.exitCode !== null || child.signalCode != null || child.pid === undefined) return
   if (process.platform === 'win32') {
     spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    await waitForExit(child, graceMs)
+    if (!await waitForExit(child, graceMs)) throw new Error('Child did not stop after taskkill')
     return
   }
   try {
@@ -37,7 +37,7 @@ export async function terminateProcessTree(child, graceMs = DEFAULT_TERMINATION_
   } catch {
     try { child.kill('SIGKILL') } catch {}
   }
-  await waitForExit(child, Math.min(graceMs, 1_000))
+  if (!await waitForExit(child, Math.min(graceMs, 1_000))) throw new Error('Child did not stop after SIGKILL')
 }
 
 /**

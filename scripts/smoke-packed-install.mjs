@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { formatUninstallWarning, runSupervised, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
+import { formatUninstallWarning, runSupervised, terminateProcessTree, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
 
 const STARTUP_TIMEOUT_MS = 120_000
 const SHUTDOWN_TIMEOUT_MS = 15_000
@@ -89,23 +89,6 @@ export async function waitForKnowledge(port, child, logs, options = {}) {
   }
 }
 
-async function stopProcess(child) {
-  if (child.exitCode !== null) return
-  const exited = new Promise(resolvePromise => {
-    if (child.exitCode !== null) resolvePromise(undefined)
-    else child.once('exit', resolvePromise)
-  })
-  if (process.platform === 'win32') {
-    spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-  } else {
-    child.kill('SIGTERM')
-  }
-  await Promise.race([
-    exited,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('DSH did not stop within the shutdown deadline')), SHUTDOWN_TIMEOUT_MS)),
-  ])
-}
-
 async function main() {
   const configuredDsh = process.env.DSH_CMD
   const dshIsScript = configuredDsh !== undefined && /\.(?:mjs|cjs|js)$/i.test(configuredDsh)
@@ -168,6 +151,7 @@ async function main() {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: process.platform !== 'win32',
       shell: process.platform === 'win32' && dsh.endsWith('.cmd'),
     })
     child.stdout?.on('data', chunk => { output += chunk.toString() })
@@ -175,7 +159,7 @@ async function main() {
     child.once('error', error => { output += `\nspawn error: ${error.message}` })
     await waitForKnowledge(port, child, () => output)
     console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
-    await stopProcess(child)
+    await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
     const uninstall = await runSupervised(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'remove', 'dsh-knowledge'], {
       env,
       stdio: 'inherit',
@@ -196,8 +180,8 @@ async function main() {
     if (output !== '') console.error(`\n--- captured DSH output ---\n${output}`)
     throw error
   } finally {
-    if (child !== undefined && child.exitCode === null) {
-      try { await stopProcess(child) } catch (error) { console.error(error instanceof Error ? error.message : String(error)) }
+    if (child !== undefined && child.exitCode === null && child.signalCode == null) {
+      try { await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS) } catch (error) { console.error(error instanceof Error ? error.message : String(error)) }
     }
     await rm(root, { recursive: true, force: true })
   }

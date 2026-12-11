@@ -29,7 +29,7 @@ export function disallowedArtifact(path, allowed) {
   if (path.startsWith('docs/')) return !allowed.has(path)
   if (path.startsWith('benchmarks/') || path.startsWith('scripts/')) {
     if (!allowed.has(path)) return true
-    if (/\.json$/i.test(path)) return !/^(?:benchmarks\/(?:baseline|questions|corpus\/manifest)|scripts\/eval-(?:questions|rag)\.example)\.json$/.test(path)
+    if (/\.json$/i.test(path)) return !/^(?:benchmarks\/(?:baseline|questions|corpus\/manifest)|scripts\/(?:embedding-generation|eval-(?:questions|rag)\.example))\.json$/.test(path)
   }
   return path.startsWith('lib/') && !allowed.has(path) &&
     !/^lib\/types\/(?:[\w.-]+\/)*[\w.-]+\.d\.ts(?:\.map)?$/.test(path)

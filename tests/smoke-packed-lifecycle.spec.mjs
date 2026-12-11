@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   formatUninstallWarning,
   runSupervised,
+  terminateProcessTree,
   verifyUninstallOutcome,
 } from '../scripts/smoke-packed-lifecycle.mjs'
 import { waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
@@ -19,6 +20,19 @@ const removedManifest = {
 }
 
 describe('packed smoke process lifecycle', () => {
+  it('observes a signal exit without waiting again or targeting a stale PID', async () => {
+    const child = new FakeChild()
+    child.signalCode = 'SIGTERM'
+    // No real PID can be targeted even if the early exit regresses.
+    child.pid = undefined
+    const readPid = vi.fn(() => undefined)
+    Object.defineProperty(child, 'pid', { get: readPid })
+    await terminateProcessTree(child)
+    expect(readPid).not.toHaveBeenCalled()
+    expect(child.listenerCount('exit')).toBe(0)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
   it('rejects a host that exits just after serving a successful route', async () => {
     const child = new FakeChild()
     const fetchImpl = vi.fn(async () => {

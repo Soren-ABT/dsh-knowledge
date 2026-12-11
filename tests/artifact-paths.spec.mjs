@@ -26,6 +26,14 @@ describe('package source names and runtime allowlist', () => {
     }
     for (const file of [...allowed].slice(0, 4)) expect(disallowedArtifact(file, allowed)).toBe(false)
   })
+  it('ships the declared embedding manifest and rejects lookalike files', () => {
+    const file = 'scripts/embedding-generation.json'
+    const local = 'scripts/embedding-generation.local.json'
+    const allowed = new Set([file, local])
+    expect(disallowedArtifact(file, allowed)).toBe(false)
+    expect(disallowedArtifact(file, new Set())).toBe(true)
+    expect(disallowedArtifact(local, allowed)).toBe(true)
+  })
   it('ships only the individual public documents and screenshots', () => {
     const allowed = new Set(['docs/USAGE.md', 'docs/screenshots/settings.png'])
     for (const file of allowed) expect(disallowedArtifact(file, allowed)).toBe(false)
