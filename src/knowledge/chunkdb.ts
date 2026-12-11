@@ -477,6 +477,36 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateFtsUpdateGuard()
     this.migrateEvidenceColumns()
     this.migrateFromBundleLayout()
+    this.migratePassageCounts()
+  }
+
+  /** Count published chunks in the same SQLite transaction as each change.
+   * A rare indexed lookup should never enumerate every passage for its total. */
+  private migratePassageCounts(): void {
+    if (this.readMeta('passage_counts') === '1') return
+    const add = `INSERT INTO passage_count_base VALUES(NEW.base_id, 1)
+      ON CONFLICT(base_id) DO UPDATE SET n = n + 1;
+      INSERT INTO passage_count_doc VALUES(NEW.base_id, NEW.doc_id, 1)
+      ON CONFLICT(base_id, doc_id) DO UPDATE SET n = n + 1;`
+    const remove = `UPDATE passage_count_base SET n = n - 1 WHERE base_id = OLD.base_id;
+      DELETE FROM passage_count_base WHERE base_id = OLD.base_id AND n = 0;
+      UPDATE passage_count_doc SET n = n - 1 WHERE base_id = OLD.base_id AND doc_id = OLD.doc_id;
+      DELETE FROM passage_count_doc WHERE base_id = OLD.base_id AND doc_id = OLD.doc_id AND n = 0;`
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (this.readMeta('passage_counts') !== '1') {
+        this.db.exec(`CREATE TABLE passage_count_base(base_id TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
+          CREATE TABLE passage_count_doc(base_id TEXT NOT NULL, doc_id TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(base_id, doc_id)) WITHOUT ROWID;
+          INSERT INTO passage_count_doc SELECT base_id, doc_id, COUNT(*) FROM chunk GROUP BY doc_id, base_id;
+          INSERT INTO passage_count_base SELECT base_id, SUM(n) FROM passage_count_doc GROUP BY base_id;
+          CREATE TRIGGER passage_count_insert AFTER INSERT ON chunk BEGIN ${add} END;
+          CREATE TRIGGER passage_count_delete AFTER DELETE ON chunk BEGIN ${remove} END;
+          CREATE TRIGGER passage_count_move AFTER UPDATE OF base_id, doc_id ON chunk
+            WHEN OLD.base_id IS NOT NEW.base_id OR OLD.doc_id IS NOT NEW.doc_id BEGIN ${remove} ${add} END;`)
+        this.writeMeta('passage_counts', '1')
+      }
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
 
   /** Vector-only upserts name search_text even when its value is unchanged.
@@ -1004,8 +1034,8 @@ export class ChunkDatabase implements RetrievalLane {
     const count = (ids?: readonly string[]) => {
       const where = ' WHERE base_id = ?' + (ids ? ` AND doc_id IN (${ids.map(() => '?').join(',')})` : '')
       const args = [baseId, ...(ids ?? [])]
-      const index = ids ? 'chunk_doc_scope_idx' : 'chunk_base_idx'
-      chunks += (this.db.prepare('SELECT count(*) AS n FROM chunk INDEXED BY ' + index + where).get(...args) as { n: number }).n
+      const table = ids ? 'passage_count_doc' : 'passage_count_base'
+      chunks += (this.db.prepare('SELECT coalesce(sum(n), 0) AS n FROM ' + table + where).get(...args) as { n: number }).n
       absent += (this.db.prepare('SELECT count(*) AS n FROM chunk INDEXED BY chunk_unembedded_idx' + where + ' AND embedding IS NULL').get(...args) as { n: number }).n
     }
     if (documentIds === undefined) count()
@@ -1665,7 +1695,7 @@ export class ChunkDatabase implements RetrievalLane {
       return { count, embedded: dimensions !== undefined, dimensions, embeddingModelCounts }
     }
     const count = scope.length > 0
-      ? (this.db.prepare(`SELECT COUNT(*) AS c FROM chunk WHERE base_id IN (${placeholders})`).get(...scope) as { c: number }).c
+      ? (this.db.prepare(`SELECT coalesce(sum(n), 0) AS c FROM passage_count_base WHERE base_id IN (${placeholders})`).get(...scope) as { c: number }).c
       : 0
     if (count === 0) return { count, embedded: false, embeddingModelCounts: [] }
     const embedded = scope.length > 0 && (this.db.prepare(`SELECT 1 AS one FROM chunk WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1`).get(...scope)) !== undefined
@@ -1735,7 +1765,9 @@ export class ChunkDatabase implements RetrievalLane {
     const deadlineSql = deadlineAt !== undefined || signal ? ' AND knowledge_before_deadline(?, c.rowid)' : ''
     const scopeSql = `c.base_id IN (${placeholders})${docFilter?.sql ?? ''}${deadlineSql}`
     const params: Array<string | number> = [...scope, ...(docFilter?.params ?? []), ...(deadlineSql ? [deadlineAt ?? Number.MAX_SAFE_INTEGER] : [])]
-    const count = { sql: `SELECT COUNT(*) AS c FROM chunk c WHERE ${scopeSql}`, params: [...params] }
+    const countTable = docFilter ? 'passage_count_doc' : 'passage_count_base'
+    const count = { sql: `SELECT coalesce(sum(n), 0) AS c FROM ${countTable} c WHERE c.base_id IN (${placeholders})${docFilter?.sql ?? ''}`,
+      params: [...scope, ...(docFilter?.params ?? [])] }
 
     const shortTerms = extractShortTerms(query)
     const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')

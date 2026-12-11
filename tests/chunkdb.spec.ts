@@ -93,6 +93,44 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('maintains exact scoped totals when a chunk moves or is deleted', async () => {
+    const db = open()
+    try {
+      const first = { id: 'moving', docId: 'old', baseId: 'one', index: 0, text: 'lilac blossom' }
+      db.putChunks([first, { ...first, id: 'stationary', docId: 'other' }])
+      expect((await db.lexical('absent', ['one'], 5)).total).toBe(2)
+      const writer = (db as unknown as { db: DatabaseSync }).db
+      writer.exec("BEGIN; UPDATE chunk SET doc_id = 'new', base_id = 'two' WHERE chunk_id = 'moving'; ROLLBACK")
+      expect((await db.lexical('absent', ['one'], 5)).total).toBe(2)
+      writer.exec("UPDATE chunk SET doc_id = 'new', base_id = 'two' WHERE chunk_id = 'moving'")
+      expect((await db.lexical('lilac', ['one'], 5)).total).toBe(1)
+      expect((await db.lexical('lilac', ['one', 'two'], 5, { excludeDocIds: ['other'] })).total).toBe(1)
+      expect(db.vectorProgress('two', ['new'])).toEqual({ chunks: 1, vectors: 0 })
+      await db.deleteChunks('new')
+      expect((await db.lexical('lilac', ['two'], 5)).total).toBe(0)
+    } finally { db.close() }
+  })
+
+  it('backfills legacy passage counts once and observes a second connection', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-legacy-count-'))
+    const path = join(dir, 'chunks.sqlite')
+    try {
+      const legacy = new ChunkDatabase(path)
+      legacy.putChunks([{ id: 'a', baseId: 'base', docId: 'doc', index: 0, text: 'proof of migration' }])
+      legacy.close()
+      const writer = new DatabaseSync(path)
+      try {
+        writer.exec("DROP TRIGGER passage_count_move; DROP TRIGGER passage_count_insert; DROP TRIGGER passage_count_delete; DROP TABLE passage_count_base; DROP TABLE passage_count_doc; DELETE FROM chunk_meta WHERE key='passage_counts'")
+        const reader = new ChunkDatabase(path)
+        try {
+          expect((await reader.lexical('anything', ['base'], 1)).total).toBe(1)
+          writer.exec("DELETE FROM chunk WHERE chunk_id='a'")
+          expect((await reader.lexical('anything', ['base'], 1)).total).toBe(0)
+        } finally { reader.close() }
+      } finally { writer.close() }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('treats an empty document allow-list as match-nothing', async () => {
     const db = openSeeded()
     await expect(db.lexical('hello', ['b1'], 20, { docIds: [] })).resolves.toEqual({ total: 0, hits: [] })
