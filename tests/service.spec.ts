@@ -1161,6 +1161,15 @@ describe('KnowledgeService', () => {
     expect(sourceDocs).toHaveLength(2) // source is left untouched
   })
 
+  it('retains an independent group creation and all memberships during a group rename', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'First', group: 'old' })
+    const [_, other] = await Promise.all([service.renameGroup('old', 'new'), service.createBase({ name: 'Second', group: 'parallel' }), service.createGroup('empty')])
+    expect(service.listGroups()).toEqual(['empty', 'new', 'parallel'])
+    expect(service.listBases().find(item => item.id === base.id)?.group).toBe('new')
+    expect(service.listBases().find(item => item.id === other.id)?.group).toBe('parallel')
+  })
+
   it('preserves a concurrent access revocation during group registration and never recreates a deleted base', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'live', config: { shared: true } })

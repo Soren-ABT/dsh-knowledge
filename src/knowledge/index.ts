@@ -2161,9 +2161,6 @@ export class KnowledgeService extends Service {
         },
       }
     }
-    if (group !== undefined && group.length > 0 && !store.getGroups().includes(group)) {
-      await store.setGroups([...store.getGroups(), group])
-    }
     const base: KnowledgeBase = {
       id: crypto.randomUUID(),
       name,
@@ -2179,7 +2176,7 @@ export class KnowledgeService extends Service {
   async createBase(request: CreateBaseRequest): Promise<KnowledgeBase> {
     const store = this.requireStore()
     const base = await this.prepareBase(request)
-    await store.putBase(base)
+    await this.publishGroupedBase(store, base)
     // The first base a user ever creates becomes the drop target: a later
     // import with no explicit selection lands here instead of silently
     // creating another library.
@@ -2376,8 +2373,7 @@ export class KnowledgeService extends Service {
         if (failures.length > 0) {
           throw new Error(`restore failed for ${failures.length} of ${restored + failures.length} documents. ${failures.slice(0, 5).join(', ')}`)
         }
-        await authorize(sourceHeaders)
-        await store.putBase(base)
+        await this.publishGroupedBase(store, base, () => authorize(sourceHeaders))
       } catch (error) {
         // A fatal failure (storage, raw copy) must not leave a half-restored base
         // visible. Remove it before surfacing the error.
@@ -2491,6 +2487,11 @@ export class KnowledgeService extends Service {
   }
 
   async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
+    return request.group === undefined ? this.renameBaseInGroup(id, request)
+      : this.withGroupWrite(() => this.renameBaseInGroup(id, request))
+  }
+
+  private async renameBaseInGroup(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
     // Serialize encoder edits with global settings and cache relocation.
     if (request.config && Object.keys(request.config).some(key => /^(?:embedding|localEmbedding|ovPython|ovModelDir)/.test(key))) {
       return this.processingGate.change(() => this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request)))
@@ -2965,7 +2966,28 @@ export class KnowledgeService extends Service {
     return [...this.requireStore().getGroups()].sort((a, b) => a.localeCompare(b))
   }
 
+  // Group labels and library membership share one serialization order.
+  private groupWrites: Promise<void> = Promise.resolve()
+  private withGroupWrite<T>(run: () => Promise<T>): Promise<T> {
+    const work = this.groupWrites.then(run)
+    this.groupWrites = work.then(() => {}, () => {})
+    return work
+  }
+
+  private publishGroupedBase(store: Store, base: KnowledgeBase, authorize?: () => Promise<void>): Promise<void> {
+    const publish = async () => {
+      if (base.group && !store.getGroups().includes(base.group)) await store.setGroups([...store.getGroups(), base.group])
+      if (authorize) await authorize()
+      await store.putBase(base)
+    }
+    return base.group ? this.withGroupWrite(publish) : publish()
+  }
+
   async createGroup(name: string): Promise<string[]> {
+    return this.withGroupWrite(() => this.createGroupLocked(name))
+  }
+
+  private async createGroupLocked(name: string): Promise<string[]> {
     const store = this.requireStore()
     const trimmed = name.trim()
     if (trimmed.length === 0) throw new Error('group name is required')
@@ -2977,6 +2999,10 @@ export class KnowledgeService extends Service {
   }
 
   async renameGroup(from: string, to: string): Promise<string[]> {
+    return this.withGroupWrite(() => this.renameGroupLocked(from, to))
+  }
+
+  private async renameGroupLocked(from: string, to: string): Promise<string[]> {
     const store = this.requireStore()
     const trimmed = to.trim()
     if (trimmed.length === 0) throw new Error('group name is required')
@@ -2993,12 +3019,16 @@ export class KnowledgeService extends Service {
   }
 
   async deleteGroup(name: string): Promise<void> {
+    return this.withGroupWrite(() => this.deleteGroupLocked(name))
+  }
+
+  private async deleteGroupLocked(name: string): Promise<void> {
     const store = this.requireStore()
     const groups = store.getGroups().filter(group => group !== name)
-    await store.setGroups(groups)
     for (const base of store.listBases()) {
       if (base.group === name) await store.patchBase(base.id, row => row.group === name ? { ...row, group: undefined, updatedAt: Date.now() } : undefined)
     }
+    await store.setGroups(groups)
   }
 
   // ── documents ─────────────────────────────────────────────────────────────
