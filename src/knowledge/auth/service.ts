@@ -413,12 +413,23 @@ export class AuthService {
     return a.length === b.length && timingSafeEqual(a, b)
   }
 
-  async setAdminPassword(password: string, actor?: SessionUser, setupToken?: string): Promise<SessionUser> {
+  private passwordWrites: Promise<void> = Promise.resolve()
+
+  setAdminPassword(password: string, actor?: SessionUser, setupToken?: string): Promise<SessionUser> {
+    // Authentication and persistence form one operation. A later request
+    // must see the spent bootstrap token or the revoked previous session.
+    const write = this.passwordWrites.then(() => this.writePassword(password, actor, setupToken))
+    this.passwordWrites = write.then(() => {}, () => {})
+    return write
+  }
+
+  private async writePassword(password: string, actor?: SessionUser, setupToken?: string): Promise<SessionUser> {
+    this.assertOpen()
     if (this.mode() !== 'local') throw new AuthError(400, 'auth_disabled', 'The admin password is only used in local mode')
     const store = this.deps.store()
     if (store === undefined) throw new AuthError(503, 'storage_unavailable', 'Knowledge storage is unavailable')
     const existing = store.getAdminPasswordHash()
-    if (existing !== undefined && (actor === undefined || !actor.permissions.includes('settings'))) {
+    if (existing !== undefined && (actor?.kind !== 'local' || !actor.permissions.includes('settings') || !this.sessionActive(actor))) {
       throw new AuthError(403, 'forbidden', 'Sign in as the administrator to change the password')
     }
     try {

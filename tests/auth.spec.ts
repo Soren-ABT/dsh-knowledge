@@ -136,6 +136,28 @@ describe('mock AD backend', () => {
 })
 
 describe('AuthService local mode', () => {
+  it('serializes initial setup and rejects a queued change from a revoked session', async () => {
+    const { service, store, setupToken } = await authService({ authMode: 'local' })
+    const original = store.setAdminPasswordHash.bind(store)
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const save = vi.spyOn(store, 'setAdminPasswordHash').mockRejectedValueOnce(new Error('disk busy'))
+      .mockImplementationOnce(async hash => { await blocked; await original(hash) })
+    const token = setupToken()
+    await expect(service.setAdminPassword('first password trial', undefined, token)).rejects.toThrow('disk busy')
+    const first = service.setAdminPassword('second password trial', undefined, token)
+    const second = service.setAdminPassword('third password trial', undefined, token)
+    try { await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2)) } finally { release() }
+    await first
+    await expect(second).rejects.toMatchObject({ status: 403 })
+    const { user } = await service.login('', 'second password trial')
+    const changes = await Promise.allSettled(['replacement password one', 'replacement password two'].map(
+      password => service.setAdminPassword(password, user)))
+    expect(changes.map(item => item.status)).toEqual(['fulfilled', 'rejected'])
+    expect(save).toHaveBeenCalledTimes(3)
+    await expect(service.login('', 'replacement password one')).resolves.toHaveProperty('token')
+  })
+
   it('bootstraps the password, signs in, grants all permissions and logs out', async () => {
     const { service, setupToken } = await authService({ authMode: 'local' })
     const req = { headers: {} }
