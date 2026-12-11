@@ -222,6 +222,20 @@ describe('processing pause (service)', () => {
     expect(peak).toBe(3)
   })
 
+  it('reindexes the leaves of unbound folders once even though the containers are skipped', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'manual folders' })
+    const parent = await service.createDirectory(base.id, 'folder')
+    const nested = await service.createDirectory(base.id, 'nested', parent.id)
+    const leaf = await service.addTextDocument({ baseId: base.id, title: 'leaf', content: 'inside the folder', parentDirectoryId: nested.id })
+    await service.waitForIdle()
+    const calls = vi.spyOn(service, 'reindexDocument')
+    const started = await service.startReindexBase(base.id)
+    expect(started).toMatchObject({ total: 3, documentTotal: 3 })
+    expect(await waitForJob(service, started.jobId)).toMatchObject({ imported: 1, skipped: 2, errors: 0 })
+    expect(calls.mock.calls.map(args => args[0])).toEqual([leaf.id])
+  })
+
   it('resumes every remaining reindex root in place', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'reindex' })

@@ -3081,7 +3081,7 @@ export class KnowledgeService extends Service {
     if (user.permissions.includes('settings')) return this.stats(baseId)
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
-    const all = store.listDocuments(baseId)
+    const all = documentHeaders(store, baseId)
     const visible = new Set(await this.filterDocumentIds(user, all.map(doc => doc.id)))
     const documents = all.filter(doc => visible.has(doc.id))
     const globalStats = this.stats(baseId)
@@ -3690,7 +3690,7 @@ export class KnowledgeService extends Service {
     // unknown target overrun its quota, over-counting is merely conservative.
     const existing = new Map<string, KnowledgeDocument>()
     if (baseId !== undefined && this.store?.getBase(baseId) !== undefined) {
-      for (const document of this.requireStore().listDocuments(baseId)) {
+      for (const document of documentHeaders(this.requireStore(), baseId)) {
         if (document.sourcePath !== undefined) existing.set(this.sourcePathKey(document.sourcePath), document)
       }
     }
@@ -3795,7 +3795,7 @@ export class KnowledgeService extends Service {
       // import then fails closed with `ambiguous_source` for both, and a rescan of
       // the repointed root matches no child by path, so every file is re-created
       // and rejected as a duplicate — a `partial` sync whose items are all failed.
-      const conflict = store.listDocuments(baseId).find(document =>
+      const conflict = documentHeaders(store, baseId).find(document =>
         document.id !== source.id
         && document.sourceType === 'directory'
         && document.sourcePath !== undefined
@@ -3982,7 +3982,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Delete one document (recursing into directory containers), one write per item. */
-  private async deleteDocumentRecursive(id: string): Promise<void> {
+  private async deleteDocumentRecursive(id: string, childrenByParent?: Map<string, string[]>): Promise<void> {
     const store = this.requireStore()
     const existing = store.getDocument(id)
     if (existing === undefined) return
@@ -4004,8 +4004,22 @@ export class KnowledgeService extends Service {
     const credits = await this.captureQuotaCredits([existing])
     // Deleting a directory container also removes its descendants.
     if (existing.sourceType === 'directory') {
-      for (const child of store.listDocuments(existing.baseId)) {
-        if (child.parentDirectoryId === id) await this.deleteDocumentRecursive(child.id)
+      if (!childrenByParent) {
+        childrenByParent = new Map()
+        for (const child of documentHeaders(store, existing.baseId)) {
+          if (child.parentDirectoryId === undefined) continue
+          const children = childrenByParent.get(child.parentDirectoryId) ?? []
+          children.push(child.id)
+          childrenByParent.set(child.parentDirectoryId, children)
+        }
+      }
+      const children = childrenByParent.get(id) ?? []
+      childrenByParent.delete(id)
+      for (const childId of children) {
+        const child = store.getDocument(childId)
+        if (child?.parentDirectoryId === id && child.baseId === existing.baseId) {
+          await this.deleteDocumentRecursive(childId, childrenByParent)
+        }
       }
     }
     if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
@@ -4617,7 +4631,7 @@ export class KnowledgeService extends Service {
       throw new Error(`source directory is unreadable: ${error instanceof Error ? error.message : String(error)}`)
     }
 
-    const allDocuments = store.listDocuments(root.baseId)
+    const allDocuments = documentHeaders(store, root.baseId)
     const childrenByParent = new Map<string, KnowledgeDocument[]>()
     for (const document of allDocuments) {
       if (document.parentDirectoryId === undefined) continue
@@ -4668,7 +4682,13 @@ export class KnowledgeService extends Service {
 
   private async bindDocumentSourcePath(document: KnowledgeDocument, sourcePath: string): Promise<KnowledgeDocument> {
     if (document.sourcePath === sourcePath) return document
-    const next = { ...document, sourcePath, updatedAt: Date.now() }
+    // A rescan may hold only a header. Never replace stored text with that
+    // projection or bind a stale id after a concurrent deletion.
+    const current = this.requireStore().getDocument(document.id)
+    if (!current || current.baseId !== document.baseId || current.createdAt !== document.createdAt) {
+      throw new Error('directory source changed during scan')
+    }
+    const next = { ...current, sourcePath, updatedAt: Date.now() }
     await this.requireStore().putDocument(next)
     return next
   }
@@ -4763,7 +4783,7 @@ export class KnowledgeService extends Service {
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
       if (expectedKind === undefined || (actualKind === expectedKind) || actualKind === undefined && entry !== undefined) continue
       try {
-        await this.deleteTrackedSyncSubtree(child, rootPath, items)
+        await this.deleteTrackedSyncSubtree(child, rootPath, items, childrenByParent)
         removed.add(child.id)
       } catch (error) {
         items.push({
@@ -4811,8 +4831,10 @@ export class KnowledgeService extends Service {
           budget.files += 1
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot)
-          if (action === 'updated') budget.files += 1
-          document = this.requireStore().getDocument(document.id) ?? document
+          if (action === 'updated') {
+            budget.files += 1
+            document = this.requireStore().getDocument(document.id) ?? document
+          }
         }
         return document.embeddingError !== undefined
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
@@ -4993,11 +5015,13 @@ export class KnowledgeService extends Service {
   ): Promise<'updated' | 'unchanged'> {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
-    const buffer = await readFile(sourcePath)
+    const [buffer, stored] = await Promise.all([
+      readFile(sourcePath),
+      document.rawFilePath !== undefined ? store.raw?.read(document.rawFilePath) : undefined,
+    ])
     if (document.sourcePath !== sourcePath) beforeRebuild?.()
     const bound = await this.bindDocumentSourcePath(document, sourcePath)
-    const stored = bound.rawFilePath !== undefined ? await store.raw?.read(bound.rawFilePath) : undefined
-    const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && Buffer.from(stored).equals(buffer)
+    const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && buffer.equals(stored)
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a
@@ -5013,15 +5037,12 @@ export class KnowledgeService extends Service {
     return 'updated'
   }
 
-  private async deleteTrackedSyncSubtree(document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[]): Promise<void> {
-    const store = this.requireStore()
-    const byParent = new Map<string, KnowledgeDocument[]>()
-    for (const candidate of documentHeaders(store, document.baseId)) {
-      if (candidate.parentDirectoryId === undefined) continue
-      const children = byParent.get(candidate.parentDirectoryId) ?? []
-      children.push(candidate)
-      byParent.set(candidate.parentDirectoryId, children)
-    }
+  private async deleteTrackedSyncSubtree(
+    document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[],
+    byParent: ReadonlyMap<string, readonly KnowledgeDocument[]>,
+  ): Promise<void> {
+    // The scan already has the complete hierarchy for reporting. The delete
+    // itself still validates the live rows while holding the base write lock.
     const nodes: KnowledgeDocument[] = []
     const collect = (node: KnowledgeDocument): void => {
       nodes.push(node)
@@ -5049,14 +5070,15 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
-    const ids = store.listDocuments(baseId).map(doc => doc.id)
+    const documents = documentHeaders(store, baseId)
+    const ids = documents.map(doc => doc.id)
     // Fold to outermost roots: a directory reindexes its subtree recursively,
     // so its descendants must not be reindexed a second time as siblings.
     let reindexed = 0
     let skipped = 0
     let failed = 0
     const items: DirectorySyncItem[] = []
-    for (const id of this.outermostSelectedIds(ids)) {
+    for (const id of this.outermostSelectedIds(ids, documents)) {
       await this.processingGate.wait(store.getDocument(id)?.baseId)
       // In-flight documents are skipped (Cherry's REINDEX_ALLOWED_STATUSES),
       // never failed: a base reindex triggered while an import is running must
@@ -5101,12 +5123,15 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
-    const all = store.listDocuments(baseId)
+    const all = documentHeaders(store, baseId)
     const damagedOnly = options.damagedOnly === true
     const documents = damagedOnly ? all.filter(isDamageCandidate) : all
     // Damaged-only repair must not fold into directory roots: that would re-walk
     // every healthy file under the same folder. Each chunkless file is its own unit.
-    const roots = damagedOnly ? documents.map(document => document.id) : this.outermostSelectedIds(documents.map(document => document.id))
+    const ids = documents.map(document => document.id)
+    // An unbound folder is a skipped progress unit. It must not absorb its
+    // children, which are independent work items in the background pool.
+    const roots = damagedOnly ? ids : this.outermostSelectedIds(ids, documents, true)
     const jobId = crypto.randomUUID()
     this.pruneJobs()
     this.jobs.set(jobId, {
@@ -5122,7 +5147,7 @@ export class KnowledgeService extends Service {
       startedAt: Date.now(),
       ...(damagedOnly ? { damagedOnly: true } : {}),
     })
-    this.runBackground('reindex job', this.runReindexJob(jobId, baseId, damagedOnly))
+    this.runBackground('reindex job', this.runReindexJob(jobId, baseId, roots))
     return { jobId, total: roots.length, documentTotal: documents.length }
   }
 
@@ -5142,13 +5167,10 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async runReindexJob(jobId: string, baseId: string, damagedOnly = false): Promise<void> {
+  private async runReindexJob(jobId: string, baseId: string, roots: readonly string[]): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     const store = this.requireStore()
-    const all = store.listDocuments(baseId)
-    const selected = damagedOnly ? all.filter(isDamageCandidate) : all
-    const roots = damagedOnly ? selected.map(document => document.id) : this.outermostSelectedIds(selected.map(document => document.id))
     // Reindexing is I/O-and-parse bound more than embed bound on repaired
     // files; overlap independent roots the same way directory import does.
     const concurrency = clampInt(this.getConfigFor(baseId).importConcurrency, 1, 8, 2)
@@ -5162,7 +5184,10 @@ export class KnowledgeService extends Service {
         const id = roots[index]
         if (id === undefined) return
         const doc = store.getDocument(id)
-        if (doc === undefined) continue
+        if (doc === undefined || doc.baseId !== baseId) {
+          job.skipped++
+          continue
+        }
         job.current = doc.title
         // Manually-created folders have no live source identity. They remain
         // organizational containers, not background-sync roots.
@@ -5175,8 +5200,10 @@ export class KnowledgeService extends Service {
           continue
         }
         try {
-          await this.reindexDocument(doc.id)
-          job.imported += 1
+          const result = await this.reindexDocument(doc.id)
+          if (result.sync && result.sync.failed > 0) {
+            job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
+          } else job.imported += 1
         } catch (error) {
           if (job.cancelled) return
           job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
@@ -5286,28 +5313,34 @@ export class KnowledgeService extends Service {
    * same batch resolves to just the directory — the subtree is then handled
    * once by the recursive operations.
    */
-  private outermostSelectedIds(ids: readonly string[]): string[] {
+  private outermostSelectedIds(
+    ids: readonly string[], rows?: readonly KnowledgeDocument[], boundFoldersOnly = false,
+  ): string[] {
+    if (ids.length === 0) return []
     const store = this.requireStore()
-    const selected = new Set(ids.filter(id => store.getDocument(id) !== undefined))
-    if (selected.size === 0) return []
-    const childrenOf = new Map<string, string[]>()
-    for (const base of store.listBases()) {
-      for (const doc of store.listDocuments(base.id)) {
-        const parent = doc.parentDirectoryId
-        if (parent === undefined) continue
-        const list = childrenOf.get(parent) ?? []
-        list.push(doc.id)
-        childrenOf.set(parent, list)
+    // A single selection should touch only the requested rows and ancestors.
+    // For bulk selection, share a single index over lightweight headers.
+    const snapshot = rows ?? (ids.length > 64 ? documentHeaders(store) : undefined)
+    const byId = snapshot && new Map(snapshot.map(doc => [doc.id, doc]))
+    const read = (id: string) => byId ? byId.get(id) : store.getDocument(id)
+    const selected = new Set(ids.filter(id => read(id) !== undefined))
+    // Walk only the ancestors of selected documents. A malformed parent
+    // cycle must not recurse indefinitely or cross a base boundary.
+    return [...selected].filter(id => {
+      const row = read(id)!
+      let parentId = row.parentDirectoryId
+      if (parentId === undefined) return true
+      const seen = new Set([id])
+      while (parentId !== undefined) {
+        if (seen.has(parentId)) throw new Error('cyclic directory hierarchy')
+        seen.add(parentId)
+        const parent = read(parentId)
+        if (parent === undefined || parent.baseId !== row.baseId || parent.sourceType !== 'directory') break
+        if (selected.has(parentId) && (!boundFoldersOnly || parent.sourcePath !== undefined)) return false
+        parentId = parent.parentDirectoryId
       }
-    }
-    // A selected id is "inner" when any of its ancestors is also selected.
-    const inner = new Set<string>()
-    const walk = (docId: string, depth: number): void => {
-      if (depth > 0 && selected.has(docId)) inner.add(docId)
-      for (const child of childrenOf.get(docId) ?? []) walk(child, depth + 1)
-    }
-    for (const id of selected) walk(id, 0)
-    return [...selected].filter(id => !inner.has(id))
+      return true
+    })
   }
 
   listDocuments(baseId: string): DocumentSummary[] {

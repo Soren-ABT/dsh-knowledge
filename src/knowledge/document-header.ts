@@ -13,5 +13,6 @@ export function documentHeader(doc: KnowledgeDocument): DocumentHeader {
 }
 
 export function documentHeaders(store: Store, baseId?: string): DocumentHeader[] {
-  return store.listDocumentHeaders?.(baseId) ?? store.listDocuments(baseId).map(documentHeader)
+  if (store.listDocumentHeaders) return store.listDocumentHeaders(baseId)
+  return (baseId === undefined ? store.listDocuments() : store.listDocuments(baseId)).map(documentHeader)
 }
