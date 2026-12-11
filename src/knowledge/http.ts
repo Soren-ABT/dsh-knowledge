@@ -24,6 +24,7 @@ import { OcrCapacityError } from './citation-ocr.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
+import { ollamaPullId } from './ollama.js'
 import { normalizeHostname, withValidatedHost } from './net.js'
 import { AuthError } from './auth/service.js'
 import {
@@ -918,27 +919,30 @@ async function route(
     }
     if (segments[1] === 'pull' && method === 'POST') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
-      if (model === '') throw new Error('ollama model name is empty')
+      if (model === '') throw new InvalidRequestError('Ollama model name is empty')
       // Fire-and-forget with status polling (same posture as local models).
       return withModelEndpoint(body.baseUrl, user, url => {
+        let jobId: string
+        try { jobId = ollamaPullId(model, url) } catch { throw new InvalidRequestError('Invalid Ollama endpoint') }
+        if (service.processingStatus?.().paused) throw new ProcessingPausedError()
         void service.pullOllamaModel(model, url).catch(() => {})
-        return { started: true }
+        return { started: true, jobId }
       })
     }
     if (segments[1] === 'pull' && method === 'DELETE') {
       const model = query.get('model') ?? ''
-      if (model === '') throw new Error('ollama model name is empty')
-      service.cancelOllamaPull(model)
+      if (model === '') throw new InvalidRequestError('Ollama model name is empty')
+      service.cancelOllamaPull(model, query.get('jobId') ?? undefined)
       return { cancelled: true }
     }
     if (segments[1] === 'delete' && method === 'DELETE') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
-      if (model === '') throw new Error('ollama model name is empty')
+      if (model === '') throw new InvalidRequestError('Ollama model name is empty')
       await withModelEndpoint(body.baseUrl, user, url => service.deleteOllamaModel(model, url))
       return { deleted: true }
     }
     if (segments[1] === 'status' && method === 'GET') {
-      return service.getOllamaPullStatus(query.get('model') ?? '')
+      return service.getOllamaPullStatus(query.get('model') ?? '', query.get('jobId') ?? undefined)
     }
     if (segments[1] === 'pulls' && method === 'GET') {
       return { pulls: service.activeOllamaPulls() }

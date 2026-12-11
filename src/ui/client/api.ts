@@ -772,24 +772,24 @@ export class KnowledgeApi {
     return this.call('GET', `/local-ollama/tags?baseUrl=${encodeURIComponent(baseUrl)}`)
   }
 
-  pullOllamaModel(model: string, baseUrl: string): Promise<{ started: boolean }> {
+  pullOllamaModel(model: string, baseUrl: string): Promise<{ started: boolean; jobId: string }> {
     return this.call('POST', '/local-ollama/pull', { model, baseUrl })
   }
 
-  cancelOllamaPull(model: string): Promise<{ cancelled: boolean }> {
-    return this.call('DELETE', `/local-ollama/pull?model=${encodeURIComponent(model)}`)
+  cancelOllamaPull(model: string, jobId: string): Promise<{ cancelled: boolean }> {
+    return this.call('DELETE', `/local-ollama/pull?model=${encodeURIComponent(model)}&jobId=${encodeURIComponent(jobId)}`)
   }
 
   deleteOllamaModel(model: string, baseUrl: string): Promise<{ deleted: boolean }> {
     return this.call('DELETE', '/local-ollama/delete', { model, baseUrl })
   }
 
-  getOllamaPullStatus(model: string): Promise<{ status: string; progress: number; message: string }> {
-    return this.call('GET', `/local-ollama/status?model=${encodeURIComponent(model)}`)
+  getOllamaPullStatus(model: string, jobId: string): Promise<{ status: string; progress: number; message: string }> {
+    return this.call('GET', `/local-ollama/status?model=${encodeURIComponent(model)}&jobId=${encodeURIComponent(jobId)}`)
   }
 
   /** In-flight pulls, so the settings panel restores its cards after close/reopen. */
-  listActiveOllamaPulls(): Promise<{ pulls: Array<{ model: string; status: string; progress: number; message: string }> }> {
+  listActiveOllamaPulls(): Promise<{ pulls: Array<{ jobId: string; model: string; endpoint: string; status: string; progress: number; message: string }> }> {
     return this.call('GET', '/local-ollama/pulls')
   }
 

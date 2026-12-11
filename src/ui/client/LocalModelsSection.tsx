@@ -51,7 +51,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // editing the input mid-pull never desyncs the progress cards or the
   // cancel buttons (the status API is keyed by model name, not the input).
   // Survives panel close/reopen via listActiveOllamaPulls() on mount.
-  const [pullingModels, setPullingModels] = useState<Array<{ model: string; status: string; progress: number; message: string }>>([])
+  const [pullingModels, setPullingModels] = useState<Array<{ jobId: string; model: string; endpoint: string; status: string; progress: number; message: string }>>([])
   const [ollamaBusy, setOllamaBusy] = useState(false)
   // Recommended Ollama models (embedding + vision), mirroring the local-model registry posture.
   const [ollamaSuggestions, setOllamaSuggestions] = useState<{ ollamaEmbedding: string[]; ollamaVision: string[] }>({ ollamaEmbedding: [], ollamaVision: [] })
@@ -212,25 +212,19 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // success, an installed-model refresh brings the new model into the list.
   // A failed pull stays visible as an error card until dismissed.
   useEffect(() => {
-    if (pullingModels.length === 0) return
-    const timer = window.setInterval(() => {
-      void (async (): Promise<void> => {
-        let finishedReady = false
-        const next: Array<{ model: string; status: string; progress: number; message: string }> = []
-        for (const pull of pullingModels) {
-          const status = await api.getOllamaPullStatus(pull.model).catch(() => null)
-          if (status === null) continue
-          if (status.status === 'pulling' || status.status === 'error') {
-            next.push({ model: pull.model, ...status })
-          } else if (status.status === 'ready') {
-            finishedReady = true
-          }
-        }
-        setPullingModels(next)
-        if (finishedReady) void refreshOllamaTags()
-      })()
+    if (!pullingModels.some(job => job.status === 'pulling')) return
+    let current = true
+    const timer = window.setTimeout(() => {
+      void Promise.all(pullingModels.map(async pull => {
+        const status = pull.status !== 'pulling' ? pull : await api.getOllamaPullStatus(pull.model, pull.jobId).catch(() => null)
+        return status ? { ...pull, ...status } : pull
+      })).then(rows => {
+        if (!current) return
+        setPullingModels(rows.filter(row => row.status === 'pulling' || row.status === 'error'))
+        if (rows.some(row => row.status === 'ready')) void refreshOllamaTags()
+      })
     }, 1000)
-    return () => window.clearInterval(timer)
+    return () => { current = false; window.clearTimeout(timer) }
   }, [api, pullingModels, refreshOllamaTags])
 
   // Load the installed-model list on mount, and again whenever the Ollama
@@ -277,10 +271,11 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setOllamaBusy(true)
     setError(null)
     try {
-      await api.pullOllamaModel(model, ollamaBase)
-      setPullingModels(prev => prev.some(p => p.model === model)
+      const { jobId } = await api.pullOllamaModel(model, ollamaBase)
+      const endpoint = new URL(ollamaBase.trim() || 'http://127.0.0.1:11434').origin
+      setPullingModels(prev => prev.some(p => p.jobId === jobId)
         ? prev
-        : [...prev, { model, status: 'pulling', progress: 0, message: '' }])
+        : [...prev, { model, jobId, endpoint, status: 'pulling', progress: 0, message: '' }])
       // The pull itself runs server-side; the busy flag must not stay set
       // until the progress poll happens to observe `ready` (which is the
       // only other path that resets it) — that would leave the refresh/pull
@@ -292,13 +287,13 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     }
   }, [api, ollamaModel, ollamaBase, t])
 
-  const cancelOllama = useCallback(async (model: string): Promise<void> => {
+  const cancelOllama = useCallback(async (model: string, jobId: string): Promise<void> => {
     try {
-      await api.cancelOllamaPull(model)
+      await api.cancelOllamaPull(model, jobId)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-    setPullingModels(prev => prev.filter(p => p.model !== model))
+    setPullingModels(prev => prev.filter(p => p.jobId !== jobId))
     setOllamaBusy(false)
   }, [api])
 
@@ -596,20 +591,20 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <button
             className="kb-btn"
             style={style.button}
-            disabled={ollamaBusy || ollamaModel.trim() === '' || pullingModels.length > 0}
+            disabled={ollamaBusy || ollamaModel.trim() === ''}
             onClick={() => void pullOllama()}
           >
             <IconDownload size={13} />{t('ollamaPull')}
           </button>
         </div>
         {pullingModels.map(pull => (
-          <div key={pull.model} style={{ marginTop: 10, padding: 10, borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface2 }}>
+          <div key={pull.jobId} style={{ marginTop: 10, padding: 10, borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface2 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 600, color: C.text }}>
               <span style={{ color: pull.status === 'error' ? C.danger : C.accent, display: 'inline-flex' }}><IconDownload size={13} /></span>
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pull.model}</span>
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pull.model} · {pull.endpoint}</span>
               <button
                 style={{ border: 0, padding: '2px 8px', borderRadius: 6, background: C.surface, color: C.text, cursor: 'pointer', fontSize: 11 }}
-                onClick={() => void cancelOllama(pull.model)}
+                onClick={() => void cancelOllama(pull.model, pull.jobId)}
               >
                 {pull.status === 'error' ? t('localModelCancel') : t('localModelCancel')}
               </button>

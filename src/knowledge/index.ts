@@ -850,7 +850,7 @@ export class KnowledgeService extends Service {
 
   private async releaseProcessing(): Promise<boolean> {
     this.released = false
-    for (const { model } of this.activeOllamaPulls()) this.cancelOllamaPull(model)
+    for (const { model, jobId } of this.activeOllamaPulls()) this.cancelOllamaPull(model, jobId)
     const results = await Promise.allSettled([
       this.disposeLocalEmbeddingWorkers(),
       disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
@@ -6908,16 +6908,16 @@ export class KnowledgeService extends Service {
     return task
   }
 
-  cancelOllamaPull(model: string): void {
-    cancelOllamaPullHelper(model)
+  cancelOllamaPull(model: string, jobId?: string): void {
+    cancelOllamaPullHelper(model, jobId)
   }
 
-  getOllamaPullStatus(model: string): OllamaPullStatus {
-    return getOllamaPullStatusHelper(model)
+  getOllamaPullStatus(model: string, jobId?: string): OllamaPullStatus {
+    return getOllamaPullStatusHelper(model, jobId)
   }
 
   /** In-flight pulls (the panel restores its progress cards from this on open). */
-  activeOllamaPulls(): Array<{ model: string; status: OllamaPullStatus['status']; progress: number; message: string }> {
+  activeOllamaPulls(): ReturnType<typeof activeOllamaPullsHelper> {
     return activeOllamaPullsHelper()
   }
 

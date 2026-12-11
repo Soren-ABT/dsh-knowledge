@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
+import { createHash } from 'node:crypto'
 import { nativeState } from './native-scope.js'
 import { errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
 import { readJsonResponse } from './response-body.js'
@@ -25,13 +26,41 @@ const PULL_IDLE_MS = (() => {
   return Number.isFinite(raw) && raw > 0 ? raw : 120_000
 })()
 
-export function getOllamaPullStatus(model: string): OllamaPullStatus {
-  const ownerState = nativeState(OllamaPulls)
-  return ownerState.ollamaPullStatus.get(model) ?? { status: 'idle', progress: 0, message: '' }
+interface PullJob {
+  readonly jobId: string
+  readonly model: string
+  readonly endpoint: string
+  status: OllamaPullStatus
+  controller?: AbortController
+  task?: Promise<void>
 }
+class OllamaPulls { readonly jobs = new Map<string, PullJob>() }
+const idleStatus = (): OllamaPullStatus => ({ status: 'idle', progress: 0, message: '' })
 
-function ollamaBase(baseUrl: string): string {
-  return (baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl.trim()).replace(/\/+$/, '')
+function ollamaBase(raw: string): string {
+  const url = new URL(raw.trim() || 'http://127.0.0.1:11434')
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('Ollama requires an HTTP(S) base URL without credentials, query or fragment')
+  }
+  return url.href.replace(/\/+$/, '')
+}
+function modelTag(model: string): string {
+  const name = model.trim()
+  return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : name + ':latest'
+}
+/** A model can be installed independently on several servers in the same profile. */
+export function ollamaPullId(model: string, baseUrl: string): string {
+  return createHash('sha256').update(JSON.stringify([ollamaBase(baseUrl), modelTag(model)])).digest('hex')
+}
+function findJob(model: string, jobId?: string): PullJob | undefined {
+  const jobs = nativeState(OllamaPulls).jobs
+  const matches = (job: PullJob | undefined) => job && modelTag(job.model) === modelTag(model)
+  if (jobId !== undefined) { const job = jobs.get(jobId); return matches(job) ? job : undefined }
+  const named = [...jobs.values()].filter(matches)
+  return named.length === 1 ? named[0] : undefined
+}
+export function getOllamaPullStatus(model: string, jobId?: string): OllamaPullStatus {
+  return findJob(model, jobId)?.status ?? idleStatus()
 }
 
 /** An installed Ollama model (name + on-disk size in bytes when reported). */
@@ -41,10 +70,12 @@ export interface OllamaModelInfo {
 }
 
 /** List models already installed in the Ollama server (with sizes when reported). */
-export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo[]> {
-  const response = await httpFetchPinnedNoRedirect(`${ollamaBase(baseUrl)}/api/tags`, { timeoutMs: 30000 })
-  if (!response.ok) throw new Error(`ollama tags failed: HTTP ${response.status}`)
-  const json = await readJsonResponse<{ models?: Array<{ name?: string; size?: number }> }>(response, undefined, AbortSignal.timeout(30_000))
+export async function listOllamaModels(baseUrl: string, caller?: AbortSignal): Promise<OllamaModelInfo[]> {
+  const timeout = AbortSignal.timeout(30_000)
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout
+  const response = await httpFetchPinnedNoRedirect(ollamaBase(baseUrl) + '/api/tags', { timeoutMs: 30_000, signal })
+  if (!response.ok) { await response.body?.cancel(); throw new Error('Ollama tags failed (HTTP ' + response.status + ')') }
+  const json = await readJsonResponse<{ models?: Array<{ name?: string; size?: number }> }>(response, undefined, signal)
   return (json.models ?? [])
     .map(model => ({
       name: model.name ?? '',
@@ -74,129 +105,82 @@ export async function deleteOllamaModel(model: string, baseUrl: string): Promise
  * partial download stays in Ollama's store (it resumes on the next pull).
  */
 export async function pullOllamaModel(model: string, baseUrl: string): Promise<void> {
-  const ownerState = nativeState(OllamaPulls)
-  const existing = ownerState.ollamaPullInFlight.get(model)
-  if (existing !== undefined) return existing
-  const run = (async (): Promise<void> => {
-    ownerState.ollamaPullStatus.set(model, { status: 'pulling', progress: 0, message: '' })
-    const controller = new AbortController()
-    ownerState.ollamaPullAborts.set(model, controller)
-    // Distinguish the watchdog abort from a user cancel: a timeout is a
-    // failure, a cancel is a deliberate stop.
-    let timedOut = false
-    const watchdog = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, PULL_TIMEOUT_MS)
-    try {
-      const response = await httpFetchPinnedNoRedirect(`${ollamaBase(baseUrl)}/api/pull`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, stream: true }),
-        timeoutMs: PULL_TIMEOUT_MS,
-        signal: controller.signal,
-      })
-      if (!response.ok) {
-        throw new Error(`ollama pull failed: HTTP ${response.status} ${await errorBodyText(response)}`)
-      }
-      // NDJSON stream: { status: 'pulling'|'success'|..., total, completed }.
-      // TextDecoder streaming avoids re-encoding each chunk; cancellation
-      // surfaces as an AbortError from the stream iterator.
-      const decoder = new TextDecoder()
-      let buffer = ''
-      // Header timeout is not enough: a server can send headers and then stall
-      // the body forever. Abort the pull when the stream goes silent.
-      let idle = setTimeout(() => { timedOut = true; controller.abort() }, PULL_IDLE_MS)
-      try {
-      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-        clearTimeout(idle)
-        idle = setTimeout(() => { timedOut = true; controller.abort() }, PULL_IDLE_MS)
-        buffer += decoder.decode(chunk, { stream: true })
-        // Defensive bound: a misbehaving server streaming an endless line must
-        // not grow the buffer without limit.
-        if (buffer.length > 1_000_000) buffer = buffer.slice(-65_536)
-        let newline = buffer.indexOf('\n')
-        while (newline >= 0) {
-          const line = buffer.slice(0, newline).trim()
-          buffer = buffer.slice(newline + 1)
-          if (line === '') {
-            newline = buffer.indexOf('\n')
-            continue
-          }
-          try {
-            const event = JSON.parse(line) as { status?: string; total?: number; completed?: number }
-            if (event.status === 'success' || event.status === 'ready') {
-              ownerState.ollamaPullStatus.set(model, { status: 'ready', progress: 100, message: '' })
-            } else if (typeof event.total === 'number' && event.total > 0) {
-              const progress = Math.min(100, Math.round(((event.completed ?? 0) / event.total) * 100))
-              ownerState.ollamaPullStatus.set(model, { status: 'pulling', progress, message: event.status ?? '' })
-            } else if (event.status !== undefined) {
-              ownerState.ollamaPullStatus.set(model, { status: 'pulling', progress: 0, message: event.status })
-            }
-          } catch {
-            // malformed line — skip
-          }
-          newline = buffer.indexOf('\n')
-        }
-      }
-      } finally {
-        clearTimeout(idle)
-      }
-      // Stream ended without a success event (some servers omit it on cached pulls).
-      const current = ownerState.ollamaPullStatus.get(model)
-      if (current?.status !== 'ready') {
-        ownerState.ollamaPullStatus.set(model, { status: 'ready', progress: 100, message: '' })
-      }
-    } catch (error) {
-      const aborted = controller.signal.aborted
-      ownerState.ollamaPullStatus.set(model, {
-        status: timedOut ? 'error' : aborted ? 'idle' : 'error',
-        progress: 0,
-        message: timedOut ? 'pull timed out' : aborted ? '' : error instanceof Error ? error.message : String(error),
-      })
-      if (aborted || timedOut) return
-      throw error
-    } finally {
-      clearTimeout(watchdog)
-      ownerState.ollamaPullAborts.delete(model)
+  const jobs = nativeState(OllamaPulls).jobs
+  const jobId = ollamaPullId(model, baseUrl)
+  const prior = jobs.get(jobId)?.task
+  if (prior) return prior
+  const controller = new AbortController()
+  const job: PullJob = { jobId, model, endpoint: ollamaBase(baseUrl), controller, status: { status: 'pulling', progress: 0, message: '' } }
+  jobs.delete(jobId)
+  jobs.set(jobId, job)
+  let timedOut = false
+  const expire = () => { timedOut = true; controller.abort() }
+  const watchdog = setTimeout(expire, PULL_TIMEOUT_MS)
+  const run = async () => {
+    const response = await httpFetchPinnedNoRedirect(job.endpoint + '/api/pull', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, stream: true }),
+      timeoutMs: PULL_TIMEOUT_MS, signal: controller.signal,
+    })
+    if (!response.ok) throw new Error('Ollama pull failed (HTTP ' + response.status + ') ' + await errorBodyText(response))
+    let complete = false, buffer = ''
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    const event = (line: string) => {
+      if (line.length > 65_536) throw new Error('Ollama progress record is too long')
+      if (!line.trim()) return
+      let value
+      try { value = JSON.parse(line) } catch { throw new Error('Ollama returned invalid pull progress') }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Ollama returned invalid pull progress')
+      if ('error' in value) throw new Error('Ollama reported a pull error')
+      if (typeof value.status !== 'string') throw new Error('Ollama progress is missing its status')
+      if (value.status === 'success' || value.status === 'ready') { complete = true; return }
+      const progress = Number.isFinite(value.total) && value.total > 0 && Number.isFinite(value.completed)
+        ? Math.max(0, Math.min(100, Math.round(value.completed / value.total * 100))) : 0
+      job.status = { status: 'pulling', progress, message: value.status.slice(0, 300) }
     }
-  })()
-  ownerState.ollamaPullInFlight.set(model, run)
-  // The finally chain must not leak a rejection: `run.finally(...)` yields a
-  // NEW promise that rejects when `run` rejects (e.g. the Ollama server went
-  // away mid-pull) — leaving it `void` would trigger Node's
-  // unhandledRejection and kill the whole DSH process.
-  void run.finally(() => { ownerState.ollamaPullInFlight.delete(model) }).catch(() => {})
-  return run
-}
-
-/** Abort an in-flight pull: the stream closes, the status resets to idle. */
-export function cancelOllamaPull(model: string): void {
-  const ownerState = nativeState(OllamaPulls)
-  const controller = ownerState.ollamaPullAborts.get(model)
-  ownerState.ollamaPullStatus.set(model, { status: 'idle', progress: 0, message: '' })
-  controller?.abort()
-}
-
-/**
- * Every pull currently in flight, for the settings panel to restore its
- * progress cards after a close/reopen (the UI state is per-component; the
- * pull itself lives here in the service and survives panel close).
- */
-export function activeOllamaPulls(): Array<{ model: string; status: OllamaPullStatus['status']; progress: number; message: string }> {
-  const ownerState = nativeState(OllamaPulls)
-  const pulls: Array<{ model: string; status: OllamaPullStatus['status']; progress: number; message: string }> = []
-  for (const [model, status] of ownerState.ollamaPullStatus) {
-    if (status.status === 'pulling') pulls.push({ model, ...status })
+    const idle = setTimeout(expire, PULL_IDLE_MS)
+    try {
+      if (response.body) for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        controller.signal.throwIfAborted()
+        idle.refresh()
+        buffer += decoder.decode(chunk, { stream: true })
+        let newline
+        while ((newline = buffer.indexOf('\n')) !== -1) {
+          event(buffer.slice(0, newline))
+          buffer = buffer.slice(newline + 1)
+        }
+        if (buffer.length > 65_536) throw new Error('Ollama progress record is too long')
+      }
+      event(buffer + decoder.decode())
+    } finally { clearTimeout(idle) }
+    controller.signal.throwIfAborted()
+    if (!complete && !(await listOllamaModels(job.endpoint, controller.signal)).some(item => modelTag(item.name) === modelTag(model))) {
+      throw new Error('Ollama ended the pull before confirming installation')
+    }
+    controller.signal.throwIfAborted()
+    job.status = { status: 'ready', progress: 100, message: '' }
   }
-  return pulls
+  job.task = run().catch(error => {
+    if (controller.signal.aborted && !timedOut) { job.status = idleStatus(); return }
+    job.status = { status: 'error', progress: 0, message: timedOut ? 'pull timed out' : String(error instanceof Error ? error.message : error).slice(0, 512) }
+    if (!timedOut) throw error
+  }).finally(() => {
+    clearTimeout(watchdog)
+    delete job.controller
+    delete job.task
+    if (jobs.size > 256) for (const [id, entry] of jobs) {
+      if (!entry.task) jobs.delete(id)
+      if (jobs.size <= 256) break
+    }
+  })
+  return job.task
 }
 
-class OllamaPulls {
-  /** Live pull state per model name (settings poller drives the UI). */
-  readonly ollamaPullStatus = new Map<string, OllamaPullStatus>()
-  /** One in-flight pull per model (concurrent callers share it). */
-  readonly ollamaPullInFlight = new Map<string, Promise<void>>()
-  /** Abort handles for in-flight pulls (cancel support). */
-  readonly ollamaPullAborts = new Map<string, AbortController>()
+export function cancelOllamaPull(model: string, jobId?: string): void {
+  const job = findJob(model, jobId)
+  if (job) { job.status = idleStatus(); job.controller?.abort() }
+}
+
+export function activeOllamaPulls(): Array<{ jobId: string; model: string; endpoint: string } & OllamaPullStatus> {
+  return [...nativeState(OllamaPulls).jobs.values()].filter(job => job.controller !== undefined)
+    .map(({ jobId, model, endpoint, status }) => ({ jobId, model, endpoint: new URL(endpoint).origin, ...status }))
 }
