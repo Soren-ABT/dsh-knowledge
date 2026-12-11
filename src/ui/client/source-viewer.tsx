@@ -80,7 +80,7 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   const blocks = useMemo(() => {
     const offsets = [0]
     for (let i = part.text.indexOf('\n'); i !== -1; i = part.text.indexOf('\n', i + 1)) offsets.push(i + 1)
-    return renderMarkdown(part.text).map(block => ({
+    return renderMarkdown(part.text, part.inFence).map(block => ({
       ...block, left: part.start + offsets[block.start - 1]!,
       right: part.start + (offsets[block.end] ?? part.text.length),
     }))

@@ -69,7 +69,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
@@ -575,6 +575,7 @@ export class KnowledgeService extends Service {
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
   private readonly omittedChunks = new Map<string, Set<string>>()
   /** View-time PDF page caches; ingestion never touches these. */
+  private readonly citationLines = new Map<string, CitationLineIndex>()
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
   private readonly citationPageTextPending = new Map<string, Promise<(PdfPageText & { pageCount: number }) | undefined>>()
@@ -6495,7 +6496,12 @@ export class KnowledgeService extends Service {
     const focus = chunk?.docId === doc.id
       ? locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
       : undefined
-    return citationTextWindow(source, revision, doc.fileName ?? doc.title, { before, after, focus })
+    const key = documentId + ':' + revision
+    const index = this.citationLines.get(key) ?? new CitationLineIndex()
+    this.citationLines.delete(key)
+    this.citationLines.set(key, index)
+    if (this.citationLines.size > 64) this.citationLines.delete(this.citationLines.keys().next().value!)
+    return citationTextWindow(source, revision, doc.fileName ?? doc.title, { before, after, focus }, index)
   }
 
   private assertCitationRevision(documentId: string, revision: string): void {
@@ -6820,7 +6826,7 @@ export class KnowledgeService extends Service {
   /** Drop every cached view of a document (delete or a new revision). */
   private evictCitationCaches(documentId: string): void {
     const prefix = `${documentId}:`
-    for (const map of [this.citationPageTexts, this.citationPageImages, this.citationOcr]) {
+    for (const map of [this.citationLines, this.citationPageTexts, this.citationPageImages, this.citationOcr]) {
       for (const key of map.keys()) {
         if (key.startsWith(prefix)) map.delete(key)
       }

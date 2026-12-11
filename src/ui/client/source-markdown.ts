@@ -18,7 +18,7 @@ export function inlineMarkdown(value: string): string {
   }).join('')
 }
 
-export function renderMarkdown(text: string): MarkdownBlock[] {
+export function renderMarkdown(text: string, inFence = false): MarkdownBlock[] {
   const lines = text.split('\n')
   const blocks: MarkdownBlock[] = []
   const push = (html: string, start: number, end: number): void => { blocks.push({ html, start, end }) }
@@ -27,11 +27,12 @@ export function renderMarkdown(text: string): MarkdownBlock[] {
     /^#{1,6}\s/.test(line) || /^```/.test(line) || /^>\s?/.test(line) || /^(?:[-*+]|\d+\.)\s/.test(line) || /^---+$/.test(line.trim()) || line.includes('|')
   while (index < lines.length) {
     const line = lines[index]!
-    if (line.trim() === '') { index += 1; continue }
+    if (!inFence && line.trim() === '') { index += 1; continue }
     const start = index + 1
-    if (/^```/.test(line)) {
+    if (inFence || /^```/.test(line)) {
       const body: string[] = []
-      index += 1
+      if (!inFence) index += 1
+      inFence = false
       while (index < lines.length && !/^```/.test(lines[index]!)) { body.push(lines[index]!); index += 1 }
       index += 1
       push(`<pre style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.6"><code>${escapeHtml(body.join('\n'))}</code></pre>`, start, Math.min(index, lines.length))

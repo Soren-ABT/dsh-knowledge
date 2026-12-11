@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { citationTextWindow, locateCitationText } from '../src/knowledge/citation-text.js'
+import { renderMarkdown } from '../src/ui/client/source-markdown.js'
+import { CitationLineIndex, citationTextWindow, locateCitationText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
   it('maps collapsed spaces, CRLF and overlapping chunks back to the original occurrence', () => {
@@ -22,4 +23,21 @@ describe('citation text offsets', () => {
     expect(parts.every(part => part.text.length <= 65_536 && !/[\uD800-\uDFFF]/u.test(part.text))).toBe(true)
     expect(parts.map(part => part.text).join('')).toBe(source)
   })
+})
+
+it('preserves line offsets and literal fenced Markdown when scrolling either way', () => {
+  const source = '```md\n' + '# example [link](https://example.org)\n'.repeat(8000) + '```\n# after'
+  const index = new CitationLineIndex()
+  const windows = []
+  for (let after = 0; after < source.length;) {
+    const part = citationTextWindow(source, 'r', 't', { after }, index)
+    windows.push(part)
+    after = part.end
+  }
+  for (const part of windows.reverse()) {
+    expect(index.at(source, part.start).line).toBe(source.slice(0, part.start).split('\n').length)
+    const html = renderMarkdown(part.text, part.inFence).map(block => block.html).join('')
+    expect(html).not.toContain('<a ')
+    if (part.end === source.length) expect(html).toContain('<h1')
+  }
 })

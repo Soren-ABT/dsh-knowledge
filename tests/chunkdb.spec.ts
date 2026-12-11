@@ -20,6 +20,24 @@ const openSeeded = (): ChunkDatabase => {
 afterEach(() => {})
 
 describe('ChunkDatabase lexical lane', () => {
+  it('bounds the payload LRU by bytes without omitting uncached documents from snapshots', () => {
+    const db = open()
+    const rawText = 't'.repeat(1024 * 1024)
+    const put = (id: number, text: string) => db.putDocumentRow({ id: String(id), baseId: 'b1', sourceType: 'text', title: 't',
+      rawText: text, charCount: text.length, chunkCount: 1, createdAt: id })
+    try {
+      for (let i = 1; i <= 33; i++) put(i, rawText)
+      const cache = db as unknown as { documentCache: Map<string, unknown>; documentBytes: number }
+      expect(cache.documentBytes).toBeLessThanOrEqual(64 * 1024 * 1024)
+      expect(cache.documentCache.has('1')).toBe(false)
+      put(34, rawText.repeat(9))
+      expect(db.listDocumentRows('b1').map(doc => doc.id)).toEqual(Array.from({ length: 34 }, (_, i) => String(i + 1)))
+      expect(db.getDocumentRow('34')?.charCount).toBe(rawText.length * 9)
+      expect(cache.documentCache.has('34')).toBe(false)
+      expect(cache.documentBytes).toBeLessThanOrEqual(64 * 1024 * 1024)
+    } finally { db.close() }
+  })
+
   it('matches CJK trigrams and latin words through FTS5', async () => {
     const db = openSeeded()
     const hits = await db.lexical('中文测试', ['b1'], 20)

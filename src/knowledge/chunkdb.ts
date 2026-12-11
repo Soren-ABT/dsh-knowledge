@@ -329,6 +329,9 @@ export class ChunkDatabase implements RetrievalLane {
   private readonly headerCache = new Map<string, DocumentHeader>()
   private static readonly HEADER_CACHE_LIMIT = 65_536
   private static readonly DOCUMENT_CACHE_LIMIT = 1000
+  private static readonly DOCUMENT_CACHE_BYTES = 64 * 1024 * 1024
+  private readonly documentWeights = new Map<string, number>()
+  private documentBytes = 0
   private static readonly VECTOR_CACHE_LIMIT = Number(process.env.KB_VECTOR_CACHE_LIMIT ?? 400_000)
   private documentCacheDataVersion: number | undefined
 
@@ -815,6 +818,8 @@ export class ChunkDatabase implements RetrievalLane {
     const version = this.readPragmaInt('data_version')
     if (this.documentCacheDataVersion === version) return
     this.documentCache.clear()
+    this.documentWeights.clear()
+    this.documentBytes = 0
     this.headerCache.clear()
     this.documentCacheDataVersion = version
   }
@@ -842,18 +847,27 @@ export class ChunkDatabase implements RetrievalLane {
     this.cacheDocument(doc)
   }
 
-  private cacheDocument(doc: KnowledgeDocument): void {
-    this.headerCache.delete(doc.id)
-    this.documentCache.delete(doc.id)
-    this.documentCache.set(doc.id, doc)
-    this.trimDocumentCache()
+  private forgetCachedDocument(id: string): void {
+    this.documentBytes -= this.documentWeights.get(id) ?? 0
+    this.documentWeights.delete(id)
+    this.documentCache.delete(id)
   }
 
-  private trimDocumentCache(): void {
-    while (this.documentCache.size > ChunkDatabase.DOCUMENT_CACHE_LIMIT) {
+  private cacheDocument(doc: KnowledgeDocument): void {
+    this.headerCache.delete(doc.id)
+    this.forgetCachedDocument(doc.id)
+    const { rawText, ...metadata } = doc
+    // Budget UTF-16 characters and metadata separately. Huge sources remain
+    // readable without evicting a whole working set for a single read.
+    const weight = 512 + 2 * ((rawText?.length ?? 0) + JSON.stringify(metadata).length)
+    if (weight > ChunkDatabase.DOCUMENT_CACHE_BYTES / 4) return
+    this.documentCache.set(doc.id, doc)
+    this.documentWeights.set(doc.id, weight)
+    this.documentBytes += weight
+    while (this.documentCache.size > ChunkDatabase.DOCUMENT_CACHE_LIMIT || this.documentBytes > ChunkDatabase.DOCUMENT_CACHE_BYTES) {
       const oldest = this.documentCache.keys().next().value
       if (oldest === undefined) break
-      this.documentCache.delete(oldest)
+      this.forgetCachedDocument(oldest)
     }
   }
 
@@ -885,23 +899,31 @@ export class ChunkDatabase implements RetrievalLane {
     const ids = (baseId === undefined
       ? this.db.prepare('SELECT id FROM document ORDER BY created_at, rowid').all()
       : this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY created_at, rowid').all(baseId)) as Array<{ id: string }>
-    const missing = ids.filter(row => !this.documentCache.has(row.id)).map(row => row.id)
+    // The result snapshot owns its references. Fill it separately so LRU
+    // eviction and oversized rows can never make a listing omit documents.
+    const snapshot = new Map<string, KnowledgeDocument>()
+    const missing: string[] = []
+    for (const { id } of ids) {
+      const cached = this.documentCache.get(id)
+      if (cached) snapshot.set(id, cached)
+      else missing.push(id)
+    }
     for (let start = 0; start < missing.length; start += DOCUMENT_CACHE_BATCH) {
       const batch = missing.slice(start, start + DOCUMENT_CACHE_BATCH)
       const placeholders = batch.map(() => '?').join(',')
       const rows = this.db.prepare(`SELECT id, payload FROM document WHERE id IN (${placeholders})`)
-        .all(...batch) as Array<{ id: string; payload: string }>
-      for (const row of rows) this.documentCache.set(row.id, JSON.parse(row.payload) as KnowledgeDocument)
+        .iterate(...batch) as Iterable<{ id: string; payload: string }>
+      for (const row of rows) {
+        const doc = JSON.parse(row.payload) as KnowledgeDocument
+        snapshot.set(row.id, doc)
+        this.cacheDocument(doc)
+      }
     }
     const documents: KnowledgeDocument[] = []
     for (const row of ids) {
-      const doc = this.documentCache.get(row.id)
-      // A concurrent connection can delete a row between the id scan and the
-      // payload fill; omit it rather than returning a partial record.
-      if (doc !== undefined) documents.push(doc)
+      const doc = snapshot.get(row.id)
+      if (doc) documents.push(doc)
     }
-    // The caller owns the snapshot. Do not pin its raw text in the LRU.
-    this.trimDocumentCache()
     return documents
   }
 
@@ -1005,7 +1027,7 @@ export class ChunkDatabase implements RetrievalLane {
   deleteDocumentRow(id: string): boolean {
     this.syncDocumentCache()
     const deleted = Number(this.db.prepare('DELETE FROM document WHERE id = ?').run(id).changes) > 0
-    this.documentCache.delete(id)
+    this.forgetCachedDocument(id)
     this.headerCache.delete(id)
     return deleted
   }
@@ -1025,7 +1047,7 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
     for (const id of ids) {
-      this.documentCache.delete(id)
+      this.forgetCachedDocument(id)
       this.headerCache.delete(id)
     }
   }
@@ -1287,7 +1309,7 @@ export class ChunkDatabase implements RetrievalLane {
     if (document !== undefined) this.cacheDocument(document)
     if (replaceId !== undefined) {
       this.headerCache.delete(replaceId)
-      this.documentCache.delete(replaceId)
+      this.forgetCachedDocument(replaceId)
       this.replaceCachedVectors(doc.baseId, replaceId, [])
     }
     this.replaceCachedVectors(doc.baseId, doc.id, chunks)

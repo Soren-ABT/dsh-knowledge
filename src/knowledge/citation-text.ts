@@ -5,6 +5,7 @@ export interface TextRange { start: number; end: number }
 export interface CitationTextWindow extends TextRange {
   text: string
   line: number
+  inFence?: boolean
   total: number
   revision: string
   title: string
@@ -59,9 +60,40 @@ export function locateCitationText(
   return { start: left, end: right }
 }
 
+interface LineState { line: number; inFence: boolean }
+
+/** Sparse prefix summaries keep both forward and backward scrolling linear.
+ * Hold neither the source text nor a row per newline. */
+export class CitationLineIndex {
+  private readonly checkpoints: LineState[] = [{ line: 1, inFence: false }]
+
+  at(source: string, offset: number): LineState {
+    const advance = (from: number, end: number, state: LineState): LineState => {
+      let { line, inFence } = state
+      const slice = source.slice(from, end)
+      if (from === 0 && end > 0 && source.startsWith('```')) inFence = !inFence
+      for (let at = slice.indexOf('\n'); at !== -1; at = slice.indexOf('\n', at + 1)) {
+        line++
+        if (source.startsWith('```', from + at + 1)) inFence = !inFence
+      }
+      return { line, inFence }
+    }
+    const n = Math.floor(offset / WIDTH)
+    while (this.checkpoints.length <= n) {
+      const prev = this.checkpoints.length - 1
+      this.checkpoints.push(advance(prev * WIDTH, (prev + 1) * WIDTH, this.checkpoints[prev]!))
+    }
+    const result = advance(n * WIDTH, offset, this.checkpoints[n]!)
+    // A delimiter at the very start belongs to the new window, not the prefix.
+    if (offset && source[offset - 1] === '\n' && source.startsWith('```', offset)) result.inFence = !result.inFence
+    return result
+  }
+}
+
 export function citationTextWindow(
   source: string, revision: string, title: string,
   anchor: { before?: number; after?: number; focus?: TextRange },
+  index = new CitationLineIndex(),
 ): CitationTextWindow {
   const total = source.length
   let start = anchor.after ?? Math.max(0, (anchor.before ?? (anchor.focus?.start ?? 0) + WIDTH / 2) - WIDTH)
@@ -80,8 +112,7 @@ export function citationTextWindow(
     const line = gap < 0 ? suffix.lastIndexOf('\n') : gap + 1
     end = line < 0 ? snapSliceEnd(source, end) : end - suffix.length + line + 1
   }
-  let line = 1
-  for (let at = source.indexOf('\n'); at >= 0 && at < start; at = source.indexOf('\n', at + 1)) line++
-  return { text: source.slice(start, end), revision, title, total, start, end, line,
+  const { line, inFence } = index.at(source, start)
+  return { text: source.slice(start, end), revision, title, total, start, end, line, ...(inFence ? { inFence } : {}),
     ...(anchor.focus ? { focus: anchor.focus } : {}) }
 }
