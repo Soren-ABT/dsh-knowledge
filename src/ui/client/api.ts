@@ -596,6 +596,8 @@ export interface DocumentEvidence {
 }
 
 export interface DirectoryImportStatus {
+  partial?: boolean
+  unprocessed?: number
   baseId: string
   cancelled: boolean
   imported: number

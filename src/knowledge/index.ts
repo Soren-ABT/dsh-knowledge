@@ -3400,7 +3400,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Active and recently finished background imports/reindexes, for progress UI. */
-  importJobs(): Array<{ jobId: string; baseId: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
+  importJobs(): Array<{ jobId: string; baseId: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
     const active = [...this.jobs.entries()]
       .filter(([, job]) => !job.done && !job.cancelled)
       .sort((a, b) => a[1].startedAt - b[1].startedAt)
@@ -3414,6 +3414,7 @@ export class KnowledgeService extends Service {
       total: job.total,
       current: job.current,
       errors: job.errors.length,
+      partial: job.partial ?? false, unprocessed: job.unprocessed ?? 0,
       done: job.done,
       cancelled: job.cancelled,
       startedAt: job.startedAt,
@@ -3434,7 +3435,7 @@ export class KnowledgeService extends Service {
 
   private async cancelJob(jobId: string, kind: BackgroundJob['kind']): Promise<void> {
     const job = this.jobs.get(jobId)
-    if (job?.kind !== kind || (job.done && !job.cancelCleanupPending && !this.waitingForSignIn.has(jobId))) return
+    if (job?.kind !== kind || (job.done && !job.cancelCleanupPending && !job.retainResumeRecord && !this.waitingForSignIn.has(jobId))) return
     this.waitingForSignIn.delete(jobId)
     job.cancelled = true
     job.explicitCancel = true
@@ -3446,6 +3447,7 @@ export class KnowledgeService extends Service {
     if (kind === 'reindex') await this.reindexWrites.get(jobId)
     if (this.store?.raw) await this.resumeStore.forget(jobId, true)
     job.cancelCleanupPending = false
+    job.retainResumeRecord = false
   }
 
   /**
@@ -3615,8 +3617,8 @@ export class KnowledgeService extends Service {
         this.notify(
           base?.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public',
           'import',
-          `Import finished: ${base?.name ?? job.baseId}`,
-          `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.cancelled ? ' (cancelled)' : ''}`,
+          `${job.partial ? 'Partial import' : 'Import finished'} · ${base?.name ?? job.baseId}`,
+          `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}${job.cancelled ? ' (cancelled)' : ''}`,
           job.baseId,
         )
       } catch {
@@ -5776,8 +5778,8 @@ export class KnowledgeService extends Service {
       this.notify(
         base?.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public',
         'import',
-        `Import finished: ${base?.name ?? job.baseId}`,
-        `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.cancelled ? ' (cancelled)' : ''}`,
+        `${job.partial ? 'Partial import' : 'Import finished'} · ${base?.name ?? job.baseId}`,
+        `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}${job.cancelled ? ' (cancelled)' : ''}`,
         job.baseId,
       )
     } catch {

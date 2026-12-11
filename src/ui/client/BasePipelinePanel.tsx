@@ -14,6 +14,8 @@ interface ProcessingSnapshot {
 }
 
 interface JobSnapshot {
+  partial?: boolean
+  unprocessed?: number
   imported: number
   skipped: number
   failed: number
@@ -147,6 +149,7 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
     `${entry.doneCount}/${entry.total} (${Math.max(0, entry.total - entry.doneCount)} left)`
     + (entry.skipped ? ` · ${entry.skipped} skipped` : '')
     + (entry.failed ? ` · ${entry.failed} failed` : '')
+    + (entry.partial ? ' · partial' : '') + (entry.unprocessed ? ` · ${entry.unprocessed} not started` : '')
     + (entry.cancelled ? ' · cancelled' : '') + formatEta(entry.etaSeconds) + queueSuffix(entry.queuePosition)
   const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
   const current = snapshot.active[0] ?? null

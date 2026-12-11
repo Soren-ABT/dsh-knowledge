@@ -632,12 +632,28 @@ describe('directory import resume', () => {
     const base = await service.createBase({ name: 'durable admission' })
     const denied = vi.spyOn(DirectoryImportResumeStore.prototype, 'remember').mockRejectedValue(new Error('journal unavailable'))
     try {
-      await expect(service.importDirectory({ baseId: base.id, path: source })).rejects.toThrow(/journal unavailable/)
-      await expect(service.startReindexBase(base.id)).rejects.toThrow(/journal unavailable/)
-      await expect(service.importDirectoryTree(base.id, source)).rejects.toThrow(/journal unavailable/)
+      await expect(service.importDirectory({ baseId: base.id, path: source })).rejects.toThrow(/could not save the processing job/i)
+      await expect(service.startReindexBase(base.id)).rejects.toThrow(/could not save the processing job/i)
+      await expect(service.importDirectoryTree(base.id, source)).rejects.toThrow(/could not save the processing job/i)
       expect(service.importJobs()).toHaveLength(0)
       expect(service.listDocuments(base.id)).toHaveLength(0)
     } finally { denied.mockRestore() }
+  })
+
+  it('keeps quota-stopped files visible and lets the owner discard the saved remainder', async () => {
+    const source = join(home, 'limited')
+    for (let i = 0; i < 4; i++) await writeSourceFile(source, i + '.md', 'entry ' + i)
+    const { service } = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'quota' })
+    service.setUserControls('importer', { storageLimitBytes: 1 })
+    const { jobId } = await service.importDirectory({ baseId: base.id, path: source, importedBy: 'importer' })
+    await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, unprocessed: 3, imported: 0 })
+    expect(service.importJobs().find(job => job.jobId === jobId)).toMatchObject({ partial: true, unprocessed: 3 })
+    expect(await pendingRecords()).toContain(jobId + '.json')
+    await service.cancelDirectoryImport(jobId)
+    expect(await pendingRecords()).not.toContain(jobId + '.json')
   })
 
   it('refuses to start a flat import once a base delete has begun', async () => {
