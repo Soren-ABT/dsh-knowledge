@@ -1401,19 +1401,18 @@ browser panel's API helper sends the header on every mutating call. `local` and
 - Session tokens are 32 random bytes, base64url, stored in memory.
 - Local sessions last 8 hours. AD sessions last `sessionMinutes` from the AD
   config, clamped to 1 to 60, default 10.
-- Session reads expire records lazily. The registry sweeps when it exceeds 2,048
-  live tokens, and in AD mode a 30-second timer also sweeps expired records and
-  disposes their tickets.
+- Expiry timers revoke sessions and release their tickets. Lookups also reject
+  expired records. The registry evicts the oldest sessions above 2,048.
 - The cookie is `dsh_kb_session`, `Path=/knowledge`, `HttpOnly`,
   `SameSite=Strict`, `Max-Age=<ttl>`, and `Secure` only when the request is
   directly TLS or arrives on loopback with `X-Forwarded-Proto: https`.
-- Changing the admin password does not clear existing sessions. There is no
-  change-password form in the panel; the API accepts `POST /auth/password`.
-- Login throttling: 10 failures per 60 seconds for the account or the account and peer pair.
-  Exceeding it answers 429 `rate_limited`. A successful sign-in clears both the
-  account-wide counter and the peer-specific counter, so one earlier failure
-  burst cannot throttle the next valid session. The map is in memory and
-  resets on restart.
+- Changing the local administrator password via `POST /auth/password` revokes
+  that account’s existing sessions.
+- Sign-in allows 10 outstanding or failed attempts per account and 30 per
+  peer in a 60-second window, with at most 10 concurrent attempts overall.
+  A successful login clears the account counter and releases that attempt’s
+  peer reservation. Other failures from the same peer remain until expiry.
+  The counters reset when the process restarts.
 
 First-run bootstrap in `local` mode:
 
@@ -1673,7 +1672,7 @@ prompt; that prompt is a user decision, not an authorization boundary.
   in the domain unit or SQLite without OS-level secret storage.
 - Login throttling is per process.
 - Sessions and Kerberos tickets are process-local and die on restart.
-- Changing the admin password does not revoke sessions.
+- Changing the local administrator password revokes the account’s sessions immediately.
 - Private-base content is protected from other readers, but an administrator
   can mark a private base shared. Administrators also see aggregate counts and
   storage estimates for private bases in the usage dashboard.
