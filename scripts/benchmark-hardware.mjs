@@ -84,7 +84,7 @@ async function provenance() {
   const installed = await Promise.all((await readdir(profiles)).map(name =>
     realpath(join(profiles, name, 'node_modules', 'dsh-knowledge')).catch(() => null)))
   assert.deepEqual(installed.filter(Boolean), [plugin], 'Use the benchmark script of the only installed knowledge plugin')
-  const files = ['knowledge/index.js', 'knowledge/embed-process.mjs', 'knowledge/lexical-worker.mjs', 'knowledge/vector-sql.mjs', 'runtime/embed/ov_embed.py',
+  const files = ['knowledge/index.js', 'knowledge/embed-process.mjs', 'knowledge/lexical-worker.mjs', 'knowledge/sqlite-checkpoint.mjs', 'knowledge/vector-sql.mjs', 'runtime/embed/ov_embed.py',
     'runtime/embed/cuda_embed.py', 'runtime/embed/cuda_qwen.py']
   const hashes = await Promise.all(files.map(async file => sha(await readFile(join(plugin, 'lib', file)))))
   const config = await rpc('/config')

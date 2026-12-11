@@ -86,6 +86,7 @@ const hostEntries = [
   ['src/knowledge/grep-worker.mjs', 'lib/knowledge/grep-worker.mjs'],
   ['src/knowledge/vector-sql.mjs', 'lib/knowledge/vector-sql.mjs'],
   ['src/knowledge/lexical-worker.mjs', 'lib/knowledge/lexical-worker.mjs'],
+  ['src/knowledge/sqlite-checkpoint.mjs', 'lib/knowledge/sqlite-checkpoint.mjs'],
   // pdf-parse worker: pdf-parse v1 leaks an unhandled rejection when a document
   // fails to load (its unawaited doc.destroy() never runs), which Node 22
   // escalates to a host-level unhandled rejection on every scanned/corrupt PDF.

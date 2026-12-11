@@ -866,7 +866,7 @@ export class KnowledgeService extends Service {
       this.disposeLocalEmbeddingWorkers(),
       disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
       disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
-      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(),
+      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), this.store?.drainCheckpoint?.(),
     ] as const)
     for (const result of results) if (result.status === 'rejected') throw result.reason
     this.released = true
@@ -1188,7 +1188,10 @@ export class KnowledgeService extends Service {
     // Teardown is registered unconditionally: without a store the plugin still
     // answers status/model calls, so a local model worker it started must not
     // outlive it.
-    const checkpointTimer = setInterval(() => { this.expireIndexingHistory(); store?.checkpoint() }, 30_000)
+    const checkpointTimer = setInterval(() => {
+      this.expireIndexingHistory()
+      if (!this.processingGate.paused) store?.checkpoint()
+    }, 30_000)
     checkpointTimer.unref()
     this.ctx.effect(() => () => clearInterval(checkpointTimer), 'knowledge: checkpoint timer')
     this.ctx.effect(() => async () => {

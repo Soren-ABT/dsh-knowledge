@@ -311,8 +311,9 @@ export interface Store {
   putChunkBatch(chunks: KnowledgeChunk[]): Promise<void>
   /** Delete a document's chunks; pass `baseId` to scope the delete to one base. */
   deleteChunks(docId: string, baseId?: string): Promise<void>
-  /** Drop every chunk of a base in one operation (used by deleteBase). */
   checkpoint(): void
+  drainCheckpoint?(): Promise<void>
+  /** Drop every chunk of a base in one operation (used by deleteBase). */
   deleteChunksByBase(baseId: string): Promise<void>
   /**
    * Library-wide vector reuse: stored vectors for the given embedding-text
@@ -1312,6 +1313,8 @@ class DomainStore implements Store {
   checkpoint(): void {
     this.chunkDb.checkpoint()
   }
+
+  drainCheckpoint(): Promise<void> { return this.chunkDb.waitForCheckpoint() }
 
   async close(): Promise<void> {
     await this.documentWriteChain

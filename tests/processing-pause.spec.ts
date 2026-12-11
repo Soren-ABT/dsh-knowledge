@@ -46,6 +46,21 @@ function config(patch: Partial<Config> = {}): Config {
   } as unknown as Config
 }
 
+it('waits for an admitted SQLite maintenance pass before reporting paused', async () => {
+  const service = await mountService()
+  const { promise, resolve } = latch()
+  const store = (service as unknown as { store: { drainCheckpoint?: () => Promise<void> } }).store
+  const draining = latch()
+  store.drainCheckpoint = async () => { draining.resolve(); await promise }
+  let paused = false
+  const result = service.pauseAllProcessing().then(() => { paused = true })
+  try {
+    await draining.promise
+    expect(paused).toBe(false)
+  } finally { resolve(); await result }
+  expect(paused).toBe(true)
+})
+
 function fakeWebServer() {
   return { host: '127.0.0.1', register() { return () => undefined } }
 }

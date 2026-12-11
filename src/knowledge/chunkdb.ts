@@ -21,6 +21,7 @@
  * @module dsh-knowledge/knowledge/chunkdb
  */
 
+import { WalCheckpoint } from './wal-checkpoint.js'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
@@ -368,13 +369,18 @@ export class ChunkDatabase implements RetrievalLane {
   private static readonly SELECT_COLUMNS = 'chunk_id, doc_id, base_id, idx, text, heading, context, embedding, embedding_model, source_spans, processing_revision'
 
   private readonly path: string
+  private readonly backgroundCheckpoint?: WalCheckpoint
+  private ended = false
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true })
     this.path = path
     this.reader = new LexicalReader(path)
     this.db = new DatabaseSync(path)
-    try { this.initialize() } catch (error) {
+    try {
+      this.initialize()
+      if (path && path !== ':memory:') this.backgroundCheckpoint = new WalCheckpoint(path)
+    } catch (error) {
       this.reader.close()
       this.db.close()
       throw error
@@ -1632,6 +1638,7 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   private reclaimSpaceUnchecked(): { vacuumed: boolean; reclaimedBytes: number } {
+    this.backgroundCheckpoint?.retire()
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     const pageSize = this.readPragmaInt('page_size')
     const pageCount = this.readPragmaInt('page_count')
@@ -2116,24 +2123,38 @@ export class ChunkDatabase implements RetrievalLane {
     this.trimVectorCache()
   }
 
-  /** Fold the WAL into the main database file. Without this a machine reboot
-   *  can leave committed chunk rows stranded in an unreadable WAL. */
+  async waitForCheckpoint(): Promise<void> { await this.backgroundCheckpoint?.drain() }
+
+  /** Periodic maintenance runs off the HTTP and inference dispatch thread.
+   * A forced checkpoint still drains the WAL synchronously for shutdown. */
   checkpoint(force = false): void {
     try {
-      if (!force) {
-        // The timer runs every 30 s. Skip a checkpoint unless the WAL has
-        // accumulated real work, so an idle store does no disk writes and an
-        // active import checkpoints megabytes at a time rather than pages.
-        const size = statSync(`${this.path}-wal`, { throwIfNoEntry: false })?.size ?? 0
-        if (size < 64 * 1024 * 1024) return
+      if (force) {
+        this.backgroundCheckpoint?.retire()
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        return
       }
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      if (this.ended || this.backgroundCheckpoint?.busy || !this.path || this.path === ':memory:') return
+      if ((statSync(this.path + '-wal', { throwIfNoEntry: false })?.size ?? 0) < 64 * 1024 * 1024) return
+      if (!this.backgroundCheckpoint) {
+        // Startup schema migrations are synchronous and cannot yield to a
+        // worker's exit listener between batches.
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        return
+      }
+      const fallback = () => {
+        if (this.ended) return
+        console.warn('dsh-knowledge: background WAL checkpoint unavailable. Using the SQLite connection.')
+        this.checkpoint(true)
+      }
+      try { void this.backgroundCheckpoint.run().catch(fallback) } catch { fallback() }
     } catch (error) {
-      console.warn(`dsh-knowledge: WAL checkpoint failed: ${error instanceof Error ? error.message : String(error)}`)
+      console.warn(`dsh-knowledge: WAL checkpoint failed: ` + (error instanceof Error ? error.message : String(error)))
     }
   }
 
   close(): void {
+    this.ended = true
     this.reader.close()
     this.checkpoint(true)
     this.db.close()
