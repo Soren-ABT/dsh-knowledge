@@ -64,7 +64,8 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toMatch(/newGroup|sourcePathEdit|directoryBind|bulkReindex/)
     const scan = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
     expect(scan?.disabled).toBe(sync ? false : undefined)
-    expect(!!doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBe(sync)
+    // Manual sync never delegates the power to schedule service-account scans.
+    expect(doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBeNull()
   })
 
   it('reconnects after a lost acknowledgement and reattaches after the panel is closed', async () => {
@@ -104,6 +105,8 @@ describe('bound directory rescan (#84)', () => {
     }
     close()
     await reopenBase()
+    // The unrestricted local profile can still configure the schedule.
+    expect(doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBeTruthy()
     const scanButton = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
     await vi.waitFor(() => expect(scanButton.disabled).toBe(false))
     scanButton.click()
