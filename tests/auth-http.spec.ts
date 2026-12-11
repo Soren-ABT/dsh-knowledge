@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -774,6 +774,124 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const dave = await login(root, 'dave', 'dave-pw')
     const rescan = await call(root, 'POST', `/documents/${hrId}/rescan`, { cookie: dave, body: {} })
     expect(rescan.status).toBe(404)
+  }, 30_000)
+
+  it('redacts a rescan last-error from readers but not settings on GET and POST', async () => {
+    const { service, root, pubId } = await adFixture()
+    const store = (service as unknown as { store: Store }).store
+    const secret = 'EACCES: permission denied, open /srv/kb/secret/manual'
+    const failedRun = {
+      runId: 'run-1', startedAt: 1, finishedAt: 2, status: 'failed' as const,
+      created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1, error: secret,
+    }
+    const pub = store.getDocument(pubId)!
+    await store.putDocument({ ...pub, lastDirectorySync: failedRun })
+    const alice = await login(root, 'alice', 'alice-pw')
+    const bob = await login(root, 'bob', 'bob-pw')
+
+    const reader = await call(root, 'GET', `/documents/${pubId}/rescan`, { cookie: alice })
+    expect(reader.status, JSON.stringify(reader.body)).toBe(200)
+    const readerValue = reader.body.value as { last?: { error?: string; status?: string; failed?: number } }
+    expect(readerValue.last).toMatchObject({ status: 'failed', failed: 1 })
+    expect(readerValue.last?.error).toBeUndefined()
+    expect(JSON.stringify(reader.body.value)).not.toContain('/srv/kb/secret')
+
+    const admin = await call(root, 'GET', `/documents/${pubId}/rescan`, { cookie: bob })
+    expect(admin.status, JSON.stringify(admin.body)).toBe(200)
+    expect((admin.body.value as { last?: { error?: string } }).last?.error).toBe(secret)
+
+    // POST must apply the same redaction. A run id equal to the last run does
+    // not start a background scan, making the returned snapshot deterministic.
+    const dir = await mkdtemp(join(tmpdir(), 'kb-rescan-redaction-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await mkdir(join(dir, 'manual'))
+    const base = await service.createBase({
+      name: 'rescan-post',
+      config: { smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'Engineering', localRoot: dir, verifyFiles: false } },
+    })
+    const directory = await service.createDirectory(base.id, 'Manual')
+    const current = store.getDocument(directory.id)!
+    await store.putDocument({
+      ...current,
+      sourcePath: join(dir, 'manual'),
+      lastDirectorySync: failedRun,
+    })
+    const dave = await login(root, 'dave', 'dave-pw')
+    const readerStart = await call(root, 'POST', `/documents/${directory.id}/rescan`, { cookie: dave, body: { runId: 'run-1' } })
+    expect(readerStart.status, JSON.stringify(readerStart.body)).toBe(200)
+    const readerStartValue = readerStart.body.value as { last?: { error?: string } }
+    expect(readerStartValue.last?.error).toBeUndefined()
+    expect(JSON.stringify(readerStart.body.value)).not.toContain('/srv/kb/secret')
+
+    const adminStart = await call(root, 'POST', `/documents/${directory.id}/rescan`, { cookie: bob, body: { runId: 'run-1' } })
+    expect(adminStart.status, JSON.stringify(adminStart.body)).toBe(200)
+    expect((adminStart.body.value as { last?: { error?: string } }).last?.error).toBe(secret)
+  }, 30_000)
+
+  it('keeps reindex and directory-import job routes kind-separated', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    type FakeJob = {
+      baseId: string
+      kind: 'directory' | 'reindex'
+      imported: number
+      skipped: number
+      total: number
+      current: string
+      errors: Array<{ file: string; error: string }>
+      done: boolean
+      cancelled: boolean
+      startedAt: number
+      importedBy?: string
+      quota?: { userId: string; limit: number; usedBytes: number }
+    }
+    const jobs = (service as unknown as { jobs: Map<string, FakeJob> }).jobs
+    const reindexJob: FakeJob = {
+      baseId: engineeringBaseId, kind: 'reindex', imported: 0, skipped: 0, total: 1,
+      current: 'secret.md', errors: [{ file: 'secret.md', error: 'secret path /srv/kb/secret.md' }],
+      done: false, cancelled: false, startedAt: 1,
+      importedBy: 'dave', quota: { userId: 'dave', limit: 1_000, usedBytes: 0 },
+    }
+    const directoryJob: FakeJob = {
+      baseId: engineeringBaseId, kind: 'directory', imported: 0, skipped: 0, total: 1,
+      current: 'secret-dir', errors: [{ file: 'secret-dir', error: 'secret path /srv/kb/secret-dir' }],
+      done: false, cancelled: false, startedAt: 2,
+      importedBy: 'dave', quota: { userId: 'dave', limit: 1_000, usedBytes: 0 },
+    }
+    jobs.set('fake-reindex-job', reindexJob)
+    jobs.set('fake-directory-job', directoryJob)
+    const alice = await login(root, 'alice', 'alice-pw')
+    const bob = await login(root, 'bob', 'bob-pw')
+    const dave = await login(root, 'dave', 'dave-pw')
+
+    // A job id from the other map is not addressable through this route.
+    expect((await call(root, 'GET', '/reindex/fake-directory-job', { cookie: bob })).status).toBe(404)
+    expect((await call(root, 'GET', '/import-directory/fake-reindex-job', { cookie: bob })).status).toBe(404)
+
+    // Settings sees the full record (including attribution when present).
+    const adminReindex = await call(root, 'GET', '/reindex/fake-reindex-job', { cookie: bob })
+    expect(adminReindex.status, JSON.stringify(adminReindex.body)).toBe(200)
+    expect((adminReindex.body.value as { importedBy?: string }).importedBy).toBe('dave')
+
+    // A reader of the same base gets progress without importer attribution.
+    const readerReindex = await call(root, 'GET', '/reindex/fake-reindex-job', { cookie: alice })
+    expect(readerReindex.status, JSON.stringify(readerReindex.body)).toBe(200)
+    const readerValue = readerReindex.body.value as { importedBy?: string; quota?: unknown; current?: string; errors?: unknown[] }
+    expect(readerValue.importedBy).toBeUndefined()
+    expect(readerValue.quota).toBeUndefined()
+    expect(readerValue.current).toBe('')
+    expect(readerValue.errors).toEqual([])
+
+    // A cancel call through the wrong route must not touch the other kind.
+    expect((await call(root, 'POST', '/import-directory/fake-reindex-job/cancel', { cookie: dave })).status).toBe(200)
+    expect(reindexJob.cancelled).toBe(false)
+    expect((await call(root, 'POST', '/reindex/fake-directory-job/cancel', { cookie: bob })).status).toBe(200)
+    expect(directoryJob.cancelled).toBe(false)
+
+    // The matching cancel routes still work.
+    expect((await call(root, 'POST', '/import-directory/fake-directory-job/cancel', { cookie: dave })).status).toBe(200)
+    expect(directoryJob.cancelled).toBe(true)
+    expect((await call(root, 'POST', '/reindex/fake-reindex-job/cancel', { cookie: bob })).status).toBe(200)
+    expect(reindexJob.cancelled).toBe(true)
   }, 30_000)
 
   it('records sign-in history for administrators only', async () => {

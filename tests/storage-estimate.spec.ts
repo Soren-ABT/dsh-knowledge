@@ -220,6 +220,34 @@ describe('storage estimate', () => {
     expect(estimate.directories).toBe(9)
   }, 30_000)
 
+  it('creates the same directory rows the path pre-scan counted at the depth cap', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-path-depth-rows-'))
+    dirs.push(dir)
+    // Root + levels 1-8 are the reachable containers. A file inside level 8 is
+    // imported; the level-9 container and its file must not create rows.
+    let nested = dir
+    for (let level = 1; level <= 10; level += 1) {
+      nested = join(nested, `level-${level}`)
+      await mkdir(nested)
+      if (level === 8) await writeFile(join(nested, 'reachable.md'), 'reachable evidence body')
+      if (level === 10) await writeFile(join(nested, 'too-deep.md'), 'unreachable body')
+    }
+    const base = await service.createBase({ name: 'depth-rows' })
+    const estimate = await service.estimatePathImport(dir, base.id)
+    const imported = await service.importFromPath(base.id, dir)
+    expect(estimate).toMatchObject({ kind: 'directory', files: 1, directories: 9 })
+    const documents = service.listDocuments(base.id)
+    expect(documents.filter(document => document.sourceType === 'directory')).toHaveLength(estimate.directories)
+    expect(documents.filter(document => document.sourceType === 'file')).toHaveLength(estimate.files)
+    expect(imported.directories).toBe(estimate.directories)
+    expect(imported.imported).toBe(estimate.files)
+    // The estimate never counted a row past the cap, and the sync must not
+    // create the empty level-9 container it would have refused to fill.
+    expect(documents.some(document => document.title === 'level-9')).toBe(false)
+    expect(imported.sync?.items.some(item => item.error?.code === 'max_depth')).toBe(true)
+  }, 30_000)
+
   it.each(['docx', 'pdf'] as const)(
     'rejects a compressed %s whose actual extracted storage exceeds the limit',
     async (kind) => {
@@ -355,5 +383,120 @@ describe('storage estimate', () => {
     // copy and staged chunks instead of leaving a charged, unsearchable row.
     expect(service.listDocuments(base.id)).toEqual([])
     expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+  }, 60_000)
+
+  it('credits a deleted document so a later import fits the same ceiling', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'delete-credit', config: { ownerId: 'dave' } })
+    await service.addTextDocument({
+      baseId: base.id,
+      title: 'first.md',
+      content: 'a'.repeat(20_000),
+    }, await service.beginStorageQuota('dave'))
+    const document = service.listDocuments(base.id)[0]!
+    const before = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(before).toBeGreaterThan(0)
+
+    await service.deleteDocument(document.id)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+
+    // Without the delete credit the shared ledger would still hold the first
+    // document's bytes and reject this equally sized second import.
+    await expect(service.addTextDocument({
+      baseId: base.id,
+      title: 'second.md',
+      content: 'b'.repeat(20_000),
+    }, await service.beginStorageQuota('dave'))).resolves.toBeTruthy()
+    const after = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(after).toBeGreaterThan(0)
+    expect(after).toBeLessThanOrEqual(100_000)
+  }, 30_000)
+
+  it('credits every document of a deleted base before the next import', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'delete-base-credit', config: { ownerId: 'dave' } })
+    await service.addTextDocument({
+      baseId: base.id,
+      title: 'only.md',
+      content: 'c'.repeat(20_000),
+    }, await service.beginStorageQuota('dave'))
+    // A second base keeps some attributed bytes alive across the delete, so a
+    // credit applied to a post-delete seed (which would zero the ledger) shows
+    // up as a wrong usedBytes value below.
+    const survivor = await service.createBase({ name: 'delete-base-survivor', config: { ownerId: 'dave' } })
+    await service.addTextDocument({ baseId: survivor.id, title: 'survivor.md', content: 's'.repeat(500) }, await service.beginStorageQuota('dave'))
+
+    await service.deleteBase(base.id)
+    const remaining = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(remaining).toBeGreaterThan(0)
+    expect((await service.beginStorageQuota('dave'))?.usedBytes).toBe(remaining)
+
+    const replacement = await service.createBase({ name: 'delete-base-replacement', config: { ownerId: 'dave' } })
+    await expect(service.addTextDocument({
+      baseId: replacement.id,
+      title: 'after-delete.md',
+      content: 'd'.repeat(20_000),
+    }, await service.beginStorageQuota('dave'))).resolves.toBeTruthy()
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0)
+      .toBeLessThanOrEqual(100_000)
+  }, 30_000)
+
+  it('credits the importing account when a path-imported base is deleted', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-delete-base-importer-'))
+    dirs.push(dir)
+    await writeFile(join(dir, 'evidence.md'), 'imported attribution '.repeat(1_000))
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    // The base is unowned (public attribution would normally apply); the
+    // path import stamps Dave on every row, so the delete credit must follow
+    // that marker instead of the owner bucket.
+    const base = await service.createBase({ name: 'imported-base' })
+    await service.importFromPath(base.id, dir, 'dave')
+    const before = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(before).toBeGreaterThan(0)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'public')?.storageBytes ?? 0).toBe(0)
+
+    await service.deleteBase(base.id)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+    const replacement = await service.createBase({ name: 'imported-base-replacement' })
+    await expect(service.importFromPath(replacement.id, dir, 'dave')).resolves.toBeTruthy()
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0)
+      .toBeLessThanOrEqual(100_000)
+  }, 30_000)
+
+  it('credits the replaced document before charging the replacement', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'replace-credit', config: { ownerId: 'dave' } })
+    const payload = (fill: string): string => Buffer.from(fill.repeat(20_000)).toString('base64')
+    const first = await service.addFileDocument({
+      baseId: base.id,
+      fileName: 'same.md',
+      contentBase64: payload('a'),
+    }, await service.beginStorageQuota('dave'))
+    await service.waitForIdle(30_000)
+    const before = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(before).toBeGreaterThan(0)
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+
+    const second = await service.addFileDocument({
+      baseId: base.id,
+      fileName: 'same.md',
+      contentBase64: payload('b'),
+      conflict: 'replace',
+    }, await service.beginStorageQuota('dave'))
+    await service.waitForIdle(30_000)
+    const documents = service.listDocuments(base.id)
+    // The replacement must keep one row and free the old row's bytes before
+    // the new generation is charged; otherwise equal-sized files exceed 2x.
+    expect(documents).toHaveLength(1)
+    expect(documents[0]!.id).toBe(second.id)
+    expect(() => service.getDocument(first.id)).toThrow('document not found')
+    expect(service.getDocument(second.id)?.rawText).toContain('b'.repeat(20))
+    const after = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(after).toBe(before)
+    expect(after).toBeLessThanOrEqual(100_000)
   }, 60_000)
 })

@@ -355,6 +355,14 @@ interface DirectoryScan {
   readonly result: Promise<ReindexDocumentResult>
 }
 
+/** One tree-sync pass's shared file budget. `scanDirectory` and
+ *  `estimatePathImport` stop at DIRECTORY_MAX_FILES; the tree walk must use
+ *  the same ceiling or it can create more rows than the pre-scan charged. */
+interface DirectorySyncBudget {
+  files: number
+  capReached: boolean
+}
+
 interface IndexingFailure {
   readonly baseId: string
   readonly title: string
@@ -1927,11 +1935,21 @@ export class KnowledgeService extends Service {
     // A deleted drop target must not remain "default": the next base-less
     // import creates a fresh default instead of resolving to a dead id.
     if (store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
+    // Capture the storage each removed row is charged for BEFORE the base row
+    // disappears. The ledger must be seeded while the rows still exist; a
+    // post-delete seed would already exclude them and crediting afterwards
+    // would subtract the same bytes twice (or from zero).
+    const removedBytes = new Map<string, { quota?: ImportQuota; bytes: number }>()
     for (const doc of store.listDocuments(id)) {
       this.directorySyncScheduler.remove(doc.id)
       this.processingControllers.get(doc.id)?.abort()
       this.processingProgress.delete(doc.id)
+      const holder = this.storageHolderOf(doc)
+      const entry = removedBytes.get(holder) ?? { bytes: 0 }
+      entry.bytes += await this.storedBytesOf(doc)
+      removedBytes.set(holder, entry)
     }
+    for (const [holder, entry] of removedBytes) entry.quota = await this.quotaForRemovedStorage(holder)
     // Cancel in-flight imports/reindexes under the deleted base (Cherry cancels
     // active jobs before purging): their finishing writes must not recreate
     // rows or chunks under the removed base, and their paid requests abort.
@@ -1945,6 +1963,11 @@ export class KnowledgeService extends Service {
     // already gone and the leftovers are collectable storage, not a base that
     // still lists documents without chunks or raw files.
     await store.deleteBase(id)
+    // Every row the base held is gone now; return exactly its attributed bytes
+    // to the account ledgers so a later import is not rejected by a stale total.
+    for (const [holder, entry] of removedBytes) {
+      await this.creditRemovedStorage(entry.quota, entry.bytes, holder)
+    }
     try {
       await store.deleteChunksByBase(id)
     } catch (error) {
@@ -2459,9 +2482,21 @@ export class KnowledgeService extends Service {
         const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
           if (conflictStrategyNow === 'replace') {
+            // The old row's bytes must be returned to the ledger before the new
+            // generation is charged, otherwise a replacement whose final size
+            // fits the ceiling is rejected for double-counting the old row.
+            // Capture/seed while the row and raw source still exist; the credit
+            // itself runs after the delete so a failed delete cannot free bytes
+            // that are still stored.
+            const holder = this.storageHolderOf(existing)
+            const removedBytes = await this.storedBytesOf(existing)
+            const creditQuota = quota?.userId === holder
+              ? quota
+              : await this.quotaForRemovedStorage(holder)
             await store.deleteChunks(existing.id, request.baseId)
             if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
             await store.deleteDocument(existing.id)
+            await this.creditRemovedStorage(creditQuota, removedBytes, holder)
           } else if (conflictStrategyNow === 'detect') {
             throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
           }
@@ -2871,14 +2906,16 @@ export class KnowledgeService extends Service {
     }))
   }
 
-  /** Progress snapshot of an active (or just-finished) directory import. */
+  /** Progress snapshot of an active (or just-finished) directory import. A
+   *  reindex job id must not resolve here (the two routes share one job map). */
   directoryImportStatus(jobId: string): BackgroundJob | undefined {
-    return this.jobs.get(jobId)
+    const job = this.jobs.get(jobId)
+    return job?.kind === 'directory' ? job : undefined
   }
 
   cancelDirectoryImport(jobId: string): void {
     const job = this.jobs.get(jobId)
-    if (job !== undefined && !job.done) {
+    if (job?.kind === 'directory' && !job.done) {
       job.cancelled = true
       job.explicitCancel = true
     }
@@ -3720,6 +3757,12 @@ export class KnowledgeService extends Service {
     this.processingProgress.delete(id)
     active?.controller?.abort()
     this.indexing.delete(id)
+    // Free this row's attributed bytes from the shared ledger. The bytes and
+    // the quota seed are captured before any raw/chunk/row delete: a later seed
+    // would no longer see the row and the credit would undercount the account.
+    const holder = this.storageHolderOf(existing)
+    const removedBytes = await this.storedBytesOf(existing)
+    const quota = await this.quotaForRemovedStorage(holder)
     // Deleting a directory container also removes its descendants.
     if (existing.sourceType === 'directory') {
       for (const child of store.listDocuments(existing.baseId)) {
@@ -3730,6 +3773,7 @@ export class KnowledgeService extends Service {
     await store.deleteChunks(id, existing.baseId)
     await store.deleteDocument(id)
     await this.artifacts.deleteDocument(existing.baseId, id)
+    await this.creditRemovedStorage(quota, removedBytes, holder)
   }
 
   /**
@@ -4338,6 +4382,7 @@ export class KnowledgeService extends Service {
         depth: 0,
         childrenByParent,
         items,
+        budget: { files: 0, capReached: false },
         ...(importedBy !== undefined ? { importedBy } : {}),
         ...(quota !== undefined ? { quota } : {}),
       })
@@ -4411,12 +4456,15 @@ export class KnowledgeService extends Service {
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
     items: DirectorySyncItem[]
+    /** Shared file ceiling for the whole tree pass. */
+    budget: DirectorySyncBudget
     /** Signed-in importer for this pass; absent when a rescan runs. */
     importedBy?: string
     /** Shared actual-storage reservation for the files this pass creates. */
     quota?: ImportQuota
   }): Promise<void> {
-    const { rootPath, diskPath, directory, depth, childrenByParent, items, importedBy, quota } = args
+    const { rootPath, diskPath, directory, depth, childrenByParent, items, budget, importedBy, quota } = args
+    if (budget.capReached) return
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
@@ -4471,11 +4519,24 @@ export class KnowledgeService extends Service {
     }
 
     for (const entry of entries) {
+      if (budget.capReached) return
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
       if (entry.isDirectory()) {
+        // The estimate does not count a row beyond the depth cap and the sync
+        // must not create one either; the container is reported as failed so
+        // the pass stays truthful about the skipped subtree.
+        if (depth + 1 > DIRECTORY_MAX_DEPTH) {
+          items.push({
+            relativePath,
+            kind: 'directory',
+            action: 'failed',
+            error: { code: 'max_depth', message: `directory depth exceeds the ${DIRECTORY_MAX_DEPTH} level limit` },
+          })
+          continue
+        }
         const resolved = this.resolveDirectoryChild(children, 'directory', diskPath, entry.name)
         if (resolved.ambiguous !== undefined) {
           items.push({
@@ -4503,13 +4564,26 @@ export class KnowledgeService extends Service {
           const childIndex = children.findIndex(candidate => candidate.id === child!.id)
           if (childIndex >= 0) children[childIndex] = bound
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
         } catch (error) {
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
         continue
       }
       if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
+      // Same ceiling as scanDirectory/estimatePathImport. Stop at the first
+      // file beyond it instead of importing more rows than the pre-scan counted.
+      if (budget.files >= DIRECTORY_MAX_FILES) {
+        budget.capReached = true
+        items.push({
+          relativePath,
+          kind: 'file',
+          action: 'failed',
+          error: { code: 'max_files', message: `directory scan exceeds the ${DIRECTORY_MAX_FILES} file limit` },
+        })
+        return
+      }
+      budget.files += 1
       const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name)
       if (resolved.ambiguous !== undefined) {
         items.push({
@@ -4750,14 +4824,16 @@ export class KnowledgeService extends Service {
     return { jobId, total: roots.length, documentTotal: documents.length }
   }
 
-  /** Progress snapshot of an active (or just-finished) reindex job. */
+  /** Progress snapshot of an active (or just-finished) reindex job. A
+   *  directory-import job id must not resolve here. */
   reindexJobStatus(jobId: string): BackgroundJob | undefined {
-    return this.jobs.get(jobId)
+    const job = this.jobs.get(jobId)
+    return job?.kind === 'reindex' ? job : undefined
   }
 
   cancelReindexJob(jobId: string): void {
     const job = this.jobs.get(jobId)
-    if (job !== undefined && !job.done) job.cancelled = true
+    if (job?.kind === 'reindex' && !job.done) job.cancelled = true
   }
 
   private async runReindexJob(jobId: string, baseId: string, damagedOnly = false): Promise<void> {
@@ -6483,6 +6559,42 @@ export class KnowledgeService extends Service {
       await this.seedStorageQuotaLedger(ledger, quota.userId)
       ledger.usedBytes = Math.max(0, ledger.usedBytes - bytes)
     })
+  }
+
+  /** Account that `usageOverview` charges for a document: its server-side
+   *  importer, otherwise the base owner, otherwise the public bucket. */
+  private storageHolderOf(document: KnowledgeDocument): string {
+    if (document.importedBy !== undefined && document.importedBy !== '') return document.importedBy
+    const owner = this.requireStore().getBase(document.baseId)?.config?.ownerId
+    return owner !== undefined && owner !== '' ? owner : 'public'
+  }
+
+  /** The document's stored bytes, using exactly the `usageOverview` formula. */
+  private async storedBytesOf(document: KnowledgeDocument): Promise<number> {
+    return storedDocumentBytes(await this.rawBytesOf(document.rawFilePath), document.charCount, document.chunkCount)
+  }
+
+  /** Seed the attributed account's ledger while the removed rows still exist.
+   *  A post-delete seed would exclude them, so the following credit would
+   *  subtract the same bytes twice. No configured limit means no ledger. */
+  private async quotaForRemovedStorage(holder: string): Promise<ImportQuota | undefined> {
+    try {
+      return await this.beginStorageQuota(holder)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not seed the storage ledger for ${holder} before a delete: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    }
+  }
+
+  /** Credit bytes freed by a delete after the row is gone. Bookkeeping failures
+   *  must never turn a successful delete into an error. */
+  private async creditRemovedStorage(quota: ImportQuota | undefined, bytes: number, holder: string): Promise<void> {
+    if (quota === undefined || !(bytes > 0)) return
+    try {
+      await this.creditStorageQuota(quota, bytes)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not credit ${bytes} bytes freed for ${holder}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** Base list visible to one principal (AD hides unreachable SMB bases). */

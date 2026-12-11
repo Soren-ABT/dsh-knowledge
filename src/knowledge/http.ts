@@ -889,7 +889,10 @@ async function route(
       const job = service.reindexJobStatus(jobId)
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('reindex job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
-      return { ...job, current: '', errors: [] }
+      // A reindex job never carries importer attribution itself, but strip the
+      // fields defensively so a job record cannot leak them through this route.
+      const { importedBy: _importedBy, quota: _quota, ...progress } = job
+      return { ...progress, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       service.cancelReindexJob(jobId)
@@ -1330,12 +1333,12 @@ async function route(
         return service.setDirectorySyncInterval(documentId, body.intervalMinutes)
       }
       if (segments[2] === 'rescan') {
-        if (method === 'GET') return service.getDirectoryRescan(documentId)
+        if (method === 'GET') return redactDirectoryScanSnapshot(service.getDirectoryRescan(documentId), user)
         if (method === 'POST') {
           if (body.runId !== undefined && (typeof body.runId !== 'string' || body.runId.length === 0 || body.runId.length > 128)) {
             throw new InvalidRequestError('runId must be a non-empty string of at most 128 characters')
           }
-          return service.startDirectoryRescan(documentId, body.runId as string | undefined)
+          return redactDirectoryScanSnapshot(service.startDirectoryRescan(documentId, body.runId as string | undefined), user)
         }
       }
       if (segments[2] === 'delete-impact' && method === 'GET') {
@@ -1635,6 +1638,13 @@ function redactDirectorySyncRun<T extends { error?: string }>(run: T): T {
   if (run.error === undefined) return run
   const { error: _error, ...rest } = run
   return rest as T
+}
+
+/** The rescan snapshot is a bare `lastDirectorySync` run, so it needs the same
+ *  error redaction as a document DTO; counts and the active progress stay. */
+function redactDirectoryScanSnapshot<T extends { last?: { error?: string } }>(snapshot: T, user: SessionUser | undefined): T {
+  if (user?.permissions.includes('settings') === true || snapshot.last?.error === undefined) return snapshot
+  return { ...snapshot, last: redactDirectorySyncRun(snapshot.last) } as T
 }
 
 /** Absolute source paths, the importing account and raw sync errors are
