@@ -1,3 +1,5 @@
+import { ChildShutdown } from './child-shutdown.js'
+import { untilAbort } from './shared-work.js'
 import { WorkerLines } from './worker-lines.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -48,14 +50,13 @@ export class IgpuEmbedder {
   runtime?: { versions: Record<string, string>; affinity: number[]; execution?: { attention: string; fused: boolean; graphs: boolean; replayedTexts: number } }
   private sequence = 0
   private incarnation = 0
-  private readonly retiring = new Set<Promise<void>>()
+  private readonly retiring = new ChildShutdown('Accelerator embedding')
 
   /** A calibration belongs to one live child, never to its replacement. */
   get generation(): number | undefined {
     return this.child && this.child.exitCode === null && this.child.signalCode === null ? this.incarnation : undefined
   }
   private disposed = false
-  private readonly closed = new WeakSet<ChildProcess>()
 
   constructor(private readonly options: IgpuEmbedderOptions) {}
 
@@ -123,7 +124,7 @@ export class IgpuEmbedder {
       if (this.child !== child) return
       this.failAll(error)
     })
-    child.once('close', () => { this.closed.add(child) })
+    this.retiring.observe(child)
     this.child = child
     this.runtime = undefined
     this.incarnation++
@@ -172,6 +173,8 @@ export class IgpuEmbedder {
   async embed(texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
     signal?.throwIfAborted()
     if (texts.length === 0) return []
+    while (this.retiring.pending) await untilAbort(this.retiring.drain(), signal)
+    signal?.throwIfAborted()
     const child = this.ensure()
     const id = ++this.sequence
     const timeoutMs = this.options.timeoutMs ?? 300_000
@@ -209,39 +212,16 @@ export class IgpuEmbedder {
     this.failAll(new Error(reason))
     const child = this.child
     this.child = undefined
-    if (child === undefined || this.closed.has(child) || child.exitCode !== null || child.signalCode !== null) return
-    const closed = new Promise<void>(resolve => { child.once('close', () => resolve()) })
-    this.retiring.add(closed)
-    void closed.then(() => this.retiring.delete(closed))
-    try { child.kill('SIGKILL') } catch { /* already gone */ }
+    if (child) void this.retiring.stop(child, 'SIGKILL').catch(error => console.warn('knowledge: accelerator preemption failed', error))
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
-    if (this.retiring.size) await Promise.all(this.retiring)
     this.failAll(new Error('iGPU embedder disposed'))
     const child = this.child
     this.child = undefined
-    if (child === undefined || this.closed.has(child) || child.exitCode !== null || child.signalCode !== null) return
-    await new Promise<void>(resolve => {
-      let escalation: NodeJS.Timeout | undefined
-      let fallback: NodeJS.Timeout | undefined
-      const finish = (): void => {
-        if (escalation !== undefined) clearTimeout(escalation)
-        if (fallback !== undefined) clearTimeout(fallback)
-        resolve()
-      }
-      // `close` also fires when spawn itself failed (ENOENT), where `exit`
-      // never does; without it teardown would wait forever.
-      child.once('close', finish)
-      escalation = setTimeout(() => { child.kill('SIGKILL') }, 2_000)
-      escalation.unref?.()
-      // A missed close (already emitted before this listener) must not hang
-      // plugin teardown forever.
-      fallback = setTimeout(finish, 3_000)
-      fallback.unref?.()
-      try { child.kill('SIGTERM') } catch { finish() }
-    })
+    if (child) await this.retiring.stop(child, 'SIGTERM')
+    await this.retiring.drain()
   }
 }
 

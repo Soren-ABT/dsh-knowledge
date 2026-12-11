@@ -1551,6 +1551,23 @@ export class ChunkDatabase implements RetrievalLane {
     return vectors
   }
 
+  /** Relabel only a verified legacy encoder. Keep vector bytes unchanged.
+   * Small atomic batches bound writer lock time and make an interrupted
+   * upgrade idempotent, including its unpublished recovery checkpoints. */
+  async migrateEncoderTag(previous: string, next: string): Promise<void> {
+    if (previous === next) return
+    for (const [table, staged] of [['chunk', false], ['document_generation_chunk', true]] as const) {
+      const statement = this.db.prepare(`UPDATE ${table} SET embedding_model = ? ${staged ? ", chunk_json = json_set(chunk_json, '$.embeddingModel', ?)" : ''}
+        WHERE rowid IN (SELECT rowid FROM ${table} WHERE embedding IS NOT NULL AND embedding_model = ? LIMIT 256)`)
+      for (;;) {
+        const result = staged ? statement.run(next, next, previous) : statement.run(next, previous)
+        if (!Number(result.changes)) break
+        this.vectorCache.clear()
+        await yieldTurn()
+      }
+    }
+  }
+
   embeddingWidthFor(model: string): number | undefined {
     for (const table of ['chunk', 'document_generation_chunk']) {
       const row = this.db.prepare(`SELECT length(embedding) / 4 AS width FROM ${table}

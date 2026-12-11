@@ -25,38 +25,44 @@ export function runtimeSettings(config: KnowledgeConfig): string {
 }
 
 const digests = new Map<string, string>()
-function inventory(roots: readonly string[], onnx = false) {
+function inventory(roots: readonly string[], onnx = false, cudaRoot?: string) {
+  let alternatives = 0
   return roots.flatMap(root => {
     let names: string[]
     try { names = readdirSync(root) } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
-    return names.filter(name => !name.startsWith('.') && ((onnx && basename(root) === 'onnx') || /\.(?:safetensors|bin|xml|json|txt|model|vocab|tiktoken)$/i.test(name))).sort().flatMap(name => {
+    const entries = names.filter(name => !name.startsWith('.') && ((onnx && basename(root) === 'onnx') || /\.(?:safetensors|bin|xml|json|txt|model|vocab|tiktoken)$/i.test(name))).sort().flatMap(name => {
       const path = join(root, name)
       const info = statSync(path, { bigint: true })
       if (!info.isFile()) return []
       return [{ path, stamp: [path, info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join('\0') }]
     })
+    const role = root === roots[0] ? 'primary' : root === cudaRoot ? 'cuda' : onnx ? 'onnx' : `alternative-${alternatives}`
+    if (entries.length && !onnx && root !== roots[0] && root !== cudaRoot) alternatives++
+    return entries.map(entry => ({ ...entry, role }))
   })
 }
 
 /** Stream large weight files once per immutable revision. Never hold an
  * extra model in memory. The cheap stat pass also detects symlink swaps. */
-export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonly string[], onnx = false, signal?: AbortSignal) {
+export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonly string[], onnx = false, signal?: AbortSignal, cudaRoot?: string) {
   signal?.throwIfAborted()
   const settings = runtimeSettings(config)
-  const files = inventory(roots, onnx)
+  const files = inventory(roots, onnx, cudaRoot)
   if (onnx && (!files.some(f => f.path.endsWith('.onnx')) || !files.some(f => basename(f.path) === 'config.json')
     || !files.some(f => /^(tokenizer(?:_config)?\.json|vocab\.(?:json|txt)|spiece\.model)$/.test(basename(f.path))))) return undefined
   const revision = JSON.stringify(files)
-  const unchanged = () => { try { return JSON.stringify(inventory(roots, onnx)) === revision } catch { return false } }
+  const unchanged = () => { try { return JSON.stringify(inventory(roots, onnx, cudaRoot)) === revision } catch { return false } }
   // Worker topology controls scheduling, not the meaning of an embedding.
   // Bind the encoder to the model, tokenizer and exact inference artifacts.
   const hash = createHash('sha256').update(JSON.stringify([config.embeddingProvider, config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL]))
   if (onnx) hash.update(JSON.stringify(['onnx-q8-normalized-v1', LOCAL_MODEL_RUNTIME]))
   const shared = hash.copy()
-  for (const { path, stamp } of files) {
+  const legacy = onnx ? undefined : hash.copy()
+  if (!onnx) hash.update('accelerator-artifacts-v2')
+  for (const { path, stamp, role } of files) {
     let digest = digests.get(stamp)
     if (!digest) {
       const file = createHash('sha256')
@@ -65,13 +71,14 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
       if (digests.size >= 256) digests.clear()
       digests.set(stamp, digest)
     }
-    hash.update(JSON.stringify([onnx ? relative(roots[0]!, path).split(sep).join('/') : path, digest]))
+    hash.update(JSON.stringify(onnx ? [relative(roots[0]!, path).split(sep).join('/'), digest] : [role, basename(path), digest]))
+    legacy?.update(JSON.stringify([path, digest]))
     // The primary OpenVINO model and tokenizer must be identical even
     // when only one benchmark arm also has alternative CUDA weights.
     if (roots[0] && join(roots[0], basename(path)) === path) shared.update(JSON.stringify([basename(path), digest]))
   }
   if (!unchanged()) throw new Error('Embedding files changed while the local runtime was opening')
-  return { identity: hash.digest('hex'), sharedIdentity: shared.digest('hex'), settings, unchanged }
+  return { identity: hash.digest('hex'), legacyIdentity: legacy?.digest('hex'), sharedIdentity: shared.digest('hex'), settings, unchanged }
 }
 
 export function cpuModelLocation(config: KnowledgeConfig): { root: string; cache: string; model: string } {

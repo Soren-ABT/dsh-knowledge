@@ -957,7 +957,7 @@ export class KnowledgeService extends Service {
       roots.push(modelDir + '-int8', join(dirname(modelDir), 'model-int8'))
       if (cudaAssets) roots.push(cudaAssets.modelDir)
     }
-    const identity = await fingerprintRuntime(config, [...new Set(roots)])
+    const identity = await fingerprintRuntime(config, [...new Set(roots)], false, this.shutdown.signal, cudaAssets?.modelDir)
     if (!identity) throw new Error(`Missing local accelerator model`)
     this.shutdown.signal.throwIfAborted()
     const embedder = multi
@@ -986,14 +986,19 @@ export class KnowledgeService extends Service {
 
   private async bindAcceleration(prepared: Awaited<ReturnType<KnowledgeService['prepareAcceleration']>>): Promise<void> {
     if (!prepared) {
-      this.binding = undefined
       await this.disposeLocalEmbeddingWorkers()
+      this.binding = undefined
       return
     }
     const { embedder, identity, multi, lanes, device } = prepared
+    if (identity.legacyIdentity && this.store) {
+      const prefix = `local:${DEFAULT_LOCAL_MODEL}@`
+      await this.store.migrateEncoderTag(prefix + identity.legacyIdentity, prefix + identity.identity)
+    }
     // Resume can construct a fresh pool after a pause disposed the previous
     // one, so replace any surviving pool instead of leaking its children.
     const previous = this.localEmbedder
+    if (previous !== undefined && previous !== embedder) await previous.dispose()
     this.localEmbedder = embedder
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
@@ -1005,7 +1010,6 @@ export class KnowledgeService extends Service {
       embed: (texts, priority, signal) => embedder instanceof MultiLaneEmbedder
         ? embedder.embed(texts, priority, signal) : embedder.embed(texts, signal),
     }
-    if (previous !== undefined && previous !== embedder) await previous.dispose()
     if (!this.localEmbeddingEffectRegistered) {
       this.localEmbeddingEffectRegistered = true
       this.ctx.effect(() => async () => {

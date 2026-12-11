@@ -9,6 +9,8 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ChildShutdown } from './child-shutdown.js'
+import { untilAbort } from './shared-work.js'
 import { WorkerLines } from './worker-lines.js'
 import { ocrError } from './ocr-protocol.js'
 import { findLegacyOcr3Install, findManagedOcr3Install, ocr3RootGeneration, type OcrInstall } from './ocr3-release.js'
@@ -104,6 +106,7 @@ class OvisWorker {
    *  an unhandled 'error' event and could take down the host process. */
   private failed: Error | undefined
   private stopping?: Promise<void>
+  private readonly shutdown = new ChildShutdown('OvisOCR3')
   private warm = false
 
   constructor(private readonly install: OvisInstall) {
@@ -111,6 +114,7 @@ class OvisWorker {
       env: { ...process.env, PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    this.shutdown.observe(this.child)
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk))
     this.child.stderr.setEncoding('utf8')
@@ -172,7 +176,7 @@ class OvisWorker {
       // Retire this child and let other queued owners retry on a fresh one.
       this.failed ??= new Error('OvisOCR3 request cancelled')
       this.pending.get(id)?.reject(signal?.reason ?? this.failed)
-      void this.dispose()
+      void this.dispose().catch(reportOcrStopError)
     }
     try {
       if (this.failed) throw new OvisWorkerGoneError(this.failed)
@@ -211,7 +215,7 @@ class OvisWorker {
     catch {
       this.failed = ocrError('ocr_incomplete', 'Invalid or oversized OCR response')
       this.failAll(this.failed)
-      void this.dispose()
+      void this.dispose().catch(reportOcrStopError)
     }
   }
 
@@ -255,27 +259,24 @@ class OvisWorker {
     if (this.stopping) return this.stopping
     this.failed ??= new Error('OvisOCR3 worker disposed')
     this.failAll(this.failed)
-    const exited = this.child.exitCode !== null || this.child.signalCode !== null || this.child.pid === undefined
-    const closed = exited ? Promise.resolve() : new Promise<void>(resolve => {
-      const kill = setTimeout(() => { this.child.kill('SIGKILL') }, 2_000)
-      kill.unref()
-      this.child.once('exit', () => { clearTimeout(kill); resolve() })
-      this.child.stdin.end()
-      this.child.kill('SIGTERM')
-    })
-    this.stopping = Promise.all([closed, this.queue]).then(() => {})
+    this.child.stdin.end()
+    this.stopping = Promise.all([this.shutdown.stop(this.child, 'SIGTERM'), this.queue]).then(() => {})
+      .finally(() => { this.stopping = undefined })
     return this.stopping
   }
 }
 
 let worker: OvisWorker | undefined
-let retirement: Promise<void> | undefined
+const retiringOcr = new Set<OvisWorker>()
+function reportOcrStopError(error: unknown): void { console.warn('knowledge: OCR shutdown failed', error) }
 function retire(current: OvisWorker): Promise<void> {
   if (worker === current) worker = undefined
-  const joined = Promise.all([retirement, current.dispose()]).then(() => {})
-  retirement = joined
-  void joined.then(() => { if (retirement === joined) retirement = undefined })
-  return joined
+  retiringOcr.add(current)
+  return current.dispose().then(() => { retiringOcr.delete(current) })
+}
+async function drainOcr(): Promise<void> {
+  const results = await Promise.allSettled([...retiringOcr].map(retire))
+  for (const result of results) if (result.status === 'rejected') throw result.reason
 }
 // Disposing while another caller probes memory or waits for the shared worker
 // invalidates that caller even if a new request has since started.
@@ -371,7 +372,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     if (activeRequests === 0 && worker) {
       // Keep the same rolling page pool between adjacent scans, but release
       // its model server for embedding after the scan queue drains.
-      idleRelease = setTimeout(() => { void disposeOvis() }, 30_000)
+      idleRelease = setTimeout(() => { void disposeOvis().catch(reportOcrStopError) }, 30_000)
       idleRelease.unref()
     }
   }
@@ -382,7 +383,8 @@ export async function disposeOvis(): Promise<void> {
   clearTimeout(idleRelease)
   pendingAdmission = undefined
   const current = worker
-  await (current ? retire(current) : retirement)
+  if (current) await retire(current)
+  await drainOcr()
 }
 
 /**
@@ -398,7 +400,7 @@ async function recognizeOnSharedWorker(
 ): Promise<OvisResult> {
   let lastError: unknown
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (retirement) await retirement
+    if (retiringOcr.size) await untilAbort(drainOcr(), signal)
     signal?.throwIfAborted()
     if (started !== generation) throw new Error('OvisOCR3 worker disposed')
     // A warm child may have died while this request was queued. Refresh

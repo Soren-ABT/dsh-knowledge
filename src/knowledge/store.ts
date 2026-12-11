@@ -265,6 +265,7 @@ export interface Store {
    * decision A4). The caller embeds only the hashes missing from the result,
    * so re-embedding unchanged chunk text reuses the stored vector.
    */
+  migrateEncoderTag(previous: string, next: string): Promise<void>
   embeddingWidthFor(model: string): number | undefined
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]>
   /** Actual chunk count per document, for reconciling stale document metadata. */
@@ -877,6 +878,10 @@ class DomainStore implements Store {
     await this.chunkDb.deleteChunksByBase(baseId)
   }
 
+  migrateEncoderTag(previous: string, next: string): Promise<void> {
+    return this.writeDocuments(() => this.chunkDb.migrateEncoderTag(previous, next))
+  }
+
   embeddingWidthFor(model: string): number | undefined { return this.chunkDb.embeddingWidthFor(model) }
 
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {
@@ -1458,6 +1463,12 @@ class MemoryStore implements Store {
     for (const [id, chunk] of this.chunks) {
       if (chunk.baseId === baseId) this.chunks.delete(id)
     }
+  }
+
+  async migrateEncoderTag(previous: string, next: string): Promise<void> {
+    const update = (chunk: KnowledgeChunk) => chunk.embedding && chunk.embeddingModel === previous ? { ...chunk, embeddingModel: next } : chunk
+    for (const [id, chunk] of this.chunks) this.chunks.set(id, update(chunk))
+    for (const [id, stage] of this.staged) this.staged.set(id, { ...stage, chunks: stage.chunks.map(update) })
   }
 
   embeddingWidthFor(model: string): number | undefined {

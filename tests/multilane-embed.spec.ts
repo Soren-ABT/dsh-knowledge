@@ -298,6 +298,16 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes[0]?.enabled).toBe(false)
   }, 10_000)
 
+  it('keeps worker handles for a second stop after an unconfirmed exit', async () => {
+    const { pool } = await poolFor('igpu')
+    const lane = (pool as unknown as { lanes: Array<{ worker: { dispose(): Promise<void> } }> }).lanes[0]!
+    const stop = vi.spyOn(lane.worker, 'dispose').mockRejectedValueOnce(new Error('still stopping'))
+    await expect(pool.dispose()).rejects.toThrow('still stopping')
+    await expect(pool.embed(['text-1'])).rejects.toThrow('disposed')
+    await pool.dispose()
+    expect(stop).toHaveBeenCalledTimes(2)
+  })
+
   it('kills every lane child on dispose and rejects later work', async () => {
     const { pool, pids } = await poolFor('igpu,npu,cpu:2')
     await pool.embed(['text-1', 'text-2'])

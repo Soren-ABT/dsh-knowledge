@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { ChildShutdown } from '../src/knowledge/child-shutdown.js'
+import { EventEmitter } from 'node:events'
+import type { ChildProcess } from 'node:child_process'
+import { describe, expect, it, vi } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { WorkerLines } from '../src/knowledge/worker-lines.js'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -9,6 +12,27 @@ import { completeIgpuModel, IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
 const worker = fileURLToPath(new URL('./fixtures/fake-igpu-worker.mjs', import.meta.url))
 
 describe('IgpuEmbedder child generations', () => {
+  it.each(['close', 'exit'])('retains a worker that missed its shutdown deadline until %s', async event => {
+    vi.useFakeTimers()
+    try {
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: vi.fn(() => true) })
+      const handle = child as unknown as ChildProcess
+      const stopping = new ChildShutdown('test', 20, 40)
+      stopping.observe(handle)
+      const first = stopping.stop(handle, 'SIGTERM')
+      const rejected = expect(first).rejects.toThrow('exit was not confirmed')
+      await vi.advanceTimersByTimeAsync(41)
+      await rejected
+      expect(stopping.pending).toBe(true)
+      expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']])
+      const retry = stopping.drain()
+      expect(child.kill).toHaveBeenCalledTimes(3)
+      child.emit(event)
+      await retry
+      expect(stopping.pending).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
   it('distinguishes partial exports from working standalone IR and tokenizer pairs', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-ir-inventory-'))
     try {

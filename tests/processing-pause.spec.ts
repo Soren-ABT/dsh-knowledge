@@ -524,6 +524,29 @@ describe('processing pause (service)', () => {
     await service.setConfig({ localEmbeddingDevice: 'cpu' })
   })
 
+  it('keeps identical accelerator artifacts portable and distinguishes the exact legacy path tag', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kb-portable-model-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const { mkdir } = await import('node:fs/promises')
+    const { fingerprintRuntime } = await import('../src/knowledge/embedding-runtime.js')
+    const config = (await mountService({})).getConfig()
+    const fingerprint = async (location: string) => {
+      const paths = ['primary', 'alternate', 'native'].map(key => join(root, location, key))
+      for (const [index, path] of paths.entries()) {
+        await mkdir(path, { recursive: true })
+        await writeFile(join(path, 'config.json'), JSON.stringify({ index }))
+      }
+      return (await fingerprintRuntime(config, paths, false, undefined, paths[2]))!
+    }
+    const first = await fingerprint('first'), moved = await fingerprint('moved')
+    expect(first.identity).toBe(moved.identity)
+    expect(first.legacyIdentity).not.toBe(moved.legacyIdentity)
+    expect(first.sharedIdentity).toBe(moved.sharedIdentity)
+    await writeFile(join(root, 'moved', 'native', 'config.json'), 'different model')
+    expect(moved.unchanged()).toBe(false)
+    expect(first.unchanged()).toBe(true)
+  })
+
   it('binds accelerators to their model and worker settings and reopens the pool on a configuration change', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

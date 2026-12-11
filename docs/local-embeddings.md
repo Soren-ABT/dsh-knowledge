@@ -131,3 +131,9 @@ lane's `backend`, `qualified`, `calibrated`, `cosine`, `pending` and
 share. A blocked lane reports `blockedReason`. The main GPU's operator control
 only parks that lane. Use **Pause** in the pipeline header to release the
 whole inference pool.
+
+### Moving local accelerator models
+
+The encoder fingerprint covers the role, filename and contents of each model and tokenizer artifact. Moving identical artifacts leaves vectors searchable without inference. The runtime separately checks the open files for changes while it is serving work.
+
+For a database created by an older integration build, start this version once with the original model paths before moving them. It verifies the old fingerprint and updates matching vector labels in resumable batches. Other model generations remain untouched. If an old model directory was already moved, restore its original layout for this one-time upgrade or rebuild the affected base. The plugin cannot verify an unknown legacy fingerprint from its model name alone.

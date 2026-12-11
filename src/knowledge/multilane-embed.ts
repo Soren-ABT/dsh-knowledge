@@ -608,6 +608,7 @@ export class MultiLaneEmbedder {
   private startingQueries = 0
   private liveFailure: Error | undefined
   private disposed = false
+  private stopping?: Promise<void>
   private mainGeneration = 0
   private mainPaused = false
   private ocrPaused = false
@@ -915,20 +916,21 @@ export class MultiLaneEmbedder {
     try { return await promise } finally { signal?.removeEventListener('abort', cancel) }
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return
+  dispose(): Promise<void> {
+    if (this.stopping) return this.stopping
     this.disposed = true
     const error = new Error('multi-lane embedder disposed')
     this.failQueued(error)
     for (const call of [...this.activeCalls]) this.fail(call, error)
     this.notify()
-    const loops = this.lanes
-      .map(lane => lane.loop)
-      .filter((loop): loop is Promise<void> => loop !== undefined)
-    // Killing a worker rejects its in-flight request, which lets the lane loop
-    // observe disposal and exit; waiting for both prevents orphan children.
-    await Promise.allSettled(this.lanes.map(lane => lane.worker.dispose()))
-    await Promise.allSettled(loops)
+    this.stopping = this.stopWorkers().finally(() => { this.stopping = undefined })
+    return this.stopping
+  }
+
+  private async stopWorkers(): Promise<void> {
+    const results = await Promise.allSettled(this.lanes.map(lane => lane.worker.dispose()))
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+    await Promise.allSettled([this.ready, ...this.lanes.map(lane => lane.loop)])
     this.lanes.length = 0
     this.waiters.length = 0
   }
@@ -1065,7 +1067,10 @@ export class MultiLaneEmbedder {
       if (interrupted()) return
       const reason = errorMessage(failure)
       this.options.logger?.warn(`knowledge: embedding lane ${lane.device} failed to qualify with ${lane.modelDir}: ${reason}; retrying with ${fallback}`)
-      await lane.worker.dispose().catch(() => {})
+      try { await lane.worker.dispose() } catch (error) {
+        this.disableLane(lane, errorMessage(error))
+        return
+      }
       if (interrupted()) return
       lane.cuda = false
       lane.worker = this.createWorker(lane, fallback)
@@ -1091,7 +1096,10 @@ export class MultiLaneEmbedder {
     lane.qualified = false
     lane.calibrated = false
     lane.shortNpu = false
-    await lane.worker.dispose().catch(() => {})
+    try { await lane.worker.dispose() } catch (error) {
+      this.disableLane(lane, errorMessage(error))
+      return
+    }
     if (this.disposed) return
     lane.worker = this.createWorker(lane, lane.modelDir)
     await this.qualify(lane)
@@ -1199,7 +1207,10 @@ export class MultiLaneEmbedder {
     lane.calibrated = false
     lane.lastError = reason
     this.options.logger?.warn(`knowledge: embedding lane ${lane.device} disabled: ${reason}`)
-    void lane.worker.dispose().catch(() => {})
+    void lane.worker.dispose().catch(error => {
+      lane.lastError = errorMessage(error)
+      this.options.logger?.warn(`knowledge: embedding lane ${lane.device} shutdown failed: ${lane.lastError}`)
+    })
   }
 
   private async runLane(lane: Lane): Promise<void> {
@@ -1523,7 +1534,10 @@ export class MultiLaneEmbedder {
     lane.qualified = false
     lane.lastError = message
     this.options.logger?.warn(`knowledge: embedding lane ${lane.device} failed and was disabled: ${message}`)
-    void lane.worker.dispose().catch(() => {})
+    void lane.worker.dispose().catch(error => {
+      lane.lastError = errorMessage(error)
+      this.options.logger?.warn(`knowledge: embedding lane ${lane.device} shutdown failed: ${lane.lastError}`)
+    })
     const live = this.lanes.filter(candidate => candidate !== lane && candidate.enabled)
     for (const job of batch) {
       if (job.call.settled) continue

@@ -331,6 +331,25 @@ describe('document metadata in SQLite', () => {
     } finally { reader.close(); plan.close() }
   })
 
+  it('migrates only the verified encoder label in published vectors and staged checkpoints', async () => {
+    const path = await storagePath()
+    const db = new ChunkDatabase(path)
+    try {
+      const doc = documentOf(1)
+      db.putDocumentRow(doc)
+      const chunk = { id: 'first', docId: doc.id, baseId: doc.baseId, index: 0, text: 'old space', embedding: [1, 0], embeddingModel: 'legacy' }
+      const other = { ...chunk, id: 'other', index: 1, embeddingModel: 'unknown' }
+      db.putChunks([chunk, other])
+      db.stageDocumentGeneration(doc, [chunk, other])
+      await db.migrateEncoderTag('legacy', 'portable')
+      await db.migrateEncoderTag('legacy', 'portable')
+      for (const rows of [db.listChunksByDoc(doc.id), db.getStagedDocumentGeneration(doc.id)!.chunks]) {
+        expect(rows.map(row => row.embeddingModel)).toEqual(['portable', 'unknown'])
+        expect(rows.map(row => row.embedding)).toEqual([[1, 0], [1, 0]])
+      }
+    } finally { db.close() }
+  })
+
   it('invalidates projected ACLs on another connection and respects published journal rows', async () => {
     const path = await storagePath()
     const { domain } = fakeDomain()
