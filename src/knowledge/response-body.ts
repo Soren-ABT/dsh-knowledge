@@ -1,6 +1,6 @@
 /** Bound the actual decoded response bytes even when the declared length is absent or incorrect. */
 export async function readResponseBytes(
-  response: Response, maximum: number, signal: AbortSignal, tooLarge: () => Error,
+  response: Response, maximum: number, signal: AbortSignal, tooLarge: () => Error, preallocated = false,
 ): Promise<Uint8Array> {
   signal.throwIfAborted()
   const declared = response.headers.get('content-length')
@@ -10,7 +10,7 @@ export async function readResponseBytes(
   }
   if (!response.body) return new Uint8Array()
   const reader = response.body.getReader()
-  let bytes = new Uint8Array(0)
+  let bytes = new Uint8Array(preallocated ? maximum : 0)
   let size = 0
   const cancel = () => { void reader.cancel().catch(() => undefined) }
   signal.addEventListener('abort', cancel, { once: true })

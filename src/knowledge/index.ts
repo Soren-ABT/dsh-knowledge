@@ -2976,6 +2976,7 @@ export class KnowledgeService extends Service {
       const extracted = await this.extractDocumentText({
         baseId: input.baseId, documentId, fileName: input.name, mimeType, bytes: input.bytes, signal,
       })
+      input.releaseBytes?.()
       if (!extracted.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(input.baseId)
       const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, title, extracted.text,

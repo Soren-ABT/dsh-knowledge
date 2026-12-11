@@ -568,6 +568,38 @@ describe('SharePoint Graph vocabulary', () => {
     expect(client.downloadItem).not.toHaveBeenCalled()
   })
 
+  it('bounds simultaneous Graph downloads and releases source bytes before embedding finishes', async () => {
+    const { Capacity } = await import('../src/knowledge/shared-work.js')
+    const budget = new Capacity(2)
+    const live = { id: 'item', name: 'notes.md', size: 2, file: {}, eTag: 'v1' }
+    const downloadItem = vi.fn(async () => new Uint8Array([65, 66]))
+    const client = { validateCursor, downloadItem, permissions: async () => [],
+      get: async (url: string) => url.includes('/items/') ? live : { value: [live], deltaLink: 'https://graph.test/v1.0/delta?token=end' } } as unknown as GraphClient
+    let release!: () => void, finish!: () => void, started!: () => void
+    const parsing = new Promise<void>(r => { started = r })
+    const embedding = new Promise<void>(r => { finish = r })
+    const host: SharePointSyncHost = { findDocument: async () => undefined, remove: async () => {}, ingest: async input => {
+      if (!release) {
+        expect(input.bytes.byteLength).toBe(2); release = input.releaseBytes!; started()
+        await embedding; expect(() => input.bytes).toThrow(/released/)
+      }
+      return { action: 'created', documentId: 'ok' }
+    } }
+    const run = (baseId: string) => syncSharePoint({ baseId, source: { target: 'drive', driveId: baseId },
+      sourceBudget: budget, client, host })
+    const first = run('one')
+    await parsing
+    const second = run('two')
+    try {
+      await new Promise<void>(r => setImmediate(r))
+      expect(downloadItem).toHaveBeenCalledTimes(1)
+      release()
+      expect((await second).created).toBe(1)
+      expect(downloadItem).toHaveBeenCalledTimes(2)
+    } finally { finish() }
+    expect((await first).created).toBe(1)
+  })
+
   it('requests a fresh enumeration after a folder-only incremental event', async () => {
     const client = { validateCursor, get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)

@@ -14,6 +14,8 @@
 
 import { createHash } from 'node:crypto'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { sourceBufferBudget } from './source-files.js'
+import type { Capacity } from './shared-work.js'
 import { readJsonResponse, readResponseBytes } from './response-body.js'
 import type {
   SharePointAclEntry,
@@ -101,6 +103,8 @@ export interface SharePointIngestInput {
   readonly name: string
   readonly mimeType?: string
   readonly bytes: Uint8Array
+  /** Drop the bounded download buffer once the original has been parsed. */
+  readonly releaseBytes?: () => void
   readonly reconciliation?: string
   /** Renew the version-bound grant after potentially long parsing or a pause. */
   readonly grantEpoch?: AbortSignal
@@ -233,6 +237,8 @@ export class GraphClient {
     driveId: string,
     itemId: string,
     signal?: AbortSignal,
+    maximum = SHAREPOINT_MAX_FILE_BYTES,
+    reserved = false,
   ): Promise<Uint8Array> {
     const token = await this.token()
     // Bound the request and the body: Graph redirects to a storage host and an
@@ -251,8 +257,9 @@ export class GraphClient {
       await response.body?.cancel().catch(() => {})
       throw new Error(`SharePoint download failed (${response.status})`)
     }
-    return readResponseBytes(response, SHAREPOINT_MAX_FILE_BYTES, combined, () =>
-      new GraphFileTooLarge(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`))
+    return readResponseBytes(response, Math.min(maximum, SHAREPOINT_MAX_FILE_BYTES), combined, () =>
+      maximum < SHAREPOINT_MAX_FILE_BYTES ? new Error('SharePoint response exceeds its reserved size or changed during download') :
+      new GraphFileTooLarge(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`), reserved)
   }
 
   /** Resolve a stable identity once per sync. Do not infer membership from
@@ -431,6 +438,7 @@ export interface SharePointSyncOptions {
   readonly directorySids?: boolean
   readonly maxPages?: number
   readonly maxItems?: number
+  readonly sourceBudget?: Capacity
   readonly maxFileBytes?: number
 }
 
@@ -583,25 +591,29 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           }
         }
         await options.checkpoint?.()
-        const bytes = await client.downloadItem(source.driveId, item.id, signal)
-        if (bytes.byteLength > maxFileBytes) {
-          await withdraw(`File exceeds the ${maxFileBytes} byte sync limit`)
-          continue
-        }
-        const acl = await refreshGrant()
-        const result = await host.ingest({
-          baseId,
-          driveId: source.driveId,
-          ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
-          itemId: item.id,
-          relPath: sharePointRelPath(current) ?? current.name,
-          reconciliation: source.reconciliation,
-          name: current.name,
-          refreshGrant, grantEpoch,
-          ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
-          bytes,
-          acl,
-        })
+        const budget = options.sourceBudget ?? sourceBufferBudget
+        const known = Number.isSafeInteger(current.size) && current.size! >= 0 ? current.size : undefined
+        if (known !== undefined && known > budget.limit) throw new Error('SharePoint source exceeds DSH_KNOWLEDGE_SOURCE_BUFFER_MIB')
+        const maximum = Math.min(maxFileBytes, budget.limit, SHAREPOINT_MAX_FILE_BYTES, known ?? Infinity)
+        const release = await budget.acquire(Math.max(1, maximum), signal)
+        let body: Uint8Array | undefined
+        const releaseBytes = () => { body = undefined; release() }
+        let result: Awaited<ReturnType<SharePointSyncHost['ingest']>>
+        try {
+          await options.checkpoint?.()
+          body = await client.downloadItem(source.driveId, item.id, signal, maximum, true)
+          if (body.byteLength > maximum) throw new Error('SharePoint download exceeded its reservation')
+          const acl = await refreshGrant()
+          result = await host.ingest({
+            baseId, driveId: source.driveId,
+            ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
+            itemId: item.id, relPath: sharePointRelPath(current) ?? current.name,
+            reconciliation: source.reconciliation, name: current.name, refreshGrant, grantEpoch,
+            ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
+            get bytes() { if (!body) throw new Error('SharePoint download was released'); return body },
+            releaseBytes, acl,
+          })
+        } finally { releaseBytes() }
         clearItem(item.id)
         if (result.action === 'created') created += 1
         else if (result.action === 'updated') updated += 1
