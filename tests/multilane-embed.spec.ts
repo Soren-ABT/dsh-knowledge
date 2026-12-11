@@ -457,6 +457,33 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes.filter(lane => lane.backend === 'cuda').every(lane => !lane.qualified)).toBe(true)
   })
 
+  it('bounds CUDA batches beside a warm OCR engine and preempts for cold starts', async () => {
+    const { pool, log } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 4731,
+    })
+    pool.setOcrActive(true, true)
+    await pool.embed(Array.from({ length: 48 }, (_, i) => 'text-' + i))
+    const work = recordedTexts(log).filter(row => row.device === 'main')
+    expect(work.length).toBeGreaterThan(0)
+    expect(work.every(row => row.texts.length <= 8)).toBe(true)
+    expect(pool.status()).toMatchObject({ ocrActive: true, mainGpuAllowed: true })
+    pool.setOcrActive(true, false)
+    expect(pool.status()).toMatchObject({ ocrActive: true, mainGpuAllowed: false })
+    expect(pool.status().lanes[0]?.qualified).toBe(false)
+  })
+
+  it('honors the reserve even if only a reduced batch would be launched', async () => {
+    const { pool, log } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 4590,
+    })
+    pool.setOcrActive(true, true)
+    await pool.embed(['text-1', 'text-2'])
+    expect(batches(log).some(row => row.device === 'main')).toBe(false)
+    expect(pool.status().lanes[0]?.blockedReason).toContain('4608')
+  })
+
   it('does not load another CUDA worker when only one fits', async () => {
     const { pool } = await poolFor('main,cpu:1', {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native', workers: 2 },

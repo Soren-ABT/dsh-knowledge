@@ -316,10 +316,10 @@ function gpuFreeMiB(device: string): Promise<number | undefined> {
   })
 }
 
-let ocrActivityListener: ((active: boolean) => void) | undefined
+let ocrActivityListener: ((active: boolean, resident: boolean) => void) | undefined
 
 /** Lets the host park GPU bulk lanes while an OCR request runs. */
-export function setOcrActivityListener(listener: ((active: boolean) => void) | undefined): void {
+export function setOcrActivityListener(listener: ((active: boolean, resident: boolean) => void) | undefined): void {
   ocrActivityListener = listener
 }
 
@@ -342,7 +342,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): 
   clearTimeout(idleRelease)
   activeRequests++
   try {
-    ocrActivityListener?.(true)
+    ocrActivityListener?.(true, worker?.resident === true)
     // The startup reserve applies to a cold engine. A warm engine already
     // owns its allocation and must not be denied by its own VRAM usage.
     const limit = ocrMinFreeGpuMiB()
@@ -374,7 +374,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): 
       ? error
       : ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
   } finally {
-    ocrActivityListener?.(false)
+    ocrActivityListener?.(false, worker?.resident === true)
     activeRequests--
     if (activeRequests === 0 && worker) {
       // Keep the same rolling page pool between adjacent scans, but release

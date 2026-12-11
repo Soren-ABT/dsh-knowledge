@@ -783,14 +783,9 @@ export class KnowledgeService extends Service {
     return { allowed, supported: true }
   }
 
-  /**
-   * Park CPU and discrete-GPU bulk embedding before an interactive model call.
-   * In-flight batches are discarded and requeued so the model gets the cores and
-   * the card immediately; iGPU and NPU lanes keep working.
-   */
-  /** Parks the discrete-GPU lane while OCR owns the card. */
-  setEmbeddingOcrActive(active: boolean): void {
-    if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active)
+  /** A cold OCR engine has priority when allocating its weights and cache. */
+  setEmbeddingOcrActive(active: boolean, resident = false): void {
+    if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active, resident)
   }
 
   private setEmbeddingSearchActive(active: boolean): void {
@@ -1006,9 +1001,9 @@ export class KnowledgeService extends Service {
     this.processingQueue = new ProcessingQueue(Math.min(8, this.getConfig().importConcurrency ?? 2))
     void this.autoProvisionLocalModels()
     this.configureLocalEmbedding()
-    setOcrActivityListener(active => {
+    setOcrActivityListener((active, resident) => {
       this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
-      this.setEmbeddingOcrActive(this.activeOcrRequests > 0)
+      this.setEmbeddingOcrActive(this.activeOcrRequests > 0, resident)
     })
     // A model request needs the discrete GPU and CPU cores immediately. Park
     // bulk lanes for the request and resume when the turn goes idle.

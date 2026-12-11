@@ -216,6 +216,7 @@ interface Lane extends EmbeddingLaneDescriptor {
   worker: IgpuEmbedder
   cuda: boolean
   shortNpu: boolean
+  reducedBatch?: boolean
   readonly replica: number
   modelDir: string
   enabled: boolean
@@ -587,6 +588,7 @@ export class MultiLaneEmbedder {
   private mainGeneration = 0
   private mainPaused = false
   private ocrPaused = false
+  private ocrRunning = false
   private interactiveMainPaused = false
   private cpuPaused = false
   private searchPaused = false
@@ -687,14 +689,20 @@ export class MultiLaneEmbedder {
   }
 
   /**
-   * Pause the discrete-GPU lane while OCR runs. Unlike the manual pause this
-   * resets by itself, and unlike interactive preemption it leaves CPU lanes
-   * alone because OCR needs the card, not every core.
+   * Only share with an already-resident OCR engine, and only with a single
+   * CUDA worker behind a real VRAM check. A cold OCR model must allocate
+   * before CUDA can size its embedding batch against the remaining space.
    */
-  setOcrActive(active: boolean): void {
-    if (this.ocrPaused === active) return
-    this.ocrPaused = active
-    if (active) this.releaseMainGpu('embedding lane preempted for OCR')
+  setOcrActive(active: boolean, resident = false): void {
+    const main = this.lanes.filter(lane => lane.enabled && lane.kind === 'main')
+    const share = resident && main.length === 1 && main[0]?.cuda === true
+      && (this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT) > 0
+    const pause = active && !share
+    if (this.ocrRunning === active && this.ocrPaused === pause) return
+    this.ocrRunning = active
+    this.ocrPaused = pause
+    if (pause) this.releaseMainGpu('embedding lane preempted for OCR')
+    else this.mainAdmission.invalidate()
     this.notify()
   }
 
@@ -798,7 +806,7 @@ export class MultiLaneEmbedder {
         }
       }),
       mainGpuAllowed: !(this.mainPaused || this.interactiveMainPaused || this.ocrPaused),
-      ocrActive: this.ocrPaused,
+      ocrActive: this.ocrRunning,
       interactivePaused: this.cpuPaused,
       searchActive: this.searchPaused,
       texts: this.totalTexts,
@@ -1217,7 +1225,8 @@ export class MultiLaneEmbedder {
     // waiting behind a single CPU forward pass while the dGPU sits idle.
     const hasCuda = !this.mainParked() && this.lanes.some(other =>
       other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
-    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, 64)
+    const cudaCap = lane.reducedBatch || this.ocrRunning ? 8 : 64
+    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, cudaCap)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
       if (lane.shortNpu) {
@@ -1248,7 +1257,13 @@ export class MultiLaneEmbedder {
   private coldAdmission(lane: Lane, result: MainGpuAdmissionResult): MainGpuAdmissionResult {
     if (!result.allowed || result.freeMiB === undefined || !lane.cuda || lane.qualified) return result
     const reserve = clampInteger(finiteNumber(this.options.mainGpuMinFreeMiB, MAIN_GPU_MIN_FREE_DEFAULT), 0, MAIN_GPU_MIN_FREE_MAX)
-    const required = reserve + (lane.replica + 1) * 3072
+    // An eight-row packed batch fits in a smaller budget. Do not borrow
+    // from the operator reserve, even for the primary worker. Large batches
+    // and secondary processes need room for their own activation buffers.
+    const requested = clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, 64)
+    const perWorker = requested > 32 ? 4608 : requested > 16 ? 3584 : 3072
+    lane.reducedBatch = lane.replica === 0 && result.freeMiB < reserve + perWorker
+    const required = reserve + (lane.reducedBatch ? 2560 : (lane.replica + 1) * perWorker)
     if (result.freeMiB >= required) return result
     return { allowed: false, freeMiB: result.freeMiB,
       blockedReason: `CUDA worker ${lane.replica + 1} needs ${required} MiB free including the ${reserve} MiB reserve` }
@@ -1257,6 +1272,10 @@ export class MultiLaneEmbedder {
   private applyMainAdmission(lane: Lane, result: MainGpuAdmissionResult): void {
     // Clear stale values when a probe fails; status must not report an old
     // free-memory figure as if it were current.
+    if (lane.reducedBatch && lane.qualified && result.freeMiB !== undefined
+      && result.freeMiB >= (this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT) + 4608) {
+      lane.reducedBatch = false
+    }
     lane.freeMiB = result.freeMiB
     lane.blockedReason = result.allowed ? undefined : result.blockedReason
     if (!result.allowed && this.lastMainAdmissionAllowed !== false) {
