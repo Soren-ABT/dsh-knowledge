@@ -19,6 +19,18 @@ describe('physical CUDA admission', () => {
     expect(call.mock.calls.filter(([name]) => name === 'runtime-python')).toHaveLength(1)
     expect(env.CUDA_VISIBLE_DEVICES).toBe(visible)
   })
+  it.each([first, other])('cross-checks the numeric vLLM mask against the selected UUID (%s)', async verified => {
+    const env = { CUDA_VISIBLE_DEVICES: first }
+    const device = new CudaDevice('python', env, async (command, args, active) => {
+      if (command === 'nvidia-smi') return args[1] === '--query-gpu=index' ? '2' : first + ', 17000'
+      return active.CUDA_VISIBLE_DEVICES === '2' ? verified : first
+    })
+    await device.freeMiB()
+    if (verified === first) {
+      expect(await device.ocrWorkerEnv()).toMatchObject({ CUDA_VISIBLE_DEVICES: '2', CUDA_DEVICE_ORDER: 'PCI_BUS_ID' })
+    } else await expect(device.ocrWorkerEnv()).rejects.toThrow(/does not match/)
+    expect(device.workerEnv(env).CUDA_VISIBLE_DEVICES).toBe(first)
+  })
   it('declines an unverified or hidden device', async () => {
     const call = vi.fn(async (command: string) => command === 'nvidia-smi' ? other + ', 8000' : first)
     await expect(new CudaDevice('python', {}, call).freeMiB()).rejects.toThrow(/verify/)

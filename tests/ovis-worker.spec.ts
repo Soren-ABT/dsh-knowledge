@@ -49,6 +49,7 @@ lines.on('line', async line => {
     writeFileSync(gate + '.started', String(process.pid))
     while (!existsSync(gate + '.release')) await delay(10)
   }
+  if (process.env.OVIS_TEST_RPC) writeFileSync(process.env.OVIS_TEST_RPC, process.env.VLLM_RPC_BASE_PATH || '')
   if (process.env.OVIS_TEST_REPLY === 'hang') return
   if (process.env.OVIS_TEST_REPLY === 'null') { process.stdout.write('null\\n'); return }
   if (process.env.OVIS_TEST_REPLY) {
@@ -71,6 +72,24 @@ lines.on('line', async line => {
 }
 
 describe('shared OvisOCR3 worker lifecycle', () => {
+  it.runIf(process.platform === 'linux')('keeps IPC sockets short and private even under a long temporary path', async () => {
+    const dir = await fakeOvisInstall()
+    const tmp = join(dir, 'long'.repeat(28))
+    await mkdir(tmp)
+    vi.stubEnv('TMPDIR', tmp)
+    vi.stubEnv('VLLM_RPC_BASE_PATH', undefined)
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_RPC', join(dir, 'rpc'))
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'ok', pages: 1, page_results: [{ page: 1, text: 'text' }] }))
+    await ovisOcrPdfPages(Buffer.from('scan'))
+    const ipc = await readFile(join(dir, 'rpc'), 'utf8')
+    expect(ipc).toMatch(/^\/tmp\/kb-ocr-/)
+    expect(Buffer.byteLength(ipc) + 37).toBeLessThanOrEqual(107)
+    expect(existsSync(ipc)).toBe(true)
+    await disposeOvis()
+    expect(existsSync(ipc)).toBe(false)
+  })
+
   it.runIf(process.platform !== 'win32')('preserves an active scan and its CPU cache across another mount pausing and unloading', async () => {
     const root = await fakeOvisInstall()
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')

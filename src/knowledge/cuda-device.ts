@@ -29,6 +29,22 @@ export class CudaDevice {
     return this.uuid ? { ...env, CUDA_VISIBLE_DEVICES: this.uuid } : env
   }
 
+  /** The pinned vLLM release parses CUDA_VISIBLE_DEVICES as numeric NVML
+   * indices. Verify the proposed PCI-ordered CUDA mask against the driver's
+   * original UUID before handing that mask to the OCR process. */
+  async ocrWorkerEnv(): Promise<NodeJS.ProcessEnv> {
+    if (!this.uuid && !this.env.CUDA_VISIBLE_DEVICES?.trim().startsWith('GPU-')) return this.env
+    const readId = async (env: NodeJS.ProcessEnv) =>
+      (await this.call(this.python, ['-I', '-S', '-c', identity], env)).trim()
+    const id = this.uuid ?? await readId(this.env)
+    if (!uuidPattern.test(id)) throw new Error('Cannot identify the selected OCR GPU')
+    const index = (await this.call('nvidia-smi', [`--id=${id}`, '--query-gpu=index', '--format=csv,noheader,nounits'], this.env)).trim()
+    if (!/^\d+$/.test(index)) throw new Error('Cannot resolve the OCR GPU index')
+    const env = { ...this.env, CUDA_VISIBLE_DEVICES: index, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' }
+    if ((await readId(env)).toLowerCase() !== id.toLowerCase()) throw new Error('The OCR GPU index does not match the selected CUDA device')
+    return env
+  }
+
   async freeMiB(): Promise<number> {
     const visible = this.env.CUDA_VISIBLE_DEVICES ?? this.env.NVIDIA_VISIBLE_DEVICES
     if (visible !== undefined && ['', '-1', 'none', 'void'].includes(visible.split(',')[0]!.trim())) throw new Error('No CUDA device is visible')

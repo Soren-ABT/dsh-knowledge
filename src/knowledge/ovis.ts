@@ -8,6 +8,7 @@
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { CudaDevice } from './cuda-device.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -110,12 +111,24 @@ class OvisWorker {
   private stopping?: Promise<void>
   private readonly shutdown = new ChildShutdown('OvisOCR3')
   private warm = false
+  private readonly rpcDirectory?: string
 
-  constructor(private readonly install: OvisInstall, device?: CudaDevice) {
-    this.child = spawn(install.python, ['-m', 'ovisocr3_pipeline', 'worker', '--model-dir', install.modelDir], {
-      env: { ...(device?.workerEnv(process.env) ?? process.env), PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+  constructor(private readonly install: OvisInstall, workerEnv: NodeJS.ProcessEnv) {
+    // vLLM appends a UUID to its IPC root. A long TMPDIR can exceed
+    // the Linux Unix-domain socket limit before the model even loads.
+    const env: NodeJS.ProcessEnv = { ...workerEnv, PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' }
+    if (process.platform === 'linux' && !env.VLLM_RPC_BASE_PATH && Buffer.byteLength(tmpdir()) + 37 > 107) {
+      this.rpcDirectory = mkdtempSync('/tmp/kb-ocr-')
+      env.VLLM_RPC_BASE_PATH = this.rpcDirectory
+    }
+    try {
+      this.child = spawn(install.python, ['-m', 'ovisocr3_pipeline', 'worker', '--model-dir', install.modelDir], {
+        env, stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    } catch (error) {
+      if (this.rpcDirectory) rmSync(this.rpcDirectory, { recursive: true, force: true })
+      throw error
+    }
     this.shutdown.observe(this.child)
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk))
@@ -262,7 +275,9 @@ class OvisWorker {
     this.failed ??= new Error('OvisOCR3 worker disposed')
     this.failAll(this.failed)
     this.child.stdin.end()
-    this.stopping = Promise.all([this.shutdown.stop(this.child, 'SIGTERM'), this.queue]).then(() => {})
+    this.stopping = Promise.all([this.shutdown.stop(this.child, 'SIGTERM'), this.queue]).then(async () => {
+      if (this.rpcDirectory) await rm(this.rpcDirectory, { recursive: true, force: true })
+    })
       .finally(() => { this.stopping = undefined })
     return this.stopping
   }
@@ -426,7 +441,13 @@ async function recognizeOnSharedWorker(
     }
     signal?.throwIfAborted()
     if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
-    const current = ownerState.worker ??= new OvisWorker(install, device)
+    if (!ownerState.worker) {
+      const env = await device.ocrWorkerEnv()
+      signal?.throwIfAborted()
+      if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
+      ownerState.worker = new OvisWorker(install, env)
+    }
+    const current = ownerState.worker
     try {
       return await current.recognize(bytes, required, force, signal)
     } catch (error) {
