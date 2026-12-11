@@ -1234,6 +1234,7 @@ Back up all of these together:
 | --- | --- |
 | `$DSH_HOME/storages/knowledge-chunks.sqlite` | Document rows, chunks, FTS, vectors, usage, notifications, managed-user controls |
 | `$DSH_HOME/storages/knowledge.json` | DSH domain unit: bases, groups, config overrides, default base, local admin password hash |
+| `knowledge-store-owner.json` beside the SQLite file, plus any `knowledge-stores/` directory | Storage identity and separate material directories for additional databases |
 | `$DSH_HOME/storages/knowledge-raw/` | Original bytes for uploaded files and URL snapshots |
 | `$DSH_HOME/storages/knowledge-artifacts/` | Parsed artifacts, revisions, and generation staging |
 | `$DSH_HOME/cache/dsh-knowledge/local-models/` | Downloaded local models; optional because they can be downloaded again |
@@ -1262,13 +1263,15 @@ try { db.prepare("VACUUM INTO ?").run(process.env.OUT) } finally { db.close() }'
 Restore procedure:
 
 1. Stop the service.
-2. Put the database, `knowledge.json`, `knowledge-raw`, and `knowledge-artifacts` back under the same `DSH_HOME` paths.
+2. Restore the database under the same filename together with `knowledge.json`, its ownership receipt, originals, parsed artifacts and any `knowledge-stores` subdirectories. See [storage identity](durability.md#storage-identity-and-incomplete-restores).
 3. Restore the profile files and any external AD or group policy files.
 4. Start the service and check `GET /knowledge/bases` and `GET /knowledge/setup-status`.
 5. Run a small search and open one citation.
 6. If chunks are missing but raw files are present, reindex the affected documents.
 
 A path import or directory source stores an absolute `sourcePath`. Restoring to a different host path requires rebinding that source path; otherwise the stored raw copy is still searchable, but a rescan will fail.
+
+When the viewer says **Saved passages**, the original text and a matching parsed copy could not be recovered. You can read and scroll the passages. Positions and line numbers then describe that view. Restore the original or its verified parsed artifact before rebuilding such a document.
 
 ### 7.7 Recovery from an interrupted import
 

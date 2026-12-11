@@ -48,3 +48,5 @@ On a scan, an outline can cover a whole detected block. A box indicates where th
 | A numerical or exhaustive answer seems plausible | Verify the rows, units, date and scope in the original. Use a structured calculation or a complete inventory when every row matters. |
 
 For all controls and import formats see the [usage reference](USAGE.md). Administrators can use the [IT runbook](it-runbook.md) to investigate permissions, provider health, and indexing.
+
+If a citation says **Saved passages**, you are seeing text recovered from an older index. Its numbers refer to that passage view. An original file or a verified parsed copy is needed to restore precise document positions.

@@ -87,6 +87,12 @@ documents with no passages; the Knowledge panel shows `Index incomplete` with a
 documents, so a partial rebuild resumes after a restart instead of starting
 over.
 
+## Storage identity and incomplete restores
+
+The first database in a storage directory keeps the existing `knowledge-raw` and `knowledge-artifacts` paths. A `knowledge-store-owner.json` receipt binds them to that database’s filename and persistent identity. Additional new databases in the same directory use private material directories under `knowledge-stores`. Keep those directories and their receipts in the backup. If older populated databases previously shared a directory, restore each database with its own originals and parsed evidence in a separate directory. Keep its filename. A mismatched receipt or ambiguous legacy inventory stops opening the store. Removing a receipt is unsafe while ownership is uncertain.
+
+If SQLite contains indexed data and the domain has no bases, the library reports storage unavailable until the matching metadata is restored. It preserves the default and job records. An empty document inventory for a base also suspends artifact orphan cleanup. With a positive inventory, the plugin checks seven-day-old candidates twice, skips a base if its eligible count exceeds its allowance, and removes at most 1,000 trees per startup. Live and staged references remain protected. A newly approved rescan of an edited SMB source independently verifies the current named file before processing it.
+
 ## Backup
 
 `VACUUM INTO` on the live database produces a consistent copy while the service

@@ -36,7 +36,9 @@ Terminology used here:
 
 ---
 
-Parallel imports of one mapped path share a document ID. Separate paths keep their own permissions even when their bytes match. Resumed delegated work verifies access to the named file and its digest again before provider dispatch and publication. Search rechecks the current document permissions and revision after reranking using indexed metadata.
+Physical CUDA memory checks identify the worker device by UUID. The viewer renders PDF images and extracts page text on cancellable worker threads. When original offsets cannot be verified, the viewer labels a legacy passage view.
+
+Parallel imports of one mapped path share a document ID. Separate paths keep their own permissions even when their bytes match. Resumed delegated work verifies access to the named file and its digest again before provider dispatch and publication. An authorized edit is checked against its new bytes. Search rechecks the current document permissions and revision after reranking using indexed metadata.
 
 Local folder imports share a bounded source buffer and release it after extraction. Reading original PDFs has a separate bounded allocation. Startup recovery reads staged document metadata independently of its vectors. An active store checkpoints large SQLite write-ahead logs on a short-lived worker. Jobs report skipped, failed and unstarted files separately after a quota stop. Office and EPUB imports use the package reading order. Scrolling citations share short-lived PDF data and keep each highlight in its own page coordinates. Closing the last viewer cancels its outstanding OCR.
 
@@ -1988,7 +1990,7 @@ The `knowledge:usage` system prompt section is described in section 4.11.
 - A directory with a mode, or without a source path, recursively reindexes its
   children.
 - A file document reparses from the live `sourcePath` when set, otherwise from
-  the raw copy, then from persisted text or reconstructed chunks.
+  the raw copy, then from persisted text, a matching parsed artifact or a reconstruction verified against the published text digest.
 
 ### 8.4 AD restrictions
 

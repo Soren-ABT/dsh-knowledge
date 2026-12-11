@@ -10,7 +10,7 @@ This is the engineering map for the [search guide](search-guide.md) and [IT runb
 | Chunk and embed | `src/knowledge/chunk.ts`, `src/knowledge/structured-chunk.ts`, `src/knowledge/embed.ts` | Divide text into passages, preserve source spans, and reuse compatible completed embeddings. Hardware scheduling changes where work runs. It cannot mix incompatible encoders or renumber source offsets. |
 | Publish | `src/knowledge/store.ts`, `src/knowledge/chunkdb.ts` | Stage recoverable work. Publish a document and its passages, including any completed vectors, in one SQLite transaction. Preserve the old generation when a replacement fails. |
 | Retrieve | `src/knowledge/search.ts`, `src/knowledge/search-rerank.ts` | Apply the caller’s scope and permissions, retrieve candidates and optionally rerank. A search that overlaps vector publication can redo its scoring against one SQLite snapshot. |
-| Show evidence | `src/knowledge/citation-text.ts`, `src/knowledge/index.ts`, `src/ui/client/KnowledgeSection.tsx` | Resolve the cited document, chunk and revision. A continuous scroll view loads nearby text or page images. Highlights use verified offsets or page-local geometry. |
+| Show evidence | `src/knowledge/citation-text.ts`, `src/knowledge/index.ts`, `src/ui/client/KnowledgeSection.tsx` | Resolve the cited document, chunk and revision. A continuous scroll view loads nearby text or page images. Bounded worker threads open and render PDFs away from the HTTP event loop. Highlights use verified offsets or page-local geometry. |
 
 ## Scheduling, durability and trust
 
@@ -19,6 +19,8 @@ There are separate limits on source bytes, active parsers, documents in progress
 The processing gate in `src/knowledge/processing-gate.ts` coordinates pause, active attempts and resumed work. The plugin releases its local inference workers while paused. An already submitted request to an external system may have its own execution and cancellation rules. The pipeline panel shows the state of this profile. It does not describe unrelated work on the same device.
 
 During an import, SQLite periodically copies committed log pages into the database using a short-lived maintenance connection. Readers can keep their snapshots while the copy takes place. Pause waits for an admitted copy and suspends the timer. Closing the store still requests a final synchronous checkpoint. Recovery can inspect a staged document’s identity and source without decoding its passage vectors.
+
+A knowledge storage directory records its owning SQLite filename and persistent identity. A second new database in the same directory gets separate raw and artifact directories. Startup stops library operations if base metadata disappears while index content still exists. An empty or suspicious inventory cannot authorize a mass artifact cleanup.
 
 The domain holds base definitions and profile settings. SQLite holds searchable documents, passages, vectors, and publication journals. The raw store holds copies of original bytes. The artifact store holds parsed revisions. Resume records hold the intent to continue certain jobs. Losing one of those components has different consequences from losing another. Back up the set together. The [durability notes](durability.md) explain the difference between recovering a committed generation and rebuilding from a source.
 

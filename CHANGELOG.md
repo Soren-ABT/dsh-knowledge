@@ -1,5 +1,11 @@
 ## Unreleased
 
+- Verify the current edited file when a delegated SMB rescan or recovery replaces an older revision. A later definitive Graph change can settle an earlier failed event for the same file, including across bounded sync runs.
+- Tie originals and parsed artifacts to the SQLite database that owns them. Incomplete metadata no longer discards saved jobs, defaults or evidence. Large orphan cleanup passes are withheld.
+- Resolve the physical CUDA device before admitting a memory-sensitive embedding or OCR worker. The worker uses that same UUID.
+- Run PDF viewing on cancellable page workers. Legacy citations use the published parsed text when available and label passage-only positions when the original cannot be recovered. Single-chunk previews omit the stored vector unless requested.
+- Resolve XLSX shared strings from workbook relationships. The local embedding installer verifies immutable model, tokenizer and Python package versions.
+
 - Recheck delegated SMB file and digest permissions after pause, before a new provider request and before publication. Recovery can inspect a staged source without loading all its vectors.
 - Checkpoint large SQLite write-ahead logs on a short-lived worker. Pause drains scheduled maintenance and shutdown retains its final synchronous checkpoint.
 
