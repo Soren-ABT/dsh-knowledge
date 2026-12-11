@@ -131,7 +131,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
       progress({ stage: 'parsing' })
       try {
         const parse = (signal?: AbortSignal) => parseDocumentBuffer(bytes, input.fileName, input.mimeType, signal)
-        const text = input.gate === undefined ? await parse(input.signal) : await input.gate.run(baseId, input.signal, parse)
+        const text = input.gate === undefined ? await parse(input.signal) : await input.gate.parse(baseId, input.signal, parse)
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {

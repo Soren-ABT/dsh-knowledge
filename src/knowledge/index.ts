@@ -755,19 +755,27 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Stop at the current batch or parse attempt. Keep every job's cursor,
-   * durable intent, input, quota and document ownership until resume. */
+  private released = false
+
+  private async releaseProcessing(): Promise<boolean> {
+    this.released = false
+    for (const { model } of this.activeOllamaPulls()) this.cancelOllamaPull(model)
+    const results = await Promise.allSettled([
+      this.disposeLocalEmbeddingWorkers(),
+      disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
+      disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
+      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(),
+    ] as const)
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+    this.released = true
+    return results[0].status === 'fulfilled' && results[0].value
+  }
+
+  /** A failed shutdown blocks admission, but must remain retryable. */
   pauseAllProcessing() {
     return this.processingGate.change(async () => {
-      if (this.processingGate.paused) return { paused: true, disposedEmbedder: false }
-      this.processingGate.pause()
-      for (const { model } of this.activeOllamaPulls()) this.cancelOllamaPull(model)
-      const [disposedEmbedder] = await Promise.all([
-        this.disposeLocalEmbeddingWorkers(),
-        disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
-        disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
-        Promise.allSettled([...this.pullTasks]),
-      ])
+      if (!this.processingGate.paused) this.processingGate.pause()
+      const disposedEmbedder = this.released ? false : await this.releaseProcessing()
       this.ctx.logger.info('knowledge: processing paused and inference workers released')
       return { paused: true, disposedEmbedder }
     })
@@ -777,9 +785,17 @@ export class KnowledgeService extends Service {
     return this.processingGate.change(async () => {
       if (this.processingGate.paused) {
         this.shutdown.signal.throwIfAborted()
-        await this.mineruDeployment.resume()
-        this.shutdown.signal.throwIfAborted()
-        await this.configureLocalEmbedding()
+        if (!this.released) await this.releaseProcessing()
+        this.released = false
+        try {
+          await this.mineruDeployment.resume()
+          this.shutdown.signal.throwIfAborted()
+          await this.configureLocalEmbedding()
+          this.shutdown.signal.throwIfAborted()
+        } catch (error) {
+          await this.releaseProcessing()
+          throw error
+        }
         const now = Date.now()
         const since = this.processingGate.pausedAt ?? now
         for (const job of this.jobs.values()) {
@@ -844,12 +860,13 @@ export class KnowledgeService extends Service {
   /** Release the current accelerator pool (if any); safe to call repeatedly. */
   private async disposeLocalEmbeddingWorkers(): Promise<boolean> {
     const embedder = this.localEmbedder
-    this.localEmbedder = undefined
     if (embedder === undefined) return false
     try {
       await embedder.dispose()
+      if (this.localEmbedder === embedder) this.localEmbedder = undefined
     } catch (error) {
       this.ctx.logger.warn(`knowledge: could not dispose the local embedding pool: ${error instanceof Error ? error.message : String(error)}`)
+      throw error
     }
     return true
   }
@@ -4704,10 +4721,21 @@ export class KnowledgeService extends Service {
   /** Retry a transient parse/OCR failure a bounded number of times. */
   private async withProcessorRetry<T>(work: () => Promise<T>, signal: AbortSignal, documentId: string): Promise<T> {
     let attempt = 1
+    let blocked = 0
     for (;;) {
+      await this.processingGate.wait(undefined, signal)
       try {
         return await work()
       } catch (error) {
+        const code = processorErrorCode(error)
+        // Saturation is admission backpressure, not a failed parse. Bound the
+        // wait by the document's active-time budget and keep deletion instant.
+        if (code === 'busy' || code === 'ocr_gpu_busy' || code === 'ocr_busy') {
+          this.processingProgress.set(documentId, { stage: 'queued' })
+          const delay = Math.min(100 * 2 ** Math.min(6, blocked++), PROCESS_RETRY_MAX_DELAY_MS)
+          await this.processingGate.run(undefined, signal, owner => abortableDelay(delay, owner))
+          continue
+        }
         if (signal.aborted || attempt >= PROCESS_MAX_ATTEMPTS || !isTransientProcessingError(error)) throw error
         const failedAttempt = attempt
         attempt += 1
@@ -8199,7 +8227,7 @@ export class KnowledgeService extends Service {
         const delay = Math.min(EMBED_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), EMBED_RETRY_MAX_DELAY_MS)
         attempt += 1
         this.ctx.logger.warn(`knowledge: embedding attempt ${attempt - 1}/${EMBED_MAX_ATTEMPTS} failed, retrying in ${delay}ms: ${error instanceof Error ? error.message : String(error)}`)
-        await new Promise(resolve => setTimeout(resolve, delay))
+        await abortableDelay(delay, signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal)
       }
     }
   }

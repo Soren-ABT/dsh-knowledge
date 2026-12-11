@@ -76,15 +76,15 @@ export async function parseDocumentBuffer(
   const ext = extensionOf(fileName)
   if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer, signal)
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
-    return parseDocx(buffer)
+    return parseDocx(buffer, signal)
   }
   if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeText(buffer))
-  if (ext === 'pptx') return parsePptx(buffer)
-  if (ext === 'xlsx') return parseXlsx(buffer)
-  if (ext === 'epub') return parseEpub(buffer)
-  if (ext === 'doc') return parseDoc(buffer)
-  if (ext === 'ppt') return parseLegacyOffice(buffer, 'ppt')
-  if (ext === 'xls') return parseLegacyOffice(buffer, 'xlsx')
+  if (ext === 'pptx') return parsePptx(buffer, signal)
+  if (ext === 'xlsx') return parseXlsx(buffer, signal)
+  if (ext === 'epub') return parseEpub(buffer, signal)
+  if (ext === 'doc') return parseDoc(buffer, signal)
+  if (ext === 'ppt') return parseLegacyOffice(buffer, 'ppt', signal)
+  if (ext === 'xls') return parseLegacyOffice(buffer, 'xlsx', signal)
   // txt / md / csv / json / log / code and anything else text-like
   return decodeText(buffer)
 }
@@ -422,70 +422,86 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
   )
 }
 
-async function parseDocx(buffer: Uint8Array): Promise<string> {
+async function parseDocx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   try {
     // DOCX is a ZIP container; inflate every entry through the guarded reader
     // before mammoth touches the archive, so a forged central directory cannot
     // slip a huge entry past the declared-size check.
     const archive = await loadZip(buffer)
+    signal?.throwIfAborted()
     for (const name of Object.keys(archive.files)) {
+      signal?.throwIfAborted()
       const entry = archive.files[name]
       if (entry !== undefined && entry.dir !== true) await entry.bytes!()
     }
     const mammoth = await loadMammoth()
+    signal?.throwIfAborted()
     const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) })
+    signal?.throwIfAborted()
     const text = result?.value ?? ''
     if (text.trim().length === 0) throw new Error('DOCX contains no extractable text')
     return text
   } catch (error) {
+    signal?.throwIfAborted()
     throw new Error(`DOCX parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-async function parseDoc(buffer: Uint8Array): Promise<string> {
+async function parseDoc(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   try {
     const WordExtractor = await loadWordExtractor()
+    signal?.throwIfAborted()
     const extractor = new WordExtractor()
     const doc = await extractor.extract(Buffer.from(buffer))
+    signal?.throwIfAborted()
     const text = doc.getBody() ?? ''
     if (text.trim().length === 0) throw new Error('DOC contains no extractable text')
     return text
   } catch (error) {
+    signal?.throwIfAborted()
     throw new Error(`DOC parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
 /** Legacy OLE office formats (.ppt / .xls) via @firecrawl/anydoc → Markdown. */
-async function parseLegacyOffice(buffer: Uint8Array, format: string): Promise<string> {
+async function parseLegacyOffice(buffer: Uint8Array, format: string, signal?: AbortSignal): Promise<string> {
   try {
     const anydoc = await loadAnydoc()
+    signal?.throwIfAborted()
     const markdown = await anydoc.toMarkdownBytes(buffer, format)
+    signal?.throwIfAborted()
     const text = markdown.trim()
     if (text.length === 0) throw new Error('document contains no extractable content')
     return text
   } catch (error) {
+    signal?.throwIfAborted()
     throw new Error(`document parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-async function parsePptx(buffer: Uint8Array): Promise<string> {
+async function parsePptx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
+  signal?.throwIfAborted()
   const slides: string[] = []
   for (const name of Object.keys(zip.files).sort()) {
+    signal?.throwIfAborted()
     if (!/^ppt\/slides\/slide\d+\.xml$/.test(name)) continue
     const xml = await zip.files[name].async('string')
+    signal?.throwIfAborted()
     slides.push(stripXmlText(xml, 'a:t'))
   }
   if (slides.length === 0) throw new Error('PPTX contains no extractable slides')
   return slides.join('\n\n')
 }
 
-async function parseXlsx(buffer: Uint8Array): Promise<string> {
+async function parseXlsx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
+  signal?.throwIfAborted()
   const shared = zip.files['xl/sharedStrings.xml']
   const sharedStrings: string[] = []
   if (shared !== undefined) {
     const xml = await shared.async('string')
+    signal?.throwIfAborted()
     // One entry per <si> — a rich-text shared string with multiple runs
     // (<r><t>…</t></r>×N) must join into ONE string, not N entries, or every
     // later index would be off by the run count.
@@ -497,8 +513,10 @@ async function parseXlsx(buffer: Uint8Array): Promise<string> {
   }
   const lines: string[] = []
   for (const name of Object.keys(zip.files).sort()) {
+    signal?.throwIfAborted()
     if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(name)) continue
     const xml = await zip.files[name].async('string')
+    signal?.throwIfAborted()
     const rows = xml.split(/<row\b/)
     for (const row of rows) {
       const cells: string[] = []
@@ -534,14 +552,18 @@ async function parseXlsx(buffer: Uint8Array): Promise<string> {
   return lines.join('\n')
 }
 
-async function parseEpub(buffer: Uint8Array): Promise<string> {
+async function parseEpub(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
+  signal?.throwIfAborted()
   const pages: string[] = []
   for (const name of Object.keys(zip.files).sort()) {
+    signal?.throwIfAborted()
     if (!/\.(xhtml|html|htm)$/.test(name)) continue
     if (/nav|toc|cover/i.test(name)) continue
     const html = await zip.files[name].async('string')
+    signal?.throwIfAborted()
     const text = await extractHtmlToMarkdown(html)
+    signal?.throwIfAborted()
     if (text.trim().length > 0) pages.push(text)
   }
   if (pages.length === 0) throw new Error('EPUB contains no extractable pages')

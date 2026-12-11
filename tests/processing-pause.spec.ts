@@ -361,11 +361,81 @@ describe('processing pause (service)', () => {
     expect(service.listChunks(doc.id).every(row => row.embedding?.length === 2)).toBe(true)
   })
 
+  it('waits for a real parser to unwind before reporting pause, then retries just that step', async () => {
+    const service = await mountService()
+    const { processingGate } = service as unknown as { processingGate: ProcessingGate }
+    const started = latch(), stopped = latch()
+    let attempts = 0
+    const task = processingGate.parse('test', undefined, async signal => {
+      if (++attempts === 1) {
+        started.resolve()
+        await stopped.promise
+        signal.throwIfAborted()
+      }
+      return 'done'
+    })
+    await started.promise
+    let paused = false
+    const pause = service.pauseAllProcessing().then(() => { paused = true })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(paused).toBe(false)
+    stopped.resolve()
+    await pause
+    expect(attempts).toBe(1)
+    await service.resumeAllProcessing()
+    expect(await task).toBe('done')
+    expect(attempts).toBe(2)
+  })
+
+  it('retries a failed stop and rolls back a partial restart without reopening admission', async () => {
+    const service = await mountService()
+    const state = service as unknown as { localEmbedder: unknown; mineruDeployment: {
+      pause(): Promise<void>; resume(): Promise<void>
+    }; configureLocalEmbedding(): Promise<void> }
+    const dispose = vi.fn().mockRejectedValueOnce(new Error('shutdown failed')).mockResolvedValue(undefined)
+    state.localEmbedder = { dispose, status: () => ({}) }
+    const stop = vi.spyOn(state.mineruDeployment, 'pause')
+    const restart = vi.spyOn(state.mineruDeployment, 'resume')
+    await expect(service.pauseAllProcessing()).rejects.toThrow('shutdown failed')
+    expect(service.processingStatus().paused).toBe(true)
+    await service.pauseAllProcessing()
+    expect(dispose).toHaveBeenCalledTimes(2)
+    vi.spyOn(state, 'configureLocalEmbedding').mockRejectedValueOnce(new Error('load failed'))
+    await expect(service.resumeAllProcessing()).rejects.toThrow('load failed')
+    expect(service.processingStatus().paused).toBe(true)
+    expect(stop).toHaveBeenCalledTimes(3)
+    expect(restart).toHaveBeenCalledTimes(1)
+    await service.resumeAllProcessing()
+    expect(service.processingStatus().paused).toBe(false)
+  })
+
+  it('retries a saturated local queue beyond the parse retry count and aborts backoff', async () => {
+    const service = await mountService()
+    const state = service as unknown as { withProcessorRetry(work: () => Promise<string>, signal: AbortSignal, doc: string): Promise<string> }
+    const owner = new AbortController()
+    vi.useFakeTimers()
+    try {
+      let calls = 0
+      const work = async () => {
+        if (++calls < 5) throw Object.assign(new Error('busy'), { code: calls % 2 ? 'ocr_gpu_busy' : 'busy' })
+        return 'done'
+      }
+      const task = state.withProcessorRetry(work, owner.signal, 'test')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(await task).toBe('done')
+      calls = 0
+      const retry = state.withProcessorRetry(work, owner.signal, 'test')
+      await vi.advanceTimersByTimeAsync(20)
+      owner.abort()
+      await expect(retry).rejects.toMatchObject({ name: 'AbortError' })
+    } finally { vi.useRealTimers() }
+  })
+
   it('queues a resume behind an overlapping worker shutdown', async () => {
     const service = await mountService()
     const stopping = latch()
     const started = latch()
-    const fake = { dispose: async () => { started.resolve(); await stopping.promise } }
+    const fake = { status: () => ({}), dispose: async () => { started.resolve(); await stopping.promise } }
     ;(service as unknown as { localEmbedder: unknown }).localEmbedder = fake
     const pause = service.pauseAllProcessing()
     await started.promise

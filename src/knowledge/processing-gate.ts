@@ -22,6 +22,7 @@ export class ProcessingGate {
   private readonly directory = new AsyncLocalStorage<string>()
   private readonly deletes = new Map<string, number>()
   private readonly owner = new AsyncLocalStorage<JobOwner>()
+  private readonly parsers = new Set<Promise<unknown>>()
   private transition: Promise<unknown> = Promise.resolve()
   private since?: number
 
@@ -120,6 +121,18 @@ export class ProcessingGate {
     await this.wait(baseId, owner)
     return value
   }
+
+  /** A library call may be in native code when its epoch is cancelled.
+   * Track the attempt itself, never the job waiting for the next epoch. */
+  parse<T>(baseId: string, signal: AbortSignal | undefined, work: (attempt: AbortSignal) => Promise<T>): Promise<T> {
+    return this.run(baseId, signal, async attempt => {
+      const task = work(attempt)
+      this.parsers.add(task)
+      try { return await task } finally { this.parsers.delete(task) }
+    })
+  }
+
+  async drainParsers(): Promise<void> { await Promise.allSettled(this.parsers) }
 
   /** Only restart an interrupted, repeatable local step, never a commit or a
    * remote submission. Ordinary failures retain the provider retry policy. */
