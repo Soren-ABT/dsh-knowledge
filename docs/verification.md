@@ -57,3 +57,7 @@ exercised with a scanned PDF under that condition.
 | 2026-12-09 | Lane calibration and GPU admission | GPU.0 cosine 0.999698 and GPU.1 0.999734 against the CPU reference; main lane queued correctly below reserve |
 | 2026-12-09 | SIGTERM with calibrated lanes | 157,038 chunks before and after a graceful restart; all eight lanes re-enabled and recalibrated on the next embed (GPU.0 0.999698, GPU.1 0.999734, NPU 0.999731) |
 | 2026-12-09 | Corpus completeness gate | `scripts/verify-corpus.mjs` walked 50,255 files: 5,644 file documents indexed, 44,611 missing, 3,113 without chunks, 0 chunks without vectors (exit 1 while gaps remain) |
+| 2026-12-10 | Citation viewer, text layer page 30 | `court-web.pdf` chunk `2546ec95` → `kind: pdf`, `page: 30`, 1 box, `source: text` — exact text-layer page coordinates |
+| 2026-12-10 | Citation viewer, multi-line CJK OCR | 2-page raster `cjk-scan.pdf`, quote spanning two lines → `kind: scan`, `page: 0`, 2 boxes, `source: ocr` after installing `chi_sim` |
+| 2026-12-10 | Citation viewer, row-accurate table | NYC verdict sheet row 34 with quote `Check No. 003006; $35,000` → `kind: scan`, `page: 2`, exactly 1 box at the cited row |
+| 2026-12-10 | Citation viewer, no OCR match fallback | OCR attempted but quote not found → page image with an explicit “OCR did not locate the quoted passage” reason |
