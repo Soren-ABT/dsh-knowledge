@@ -1,5 +1,6 @@
 """Dedicated, offline Qwen3-Embedding CUDA worker. Same JSONL protocol as ov_embed."""
 import base64
+from itertools import accumulate, chain
 import json
 import os
 import sys
@@ -25,7 +26,7 @@ if model.config.model_type != "qwen3" or model.config.hidden_size != 1024:
 
 
 @torch.inference_mode()
-def embed(texts):
+def padded(texts):
     inputs = tokenizer(texts, padding=True, truncation=True, max_length=512,
                        return_tensors="pt").to("cuda:0")
     last = inputs["attention_mask"].sum(dim=1) - 1
@@ -34,6 +35,56 @@ def embed(texts):
     hidden = model(input_ids=inputs["input_ids"], use_cache=False).last_hidden_state
     rows = hidden[torch.arange(len(texts), device=hidden.device), last]
     return torch.nn.functional.normalize(rows.float(), dim=-1).cpu().numpy()
+
+
+def packed_attention(module, query, key, value, attention_mask, scaling, offsets, longest, **kwargs):
+    # One causal sequence per passage. No token in one document may attend
+    # to tokens in another, even when they share a single projection pass.
+    output = varlen_attn(
+        query[0].transpose(0, 1), key[0].transpose(0, 1), value[0].transpose(0, 1),
+        offsets, offsets, longest, longest, scale=scaling, window_size=(-1, 0),
+    )
+    return output.unsqueeze(0), None
+
+
+@torch.inference_mode()
+def packed(texts):
+    items = tokenizer(texts, truncation=True, max_length=512, return_attention_mask=False)["input_ids"]
+    lengths = [len(item) for item in items]
+    if not all(lengths):
+        raise ValueError("Empty token sequence")
+    # Restart RoPE at zero for every passage and pool its last real token.
+    offsets = torch.tensor(list(accumulate(lengths, initial=0)), dtype=torch.int32, device="cuda:0")
+    ids = torch.tensor([list(chain.from_iterable(items))], device="cuda:0")
+    positions = torch.tensor([list(chain.from_iterable(map(range, lengths)))], device="cuda:0")
+    hidden = model(
+        input_ids=ids, position_ids=positions, attention_mask={"full_attention": None},
+        offsets=offsets, longest=max(lengths), use_cache=False,
+    ).last_hidden_state
+    rows = hidden[0, offsets[1:] - 1]
+    return torch.nn.functional.normalize(rows.float(), dim=-1).cpu().numpy()
+
+
+# Keep older PyTorch/Transformers installations on SDPA. A CPU calibration
+# with one passage cannot detect cross-passage leakage. Test the packed
+# kernel against isolated attention before it can see any user input.
+embed = padded
+try:
+    from torch.nn.attention.varlen import varlen_attn
+    from transformers import AttentionInterface
+    probes = ["Blue.", "The river crosses the forest before reaching the sea. " * 8,
+              "独立的段落", "Blue."]
+    reference = padded(probes)
+    AttentionInterface.register("kb_packed", packed_attention)
+    model.set_attn_implementation("kb_packed")
+    candidate = packed(probes)
+    if not ((candidate * reference).sum(axis=1) >= 0.9999).all():
+        raise ValueError("Packed attention failed isolation check")
+    embed = packed
+except Exception as error:
+    if model.config._attn_implementation != "sdpa":
+        model.set_attn_implementation("sdpa")
+    print(f"Using padded SDPA ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
 for line in sys.stdin:
