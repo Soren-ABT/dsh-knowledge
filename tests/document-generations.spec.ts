@@ -53,6 +53,19 @@ async function storage(fixture = domainFixture()) {
 }
 
 describe('generation staging and atomic publication', () => {
+  it('reads recovery metadata and artifact pins without decoding staged vectors', async () => {
+    const { store } = await storage()
+    const next = { ...document, rawText: 'large candidate body', rawFilePath: 'pending.txt' }
+    await store.stageDocumentGeneration(next, [newChunk])
+    const full = vi.spyOn(ChunkDatabase.prototype, 'getStagedDocumentGeneration').mockImplementation(() => { throw new Error('decoded vectors') })
+    try {
+      expect(store.getStagedDocument(document.id)?.rawText).toBe(next.rawText)
+      expect(store.getStagedHeader(document.id)).toMatchObject({ baseId: document.baseId, id: document.id, rawFilePath: 'pending.txt' })
+      expect(store.getStagedHeader(document.id)).not.toHaveProperty('rawText')
+      expect(full).not.toHaveBeenCalled()
+    } finally { full.mockRestore() }
+  })
+
   it('keeps candidate batches invisible, upserts idempotently, and reuses their vectors', async () => {
     const { store } = await storage()
     await store.stageDocumentGeneration(nextDocument, [newChunk])

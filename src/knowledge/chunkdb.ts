@@ -289,6 +289,8 @@ export interface RetrievalLane {
   vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult>
 }
 
+export type StagedHeader = Pick<KnowledgeDocument, 'id' | 'baseId' | 'createdAt' | 'rawFilePath'> & { revision?: string }
+
 export interface StagedDocumentGeneration {
   readonly document: KnowledgeDocument
   readonly chunks: KnowledgeChunk[]
@@ -1421,12 +1423,16 @@ export class ChunkDatabase implements RetrievalLane {
     }
   }
 
-  getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined {
+  stagedDocument(docId: string): KnowledgeDocument | undefined {
     const row = this.db.prepare('SELECT next_document FROM document_generation_stage WHERE doc_id = ?').get(docId) as { next_document: string } | undefined
-    if (row === undefined) return undefined
+    return row ? JSON.parse(row.next_document) as KnowledgeDocument : undefined
+  }
+
+  getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined {
+    const document = this.stagedDocument(docId)
+    if (!document) return undefined
     const rows = this.db.prepare('SELECT chunk_json, embedding FROM document_generation_chunk WHERE doc_id = ?').all(docId) as Array<{ chunk_json: string; embedding: Buffer | null }>
-    return { document: JSON.parse(row.next_document) as KnowledgeDocument,
-      chunks: rows.map(row => {
+    return { document, chunks: rows.map(row => {
         const chunk = JSON.parse(row.chunk_json) as KnowledgeChunk
         // Old checkpoints retain their original JSON vector; new ones use the
         // same float32 representation as the published retrieval store.
@@ -1491,9 +1497,16 @@ export class ChunkDatabase implements RetrievalLane {
     return rows.map(row => ({ document: JSON.parse(row.next_document) as KnowledgeDocument, previousCreatedAt: row.previous_created_at }))
   }
 
-  stagedDocumentHeaders(): KnowledgeDocument[] {
-    const rows = this.db.prepare('SELECT next_document FROM document_generation_stage').all() as Array<{ next_document: string }>
-    return rows.map(row => JSON.parse(row.next_document) as KnowledgeDocument)
+  stagedDocumentHeaders(id?: string): StagedHeader[] {
+    const query = "SELECT doc_id AS id, base_id AS baseId, json_extract(next_document,'$.createdAt') AS createdAt, "
+      + "json_extract(next_document,'$.rawFilePath') AS raw, json_extract(next_document,'$.processing.revision') AS revision FROM document_generation_stage"
+    const rows = id === undefined ? this.db.prepare(query).all() : this.db.prepare(query + ' WHERE doc_id=?').all(id)
+    return rows.map(row => ({ id: String(row.id), baseId: String(row.baseId), createdAt: Number(row.createdAt),
+      ...(typeof row.raw === 'string' ? { rawFilePath: row.raw } : {}), ...(typeof row.revision === 'string' ? { revision: row.revision } : {}) }))
+  }
+
+  hasGenerationJournal(): boolean {
+    return !!this.db.prepare('SELECT 1 WHERE EXISTS(SELECT 1 FROM document_generation_commit) OR EXISTS(SELECT 1 FROM document_generation_stage)').get()
   }
 
   discardPublishedGeneration(doc: KnowledgeDocument): void {

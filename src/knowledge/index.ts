@@ -1695,7 +1695,7 @@ export class KnowledgeService extends Service {
         await this.sourceActor.run(actor, async () => {
           const signal = this.delegatedLifetime(doc.baseId)
           if (!await this.canAccessDocument(actor, id, signal)) return
-          const candidate = store.getStagedDocumentGeneration(id)?.document
+          const candidate = store.getStagedDocument(id)
           const path = candidate?.sourcePath ?? doc.sourcePath
           const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? account)
           const result = await this.reindexDocument(id, { mode: 'reparse', strictSource: true,
@@ -1713,10 +1713,10 @@ export class KnowledgeService extends Service {
       const controller = new AbortController()
       this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller })
       reserved = true
-      const staged = store.getStagedDocumentGeneration(id)
-      const candidate = staged?.document ?? doc
+      const staged = store.getStagedDocument(id)
+      const candidate = staged ?? doc
       const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? store.getBase(doc.baseId)?.config?.ownerId)
-      if (!staged?.document.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
+      if (!staged?.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
         // Text-only rows have no staged parser output. Keep the normal
         // compare-and-swap marker and reconstruction path for these rows.
         await this.processingGate.wait(doc.baseId)
@@ -1960,7 +1960,7 @@ export class KnowledgeService extends Service {
       if (signal.aborted) return
       await this.artifacts.collectOrphans(base.id, id =>
         !live.has(id) && !this.indexing.has(id) && store.getBase(base.id) !== undefined
-        && store.getDocument(id) === undefined && !store.getStagedDocumentGeneration(id), signal).catch(() => {})
+        && store.getDocument(id) === undefined && !store.getStagedHeader(id), signal).catch(() => {})
     }
     if (targets.length === 0 || signal.aborted) return
     let cursor = 0
@@ -1979,8 +1979,8 @@ export class KnowledgeService extends Service {
             if (signal.aborted) return undefined
             const current = store.getDocument(target.documentId)
             if (current?.baseId !== target.baseId) return undefined
-            const staged = store.getStagedDocumentGeneration(target.documentId)
-            return [current?.processing?.revision, staged?.document.processing?.revision]
+            const staged = store.getStagedHeader(target.documentId)
+            return [current?.processing?.revision, staged?.revision]
               .filter((value): value is string => value !== undefined)
           }
           removed += await this.artifacts.collectDocument(target.baseId, target.documentId, pinned, Date.now(), signal)

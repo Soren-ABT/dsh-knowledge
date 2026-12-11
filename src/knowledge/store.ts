@@ -1,3 +1,4 @@
+import type { StagedHeader } from './chunkdb.js'
 /**
  * Store abstraction over the knowledge data. The service reads and writes
  * plain data through one interface; implementations back it:
@@ -286,6 +287,8 @@ export interface Store {
   /** Incremental candidate batches, invisible until commit; same revision upserts. */
   stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void>
   discardStagedDocumentGeneration(docId: string): Promise<void>
+  getStagedDocument(docId: string): KnowledgeDocument | undefined
+  getStagedHeader(docId: string): StagedHeader | undefined
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined
   /** Publish complete chunks + recovery metadata, then persist the document row. */
   commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { validate?: () => void; expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void>
@@ -823,6 +826,16 @@ class DomainStore implements Store {
     })
   }
 
+  getStagedDocument(docId: string): KnowledgeDocument | undefined {
+    const live = this.chunkDb.getDocumentHeaderRow(docId), staged = this.chunkDb.stagedDocument(docId)
+    return live && staged && live.createdAt === staged.createdAt && live.baseId === staged.baseId && this.getBase(live.baseId) ? staged : undefined
+  }
+
+  getStagedHeader(docId: string): StagedHeader | undefined {
+    const live = this.chunkDb.getDocumentHeaderRow(docId), staged = this.chunkDb.stagedDocumentHeaders(docId)[0]
+    return live && staged && live.createdAt === staged.createdAt && live.baseId === staged.baseId && this.getBase(live.baseId) ? staged : undefined
+  }
+
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined {
     const current = this.getDocument(docId)
     if (current === undefined || this.getBase(current.baseId) === undefined) return undefined
@@ -867,8 +880,7 @@ class DomainStore implements Store {
     // missing. With no documents loaded but live bases or journals, that
     // "missing" is a transient metadata read, not deleted content.
     if (documentCount === 0
-      && (bases.length > 0 || this.chunkDb.pendingDocumentGenerations().length > 0
-        || this.chunkDb.stagedDocumentHeaders().length > 0)) {
+      && (bases.length > 0 || this.chunkDb.hasGenerationJournal())) {
       console.warn('dsh-knowledge: refusing generation recovery: document metadata is empty')
       return Promise.resolve(0)
     }
@@ -890,7 +902,7 @@ class DomainStore implements Store {
         recovered += 1
       }
       for (const staged of this.chunkDb.stagedDocumentHeaders()) {
-        const current = this.chunkDb.getDocumentRow(staged.id)
+        const current = this.chunkDb.getDocumentHeaderRow(staged.id)
         if (current === undefined || this.getBase(staged.baseId) === undefined
           || current.baseId !== staged.baseId || current.createdAt !== staged.createdAt) this.chunkDb.discardDocumentGenerations(staged.id)
       }
@@ -1116,7 +1128,7 @@ class DomainStore implements Store {
     // Only pending revisions can hold another raw snapshot. Reading their
     // headers avoids loading staged chunks and vectors for a path comparison.
     for (const staged of this.chunkDb.stagedDocumentHeaders()) {
-      const live = this.chunkDb.getDocumentRow(staged.id)
+      const live = this.chunkDb.getDocumentHeaderRow(staged.id)
       if (staged.rawFilePath !== undefined && live?.baseId === staged.baseId
           && live.createdAt === staged.createdAt && this.getBase(staged.baseId) !== undefined) {
         referenced.add(staged.rawFilePath)
@@ -1431,9 +1443,18 @@ class MemoryStore implements Store {
     this.staged.set(doc.id, { document: doc, chunks: [...byId.values()].sort((a, b) => a.index - b.index) })
   }
 
+  getStagedDocument(docId: string): KnowledgeDocument | undefined {
+    const live = this.documents.get(docId), staged = this.staged.get(docId)?.document
+    return live && staged && live.createdAt === staged.createdAt && live.baseId === staged.baseId && this.getBase(live.baseId) ? staged : undefined
+  }
+
+  getStagedHeader(docId: string): StagedHeader | undefined {
+    const doc = this.getStagedDocument(docId)
+    return doc && { id: doc.id, baseId: doc.baseId, createdAt: doc.createdAt, rawFilePath: doc.rawFilePath, revision: doc.processing?.revision }
+  }
+
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined {
-    const doc = this.documents.get(docId)
-    return doc !== undefined && !!this.getBase(doc.baseId) ? this.staged.get(docId) : undefined
+    return this.getStagedDocument(docId) ? this.staged.get(docId) : undefined
   }
 
   async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { validate?: () => void; expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
