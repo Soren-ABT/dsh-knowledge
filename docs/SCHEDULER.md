@@ -51,7 +51,13 @@ passages may be reassigned once. Preemption does not consume that retry.
 ## GPU ownership
 
 A cold OvisOCR3 engine takes priority while it builds its model and cache.
-Pending embedding work remains available to the Intel devices and CPU.
+On a system with native CUDA, a qualified iGPU and a qualified NPU, the
+NPU handles bulk work during startup. The iGPU drains full-length overflow
+when the NPU has no more eligible inputs. Keeping CPU inference out of this
+phase reduces contention while the OCR process loads its model. Search
+queries can still use all CPU workers. The bulk restriction ends as soon as
+OCR is resident or finishes, or after 90 seconds, whichever comes first.
+A missing or failed Intel accelerator restores normal bulk scheduling.
 When the OCR model is already resident, one native worker may share the
 NVIDIA card after a free-memory check. During sharing it takes at most eight
 passages. A zero reserve disables probing and concurrent OCR sharing. A warm

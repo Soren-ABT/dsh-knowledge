@@ -467,6 +467,46 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes.filter(lane => lane.backend === 'cuda').every(lane => !lane.qualified)).toBe(true)
   })
 
+  it('reserves CPU capacity only during cold OCR startup and releases it for warm OCR', async () => {
+    const { pool } = await poolFor('main,igpu,npu,cpu:3', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 16 },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 16384,
+    })
+    const requests = Array.from({ length: 192 }, (_, i) => 'text-' + i)
+    const cpus = () => pool.status().lanes.filter(lane => lane.device === 'CPU')
+    pool.setOcrActive(true, false)
+    const first = await pool.embed(requests)
+    expect(first.map(v => v[0])).toEqual(requests.map((_, i) => i + 1))
+    expect(cpus().filter(lane => lane.completed > 0)).toHaveLength(0)
+    expect(pool.status().lanes.find(l => l.device === 'NPU')?.completed).toBe(192)
+    const overflow = await pool.embed(['text-2__long__', 'text-3__long__', 'text-4__long__'])
+    expect(overflow.map(v => v[0])).toEqual([3, 4, 5])
+    expect(pool.status().lanes.find(l => l.device === 'GPU.0')?.completed).toBe(3)
+    pool.setOcrActive(true, true)
+    await pool.embed(requests)
+    expect(cpus().filter(lane => lane.completed > 0)).toHaveLength(3)
+  })
+
+  it('restores all CPU workers after the cold-start window even if a long scan is still active', async () => {
+    const { pool } = await poolFor('main,igpu,npu,cpu:3', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+    })
+    const now = vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    try {
+      pool.setOcrActive(true)
+      now.mockReturnValue(95_000)
+      pool.setOcrActive(true)
+      now.mockReturnValue(101_000)
+      await pool.embed(Array.from({ length: 96 }, (_, i) => 'text-' + i))
+      const status = pool.status()
+      expect(status.ocrActive).toBe(true)
+      expect(status.mainGpuAllowed).toBe(false)
+      expect(status.lanes.filter(lane => lane.device === 'CPU' && lane.completed > 0)).toHaveLength(3)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it('bounds CUDA batches beside a warm OCR engine and preempts for cold starts', async () => {
     const { pool, log } = await poolFor('main,cpu:1', {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },

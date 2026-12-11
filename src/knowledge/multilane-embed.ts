@@ -606,6 +606,7 @@ export class MultiLaneEmbedder {
   private mainPaused = false
   private ocrPaused = false
   private ocrRunning = false
+  private coldOcrUntil = 0
   private interactiveMainPaused = false
   private cpuPaused = false
   private searchPaused = false
@@ -715,7 +716,14 @@ export class MultiLaneEmbedder {
     const share = resident && main.length === 1 && main[0]?.cuda === true
       && (this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT) > 0
     const pause = active && !share
-    if (this.ocrRunning === active && this.ocrPaused === pause) return
+    // A cold Ovis process imports and initializes its engine on the host.
+    // Saturating memory bandwidth with every CPU model at this point can
+    // delay the return of the much faster CUDA worker by more than a minute.
+    // Give it a bounded startup window. Never extend it on repeated signals.
+    const cold = active && !resident && main.some(lane => lane.cuda)
+      && this.lanes.some(lane => lane.kind === 'igpu' && lane.enabled)
+    if (this.ocrRunning === active && this.ocrPaused === pause && cold === (this.coldOcrUntil !== 0)) return
+    this.coldOcrUntil = cold ? this.coldOcrUntil || performance.now() + 90_000 : 0
     this.ocrRunning = active
     this.ocrPaused = pause
     if (pause) this.releaseMainGpu('embedding lane preempted for OCR')
@@ -1228,8 +1236,7 @@ export class MultiLaneEmbedder {
    * the query queue is empty.
    */
   private takeBatch(lane: Lane): Job[] {
-    // Queue dGPU work while the lane is parked for interactive models/OCR.
-    // The lane keeps its compiled worker; only new batches are withheld.
+    // A parked or freshly preempted GPU must qualify before claiming work.
     if (lane.kind === 'main' && (this.mainParked() || !lane.qualified)) return []
     if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) return []
     // While a search holds the CPU lanes, they still serve the query embedding
@@ -1238,10 +1245,16 @@ export class MultiLaneEmbedder {
     const npu = this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && candidate.qualified)
     const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy
       && this.queryQueue.some(job => !job.call.settled && !(npu.shortNpu && job.fullLength))
-    // A parked CPU lane serves only the query it is holding, never the bulk
-    // queue the NPU-preference path would hand it.
-    const cpuParked = lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)
-    const queues = cpuParked ? [this.queryQueue] : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
+    // During the initial OCR load, use a qualified NPU for background
+    // work. A missing or failed NPU must never hold up other workers.
+    // Let a full-length worker drain inputs that cannot fit the NPU once
+    // the short queue runs dry. Queries always retain all their workers.
+    const coldCompanion = (lane.kind === 'cpu' || lane.kind === 'igpu') && npu !== undefined
+      && this.coldOcrUntil > performance.now()
+      && this.lanes.some(other => other.kind === 'igpu' && other.enabled && other.qualified)
+      && (lane.kind !== 'igpu' || this.bulkQueue.some(job => !job.call.settled && !job.fullLength))
+    const queryOnly = coldCompanion || (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused))
+    const queues = queryOnly ? [this.queryQueue] : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
     const batch: Job[] = []
     // CUDA can drain a document in less time than a CPU batch of eight.
     // Bound slow-lane tail latency so every active document cannot get stuck
