@@ -146,6 +146,27 @@ describe('ChunkDatabase lexical lane', () => {
     }
   })
 
+  it('searches a durable snapshot off-thread and recovers from cancellation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-search-'))
+    const db = new ChunkDatabase(join(dir, 'db.sqlite'))
+    try {
+      db.putChunks(Array.from({ length: 800 }, (_, i) => ({
+        id: 'hit' + i, docId: 'doc', baseId: 'base', index: i, text: 'hello 世界 ' + i, embedding: [1, 0],
+      })))
+      const stop = new AbortController()
+      const deadline = Date.now() + 5000
+      const cancelled = db.lexical('世界', ['base'], 4, undefined, deadline, stop.signal)
+      stop.abort()
+      await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+      for (const term of ['世界', 'hello', 'hello 无']) {
+        const hit = await db.lexical(term, ['base'], 2, undefined, deadline)
+        expect(hit.total).toBe(800)
+        expect(hit.hits).toHaveLength(2)
+        expect(hit.hits[0]!.embedding).toEqual([1, 0])
+      }
+    } finally { db.close(); await rm(dir, { recursive: true, force: true, maxRetries: 8 }) }
+  })
+
   it('interrupts a synchronous SQLite lexical scan at its absolute deadline', async () => {
     const db = open()
     db.putChunks([{ id: 'deadline', docId: 'deadline-doc', baseId: 'b1', index: 0, text: 'alpha deadline evidence' }])

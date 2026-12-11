@@ -83,12 +83,13 @@ const hostEntries = [
   // worker, so a hard timeout can terminate it without blocking embeddings or
   // reloading onnxruntime in a replacement worker thread on Linux.
   ['src/knowledge/rerank-process.ts', 'lib/knowledge/rerank-process.mjs'],
+  ['src/knowledge/grep-worker.mjs', 'lib/knowledge/grep-worker.mjs'],
+  ['src/knowledge/lexical-worker.mjs', 'lib/knowledge/lexical-worker.mjs'],
   // pdf-parse worker: pdf-parse v1 leaks an unhandled rejection when a document
   // fails to load (its unawaited doc.destroy() never runs), which Node 22
   // escalates to a host-level unhandled rejection on every scanned/corrupt PDF.
   // Plain .mjs on purpose: a worker thread is started by Node's own loader, so
   // the same relative URL has to resolve in src/ (tests) and lib/ (runtime).
-  ['src/knowledge/grep-worker.mjs', 'lib/knowledge/grep-worker.mjs'],
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
 ]
 

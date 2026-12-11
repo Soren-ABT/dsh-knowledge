@@ -148,7 +148,13 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const current = method === 'GET' ? user : authenticate(service, req)
     if (!current || current.id !== user.id) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
     if (permission && !current.permissions.includes(permission)) throw new AuthError(403, 'forbidden', 'Permission revoked')
-    const value = await route(service, method, segments, body ?? {}, url.searchParams, current)
+    const disconnect = new AbortController()
+    const cancel = () => disconnect.abort()
+    if (res.destroyed) return
+    res.once('close', cancel)
+    const value = await route(service, method, segments, body ?? {}, url.searchParams, current, disconnect.signal)
+      .finally(() => res.removeListener('close', cancel))
+    if (res.destroyed) return
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
       return
@@ -172,6 +178,11 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     writeJson(res, 200, { ok: true, value })
   } catch (error) {
+    if (res.destroyed) return
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      writeJson(res, 504, { ok: false, error: { code: 'timeout', message: 'Knowledge request timed out' } })
+      return
+    }
     if (error instanceof AuthError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
@@ -572,6 +583,7 @@ async function route(
   body: Record<string, unknown>,
   query: URLSearchParams,
   user: SessionUser,
+  disconnect: AbortSignal,
 ): Promise<unknown | undefined> {
   // /config
   if (segments[0] === 'processors' && segments[1] === 'managed' && segments.length === 3) {
@@ -1474,9 +1486,15 @@ async function route(
       const filter = body.filter as Record<string, unknown>
       for (const key of ['docIds', 'sourceTypes', 'excludeDocIds', 'titleExcludes']) optionalStringList(filter[key], `filter.${key}`)
     }
-    return typeof service.searchAuthorized === 'function'
-      ? service.searchAuthorized(user, body as unknown as SearchRequest)
-      : service.search(body as unknown as SearchRequest)
+    const timeout = 60_000
+    const execution = { signal: AbortSignal.any([disconnect, AbortSignal.timeout(timeout)]), deadlineAt: Date.now() + timeout }
+    execution.signal.throwIfAborted()
+    const result = await (typeof service.searchAuthorized === 'function'
+      ? service.searchAuthorized(user, body as unknown as SearchRequest, execution)
+      : service.search(body as unknown as SearchRequest, execution))
+    execution.signal.throwIfAborted()
+    if (Date.now() >= execution.deadlineAt) throw new DOMException('Search timed out', 'TimeoutError')
+    return result
   }
 
   return undefined

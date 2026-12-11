@@ -29,6 +29,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
+import { LexicalReader } from './lexical-reader.js'
 import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
 import { documentHeader, type DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
@@ -305,6 +306,7 @@ export interface UsageTimeseriesPoint {
 /** The chunk store: bounded SQL reads, single-transaction writes. */
 export class ChunkDatabase implements RetrievalLane {
   private readonly db: DatabaseSync
+  private readonly reader: LexicalReader
 
   /**
    * Per-base vector cache for the brute-force lane: vectors load lazily on
@@ -344,6 +346,7 @@ export class ChunkDatabase implements RetrievalLane {
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true })
     this.path = path
+    this.reader = new LexicalReader(path)
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
@@ -1627,8 +1630,9 @@ export class ChunkDatabase implements RetrievalLane {
 
   async lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult> {
     try {
-      return await this.lexicalUnchecked(query, baseIds, limit, filter, deadlineAt)
+      return await this.lexicalUnchecked(query, baseIds, limit, filter, deadlineAt, signal)
     } catch (error) {
+      signal?.throwIfAborted()
       // node:sqlite wraps exceptions raised by a user-defined function. Restore
       // the public timeout identity once the absolute clock confirms that the
       // row guard was responsible.
@@ -1649,11 +1653,10 @@ export class ChunkDatabase implements RetrievalLane {
     if (query.trim().length === 0) return { total: 0, hits: [] }
     const docFilter = docFilterSql(filter, 'c.doc_id')
     const placeholders = scope.map(() => '?').join(',')
-    const deadlineSql = deadlineAt !== undefined ? ' AND knowledge_before_deadline(?, c.chunk_id)' : ''
+    const deadlineSql = deadlineAt !== undefined || signal ? ' AND knowledge_before_deadline(?, c.rowid)' : ''
     const scopeSql = `c.base_id IN (${placeholders})${docFilter?.sql ?? ''}${deadlineSql}`
-    const params: Array<string | number> = [...scope, ...(docFilter?.params ?? []), ...(deadlineAt !== undefined ? [deadlineAt] : [])]
-    const total = (this.db.prepare(`SELECT COUNT(*) AS c FROM chunk c WHERE ${scopeSql}`).get(...params) as { c: number }).c
-    if (total === 0) return { total: 0, hits: [] }
+    const params: Array<string | number> = [...scope, ...(docFilter?.params ?? []), ...(deadlineSql ? [deadlineAt ?? Number.MAX_SAFE_INTEGER] : [])]
+    const count = { sql: `SELECT COUNT(*) AS c FROM chunk c WHERE ${scopeSql}`, params: [...params] }
 
     const shortTerms = extractShortTerms(query)
     const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
@@ -1664,7 +1667,7 @@ export class ChunkDatabase implements RetrievalLane {
       // substring), ordered by text length (dense chunks first) with a
       // length-based score as the relevance proxy.
       const tokens = extractFtsTokens(query)
-      if (tokens.length === 0) return { total, hits: [] }
+      if (tokens.length === 0) return { total: (await this.reader.execute(this.db, { count, deadline: deadlineAt }, signal)).total, hits: [] }
       const filters = tokens
         .map(() => `(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`)
         .join(' AND ')
@@ -1679,7 +1682,8 @@ export class ChunkDatabase implements RetrievalLane {
         params.push(pattern, pattern)
       }
       params.push(limit)
-      const rows = this.db.prepare(sql).all(...params) as unknown as Array<ChunkRow & { search_text: string }>
+      const { rows, total } = await this.reader.execute<ChunkRow & { search_text: string }>(
+        this.db, { count, deadline: deadlineAt, main: { sql, params } }, signal)
       return {
         total,
         hits: rows.map(row => ({
@@ -1703,14 +1707,12 @@ export class ChunkDatabase implements RetrievalLane {
     const filteredParams = [...params]
     for (const term of shortTerms) filteredParams.push(toLikePattern(term))
     filteredParams.push(limit)
-    let rows = this.db.prepare(matchSql).all(...filteredParams) as unknown as Array<ChunkRow & { fts_score: number }>
-    if (rows.length === 0 && shortTerms.length > 0) {
-      // Cherry's relaxation: a filler short term ('to', 「的」) can eliminate
-      // every candidate; retry without the filters rather than returning
-      // nothing — the ranked MATCH terms alone decide the result.
-      params.push(limit)
-      rows = this.db.prepare(relaxedSql).all(...params) as unknown as Array<ChunkRow & { fts_score: number }>
-    }
+    const { rows, total } = await this.reader.execute<ChunkRow & { fts_score: number }>(this.db, {
+      count, deadline: deadlineAt, main: { sql: matchSql, params: filteredParams },
+      // Let meaningful MATCH terms rank results when a short filler word
+      // would otherwise eliminate all candidates.
+      relaxed: shortTerms.length ? { sql: relaxedSql, params: [...params, limit] } : undefined,
+    }, signal)
     const hits: LaneHit[] = rows.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score) }))
     return { total, hits }
   }
@@ -1879,6 +1881,7 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   close(): void {
+    this.reader.close()
     this.checkpoint(true)
     this.db.close()
   }

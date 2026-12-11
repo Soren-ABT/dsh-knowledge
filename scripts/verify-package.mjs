@@ -36,6 +36,7 @@ const REQUIRED_FILES = [
   'lib/knowledge/rerank-process.mjs',
   'lib/knowledge/pdf-parse-worker.mjs',
   'lib/knowledge/grep-worker.mjs',
+  'lib/knowledge/lexical-worker.mjs',
   'lib/runtime/ad/check_access.py',
   'lib/runtime/embed/ov_embed.py',
   'lib/runtime/embed/cuda_embed.py',
