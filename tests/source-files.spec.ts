@@ -3,9 +3,29 @@ import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:f
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readPathSnapshot, sourceDirectory } from '../src/knowledge/source-files.js'
+import { Capacity } from '../src/knowledge/shared-work.js'
+import { readPathDigest, readPathSnapshot, sourceDirectory } from '../src/knowledge/source-files.js'
 
 describe('queued source identity', () => {
+  it('holds byte admission through consumption and removes an abandoned waiter', async () => {
+    const top = await realpath(await mkdtemp(join(tmpdir(), 'kb-buffer-')))
+    try {
+      const file = join(top, 'a.txt')
+      await writeFile(file, '12345678')
+      const budget = new Capacity(8)
+      const first = await readPathSnapshot(file, undefined, budget)
+      const controller = new AbortController()
+      const waiting = readPathSnapshot(file, controller.signal, budget)
+      controller.abort()
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+      expect((await readPathDigest(file)).sourceHash).toBe(first.sourceHash)
+      first.release()
+      const second = await readPathSnapshot(file, undefined, budget)
+      second.release()
+      await expect(readPathSnapshot(file, undefined, new Capacity(7))).rejects.toThrow(/memory budget/)
+    } finally { await rm(top, { recursive: true, force: true }) }
+  })
+
   it.skipIf(process.platform === 'win32')('rejects a substituted file, parent directory, and FIFO', async () => {
     const top = await realpath(await mkdtemp(join(tmpdir(), 'kb-safe-')))
     try {
@@ -13,7 +33,8 @@ describe('queued source identity', () => {
       const file = join(dir, 'doc.txt')
       await mkdir(dir)
       await writeFile(file, 'initial')
-      expect((await readPathSnapshot(file)).bytes.toString()).toBe('initial')
+      const snapshot = await readPathSnapshot(file)
+      try { expect(snapshot.bytes.toString()).toBe('initial') } finally { snapshot.release() }
       expect((await sourceDirectory(dir))[0]?.name).toBe('doc.txt')
       await rename(dir, join(top, 'moved'))
       await symlink(join(top, 'moved'), dir)

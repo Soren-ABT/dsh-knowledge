@@ -14,7 +14,7 @@ import { documentGrep } from './document-grep.js'
 import { migrateModelFiles } from './model-migration.js'
 import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { sourceDirectory, readPathSnapshot } from './source-files.js'
+import { sourceDirectory, readPathSnapshot, readPathDigest } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -3527,72 +3527,76 @@ export class KnowledgeService extends Service {
           // On resume, skip a file whose bytes are already represented. Startup
           // document recovery may have finished it while this job waited, and a
           // second parse/ingest would duplicate work (or fail on the duplicate).
-          let prefetched: Awaited<ReturnType<typeof readPathSnapshot>> | undefined
-          const trackedId = pathIds.get(this.sourcePathKey(file))
-          if (options.resumed === true && trackedId === undefined) {
-            try {
-              prefetched = await this.importSnapshot(job.baseId, file)
-              const existing = this.pathHasOwnAccess(job.baseId, file) ? undefined : store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
-              if (existing !== undefined) {
-                if (hasCompleteIndex(existing)) {
-                  job.skipped += 1
-                  failedByIndex[index] = undefined
+          let prefetched: PathSnapshot | undefined
+          try {
+            const trackedId = pathIds.get(this.sourcePathKey(file))
+            if (options.resumed === true && trackedId === undefined) {
+              try {
+                prefetched = await this.importSnapshot(job.baseId, file)
+                const existing = this.pathHasOwnAccess(job.baseId, file) ? undefined : store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
+                if (existing !== undefined) {
+                  if (hasCompleteIndex(existing)) {
+                    job.skipped += 1
+                    failedByIndex[index] = undefined
+                    flushErrors()
+                    continue
+                  }
+                  // Same bytes, but the row is a crash/failure remnant: repair it
+                  // from the persisted raw source instead of counting it skipped.
+                  prefetched.release()
+                  prefetched = undefined
+                  try {
+                    if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
+                    await this.processingGate.wait(job.baseId)
+                    const repaired = await this.reindexDocument(existing.id, { mode: 'reparse', quota: job.quota })
+                    if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
+                    job.imported += 1
+                    failedByIndex[index] = undefined
+                  } catch (error) {
+                    job.retainResumeRecord = true
+                    failedByIndex[index] = error instanceof Error ? error.message : String(error)
+                  }
                   flushErrors()
                   continue
                 }
-                // Same bytes, but the row is a crash/failure remnant: repair it
-                // from the persisted raw source instead of counting it skipped.
-                try {
-                  if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
-                  await this.processingGate.wait(job.baseId)
-                  const repaired = await this.reindexDocument(existing.id, { mode: 'reparse', quota: job.quota })
-                  if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
-                  job.imported += 1
-                  failedByIndex[index] = undefined
-                } catch (error) {
-                  job.retainResumeRecord = true
-                  failedByIndex[index] = error instanceof Error ? error.message : String(error)
-                }
+              } catch {
+                prefetched?.release()
+                prefetched = undefined
+              }
+            }
+            try {
+              const tracked = trackedId && store.getDocument(trackedId)
+              if (tracked && tracked.sourceType === 'file') {
+                const action = await this.syncDirectoryFile(tracked, file, job.quota, undefined, false, prefetched)
+                if (action === 'updated') job.imported += 1
+                else job.skipped += 1
+                failedByIndex[index] = undefined
                 flushErrors()
                 continue
               }
-            } catch {
-              prefetched = undefined
-            }
-          }
-          try {
-            prefetched ??= await this.importSnapshot(job.baseId, file)
-            const tracked = trackedId && store.getDocument(trackedId)
-            if (tracked && tracked.sourceType === 'file') {
-              const action = await this.syncDirectoryFile(tracked, file, job.quota, undefined, false, prefetched)
-              if (action === 'updated') job.imported += 1
-              else job.skipped += 1
+              const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
+              if (ingested.embeddingError !== undefined) throw new Error(ingested.embeddingError)
+              job.imported += 1
               failedByIndex[index] = undefined
-              flushErrors()
-              continue
+            } catch (error) {
+              if (job.cancelled) {
+                failedByIndex[index] = undefined
+                flushErrors()
+                return
+              }
+              const message = error instanceof Error ? error.message : String(error)
+              // Re-importing an already-indexed file is a skip, not a failure.
+              if (/already contains identical content|duplicate document/i.test(message)) {
+                job.skipped += 1
+                failedByIndex[index] = undefined
+              } else {
+                failedByIndex[index] = message
+                if (options.resumed && trackedId !== undefined) job.retainResumeRecord = true
+                if (error instanceof AuthError && error.code === 'storage_quota_exceeded') job.quotaExhausted = true
+              }
             }
-            const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
-            if (ingested.embeddingError !== undefined) throw new Error(ingested.embeddingError)
-            job.imported += 1
-            failedByIndex[index] = undefined
-          } catch (error) {
-            if (job.cancelled) {
-              failedByIndex[index] = undefined
-              flushErrors()
-              return
-            }
-            const message = error instanceof Error ? error.message : String(error)
-            // Re-importing an already-indexed file is a skip, not a failure.
-            if (/already contains identical content|duplicate document/i.test(message)) {
-              job.skipped += 1
-              failedByIndex[index] = undefined
-            } else {
-              failedByIndex[index] = message
-              if (options.resumed && trackedId !== undefined) job.retainResumeRecord = true
-              if (error instanceof AuthError && error.code === 'storage_quota_exceeded') job.quotaExhausted = true
-            }
-          }
-          flushErrors()
+            flushErrors()
+          } finally { prefetched?.release() }
         }
       }
       await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => this.processingGate.withJob(job, worker)))
@@ -3929,19 +3933,42 @@ export class KnowledgeService extends Service {
     return entries.filter((_, i) => decisions[i])
   }
 
-  private async importSnapshot(baseId: string, path: string): Promise<PathSnapshot> {
+  private async verifyImportDigest(baseId: string, path: string, hash: string): Promise<void> {
     const actor = this.sourceActor.getStore()
-    if (!actor) return readPathSnapshot(path)
-    await this.authorizedImportPath(actor, baseId, path)
-    const snapshot = await readPathSnapshot(path)
+    if (!actor) return
     const base = this.requireStore().getBase(baseId)
     const root = base?.config?.smb?.localRoot
     if (!base || !root || !this.authService.sessionActive(actor) || !withinLocalRoot(root, path)
-      || !await this.access.canImportPath(actor, base, relative(root, path), false, snapshot.sourceHash)) {
+      || !await this.access.canImportPath(actor, base, relative(root, path), false, hash)) {
       throw new AuthError(403, 'forbidden', 'The import source is unavailable')
     }
     this.assertSourceSession()
-    return snapshot
+  }
+
+  private async importSnapshot(baseId: string, path: string, signal?: AbortSignal): Promise<PathSnapshot> {
+    const actor = this.sourceActor.getStore()
+    let owned: PathSnapshot | undefined
+    try {
+      return await this.processingGate.parse(baseId, signal, async attempt => {
+        owned?.release()
+        owned = undefined
+        if (actor) await this.authorizedImportPath(actor, baseId, path)
+        owned = await readPathSnapshot(path, attempt)
+        await this.verifyImportDigest(baseId, path, owned.sourceHash)
+        attempt.throwIfAborted()
+        return owned
+      })
+    } catch (error) { owned?.release(); throw error }
+  }
+
+  private async importDigest(baseId: string, path: string, signal?: AbortSignal) {
+    const actor = this.sourceActor.getStore()
+    return this.processingGate.parse(baseId, signal, async attempt => {
+      if (actor) await this.authorizedImportPath(actor, baseId, path)
+      const info = await readPathDigest(path, attempt)
+      await this.verifyImportDigest(baseId, path, info.sourceHash)
+      return info
+    })
   }
 
   /** Only settings administrators can name arbitrary host files. A sync
@@ -3997,17 +4024,19 @@ export class KnowledgeService extends Service {
     const existing = tracked && store.getDocument(tracked.id)
     // Read once: the source-hash idempotency check needs the bytes anyway, and
     // passing them to the ingest avoids reading a large file twice.
-    const snapshot = await this.importSnapshot(baseId, sourcePath)
     const quota = await this.beginStorageQuota(importedBy)
     if (existing) {
-      const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, false, snapshot)
+      const action = await this.syncDirectoryFile(existing, sourcePath, quota)
       return { imported: action === 'updated', title: name }
     }
-    const duplicate = this.pathHasOwnAccess(baseId, sourcePath) ? undefined : store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
-    if (duplicate && hasCompleteIndex(duplicate)) return { imported: false, title: name }
-    const result = await this.ingestPathFile(baseId, sourcePath, name, undefined, snapshot, importedBy, quota)
-    if (result.embeddingError) throw new Error(result.embeddingError)
-    return { imported: true, title: name }
+    const snapshot = await this.importSnapshot(baseId, sourcePath)
+    try {
+      const duplicate = this.pathHasOwnAccess(baseId, sourcePath) ? undefined : store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
+      if (duplicate && hasCompleteIndex(duplicate)) return { imported: false, title: name }
+      const result = await this.ingestPathFile(baseId, sourcePath, name, undefined, snapshot, importedBy, quota)
+      if (result.embeddingError) throw new Error(result.embeddingError)
+      return { imported: true, title: name }
+    } finally { snapshot.release() }
   }
 
   /**
@@ -4843,15 +4872,17 @@ export class KnowledgeService extends Service {
   private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, snapshot?: PathSnapshot): Promise<RebuiltSource> {
     const store = this.requireStore()
     const sourceFailures: string[] = []
-    let failedLiveSourceBytes: Uint8Array | undefined
+    let failedLiveSourceHash: string | undefined
     let failedLiveSourceWasPdf = false
     // A single-file path import tracks its live source on disk. Reindex re-reads
     // that path so edits and a repointed source (setBaseSourcePath) are actually
     // applied — the old behavior rebuilt only from the persisted raw copy and
     // ignored sourcePath. An unreadable path falls through to the stored copy.
     if (document.sourceType === 'file' && document.sourcePath !== undefined) {
+      let owned: PathSnapshot | undefined
       try {
-        const { bytes: buffer, fileSize, fileMtime } = snapshot ?? await this.importSnapshot(document.baseId, document.sourcePath)
+        const source = snapshot ?? (owned = await this.importSnapshot(document.baseId, document.sourcePath, signal))
+        const { bytes: buffer, fileSize, fileMtime } = source
         if (strictSource && !buffer.length) throw new Error('live source is empty')
         if (buffer.byteLength > 0) {
           const fileName = basename(document.sourcePath)
@@ -4871,7 +4902,7 @@ export class KnowledgeService extends Service {
             text = extracted.text
             if (text.trim().length === 0) throw new Error('parsed document is empty')
           } catch (error) {
-            failedLiveSourceBytes = buffer
+            failedLiveSourceHash = source.sourceHash
             failedLiveSourceWasPdf = extensionOf(fileName) === 'pdf'
             throw error
           }
@@ -4895,13 +4926,13 @@ export class KnowledgeService extends Service {
         const reason = error instanceof Error ? error.message : String(error)
         sourceFailures.push(`source path: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
-      }
+      } finally { owned?.release() }
     }
     if (document.rawFilePath !== undefined) {
-      const raw = await store.raw?.read(document.rawFilePath)
+      const raw = await store.raw?.read(document.rawFilePath, signal)
       if (raw !== null && raw !== undefined && raw.byteLength > 0) {
         if (failedLiveSourceWasPdf && extensionOf(document.fileName ?? document.title) === 'pdf'
-          && failedLiveSourceBytes !== undefined && Buffer.compare(raw, failedLiveSourceBytes) === 0) {
+          && failedLiveSourceHash !== undefined && createHash(`sha256`).update(raw).digest(`hex`) === failedLiveSourceHash) {
           // The live path already failed on these exact bytes. A second MinerU
           // request in the same reindex cannot help and may incur another cost.
           this.ctx.logger.warn('knowledge: stored raw source matches the failed live source; skipping duplicate parse')
@@ -5467,7 +5498,12 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
     // reuse them instead of reading a large file twice.
-    const { bytes: buffer, sourceHash, fileSize, fileMtime } = prefetched ?? await this.importSnapshot(baseId, sourcePath)
+    if (!prefetched) {
+      const owned = await this.importSnapshot(baseId, sourcePath)
+      try { return await this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, owned, importedBy, quota) }
+      finally { owned.release() }
+    }
+    const { bytes: buffer, sourceHash, fileSize, fileMtime } = prefetched
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
@@ -5522,22 +5558,27 @@ export class KnowledgeService extends Service {
   ): Promise<'updated' | 'unchanged'> {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
-    const [snapshot, stored] = await Promise.all([
-      prefetched ?? this.importSnapshot(document.baseId, sourcePath),
-      document.rawFilePath !== undefined ? store.raw?.read(document.rawFilePath) : undefined,
+    const [info, storedHash] = await Promise.all([
+      prefetched ?? this.importDigest(document.baseId, sourcePath),
+      this.processingGate.parse(document.baseId, undefined, async attempt => {
+        if (!document.rawFilePath || !store.raw) return null
+        if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)
+        const bytes = await store.raw.read(document.rawFilePath, attempt)
+        return bytes ? createHash('sha256').update(bytes).digest('hex') : null
+      }),
     ])
     const moved = document.sourcePath !== sourcePath
-    const unchanged = !moved && stored !== undefined && stored !== null && stored.byteLength > 0 && snapshot.bytes.equals(stored)
+    const unchanged = !moved && info.fileSize > 0 && info.sourceHash === storedHash
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a
     // retry. Only a complete row may take the unchanged shortcut.
     if (unchanged && !missingVectors && hasCompleteIndex(document)) {
       // Take a fresh full row. A tree scan can hold a header without rawText.
-      if (document.fileSize !== snapshot.fileSize || document.fileMtime !== snapshot.fileMtime) {
+      if (document.fileSize !== info.fileSize || document.fileMtime !== info.fileMtime) {
         const live = store.getDocument(document.id)
         if (live && live.rawFilePath === document.rawFilePath && live.updatedAt === document.updatedAt) {
-          await store.putDocument({ ...live, fileSize: snapshot.fileSize, fileMtime: snapshot.fileMtime })
+          await store.putDocument({ ...live, fileSize: info.fileSize, fileMtime: info.fileMtime })
         }
       }
       return 'unchanged'
@@ -5550,9 +5591,12 @@ export class KnowledgeService extends Service {
     await this.processingGate.wait(document.baseId)
     const owner = document.quotaUserId ?? document.importedBy
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
-    const result = await this.reindexDocument(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
-    if (result.embeddingError) throw new Error(result.embeddingError)
-    return 'updated'
+    const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath)
+    try {
+      const result = await this.reindexDocument(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
+      if (result.embeddingError) throw new Error(result.embeddingError)
+      return 'updated'
+    } finally { if (!prefetched) snapshot.release() }
   }
 
   private async deleteTrackedSyncSubtree(

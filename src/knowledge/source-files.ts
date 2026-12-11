@@ -1,3 +1,4 @@
+import { Capacity } from './shared-work.js'
 import { constants, type Dirent } from 'node:fs'
 import { open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
@@ -70,17 +71,53 @@ export async function sourceDirectory(path: string): Promise<Dirent[]> {
   }
 }
 
-/** Capture metadata with the same bytes, before a potentially long OCR run. */
-export async function readPathSnapshot(path: string) {
-  const handle = await openSource(path, false)
+const configuredMiB = Number(process.env.DSH_KNOWLEDGE_SOURCE_BUFFER_MIB ?? 512)
+export const sourceBufferBudget = new Capacity((Number.isSafeInteger(configuredMiB) && configuredMiB >= 1 && configuredMiB <= 4096 ? configuredMiB : 512) * 1024 * 1024)
+const sourceHandles = new Capacity(64)
+const BLOCK = 512 * 1024
+
+/** Pin the open file, hash sequential blocks, and verify the same identity
+ * before publishing. An import keeps its byte reservation through parsing. */
+async function capture(path: string, signal: AbortSignal | undefined, budget: Capacity, keep: boolean) {
+  const closeSlot = await sourceHandles.acquire(1, signal)
+  let handle: FileHandle | undefined
+  let release: (() => void) | undefined
   try {
+    signal?.throwIfAborted()
+    handle = await openSource(path, false)
     const before = await verifySource(handle, path, false)
-    const bytes = await handle.readFile()
+    const cost = Math.max(1, keep ? before.size : Math.min(BLOCK, before.size))
+    if (cost > budget.limit) throw new Error('Source exceeds the path import memory budget. Split the file or increase DSH_KNOWLEDGE_SOURCE_BUFFER_MIB.')
+    release = await budget.acquire(cost, signal)
+    signal?.throwIfAborted()
+    const bytes = Buffer.allocUnsafe(keep ? before.size : Math.min(BLOCK, before.size))
+    const digest = createHash('sha256')
+    for (let offset = 0; offset < before.size;) {
+      signal?.throwIfAborted()
+      const into = keep ? offset : 0
+      const { bytesRead } = await handle.read(bytes, into, Math.min(BLOCK, before.size - offset), offset)
+      if (!bytesRead) throw changed()
+      digest.update(bytes.subarray(into, into + bytesRead))
+      offset += bytesRead
+    }
     const after = await verifySource(handle, path, false)
-    if (before.size !== bytes.length || after.size !== bytes.length || before.mtimeMs !== after.mtimeMs
-      || before.ctimeMs !== after.ctimeMs || before.ino !== after.ino || before.dev !== after.dev) throw changed()
-    return { bytes, sourceHash: createHash('sha256').update(bytes).digest('hex'), fileSize: bytes.length, fileMtime: Math.floor(before.mtimeMs) }
-  } finally {
+    signal?.throwIfAborted()
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs
+      || before.ino !== after.ino || before.dev !== after.dev) throw changed()
     await handle.close()
-  }
+    handle = undefined
+    const result = { bytes, sourceHash: digest.digest('hex'), fileSize: before.size, fileMtime: Math.floor(before.mtimeMs), release }
+    release = undefined
+    return result
+  } finally { release?.(); try { await handle?.close() } finally { closeSlot() } }
+}
+
+export function readPathSnapshot(path: string, signal?: AbortSignal, budget = sourceBufferBudget) {
+  return capture(path, signal, budget, true)
+}
+
+export async function readPathDigest(path: string, signal?: AbortSignal) {
+  const { fileSize, fileMtime, sourceHash, release } = await capture(path, signal, sourceBufferBudget, false)
+  release()
+  return { fileSize, fileMtime, sourceHash }
 }

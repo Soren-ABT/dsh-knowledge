@@ -14,6 +14,8 @@
  * @module dsh-knowledge/knowledge/store
  */
 
+import { createHash } from 'node:crypto'
+import { open as openRaw } from 'node:fs/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -80,7 +82,9 @@ export interface RawFileStore {
    */
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
-  read(relativePath: string): Promise<Uint8Array | null>
+  read(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | null>
+  /** Stream the digest without materializing a second source buffer. */
+  digest?(relativePath: string, signal?: AbortSignal): Promise<string | null>
   /** Stored byte size (null when absent). */
   size(relativePath: string): Promise<number | null>
   /** Every stored base-relative path (for orphan-raw reconciliation). */
@@ -121,13 +125,37 @@ export class RawFileStorage implements RawFileStore {
     return `${baseId}/${relativePath.replace(/\\/g, '/')}`
   }
 
-  async read(relativePath: string): Promise<Uint8Array | null> {
+  async read(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | null> {
     try {
-      return await readFile(this.pathOf(relativePath))
+      return await readFile(this.pathOf(relativePath), { signal })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
     }
+  }
+
+  async digest(relativePath: string, signal?: AbortSignal): Promise<string | null> {
+    signal?.throwIfAborted()
+    let handle
+    try { handle = await openRaw(this.pathOf(relativePath), 'r') } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    try {
+      const hash = createHash('sha256')
+      const before = await handle.stat()
+      const block = Buffer.allocUnsafe(Math.min(256 * 1024, before.size))
+      for (let at = 0; at < before.size;) {
+        signal?.throwIfAborted()
+        const { bytesRead } = await handle.read(block, 0, Math.min(block.length, before.size - at), at)
+        if (!bytesRead) return null
+        hash.update(block.subarray(0, bytesRead)); at += bytesRead
+      }
+      const after = await stat(this.pathOf(relativePath))
+      signal?.throwIfAborted()
+      if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) return null
+      return hash.digest('hex')
+    } finally { await handle.close() }
   }
 
   async size(relativePath: string): Promise<number | null> {
