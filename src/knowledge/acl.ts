@@ -137,11 +137,19 @@ export class AccessController {
    *  and documents without an SMB identity are resolved individually. */
   async allowed(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
     if (this.deps.authMode() !== 'ad') return new Set(documentIds)
+    const store = this.deps.store()
+    const rows = [...new Set(documentIds)].map(id => store.getDocument(id))
+    return this.allowedRows(user, rows.filter((doc): doc is KnowledgeDocument => doc !== undefined))
+  }
+
+  /** Only accept rows from an authoritative store snapshot. Reusing them
+   * avoids loading every full document again for AD prefiltering. */
+  async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[]): Promise<Set<string>> {
+    if (this.deps.authMode() !== 'ad') return new Set(rows.map(doc => doc.id))
     const allowed = new Set<string>()
     const probes = new Map<string, { ids: string[]; probe: Probe }>()
-    for (const id of new Set(documentIds)) {
-      const doc = this.deps.store().getDocument(id)
-      if (doc === undefined) continue
+    for (const doc of rows) {
+      const id = doc.id
       const base = this.deps.store().getBase(doc.baseId)
       if (base === undefined) continue
       if (base.config?.shared === true) {

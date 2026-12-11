@@ -17,6 +17,7 @@
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { isMetadataWriteFailure, MetadataWriteError, MetadataWriter } from './metadata-write.js'
@@ -34,8 +35,8 @@ export function completedChunkState(chunkCount: number): Pick<KnowledgeDocument,
   return chunkCount === 0 ? { chunkCount, incomplete: false } : { chunkCount }
 }
 
-export function hasCompletedEmptyIndex(doc: KnowledgeDocument): boolean {
-  return doc.chunkCount === 0 && doc.incomplete === false && doc.rawText !== undefined
+export function hasCompletedEmptyIndex(doc: KnowledgeDocument | DocumentHeader): boolean {
+  return doc.chunkCount === 0 && doc.incomplete === false && ('hasRawText' in doc ? doc.hasRawText : doc.rawText !== undefined)
     && doc.embeddingError === undefined && doc.errorCode === undefined
 }
 
@@ -183,6 +184,7 @@ export interface Store {
 
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
+  listDocumentHeaders?(baseId?: string): DocumentHeader[]
   documentProgress?(baseId: string): { documents: number; chunks: number; chunkless: number }
   getDocument(id: string): KnowledgeDocument | undefined
   /** Indexed dedupe lookups: never scan every document payload per imported file. */
@@ -380,7 +382,7 @@ export async function openStore(
     // A load that returns documents while the base table is empty is a partial
     // read, not a deleted library. Touch nothing: every reconciliation below
     // assumes base metadata is authoritative and would delete real work.
-    if (store.listBases().length === 0 && store.listDocuments().length > 0) {
+    if (store.listBases().length === 0 && chunkDb.countDocumentRows() > 0) {
       console.warn('dsh-knowledge: refusing startup recovery: base metadata is empty while documents exist')
     } else try {
       await store.recoverDocumentGenerations()
@@ -561,6 +563,17 @@ class DomainStore implements Store {
     return documents
   }
 
+  listDocumentHeaders(baseId?: string): DocumentHeader[] {
+    const pending = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
+    const headers = this.chunkDb.listDocumentHeaders(baseId)
+    if (pending.size === 0) return headers
+    return headers.map(header => {
+      const next = pending.get(header.id)
+      return next !== undefined && next.previousCreatedAt === header.createdAt && next.document.baseId === header.baseId
+        ? documentHeader(next.document) : header
+    })
+  }
+
   getDocument(id: string): KnowledgeDocument | undefined {
     const current = this.chunkDb.getDocumentRow(id)
     if (current === undefined) return undefined
@@ -698,16 +711,16 @@ class DomainStore implements Store {
   }
 
   recoverDocumentGenerations(): Promise<number> {
-    const documents = this.listDocuments()
+    const documentCount = this.chunkDb.countDocumentRows()
     const bases = this.listBases()
-    if (bases.length === 0 && documents.length > 0) {
+    if (bases.length === 0 && documentCount > 0) {
       console.warn('dsh-knowledge: refusing generation recovery: base metadata is empty')
       return Promise.resolve(0)
     }
     // Generation recovery deletes chunks for rows whose document/base is
     // missing. With no documents loaded but live bases or journals, that
     // "missing" is a transient metadata read, not deleted content.
-    if (documents.length === 0
+    if (documentCount === 0
       && (bases.length > 0 || this.chunkDb.pendingDocumentGenerations().length > 0
         || this.chunkDb.stagedDocumentHeaders().length > 0)) {
       console.warn('dsh-knowledge: refusing generation recovery: document metadata is empty')
@@ -838,7 +851,7 @@ class DomainStore implements Store {
   ): Promise<InterruptedImportRecovery> {
     let removed = 0
     const resume: string[] = []
-    const documents = this.chunkDb.listDocumentRows()
+    const documents = this.chunkDb.listDocumentHeaders()
     // The same metadata-transient hazard as orphan-chunk cleanup: if the base
     // table did not load, every document looks like the leftover of a removed
     // base and recovery would delete the whole library. Refuse to delete on an
@@ -848,6 +861,7 @@ class DomainStore implements Store {
       return { removed: 0, resume: [] }
     }
     const removalCap = Math.max(50, Math.floor(documents.length * 0.1))
+    const published = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
     for (const doc of documents) {
       if (removed >= removalCap) {
         console.warn(`dsh-knowledge: stop interrupted-import recovery after ${removed} removal(s) (limit ${removalCap})`)
@@ -865,7 +879,7 @@ class DomainStore implements Store {
         continue
       }
       // Only a live base can retain a published generation awaiting metadata.
-      const pending = this.chunkDb.pendingDocumentGeneration(id)
+      const pending = published.get(id)
       if (pending !== undefined && pending.previousCreatedAt === doc.createdAt && pending.document.baseId === doc.baseId) continue
       if (doc.sourceType === 'directory') continue
       // Parsing failed in a completed import. Keep its raw source for an
@@ -882,7 +896,7 @@ class DomainStore implements Store {
       // reconciliation pass that runs after this one would otherwise make the
       // chunk count agree and hide the interrupted document forever.
       if (doc.incomplete === true) {
-        if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
+        if (doc.hasRawText || doc.rawFilePath !== undefined) resume.push(id)
         continue
       }
       if (counts.has(id) || hasCompletedEmptyIndex(doc)) continue
@@ -890,7 +904,7 @@ class DomainStore implements Store {
       // was never persisted (crash before the raw write or before rawText
       // landed) is unrecoverable; one that already holds rawText or a raw
       // source file was interrupted mid-import — resume it.
-      if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
+      if (doc.hasRawText || doc.rawFilePath !== undefined) {
         if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
         continue
       }
@@ -908,10 +922,13 @@ class DomainStore implements Store {
    * drifted from the chunk store (historical stale metadata).
    */
   async reconcileChunkCounts(actual: ReadonlyMap<string, number>): Promise<void> {
-    if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) return
-    for (const doc of this.chunkDb.listDocumentRows()) {
-      if ((doc.chunkCount ?? 0) !== (actual.get(doc.id) ?? 0)) {
-        await this.writeDocumentRow({ ...doc, chunkCount: actual.get(doc.id) ?? 0 })
+    if (this.listBases().length === 0 && this.chunkDb.countDocumentRows() > 0) return
+    for (const header of this.chunkDb.listDocumentHeaders()) {
+      const chunkCount = actual.get(header.id) ?? 0
+      if ((header.chunkCount ?? 0) === chunkCount) continue
+      const doc = this.chunkDb.getDocumentRow(header.id)
+      if (doc !== undefined && doc.baseId === header.baseId && doc.createdAt === header.createdAt) {
+        await this.writeDocumentRow({ ...doc, chunkCount })
       }
     }
   }
@@ -921,7 +938,7 @@ class DomainStore implements Store {
   }
 
   async reconcileOrphanRaws(): Promise<number> {
-    const documents = this.listDocuments()
+    const documents = this.listDocumentHeaders()
     const stored = await this.rawStore.listAll()
     // If the document table did not load while raw files still exist, every raw
     // file looks orphaned. Deleting them would destroy the only copy of the
@@ -930,7 +947,7 @@ class DomainStore implements Store {
       console.warn(`dsh-knowledge: refusing to remove ${stored.length} raw source file(s): document metadata is empty`)
       return 0
     }
-    if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) {
+    if (this.listBases().length === 0 && this.chunkDb.countDocumentRows() > 0) {
       console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
       return 0
     }
@@ -976,11 +993,11 @@ class DomainStore implements Store {
   }
 
   async reconcileOrphanChunks(): Promise<number> {
-    if (this.listBases().length === 0 && this.chunkDb.listDocumentRows().length > 0) {
+    if (this.listBases().length === 0 && this.chunkDb.countDocumentRows() > 0) {
       console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
       return 0
     }
-    const documents = this.chunkDb.listDocumentRows()
+    const documents = this.chunkDb.listDocumentHeaders()
     const known = new Set<string>()
     for (const doc of documents) {
       if (this.getBase(doc.baseId) !== undefined) known.add(doc.id)

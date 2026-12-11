@@ -1,0 +1,17 @@
+import type { Store } from './store.js'
+import type { KnowledgeDocument } from './types.js'
+
+/** Read-only projection for scans. Fetch the full row before any write. */
+export type DocumentHeader = Omit<KnowledgeDocument, 'rawText'> & {
+  readonly hasRawText: boolean
+  readonly hasNonemptyText: boolean
+}
+
+export function documentHeader(doc: KnowledgeDocument): DocumentHeader {
+  const { rawText, ...header } = doc
+  return { ...header, hasRawText: rawText !== undefined, hasNonemptyText: !!rawText?.trim() }
+}
+
+export function documentHeaders(store: Store, baseId?: string): DocumentHeader[] {
+  return store.listDocumentHeaders?.(baseId) ?? store.listDocuments(baseId).map(documentHeader)
+}

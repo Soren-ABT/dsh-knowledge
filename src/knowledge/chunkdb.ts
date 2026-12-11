@@ -28,6 +28,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
+import { documentHeader, type DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { searchTextOf } from './retrieval.js'
 
@@ -341,6 +342,10 @@ export class ChunkDatabase implements RetrievalLane {
    * leave stale metadata behind. Our own writes update it in place.
    */
   private readonly documentCache = new Map<string, KnowledgeDocument>()
+  // A complete Wikipedia-sized metadata scan fits without retaining the
+  // source bodies. Bound this cache independently of the full-row LRU.
+  private readonly headerCache = new Map<string, DocumentHeader>()
+  private static readonly HEADER_CACHE_LIMIT = 65_536
   private static readonly DOCUMENT_CACHE_LIMIT = 1000
   private static readonly VECTOR_CACHE_LIMIT = Number(process.env.KB_VECTOR_CACHE_LIMIT ?? 400_000)
   private documentCacheDataVersion: number | undefined
@@ -813,6 +818,7 @@ export class ChunkDatabase implements RetrievalLane {
     const version = this.readPragmaInt('data_version')
     if (this.documentCacheDataVersion === version) return
     this.documentCache.clear()
+    this.headerCache.clear()
     this.documentCacheDataVersion = version
   }
 
@@ -840,6 +846,7 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   private cacheDocument(doc: KnowledgeDocument): void {
+    this.headerCache.delete(doc.id)
     this.documentCache.delete(doc.id)
     this.documentCache.set(doc.id, doc)
     this.trimDocumentCache()
@@ -901,6 +908,40 @@ export class ChunkDatabase implements RetrievalLane {
     return documents
   }
 
+  /** Same stable order as listDocumentRows. Decode cache misses incrementally
+   * so the peak does not include all the source texts (or all the JSON). */
+  listDocumentHeaders(baseId?: string): DocumentHeader[] {
+    this.syncDocumentCache()
+    const ids = (baseId === undefined
+      ? this.db.prepare('SELECT id FROM document ORDER BY created_at, rowid').all()
+      : this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY created_at, rowid').all(baseId)) as Array<{ id: string }>
+    const missing: string[] = []
+    for (const { id } of ids) {
+      if (this.headerCache.has(id)) continue
+      const cached = this.documentCache.get(id)
+      if (cached === undefined) missing.push(id)
+      else this.headerCache.set(id, documentHeader(cached))
+    }
+    for (let start = 0; start < missing.length; start += DOCUMENT_CACHE_BATCH) {
+      const batch = missing.slice(start, start + DOCUMENT_CACHE_BATCH)
+      const query = this.db.prepare(`SELECT id, payload FROM document WHERE id IN (${batch.map(() => '?').join(',')})`)
+      for (const row of query.iterate(...batch) as Iterable<{ id: string; payload: string }>) {
+        this.headerCache.set(row.id, documentHeader(JSON.parse(row.payload) as KnowledgeDocument))
+      }
+    }
+    const headers: DocumentHeader[] = []
+    for (const { id } of ids) {
+      const value = this.headerCache.get(id)
+      if (value !== undefined) headers.push(value)
+    }
+    // Evict only after assembling the snapshot, including for very large bases.
+    for (const id of this.headerCache.keys()) {
+      if (this.headerCache.size <= ChunkDatabase.HEADER_CACHE_LIMIT) break
+      this.headerCache.delete(id)
+    }
+    return headers
+  }
+
   documentProgress(baseId: string): { documents: number; chunks: number; chunkless: number } {
     return this.db.prepare(`SELECT count(*) AS documents,
         coalesce(sum(json_extract(payload, '$.chunkCount')), 0) AS chunks,
@@ -946,6 +987,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.syncDocumentCache()
     const deleted = Number(this.db.prepare('DELETE FROM document WHERE id = ?').run(id).changes) > 0
     this.documentCache.delete(id)
+    this.headerCache.delete(id)
     return deleted
   }
 
@@ -986,7 +1028,7 @@ export class ChunkDatabase implements RetrievalLane {
         throw error
       }
       // Only cache rows whose transaction committed.
-      for (const doc of batch) this.documentCache.set(doc.id, doc)
+      for (const doc of batch) this.cacheDocument(doc)
       inserted += batch.length
     }
     return inserted

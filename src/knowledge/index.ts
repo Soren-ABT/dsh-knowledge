@@ -93,6 +93,7 @@ import {
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
+import { documentHeaders, type DocumentHeader } from './document-header.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
@@ -489,7 +490,7 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
 }
 
 /** A chunkless document worth reindexing: interrupted work, not a completed empty index or a terminal parse failure. */
-export function isDamageCandidate(document: KnowledgeDocument): boolean {
+export function isDamageCandidate(document: KnowledgeDocument | DocumentHeader): boolean {
   if (document.sourceType === 'directory' || document.chunkCount > 0) return false
   if (document.errorCode === 'parse_failed') return false
   if (document.incomplete === true) return true
@@ -499,7 +500,7 @@ export function isDamageCandidate(document: KnowledgeDocument): boolean {
   return document.incomplete !== false
     && document.embeddingError === undefined
     && document.errorCode === undefined
-    && (document.rawText ?? '').trim() !== ''
+    && ('hasNonemptyText' in document ? document.hasNonemptyText : (document.rawText ?? '').trim() !== '')
 }
 
 export class KnowledgeService extends Service {
@@ -1108,7 +1109,7 @@ export class KnowledgeService extends Service {
     setLocalModelCacheDir(resolved.localModelCacheDir)
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    for (const source of store.listDocuments()) {
+    for (const source of documentHeaders(store)) {
       if (source.sourceType === 'directory' && source.sourcePath !== undefined && source.parentDirectoryId === undefined
           && store.getBase(source.baseId) !== undefined) {
         this.directorySyncScheduler.configure(source.id, source.syncIntervalMinutes ?? 0)
@@ -1189,7 +1190,7 @@ export class KnowledgeService extends Service {
     }
     if (cutoffs.size === 0) return
     const stale: string[] = []
-    for (const doc of store.listDocuments()) {
+    for (const doc of documentHeaders(store)) {
       const cutoff = cutoffs.get(doc.baseId)
       if (doc.sourceType === 'url' && doc.url && cutoff !== undefined && (doc.urlCheckedAt ?? doc.updatedAt ?? 0) < cutoff) stale.push(doc.id)
     }
@@ -1656,7 +1657,7 @@ export class KnowledgeService extends Service {
     const store = this.store
     const signal = this.shutdown.signal
     if (store === undefined || signal.aborted) return
-    const targets = store.listDocuments()
+    const targets = documentHeaders(store)
       .filter(doc => store.getBase(doc.baseId) !== undefined)
       .map(doc => ({ baseId: doc.baseId, documentId: doc.id }))
     if (targets.length === 0 || signal.aborted) return
@@ -1754,7 +1755,7 @@ export class KnowledgeService extends Service {
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
     if (before.embeddingProvider === 'none' && after.embeddingProvider === 'none') return false
     if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel) return false
-    const documents = this.requireStore().listDocuments(base.id)
+    const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
     if (before.embeddingProvider !== 'none' && before.embeddingModel.trim() !== '') {
       throw new Error(`知识库「${base.name}」切换嵌入模型会使已有向量全部失效——请使用「重建知识库」以新模型重建（Cherry Studio 语义）`)
@@ -1762,7 +1763,7 @@ export class KnowledgeService extends Service {
     if (this.indexing.size > 0) {
       throw new Error('有文档正在处理中——请等待导入/重建完成后再启用嵌入模型（Cherry Studio 语义）')
     }
-    if (documents.some(doc => doc.sourceType !== 'directory' && doc.rawText === undefined && doc.rawFilePath === undefined)) {
+    if (documents.some(doc => doc.sourceType !== 'directory' && !doc.hasRawText && doc.rawFilePath === undefined)) {
       throw new Error(`知识库「${base.name}」存在无源文本的文档，无法回填向量——请删除后重新添加（Cherry Studio 语义）`)
     }
     return true
@@ -2247,7 +2248,7 @@ export class KnowledgeService extends Service {
     if (bases.length === 0) return []
     const defaultBaseId = store.getDefaultBaseId()
     const byBase = new Map(bases.map(base => [base.id, [] as KnowledgeDocument[]]))
-    for (const doc of store.listDocuments()) byBase.get(doc.baseId)?.push(doc)
+    for (const doc of documentHeaders(store)) byBase.get(doc.baseId)?.push(doc)
     return bases.map(base => {
       const documents = byBase.get(base.id)!
       const chunkCount = documents.reduce((sum, doc) => sum + doc.chunkCount, 0)
@@ -2302,7 +2303,7 @@ export class KnowledgeService extends Service {
     }
     return {
       configured: this.sharePointConfigured(),
-      documentCount: store.listDocuments(baseId).length,
+      documentCount: documentHeaders(store, baseId).length,
       ...(sanitized !== undefined ? { source: sanitized } : {}),
       ...(source?.lastSync !== undefined ? { lastSync: source.lastSync } : {}),
     }
@@ -2404,7 +2405,7 @@ export class KnowledgeService extends Service {
     const byPath = new Map<string, string>()
     // Index once per serialized sync. Never keep raw document bodies alive or
     // remove a new item that happens to reuse a deleted item's path.
-    for (const doc of store.listDocuments(baseId)) {
+    for (const doc of documentHeaders(store, baseId)) {
       if (doc.sharePointDriveId !== driveId) continue
       if (doc.sharePointItemId) byItem.set(doc.sharePointItemId, doc.id)
       if (doc.sharePointPath) byPath.set(doc.sharePointPath, doc.id)
@@ -3167,7 +3168,7 @@ export class KnowledgeService extends Service {
       interface KnownFile { id: string; chunkCount: number; fileSize?: number; fileMtime?: number }
       const known = new Map<string, KnownFile>()
       const pathIds = new Map<string, string>()
-      for (const doc of store.listDocuments(job.baseId)) {
+      for (const doc of documentHeaders(store, job.baseId)) {
         if (doc.sourcePath === undefined) continue
         const key = this.sourcePathKey(doc.sourcePath)
         pathIds.set(key, doc.id)
@@ -3900,7 +3901,7 @@ export class KnowledgeService extends Service {
     const root = store.getDocument(id)
     if (root === undefined) throw new Error(`document not found: ${id}`)
     const childrenByParent = new Map<string, KnowledgeDocument[]>()
-    for (const document of store.listDocuments(root.baseId)) {
+    for (const document of documentHeaders(store, root.baseId)) {
       if (document.parentDirectoryId === undefined) continue
       const children = childrenByParent.get(document.parentDirectoryId) ?? []
       children.push(document)
@@ -4092,7 +4093,7 @@ export class KnowledgeService extends Service {
       // sweep, so the user sees "N failed" instead of a silent partial run.
       let failed = 0
       let firstError = ''
-      for (const child of store.listDocuments(document.baseId)) {
+      for (const child of documentHeaders(store, document.baseId)) {
         if (child.parentDirectoryId !== document.id) continue
         await this.processingGate.wait(document.baseId)
         if (this.indexing.has(child.id)) continue
@@ -5015,7 +5016,7 @@ export class KnowledgeService extends Service {
   private async deleteTrackedSyncSubtree(document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[]): Promise<void> {
     const store = this.requireStore()
     const byParent = new Map<string, KnowledgeDocument[]>()
-    for (const candidate of store.listDocuments(document.baseId)) {
+    for (const candidate of documentHeaders(store, document.baseId)) {
       if (candidate.parentDirectoryId === undefined) continue
       const children = byParent.get(candidate.parentDirectoryId) ?? []
       children.push(candidate)
@@ -5314,7 +5315,7 @@ export class KnowledgeService extends Service {
     // One grouped pass over the base's chunks (embedding is all-or-nothing per
     // doc), avoiding a full chunk scan per document on every list.
     const { withChunks, missingEmbedding } = store.docChunkStatus(baseId)
-    const allDocs = store.listDocuments(baseId)
+    const allDocs = documentHeaders(store, baseId)
     const childCount = new Map<string, number>()
     for (const doc of allDocs) {
       if (doc.parentDirectoryId !== undefined) {
@@ -6381,7 +6382,7 @@ export class KnowledgeService extends Service {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
     }
     const bases = baseId !== undefined ? store.listBases().filter(base => base.id === baseId) : store.listBases()
-    const documents = bases.flatMap(base => store.listDocuments(base.id))
+    const documents = bases.flatMap(base => documentHeaders(store, base.id))
     const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
     const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
     const chunkStats = store.chunkStats(bases.map(base => base.id))
@@ -6523,7 +6524,7 @@ export class KnowledgeService extends Service {
     // first and only checked hits afterwards, which sent forbidden text to the
     // cross-encoder and exposed passage titles in its score path.
     const documents = this.scopeDocuments(request)
-    const allowed = await this.access.allowed(user, documents.map(doc => doc.id))
+    const allowed = await this.access.allowedRows(user, documents)
     const checked = new Set(documents.map(doc => doc.id)).size
     const filter = intersectFilter(request.filter, allowed)
     const result = await this.searchEngine.search({ ...request, filter }, execution)
@@ -6543,12 +6544,12 @@ export class KnowledgeService extends Service {
   /** Documents in the requested retrieval scope, for prefilter ACL checks. */
   private scopeDocuments(request: SearchRequest): KnowledgeDocument[] {
     const store = this.requireStore()
-    if (request.baseId !== undefined) return store.listDocuments(request.baseId)
+    if (request.baseId !== undefined) return documentHeaders(store, request.baseId)
     if (request.baseIds !== undefined) {
       if (request.baseIds.length === 0) return []
-      return request.baseIds.flatMap(baseId => store.listDocuments(baseId))
+      return request.baseIds.flatMap(baseId => documentHeaders(store, baseId))
     }
-    return store.listDocuments()
+    return documentHeaders(store)
   }
 
   /** Filter any id-bearing rows (document summaries, hits) through the ACL. */
@@ -6560,17 +6561,14 @@ export class KnowledgeService extends Service {
 
   async filterDocumentIds(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
     const store = this.requireStore()
-    const candidates = new Set<string>()
-    for (const id of new Set(documentIds)) {
-      const document = store.getDocument(id)
-      if (document === undefined) continue
-      // Same private-base rule as the per-document route: a filter helper used
-      // by list/progress endpoints must not expose another owner's documents.
-      if (!this.ownerAllows(user, store.getBase(document.baseId))) continue
-      candidates.add(id)
-    }
-    if (this.authMode !== 'ad') return candidates
-    return this.access.allowed(user, [...candidates])
+    const wanted = new Set(documentIds)
+    const rows = wanted.size > 128
+      ? documentHeaders(store).filter(row => wanted.has(row.id))
+      : [...wanted].map(id => store.getDocument(id)).filter((doc): doc is KnowledgeDocument => doc !== undefined)
+    // Ownership is a separate boundary from folder and item ACLs.
+    const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
+    if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
+    return this.access.allowedRows(user, candidates)
   }
 
   /** Private-base ownership: unowned bases and shared catalog entries are open. */
@@ -6969,7 +6967,7 @@ export class KnowledgeService extends Service {
       // Counts and source lines must reflect the documents this reader can
       // actually open; the base-level SMB check alone is not enough for a
       // mixed tree or private directory base.
-      const allDocs = this.requireStore().listDocuments(base.id)
+      const allDocs = documentHeaders(this.requireStore(), base.id)
       const docs = await this.filterDocuments(user, allDocs)
       // Absolute source paths are server layout; readers get basenames whether
       // or not this particular base happens to be fully visible to them.

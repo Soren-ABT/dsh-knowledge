@@ -286,6 +286,52 @@ describe('document metadata in SQLite', () => {
     }
   })
 
+  it('does not retain source bodies in a large scan or confuse headers with full rows', async () => {
+    const path = await storagePath()
+    const db = new ChunkDatabase(path)
+    try {
+      const rows = Array.from({ length: 1501 }, (_, i) => documentOf(i, 4096))
+      db.insertDocumentRows(rows)
+      const headers = db.listDocumentHeaders()
+      expect(headers.map(row => row.id)).toEqual(rows.map(row => row.id))
+      expect(headers.every(row => row.hasRawText && row.hasNonemptyText && !('rawText' in row))).toBe(true)
+      expect(db.getDocumentRow(rows[0]!.id)).toEqual(rows[0])
+      expect(db.listDocumentHeaders('base-2').every(row => row.baseId === 'base-2')).toBe(true)
+      const first = rows[0]!
+      db.putDocumentRow({ ...first, title: 'empty', rawText: '  ' })
+      expect(db.listDocumentHeaders()[0]).toMatchObject({ title: 'empty', hasRawText: true, hasNonemptyText: false })
+      db.deleteDocumentRow(first.id)
+      expect(db.listDocumentHeaders().some(row => row.id === first.id)).toBe(false)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('invalidates projected ACLs on another connection and respects published journal rows', async () => {
+    const path = await storagePath()
+    const { domain } = fakeDomain()
+    const store = await mount(path, domain)
+    stores.push(store)
+    const writer = new ChunkDatabase(path)
+    const base = { id: 'base-1', name: 'Base', description: '', createdAt: 1, updatedAt: 1 }
+    await store.putBase(base)
+    try {
+      const doc = documentOf(1)
+      writer.putDocumentRow({ ...doc, acl: [{ kind: 'user', principal: 'alice', permission: 'read' }] })
+      expect(store.listDocumentHeaders!()[0]?.acl?.[0]?.principal).toBe('alice')
+      writer.putDocumentRow({ ...doc, acl: [] })
+      expect(store.listDocumentHeaders!()[0]?.acl).toEqual([])
+      writer.publishDocumentGeneration({ ...doc, title: 'new generation', rawText: 'next' }, [], doc.createdAt)
+      expect(store.listDocumentHeaders!()[0]?.title).toBe('new generation')
+      expect(store.listDocumentHeaders!()[0]).not.toHaveProperty('rawText')
+      expect(store.getDocument(doc.id)?.rawText).toBe('next')
+      writer.deleteDocumentRow(doc.id)
+      expect(store.listDocumentHeaders!()).toEqual([])
+    } finally {
+      writer.close()
+    }
+  })
+
   it('drops leftover legacy rows when the marker landed but the unit cleanup did not', async () => {
     const path = await storagePath()
     const live = documentOf(1)

@@ -1,3 +1,4 @@
+import { documentHeaders } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
@@ -438,7 +439,7 @@ function resolveSearchFilter(store: Store, request: SearchRequest): RetrievalDoc
   const included = hasDocIds ? new Set(docIds) : undefined
   const allowed = hasInclusion ? new Set<string>() : undefined
   for (const baseId of scope) {
-    for (const doc of store.listDocuments(baseId)) {
+    for (const doc of documentHeaders(store, baseId)) {
       const normalizedTitle = doc.title.toLowerCase()
       if (excludedTitles.some(term => normalizedTitle.includes(term))) excluded.add(doc.id)
       if (allowed === undefined || excluded.has(doc.id)) continue
