@@ -2,6 +2,9 @@
 
 ### Processing and indexing
 
+- Concurrent imports of one mapped source preserve its document ID. Separate files with identical bytes retain their own access rules. A second interruption during OCR recovery preserves the remote job ID.
+- Standalone CPU vector searches validate the query result and stop abandoned inference. Search and permission checks read indexed document metadata, including a newly published revision, without loading the original text per passage.
+
 - Local path imports share a byte budget. Rescans stream hashes, and quota-stopped jobs report the number of files still waiting. Imports and reindexes acknowledge a job only after saving its recovery record.
 - The standalone CPU worker binds stored vectors to its ONNX files and tokenizer. Changing the selected encoder on a populated base requires a rebuild. OpenVINO setup validates the export before it publishes it.
 - EPUB imports follow the spine. Spreadsheet columns retain their positions, slide paragraphs retain their order and UTF-16 text with a byte order mark is decoded correctly. White separator pages and repeated logos no longer make an otherwise readable PDF require OCR.

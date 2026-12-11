@@ -33,6 +33,12 @@ missing. Corresponding vectors had mean cosine 0.999982 and minimum
 with 99.57% top-ten overlap. Both arms found the expected result in the top
 three for 40 of 40 hybrid queries and scored 0.975 mean reciprocal rank.
 
+### Hardware counters and standalone CPU queries
+
+A later enabled run at `3611a0e` processed the same 704 documents and 50,304 chunks in 158.97 seconds. That is 265.70 documents/min and 18,985.76 chunks/min. Native CUDA on Blackwell handled 48,327 of the 50,235 inference texts (96.20%). Its validated CUDA graphs replayed 46,848 texts. All eight workers advanced in 17 of 75 polling intervals. Five longer sampling windows also recorded work on all eight workers.
+
+A separate offline smoke test used the standalone Qwen3 ONNX CPU worker. Three source documents received fingerprinted 1,024-dimensional vectors. All three vector-only questions returned their expected first document. The service released both children on shutdown.
+
 ### Earlier measurements
 
 The paired A and B runs used fresh, isolated Harness profiles, the same built

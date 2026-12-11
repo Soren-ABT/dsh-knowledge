@@ -21,6 +21,8 @@ Terminology used here:
 
 ---
 
+Parallel imports of one mapped path share a document ID. Separate paths keep their own permissions even when their bytes match. Search rechecks the current document permissions and revision after reranking using indexed metadata.
+
 Local folder imports share one in-flight source buffer budget. Jobs report skipped, failed and unstarted files separately after a quota stop. Office and EPUB imports use the package reading order. Scrolling citations share short-lived PDF data and keep each highlight in its own page coordinates. Closing the last viewer cancels its outstanding OCR.
 
 ## 1. Architecture
