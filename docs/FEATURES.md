@@ -1244,11 +1244,13 @@ box per glyph and the whole CJK quote is a single token. Punctuation, case, and
 small recognition differences are tolerated. Matching line boxes are normalized
 and drawn over the page image.
 
-Recognized pages are cached per document revision, page, and selected script set
-(`eng`, `eng+chi_sim`, `eng+jpn`, ...) for ten minutes, at most 40 pages. The
-script set is part of the cache key because a page recognized for an English
-quote did not include CJK traineddata; a later CJK quote on the same page runs
-its own recognition. The cached value is the `OcrPage` word list, not a
+Recognized pages are cached per document revision, page, and the selected
+installed traineddata set (`eng`, `eng+chi_sim`, `eng+jpn`, ...) for ten minutes,
+at most 40 pages. The key is the set `ocrPageWords` actually passes to
+tesseract, and that set is recorded on the returned `OcrPage`: on a host with
+only `eng` installed, an English and a CJK quote share one recognition; when CJK
+traineddata is installed, the CJK quote selects a different set and runs its own
+recognition. The cached value is the `OcrPage` word list, not a
 chunk-specific highlight; `matchOcrCitation` runs for each caller, so two chunks
 on one page cannot inherit each other's boxes even when their requests overlap. `tesseract`
 runs only on a citation click, through a gate of two processes and eight waiting
@@ -1340,12 +1342,15 @@ link. Cosmetic only.
 
 In `none`, `authenticate` returns the local admin directly and
 `requirePermission` short-circuits. The HTTP surface is therefore a full-admin
-surface to anyone who can reach the listener. The code does not bind the
-listener or warn about non-loopback exposure; that is a deployment
-responsibility.
+surface to anyone who can reach the listener with a loopback identity. It does
+not bind the listener, but every `/knowledge/*` request in this mode must have a
+loopback peer and a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`,
+optional port); a foreign `Host` is rejected with 403 `forbidden` even on GET.
+That closes DNS rebinding, where an attacker hostname resolves to 127.0.0.1 and
+then satisfies an `Origin == Host` comparison.
 
 Because `none` has no session cookie, SameSite cannot protect its mutations.
-Every non-GET `/knowledge/*` request in this mode must carry
+Every non-GET `/knowledge/*` request in this mode must also carry
 `x-dsh-knowledge-management: 1`; a request with `Sec-Fetch-Site: cross-site` or
 a foreign `Origin` is rejected with 403 `forbidden`. A cross-origin page cannot
 add the custom header without a CORS preflight the server never approves. The
@@ -1546,13 +1551,16 @@ return one.
   whole batch is estimated and rejected before anything is added, so a stale
   per-file reading cannot let part of an over-limit batch through. The incoming
   estimate is the decoded upload bytes plus extracted text, its chunks
-  (`estimated chunks * (1024 * 4 + 256)`) and 8 KiB of per-file row/FTS
-  overhead. Chunk count is estimated from the base's configured `chunkSize`;
-  path imports use the aggregate file count/bytes with the same chunk term.
-  Usage is the same per-document number shown in `usageOverview`: stored raw
-  file bytes (or source chars when no raw file exists) plus source chars plus
-  `chunks * (1024 * 4 + 256)` plus 512 bytes per document. URL imports and
-  SharePoint sync are not quota-checked.
+  (`estimated chunks * (1024 * 4 + 256)`) and a 512-byte document row per file.
+  Because `chunkSize` is a token budget, chunks are estimated from characters
+  (`ceil(bytes / (3.5 * chunkSize))`); path imports use the aggregate
+  file count/bytes with the same chunk term. Usage is the same per-document
+  number shown in `usageOverview`: stored raw file bytes (or source chars when
+  no raw file exists) plus source chars plus `chunks * (1024 * 4 + 256)` plus
+  512 bytes per document. Directory/path-imported documents carry `importedBy`
+  and are charged to the importing user even when the base has no owner, so
+  repeated imports accumulate. URL imports and SharePoint sync are not
+  quota-checked.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map
@@ -1611,7 +1619,9 @@ prompt; that prompt is a user decision, not an authorization boundary.
 ### 6.11 Security posture
 
 - `authMode: none` is unauthenticated full administration. The listener binding
-  is not controlled by the plugin.
+  is not controlled by the plugin; the request handler requires a loopback peer
+  and loopback `Host`, which is not a substitute for binding the listener to
+  loopback.
 - Cookies are not `Secure` on plain HTTP, and there is no `__Host-` prefix.
 - Provider keys, the SharePoint client secret, and the admin password hash live
   in the domain unit or SQLite without OS-level secret storage.
@@ -1649,7 +1659,8 @@ Body handling:
 
 Authentication runs before the body is buffered, except on `/auth/*`. A
 missing session is 401 `unauthorized`. A missing permission is 403 `forbidden`.
-In `authMode: none`, every non-GET request must also carry
+In `authMode: none`, every request must come from a loopback peer with a
+loopback `Host` (403 otherwise), and every non-GET request must also carry
 `x-dsh-knowledge-management: 1`; cross-site fetch metadata or a foreign
 `Origin` is 403 `forbidden` (see §6.1).
 
@@ -2554,7 +2565,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Tool base scope wording | `knowledge_list_bases` and `knowledge_stats` descriptions say every or all bases; they use the enabled, service-visible scope. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Local admin disable | `managed_user.disabled` is checked for AD login and for session authentication, but local-mode authentication returns the local admin without checking it. |
-| Quotas | Enforced on `files-batch` for non-settings owners, and on server-side path imports by non-settings sync operators through a pre-scan estimate (source bytes plus extracted text, per-chunk vector/row cost estimated from `chunkSize`, and 8 KiB per file, taken under the per-user quota lock). SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | Enforced on `files-batch` for non-settings owners, and on server-side path imports by non-settings sync operators through a pre-scan estimate (source bytes plus extracted text, per-chunk vector/row cost with chunks estimated from the `chunkSize` token budget at ~3.5 characters/token, and a 512-byte row per file, taken under the per-user quota lock). Path-imported rows record `importedBy` and are charged to the importer even in an unowned base. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | Base statistics in AD | Base stats and pipeline counts are not document-filtered. A reader who can see a base can infer hidden document and chunk counts, and pipeline active titles. |
 | UI permission gating | Settings gear, New group, group menus, and save buttons remain visible to readers without `settings`; their requests answer 403. `canConfigure` is true for a `policy`-only account, which then sees the admin usage panel load-failed. |
 | OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |

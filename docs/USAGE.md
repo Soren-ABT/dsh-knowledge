@@ -196,7 +196,7 @@ A ready server returns:
 }
 ```
 
-In `authMode: local` or `authMode: ad`, this request needs the knowledge session cookie, not only the DSH browser cookie. In `authMode: none` it needs no plugin login.
+In `authMode: local` or `authMode: ad`, this request needs the knowledge session cookie, not only the DSH browser cookie. In `authMode: none` it needs no plugin login, but the request must still come from a loopback peer with a loopback `Host` (see §9.1).
 
 If `ready` is false:
 
@@ -480,10 +480,11 @@ The HTTP surface is the same data:
 curl -sS http://127.0.0.1:3095/knowledge/config
 curl -sS -X PUT http://127.0.0.1:3095/knowledge/config \
   -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{"chunkSize":800,"chunkOverlap":100}'
 ```
 
-`GET /knowledge/config` returns provider keys to an administrator. A reader gets the same object with `embeddingApiKey`, `rerankApiKey`, `mineruApiKey`, `mineruLocalApiKey`, `imageCaptionApiKey`, and `sharepointClientSecret` blanked. In `authMode: none`, every caller is the trusted local administrator.
+`GET /knowledge/config` returns provider keys to an administrator. A reader gets the same object with `embeddingApiKey`, `rerankApiKey`, `mineruApiKey`, `mineruLocalApiKey`, `imageCaptionApiKey`, and `sharepointClientSecret` blanked. In `authMode: none`, every caller is the trusted local administrator, provided the request passes the loopback peer/`Host` guard.
 
 ### 4.2 Acknowledge before searching
 
@@ -588,10 +589,19 @@ stored raw bytes (or source chars when no raw file exists)
 ```
 
 That formula assumes 1024-dimensional float vectors. Quota pre-checks use the
-same chunk term and estimate the chunk count from the configured `chunkSize`,
-so the dashboard and the enforcement agree on the expensive part. It is not an
-exact SQLite file size; FTS indexes, WAL, raw files, and artifacts are
+same chunk term and estimate chunks from characters, because `chunkSize` is a
+token budget: each chunk holds about `3.5 * chunkSize` characters, and the
+incoming source is charged as raw bytes plus extracted text (the byte count is
+the character proxy). The estimate also adds the 512-byte document row. It is
+not an exact SQLite file size; FTS indexes, WAL, raw files, and artifacts are
 separate.
+
+Directory and path imports record the signed-in importer on every document they
+create. `usageOverview` charges those documents to the importer even when the
+base has no owner, so repeated imports into an unowned catalogue base accumulate
+against the operator's quota. Documents without that marker (uploads, URL
+snapshots, SharePoint syncs, legacy rows) stay with the base owner or the
+`public` bucket.
 
 Search metering stores the user id, a token estimate (query length divided by 4), latency, and a timestamp. It does not store the query text. There is no automatic retention job in the current source; the `usage_event` table grows until an operator removes rows or replaces the database.
 
@@ -603,7 +613,8 @@ Endpoints:
 
 ```sh
 curl -sS http://127.0.0.1:3095/knowledge/notifications
-curl -sS -X POST http://127.0.0.1:3095/knowledge/notifications/<id>/read
+curl -sS -X POST http://127.0.0.1:3095/knowledge/notifications/<id>/read \
+  -H 'x-dsh-knowledge-management: 1'
 ```
 
 In `authMode: none`, notifications use the `public` owner. In `local` and `ad`, they are scoped to the signed-in user.
@@ -615,6 +626,7 @@ The Usage table has a Disable or Enable button per row. The same change is avail
 ```sh
 curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
   -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{"disabled":true}'
 ```
 
@@ -635,6 +647,7 @@ Set a per-user ceiling with the same endpoint:
 ```sh
 curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
   -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{"storageLimitBytes":1073741824}'
 ```
 
@@ -643,11 +656,11 @@ Use `null` to clear the limit. The value must be zero or a positive finite numbe
 Enforcement:
 
 - it applies when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns, and when a non-settings sync operator starts a server-side path import (the directory is pre-scanned before a job is registered);
-- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from the configured `chunkSize`, and 8 KiB per file of row/FTS overhead;
+- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / (3.5 * chunkSize))`), and the 512-byte document row per file;
 - the used estimate is the same storage estimate shown in the usage dashboard;
 - the whole batch is checked before anything is added, and an over-limit request returns 413 `storage_quota_exceeded` with `This account's storage limit does not allow <n> more bytes`.
 
-The current check does not cover URL imports, administrator uploads, uploads to an unowned base, or SharePoint sync. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
+The current check does not cover URL imports, administrator uploads, or SharePoint sync. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 
 ### 4.10 Private and shared bases
 
@@ -804,6 +817,7 @@ The current panel has no SMB coordinate editor. Set the object with an administr
 ```sh
 curl -sS -X PATCH http://127.0.0.1:3095/knowledge/bases/<base-id> \
   -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{"config":{"smb":{"server":"files01.corp.example","share":"Data","prefix":"Engineering","localRoot":"/mnt/data/Engineering","verifyFiles":false}}}'
 ```
 
@@ -910,6 +924,7 @@ HTTP path:
 ```sh
 curl -sS -X POST http://127.0.0.1:3095/knowledge/bases \
   -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{"name":"HR policies","sharepoint":{"target":"https://contoso.sharepoint.com/sites/HR"}}'
 ```
 
@@ -918,7 +933,8 @@ Only an administrator can create a Graph-backed base, because resolving a target
 Endpoints:
 
 ```sh
-curl -sS -X POST http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/sync
+curl -sS -X POST http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/sync \
+  -H 'x-dsh-knowledge-management: 1'
 curl -sS http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/status
 ```
 
@@ -1196,7 +1212,7 @@ There are two HTTP surfaces:
 1. DSH Web Remote RPC at `/api/<namespace>/<method>`. This is how the browser drives sessions and prompts. It uses the DSH browser cookie minted from the startup token.
 2. The knowledge JSON API at `/knowledge/*`. It uses the DSH cookie for the page plus, in `local` or `ad` mode, the knowledge `dsh_kb_session` cookie.
 
-In `authMode: none`, the knowledge API needs no plugin cookie. A same-origin browser request that already has the DSH cookie is enough.
+In `authMode: none`, the knowledge API needs no plugin cookie, but it is a trusted-local surface: every request must arrive from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port), which blocks DNS-rebinding pages. Non-GET requests also need `x-dsh-knowledge-management: 1`; the browser panel sends both, and a bare `curl` mutation must add the header explicitly (the examples above do).
 
 Get a DSH cookie from the startup URL with curl:
 

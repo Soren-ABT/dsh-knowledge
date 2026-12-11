@@ -409,7 +409,8 @@ knowledge domain); `authMode` and `ad*` are deployment-only.
 
 Replace `<base>` with the DSH origin and add a session cookie if the deployment
 uses `local` or `ad` mode. In `none` mode every request is the trusted local
-admin.
+admin, but it must come from a loopback peer with a loopback `Host`, and
+non-GET examples need `x-dsh-knowledge-management: 1` (included below).
 
 ```sh
 curl -sS '<base>/knowledge/auth/status'
@@ -420,6 +421,7 @@ curl -sS '<base>/knowledge/bases'
 curl -sS '<base>/knowledge/stats'
 curl -sS -X POST '<base>/knowledge/search' \
   -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{"query":"smoke test","topK":3}'
 ```
 
@@ -1345,10 +1347,13 @@ in a separate `DSH_HOME` before relying on it.
 
 - Do not expose `authMode: none` to a network. It gives every caller the local
   admin identity, including provider keys and destructive APIs. Bind to
-  loopback or use `local`/`ad`. As defense in depth, every mutating request in
-  this mode must carry the panel's `x-dsh-knowledge-management: 1` header;
-  cross-site fetch metadata and foreign `Origin` values are refused, so a
-  cross-origin form/fetch cannot change state even though no cookie is needed.
+  loopback or use `local`/`ad`. As defense in depth, every request in this mode
+  must come from a loopback peer with a loopback `Host` (`localhost`,
+  `127.0.0.1`, or `::1`, optional port), which stops a DNS-rebinding page whose
+  attacker hostname resolves to 127.0.0.1. Mutations must also carry the
+  panel's `x-dsh-knowledge-management: 1` header; cross-site fetch metadata and
+  foreign `Origin` values are refused, so a cross-origin form/fetch cannot
+  change state even though no cookie is needed.
 - Put the DSH Web server behind HTTPS. AD/local login sends a password to
   `/knowledge/auth/login`; the session cookie is `HttpOnly`/`SameSite=Strict`
   but has no `Secure` attribute (`src/knowledge/auth/session.ts`). Without TLS,
@@ -1382,10 +1387,13 @@ row has **Enable/Disable** and a **Limit** column.
   next sign-in (`403 account_disabled`). Existing sessions stop resolving
   immediately; the user must be enabled again by an admin.
 - `storageLimitBytes` is enforced when a reader uploads files into their own
-  private base. The estimate is the same one shown in the admin table (source
-  characters + chunk text + vector allowance), so the number the admin sees is
-  the number enforced. Uploads that would exceed the ceiling return
-  `413 storage_quota_exceeded`.
+  private base and when a sync operator starts a server-side path import. The
+  estimate is the same one shown in the admin table (source bytes plus extracted
+  text + chunk text/vector allowance, with chunks converted from the token
+  budget at ~3.5 characters/token), so the number the admin sees is the number
+  enforced. Path-imported documents are attributed to the importing user even
+  in an unowned base, so repeated imports accumulate. Uploads that would exceed
+  the ceiling return `413 storage_quota_exceeded`.
 - Admin-created catalogue bases and directory imports run by an admin are not
   quota-gated; quotas protect per-user private storage.
 
@@ -1812,7 +1820,7 @@ summary.
 
 | Boundary | Default | Risk |
 |---|---|---|
-| DSH HTTP listener | Trusted local (`authMode: none`) | Anyone who can reach the port is the local admin. |
+| DSH HTTP listener | Trusted local (`authMode: none`) | Anyone who can reach the port with a loopback `Host` is the local admin. |
 | Browser session | Cookie `dsh_kb_session` (local/AD) | No `Secure`; password sent to login; SameSite Strict. |
 | Model tools | Service principal, no session | Can read internal/shared content; mutating tools not permission-checked. |
 | SMB probe | Signed-in user's ticket | Folder-level default; `verifyFiles` for per-file; fail closed. |
@@ -1883,7 +1891,8 @@ ls -l storages/knowledge-chunks.sqlite*
 All routes are under `/knowledge` and return `{ ok, value }` or
 `{ ok:false, error:{code,message} }`. Authentication is required except for
 `/auth/status`, `/auth/login`, `/auth/logout`, and `/auth/password` bootstrap.
-`authMode: none` authenticates every request as the local admin.
+`authMode: none` authenticates every request as the local admin after the
+loopback peer/`Host` guard (and requires the panel header on mutations).
 
 | Route | Method | Permission | Purpose |
 |---|---|---|---|
