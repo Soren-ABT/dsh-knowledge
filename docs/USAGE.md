@@ -727,6 +727,16 @@ The plugin has no durable audit log API or table. What exists:
 
 Base creation, deletion, sharing, document uploads, and downloads are not written to a durable plugin audit trail. If you need an audit record, pair the plugin with DSH host logs and the file server or Microsoft 365 audit source. For AD, the SMB server's own access logs are the authoritative record of file reads.
 
+### Managing large local imports
+
+The plugin reads local files in blocks and hashes unchanged sources while scanning. Its default budget is 512 MiB of live path-source buffers across jobs. To import a larger single file, set `DSH_KNOWLEDGE_SOURCE_BUFFER_MIB` in the host environment before starting the isolated profile. The supported range is 1–4096 MiB. Leave additional memory for the parser, workers and database.
+
+If a quota stops an import, the panel shows how many files were never started. The service keeps its recovery record. Raise the limit or free space before retrying. Use the job cancel endpoint to discard an outstanding partial job.
+
+For local OpenVINO embeddings, `scripts/setup-local-embeddings.sh` validates the model weights and tokenizer before installing them. Automatic scheduling can use a qualified NVIDIA GPU alongside the Intel GPU, NPU and CPU. Set `localEmbeddingMainGpu` to `false` to exclude the discrete GPU from embedding. The standby control can also park a running main lane.
+
+Standalone CPU embeddings include the ONNX model and tokenizer fingerprints. An older untagged index or an index built with different model bytes needs a rebuild. Moving a complete, byte-identical CPU model to a new cache location preserves its vector identity.
+
 ### 4.12 Pause all processing
 
 Use **Pause all** in the pipeline header to free the machine. The amber **Paused**

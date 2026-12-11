@@ -2,6 +2,10 @@
 
 ### Processing and indexing
 
+- Local path imports share a byte budget. Rescans stream hashes, and quota-stopped jobs report the number of files still waiting. Imports and reindexes acknowledge a job only after saving its recovery record.
+- The standalone CPU worker binds stored vectors to its ONNX files and tokenizer. Changing the selected encoder on a populated base requires a rebuild. OpenVINO setup validates the export before it publishes it.
+- EPUB imports follow the spine. Spreadsheet columns retain their positions, slide paragraphs retain their order and UTF-16 text with a byte order mark is decoded correctly. White separator pages and repeated logos no longer make an otherwise readable PDF require OCR.
+
 - Uploaded files count against the owner’s storage limit while queued and after a parse failure. Publishing or deleting them settles the remaining balance.
 
 - Native PDF page numbers survive extraction and reassembly. Mixed PDFs send scanned pages to OCR, require a complete recognition response and preserve the native pages. Canceling a queued scan releases its input. Each parser thread owns one active PDF.
@@ -20,6 +24,8 @@
 - SQLite batches checkpoint writes, publishes complete generations and caches document metadata without retaining full article text. The corpus verifier checks the published rows and flags incomplete or duplicated sources.
 
 ### Reading and access
+
+- Adjacent citation pages share their source PDF. Closing the last viewer cancels outstanding OCR and stops the search for a matching page. Protected downloads check for session or source-policy changes before returning bytes.
 
 - Document previews page through chunks without fetching embeddings. The explicit vector export page size is 128. Document pattern searches time out in a separate worker.
 - Delegated imports wait for the original user after logout. Live storage quotas follow changes in policy and credit historical files on removal.
