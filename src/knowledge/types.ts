@@ -579,7 +579,7 @@ export interface KnowledgeConfig {
   readonly injectUsagePrompt?: boolean
   /**
    * Collapse each conversation turn's context injections, thinking and tool
-   * calls into one small non-expandable `Working` row (default true). Purely a
+   * calls into one small non-expandable `Working` row (default false). Purely a
    * browser rendering preference; the host only stores/returns it.
    */
   readonly collapseWorking: boolean

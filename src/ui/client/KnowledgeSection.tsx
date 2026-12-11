@@ -66,7 +66,6 @@ import {
   CreateBaseDialog,
   FILE_ACCEPT,
   MAX_FILES,
-  MAX_UPLOAD_BYTES,
   PromptDialog,
   RestoreBaseDialog,
   SUPPORTED_IMPORT_EXTENSIONS,
@@ -75,6 +74,7 @@ import {
   Toasts,
   readFileAsBase64,
 } from './dialogs.js'
+import { MAX_UPLOAD_BYTES, uploadBatches } from './upload-batches.js'
 import type { CreateSharePointBaseOptions, RestoreEmbeddingConfig, Toast } from './dialogs.js'
 import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
@@ -957,7 +957,7 @@ function KnowledgeWorkspace(props: {
   // A batch with same-name files opens the conflict dialog (Cherry's
   // KnowledgeAddConflictDialog) before anything is submitted; the chosen
   // resolution then applies to the whole batch.
-  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts?: string[]; baseId?: string } | null>(null)
+  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts?: string[]; baseId: string; directoryId: string | null } | null>(null)
   /** Conflict resolution in flight — buttons show loading and the dialog cannot be closed mid-resolution. */
   const [pendingResolution, setPendingResolution] = useState<'rename' | 'replace' | null>(null)
 
@@ -973,19 +973,14 @@ function KnowledgeWorkspace(props: {
     files: File[],
     conflict?: 'rename' | 'replace',
     targetBaseId?: string,
+    directoryId: string | null = currentDirectoryId,
   ): Promise<void> => {
     if (files.length === 0) return
-    // The upload API caps the JSON body at 32MB (base64 → ~24MB of file).
-    // Reject oversized files up front with a clear message instead of a
-    // server-side 500.
     const oversized = files.filter(file => file.size > MAX_UPLOAD_BYTES)
     const accepted = files.filter(file => file.size <= MAX_UPLOAD_BYTES)
     for (const file of oversized) notify('warning', t('fileTooLarge').replace('{name}', file.name))
     if (accepted.length === 0) return
     const nameOf = (file: File): string => file.webkitRelativePath || file.name
-    // "Drop one file and it just works": with no explicit base, resolve the
-    // persisted default — creating one named after the first file on the very
-    // first drop — then select it so the rows/progress are visible.
     let baseId = targetBaseId ?? selectedBaseId
     if (baseId === null || baseId === undefined) {
       // A first drop creates a private base through the normal create route.
@@ -993,77 +988,49 @@ function KnowledgeWorkspace(props: {
       // is wrong for a personal import in an authenticated profile.
       const created = await api.createBase(nameOf(accepted[0]!), '', '')
       baseId = created.id
+      directoryId = null
       await refreshBases()
       await selectBase(baseId)
       notify('success', t('autoBaseCreated').replace('{name}', created.name))
     }
-    // Cherry's server-authoritative detect: one round reports every collision
-    // (existing documents AND batch-internal duplicates) without adding
-    // anything, so the conflict dialog is authoritative and never stale.
+    // Check collisions across the entire selection, including duplicates
+    // that will travel in separate HTTP requests. Read only one batch at a time.
     if (conflict === undefined) {
       const detect = await api.addFiles(
-        baseId,
-        accepted.map(file => ({ fileName: nameOf(file) })),
-        'detect',
-        currentDirectoryId ?? undefined,
+        baseId, accepted.map(file => ({ fileName: nameOf(file) })), 'detect', directoryId ?? undefined,
       )
       if (detect.status === 'conflicts') {
-        setPendingConflict({ files: accepted, conflicts: detect.conflicts, baseId })
+        setPendingConflict({ files: accepted, conflicts: detect.conflicts, baseId, directoryId })
         return
       }
-      if (detect.status === 'clean') {
-        // No collisions — submit the whole batch under the default rename
-        // strategy in one round.
+      if (detect.status !== 'clean') return
+    }
+    let submitted = 0
+    let skipped = 0
+    let firstError = ''
+    for (const batch of uploadBatches(accepted)) {
+      try {
         const result = await api.addFiles(
           baseId,
-          await Promise.all(accepted.map(async file => ({
+          await Promise.all(batch.map(async file => ({
             fileName: nameOf(file),
             mimeType: file.type || 'application/octet-stream',
             contentBase64: await readFileAsBase64(file),
           }))),
-          'rename',
-          currentDirectoryId ?? undefined,
+          conflict ?? 'rename',
+          directoryId ?? undefined,
         )
-        // The auto-created base was selected before the submit; reloading the
-        // explicit id covers that path (the closure's selectedBaseId is stale).
-        if (selectedBaseId === baseId) await reloadDocuments()
-        else await selectBase(baseId)
-        if (result.status === 'added') {
-          const skipped = result.accepted.filter(doc => doc.skipped === true).length
-          const imported = result.accepted.length - skipped
-          if (skipped > 0) notify('info', `${t('uploaded')} ${imported} · ${t('conflictSkipped')} ${skipped}`)
-          else notify('success', `${accepted.length} ${t('uploaded')}`)
-        }
-        return
+        if (result.status !== 'added') throw new Error(t('importFailed'))
+        submitted += result.accepted.length
+        skipped += result.accepted.filter(doc => doc.skipped === true).length
+      } catch (err) {
+        // Stop on errors such as quota exhaustion or a global pause. A lost
+        // response can follow a commit, so never replay a batch automatically.
+        firstError = err instanceof Error ? err.message : String(err)
+        break
       }
-      return
     }
-    const effective = conflict
-    notify('info', `${accepted.length} ${t('uploaded')}…`)
-    // Resolved strategy: submit the batch under it. Per-file failure isolation:
-    // one bad file must not abort the rest silently — failures are collected
-    // and surfaced in a single error toast, successes counted separately.
-    let failed = 0
-    let skipped = 0
-    let firstError = ''
-    try {
-      // Files added while inside a directory land IN that directory; the batch
-      // route handles per-file conflict resolution in one round.
-      const result = await api.addFiles(
-        baseId,
-        await Promise.all(accepted.map(async file => ({
-          fileName: nameOf(file),
-          mimeType: file.type || 'application/octet-stream',
-          contentBase64: await readFileAsBase64(file),
-        }))),
-        effective,
-        currentDirectoryId ?? undefined,
-      )
-      if (result.status === 'added') skipped = result.accepted.filter(doc => doc.skipped === true).length
-    } catch (err) {
-      failed = accepted.length
-      firstError = err instanceof Error ? err.message : String(err)
-    }
+    const failed = accepted.length - submitted
     if (selectedBaseId === baseId) await reloadDocuments()
     else await selectBase(baseId)
     const imported = accepted.length - failed - skipped
@@ -1078,11 +1045,11 @@ function KnowledgeWorkspace(props: {
 
   const resolveConflict = useCallback((resolution: 'rename' | 'replace' | 'cancel'): void => {
     if (pendingConflict === null || pendingResolution !== null) return
-    const { files, baseId } = pendingConflict
+    const { files, baseId, directoryId } = pendingConflict
     setPendingConflict(null)
     if (resolution !== 'cancel') {
       setPendingResolution(resolution)
-      void runFileImport(files, resolution, baseId).finally(() => setPendingResolution(null)).catch(reportImportFailure)
+      void runFileImport(files, resolution, baseId, directoryId).finally(() => setPendingResolution(null)).catch(reportImportFailure)
     }
   }, [pendingConflict, pendingResolution, runFileImport])
 

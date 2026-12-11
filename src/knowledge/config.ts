@@ -131,7 +131,7 @@ export interface Config {
   /**
    * Collapse per-turn working rows (context injections, thinking, tool calls
    * and progress lines) into one small non-expandable `Working` row. Browser
-   * rendering preference; default true.
+   * rendering preference; default false.
    */
   collapseWorking?: boolean
   /**

@@ -191,6 +191,34 @@ function escape(options = {}) {
 }
 
 describe.skipIf(!hasJsdom)('desktop knowledge panel (#83)', () => {
+  it('detects all conflicts together and bounds each encoded upload without reordering', async () => {
+    const calls = []
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [], stats: async () => ({}), getIndexingStatus: async () => [],
+      addFiles: async (baseId, files, strategy) => {
+        calls.push([baseId, strategy, files.map(file => file.fileName)])
+        if (strategy === 'detect') return {status: 'clean'}
+        expect(files.every(file => file.contentBase64)).toBe(true)
+        return {status: 'added', accepted: files}
+      },
+    })
+    doc.querySelector('.kb-card').click()
+    const input = () => doc.querySelector('input[type="file"]:not([webkitdirectory])')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    const files = ['first.pdf', 'second.pdf', 'last.pdf'].map(name => {
+      const file = new page.window.File(['dummy'], name, {type: 'application/pdf'})
+      // Exercise the real FileReader and batch logic without allocating 144 MiB.
+      Object.defineProperty(file, 'size', {value: 48 * 1024 * 1024})
+      return file
+    })
+    Object.defineProperty(input(), 'files', {value: files})
+    input().dispatchEvent(new page.window.Event('change', {bubbles: true}))
+    await vi.waitFor(() => expect(calls).toEqual([
+      ['b', 'detect', ['first.pdf', 'second.pdf', 'last.pdf']],
+      ['b', 'rename', ['first.pdf']], ['b', 'rename', ['second.pdf']], ['b', 'rename', ['last.pdf']],
+    ]))
+  })
+
   it('turns invocation off instead of expanding to all bases when the last base is unchecked', async () => {
     const save = vi.fn(async patch => patch)
     page.window.panelApi.setKnowledgeToggle = save
