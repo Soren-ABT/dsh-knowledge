@@ -1344,13 +1344,13 @@ in a separate `DSH_HOME` before relying on it.
   loopback or use `local`/`ad`. As defense in depth, every request in this mode
   must come from a loopback peer with a loopback `Host` (`localhost`,
   `127.0.0.1`, or `::1`, optional port), which stops a DNS-rebinding page whose
-  attacker hostname resolves to 127.0.0.1. Mutations must also carry the
+  attacker hostname resolves to 127.0.0.1. In every mode, mutations must carry the
   panel's `x-dsh-knowledge-management: 1` header; cross-site fetch metadata and
   foreign `Origin` values are refused, so a cross-origin form/fetch cannot
   change state even though no cookie is needed.
 - Put the DSH Web server behind HTTPS. AD/local login sends a password to
   `/knowledge/auth/login`; the session cookie is `HttpOnly`/`SameSite=Strict`
-  but has no `Secure` attribute (`src/knowledge/auth/session.ts`). Without TLS,
+  and gets the `Secure` attribute over HTTPS. Without TLS,
   credentials/cookies travel in cleartext.
 - Complete the `local` first-run password before exposing the service; the
   bootstrap endpoint is open until the first password is set.
@@ -1484,13 +1484,13 @@ sign in.
 |---|---|
 | `read` | Search, base/document lists, chunk/evidence/raw/citation reads, reader config. |
 | `settings` | Create/rename/delete bases, add/import documents, update base config, shared flag, SharePoint settings. |
-| `sync` | Directory imports/rescans, sync interval, SharePoint sync. |
+| `sync` | Directory imports/rescans, SharePoint sync. |
 | `models` | Local model/OCR/processor management, model suggestions, embedding probe, Ollama management. |
 | `policy` | `GET /knowledge/auth/policy` (read-only policy snapshot). |
 
 The panel exposes administrative controls when the user has `settings`.
 A policy reader can inspect the group policy independently. Owners can
-maintain their own private bases. Directory scheduling requires `sync`.
+maintain their own private bases. Directory scheduling requires `settings` because timers run with the service account. On authenticated upgrades an administrator must re-enable schedules saved before approval tracking.
 
 ### 7.4 Base SMB coordinates
 

@@ -14,7 +14,7 @@ export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBin
     <span style={{ display: 'inline-flex', flex: '1 1 100%', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
       {canSync && <button type="button" style={style.button} disabled={busy || scanning || !bound} onClick={onScan}>{t('directoryRescan')}</button>}
       {canBind && <button type="button" style={style.button} disabled={busy} onClick={onBind}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>}
-      {canSync && (bound ? (
+      {canBind && (bound ? (
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           {t('directorySyncInterval')}
           <select style={{ ...style.input, width: 'auto' }} aria-label={`${t('directorySyncInterval')}: ${source.text}`}

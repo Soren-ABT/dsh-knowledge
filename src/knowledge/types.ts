@@ -409,6 +409,8 @@ export interface KnowledgeDocument {
   readonly sharePointPath?: string
   /** Per-item permission snapshot fetched from Graph. Absent on non-graph documents. */
   readonly acl?: readonly SharePointAclEntry[]
+  /** A settings administrator enabled the service-run schedule. */
+  readonly syncApproved?: boolean
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
   /** SHA-256 of the source text, for duplicate detection. */

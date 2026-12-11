@@ -1373,14 +1373,13 @@ preserves its external `Host` must either rewrite it to a loopback name
 `host[:port]` in the comma-separated `DSH_KNOWLEDGE_TRUSTED_HOSTS` environment
 variable; the peer check still requires the proxy to connect from loopback.
 
-Because `none` has no session cookie, SameSite cannot protect its mutations.
-Every non-GET `/knowledge/*` request in this mode must also carry
+A sibling origin can share a cookie boundary. In every mode, non-GET
+`/knowledge/*` requests must carry
 `x-dsh-knowledge-management: 1`; a request with `Sec-Fetch-Site: cross-site` or
 a foreign `Origin` is rejected with 403 `forbidden`. A cross-origin page cannot
 add the custom header without a CORS preflight the server never approves. The
 browser panel's API helper sends the header on every mutating call. `local` and
-`ad` modes keep the `SameSite=Strict` session-cookie boundary and do not require
-this header.
+`ad` also use `SameSite=Strict` session cookies and recheck the session after uploads.
 
 ### 6.2 Local admin, sessions, and cookies
 
@@ -1475,7 +1474,7 @@ The policy file is operator-owned JSON mapping permission names to groups:
 - Matching is case-insensitive.
 - Permissions are additive.
 - `canConfigure` requires `settings`. The separate `policy` permission
-  permits policy inspection. Directory rescans and schedules use `sync`.
+  permits policy inspection. Manual rescans use `sync`. Service-account schedules require `settings`.
 
 ### 6.5 SMB document ACLs
 
@@ -1629,7 +1628,7 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 | GET `bases/:id/sharepoint/status` | `read` |
 | GET `documents/:id/rescan` | `read` |
 | POST `documents/:id/rescan` | `sync` + document access |
-| PUT `documents/:id/sync-settings` | `sync` + document access |
+| PUT `documents/:id/sync-settings` | `settings` + document access |
 | GET `auth/policy` | `policy` |
 | Everything else | `settings` |
 
@@ -1710,7 +1709,7 @@ Authentication runs before the body is buffered, except on `/auth/*`. A
 missing session is 401 `unauthorized`. A missing permission is 403 `forbidden`.
 In `authMode: none`, every request must come from a loopback peer with a
 loopback `Host` (403 otherwise; an operator-listed proxy name in
-`DSH_KNOWLEDGE_TRUSTED_HOSTS` is also accepted), and every non-GET request must
+`DSH_KNOWLEDGE_TRUSTED_HOSTS` is also accepted). Every non-GET request in any mode must
 also carry `x-dsh-knowledge-management: 1`; cross-site fetch metadata or a
 foreign `Origin` is 403 `forbidden` (see §6.1).
 
@@ -1788,7 +1787,7 @@ never as filesystem paths.
 | `POST /knowledge/documents/:id/refresh` | `settings` | none | `{changed, title, chunkCount}` for a URL document. |
 | `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. Non-`settings` callers get the run without `last.error`. |
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same non-`settings` error redaction; starts a background rescan if none is active and the run id is new. |
-| `PUT /knowledge/documents/:id/sync-settings` | `sync` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
+| `PUT /knowledge/documents/:id/sync-settings` | `settings` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `quote?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |

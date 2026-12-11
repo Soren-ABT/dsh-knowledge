@@ -1676,7 +1676,7 @@ function KnowledgeWorkspace(props: {
       const bound = doc.sourcePath !== undefined || doc.sourceBound === true
       return entries.filter(entry => {
         if (entry.key === 'open') return true
-        if (entry.key === 'sync-interval' || (entry.key === 'reindex' && bound)) return canSync
+        if (entry.key === 'reindex' && bound) return canSync
         return canManage
       })
     }

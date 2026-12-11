@@ -175,6 +175,7 @@ const documentSchema = z.object({
   sharePointItemId: z.string().optional(),
   sharePointPath: z.string().optional(),
   acl: z.array(sharePointAclEntrySchema).optional(),
+  syncApproved: z.boolean().optional(),
   syncIntervalMinutes: z.union([z.literal(0), z.literal(5), z.literal(15), z.literal(60)]).optional(),
   lastDirectorySync: z.object({
       runId: z.string().optional(),

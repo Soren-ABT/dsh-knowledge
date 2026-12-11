@@ -843,7 +843,7 @@ The policy file maps permissions to AD group names or SIDs:
 | Permission | Grants |
 | --- | --- |
 | `read` | Retrieval, document lists, document details, chunk/evidence reads, raw citation downloads |
-| `settings` | Base and content administration, config, usage, user controls, OCR install, SharePoint connection settings |
+| `settings` | Base and content administration, config, usage, user controls, directory schedules, OCR install, SharePoint connection settings |
 | `sync` | Directory imports and rescans, SharePoint sync |
 | `models` | Local model and processor management |
 | `policy` | Read-only group policy snapshot |
@@ -1301,7 +1301,7 @@ There are two HTTP surfaces:
 1. DSH Web Remote RPC at `/api/<namespace>/<method>`. This is how the browser drives sessions and prompts. It uses the DSH browser cookie minted from the startup token.
 2. The knowledge JSON API at `/knowledge/*`. It uses the DSH cookie for the page plus, in `local` or `ad` mode, the knowledge `dsh_kb_session` cookie.
 
-In `authMode: none`, the knowledge API needs no plugin cookie, but it is a trusted-local surface: every request must arrive from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port), which blocks DNS-rebinding pages. A same-host reverse proxy that keeps its external Host must rewrite it to a loopback name or list the exact `host[:port]` in `DSH_KNOWLEDGE_TRUSTED_HOSTS` (comma-separated). Non-GET requests also need `x-dsh-knowledge-management: 1`; the browser panel sends both, and a bare `curl` mutation must add the header explicitly (the examples above do).
+In `authMode: none`, the knowledge API needs no plugin cookie, but it is a trusted-local surface: every request must arrive from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port), which blocks DNS-rebinding pages. A same-host reverse proxy that keeps its external Host must rewrite it to a loopback name or list the exact `host[:port]` in `DSH_KNOWLEDGE_TRUSTED_HOSTS` (comma-separated). All authentication modes require `x-dsh-knowledge-management: 1` on non-GET requests. The panel sends it automatically. Include the header on direct API calls, including sign-in.
 
 Get a DSH cookie from the startup URL with curl:
 

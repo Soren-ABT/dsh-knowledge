@@ -250,7 +250,7 @@ describe('HTTP authentication (local mode)', () => {
     expect(unguarded.body.error?.code).toBe('setup_token_required')
     const proxied = await fetch(`${root}/auth/password`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+      headers: { 'x-dsh-knowledge-management': '1', 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
       body: JSON.stringify({ password: 'a sufficiently long password', setupToken }),
     })
     expect(proxied.status).toBe(403)
@@ -267,7 +267,7 @@ describe('HTTP authentication (local mode)', () => {
 
     const forwarded = await fetch(`${root}/auth/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+      headers: { 'x-dsh-knowledge-management': '1', 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
       body: JSON.stringify({ password: 'a sufficiently long password' }),
     })
     expect(forwarded.status).toBe(200)
@@ -589,6 +589,43 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(read).not.toHaveBeenCalled()
     expect(service.listDocuments(privateBase.id)).toHaveLength(0)
     expect(service.importJobs()).toHaveLength(0)
+  })
+
+  it('rejects same-site mutations and rechecks sessions after a slow upload', async () => {
+    const { root, service } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const url = new URL(root + '/processing/pause')
+    for (const headers of [new Headers({ cookie }), new Headers({ cookie, origin: 'http://127.0.0.1:1', 'x-dsh-knowledge-management': '1' })]) {
+      expect((await fetch(url, { method: 'POST', headers })).status).toBe(403)
+    }
+    let authenticated!: () => void
+    const ready = new Promise<void>(resolve => { authenticated = resolve })
+    const original = service.auth.authenticate.bind(service.auth)
+    vi.spyOn(service.auth, 'authenticate').mockImplementationOnce(request => {
+      const user = original(request)
+      authenticated()
+      return user
+    })
+    const response = new Promise<number>((resolve, reject) => {
+      const held = httpRequest(url, { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' } },
+        res => { res.resume(); resolve(res.statusCode!) })
+      held.on('error', reject)
+      held.write('{')
+      void ready.then(() => service.logout(tokenFromCookie(cookie))).then(() => held.end('}'), reject)
+    })
+    expect(await response).toBe(401)
+  })
+
+  it('limits service-account directory schedules to settings administrators', async () => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const directory = await service.createDirectory(engineeringBaseId, 'Engineering', undefined, 'limited', undefined, '/srv/kb')
+    const path = `/documents/${directory.id}/sync-settings`
+    const update = async (user: string) => call(root, 'PUT', path, { cookie: await login(root, user, user + '-pw'), body: { intervalMinutes: 60 } })
+    expect((await update('limited')).status).toBe(403)
+    expect(service.getDocument(directory.id).syncIntervalMinutes).toBeUndefined()
+    expect((await update('bob')).status).toBe(200)
+    expect(service.getDocument(directory.id).syncIntervalMinutes).toBe(60)
+    await service.setDirectorySyncInterval(directory.id, 0)
   })
 
   it.each(['import-directory', 'import-directory-tree', 'import-path'])('filters denied descendants from %s before billing and reading', async operation => {

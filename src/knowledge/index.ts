@@ -1176,6 +1176,14 @@ export class KnowledgeService extends Service {
     for (const source of documentHeaders(store)) {
       if (source.sourceType === 'directory' && source.sourcePath !== undefined && source.parentDirectoryId === undefined
           && store.getBase(source.baseId) !== undefined) {
+        // Older delegated schedules did not retain the approving principal.
+        // Do not run them under a privileged service account on upgrade.
+        if (this.authMode !== 'none' && source.syncIntervalMinutes && !source.syncApproved) {
+          const current = store.getDocument(source.id)
+          if (current) await store.putDocument({ ...current, syncIntervalMinutes: 0 })
+          this.ctx.logger.warn(`knowledge: schedule for ${source.id} needs administrator approval after upgrade`)
+          continue
+        }
         this.directorySyncScheduler.configure(source.id, source.syncIntervalMinutes ?? 0)
       }
     }
@@ -4966,7 +4974,7 @@ export class KnowledgeService extends Service {
       if (current.sourceType !== 'directory' || current.sourcePath === undefined || current.parentDirectoryId !== undefined) {
         throw new DirectorySourceError('invalid_sync_source', 'scheduled sync requires a top-level directory bound to a server path')
       }
-      await store.putDocument({ ...current, syncIntervalMinutes: intervalMinutes, updatedAt: Date.now() })
+      await store.putDocument({ ...current, syncApproved: intervalMinutes > 0, syncIntervalMinutes: intervalMinutes, updatedAt: Date.now() })
       this.directorySyncScheduler.configure(sourceId, intervalMinutes)
       return { intervalMinutes }
     })

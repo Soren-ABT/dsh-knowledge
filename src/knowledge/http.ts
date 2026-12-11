@@ -110,13 +110,9 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
 
     if (segments[0] === 'processors' && segments[1] === 'managed') requireLocalManagement(req, service.managementBindHost)
 
-    // `authMode: none` is a full-admin surface with no session cookie, so the
-    // SameSite boundary does not exist. A cross-origin page could otherwise
-    // POST an empty body (readJson treats a missing content type as `{}`) and
-    // change state. Requiring a custom header forces a CORS preflight that this
-    // server never approves; the fetch-metadata/Origin checks also reject a
-    // forged form post on browsers that send them.
-    if (method !== 'GET' && authModeOf(service) === 'none') requireTrustedKnowledgeMutation(req)
+    // SameSite cookies also travel to a sibling port on the same site.
+    // Require the panel header and same origin in every authentication mode.
+    if (method !== 'GET') requireTrustedKnowledgeMutation(req)
 
     // Authenticate before buffering any body: otherwise an anonymous caller
     // can make the process hold the largest route's payload before the 401.
@@ -147,7 +143,12 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       service.assertProcessingActive?.()
     }
     const body = method === 'GET' ? undefined : await readJson(req, bodyLimitFor(segments))
-    const value = await route(service, method, segments, body ?? {}, url.searchParams, user)
+    // The sender controls the duration of an upload. A revoked session
+    // cannot retain authority by keeping a request body open.
+    const current = method === 'GET' ? user : authenticate(service, req)
+    if (!current || current.id !== user.id) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
+    if (permission && !current.permissions.includes(permission)) throw new AuthError(403, 'forbidden', 'Permission revoked')
+    const value = await route(service, method, segments, body ?? {}, url.searchParams, current)
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
       return
@@ -560,7 +561,7 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   if (segments[0] === 'bases' && segments[2] === 'sharepoint' && segments[3] === 'sync') return 'sync'
   if (segments[0] === 'bases' && segments[2] === 'sharepoint' && segments[3] === 'status' && method === 'GET') return 'read'
   if (segments[0] === 'documents' && segments[2] === 'rescan') return 'sync'
-  if (segments[0] === 'documents' && segments[2] === 'sync-settings' && method === 'PUT') return 'sync'
+  // Scheduled sync runs with the service identity, even after logout.
   return 'settings'
 }
 
