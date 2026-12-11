@@ -230,6 +230,22 @@ describe('AccessController', () => {
     expect(probes).toHaveLength(2)
   })
 
+  it('rechecks an inherited mount during and after admission', async () => {
+    const root = doc('root', 'mapped', { sourceType: 'directory', sourcePath: '/srv/team' })
+    const file = doc('file', 'mapped', { sourcePath: '/srv/team/report.md', parentDirectoryId: root.id })
+    const store = fakeStore([base('mapped', { smb: { server: 'dc', share: 'team' } })], [root, file])
+    let moving = false
+    const acl = await controller({ store: () => store, ad: () => ({
+      checkAccess: async () => { if (moving) Object.assign(root, { relocatingSource: true }); return [true] },
+    }) as unknown as AdBackend })
+    const first = await acl.allowed(alice, [file.id])
+    expect(first.has(file.id)).toBe(true)
+    moving = true
+    acl.clear()
+    expect([...(await acl.allowed(alice, [file.id]))]).toEqual([])
+    expect(first.has(file.id)).toBe(false)
+  })
+
   it('decides base visibility from the share root', async () => {
     const acl = await controller()
     expect(await acl.baseVisible(alice, bases[0]!)).toBe(true)

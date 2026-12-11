@@ -460,6 +460,7 @@ describe('SharePoint Graph ingestion', () => {
     for (const sharepoint of [null, undefined, { target: 'other', driveId: 'other' }]) {
       // Simulate a store created by an older release, including explicit sharing.
       await baseStore.putBase({ ...originalBinding, config: { ...originalBinding.config, sharepoint, shared: true } })
+      expect(service.sharePointStatus(base.id).source?.driveId).toBe(sharepoint?.driveId)
       expect(await service.canAccessDocument(toUser('u-nobody'), secret.id)).toBe(false)
       expect(service.documentVisibleToService(secret.id)).toBe(false)
       const internal = service as unknown as { recordSharePointSync(id: string, drive: string, report: object): Promise<void> }

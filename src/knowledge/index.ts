@@ -69,7 +69,7 @@ import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { graphPublicationPending, AccessController } from './acl.js'
+import { graphPublicationPending, inheritedSmbGuard, AccessController } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
@@ -536,6 +536,9 @@ export class KnowledgeService extends Service {
   /** One durable intent file per in-flight directory import (flat or tree). */
   /** Keep live Kerberos credentials out of durable jobs and public progress. */
   private readonly sourceActor = new AsyncLocalStorage<SessionUser>()
+  private readonly delegatedEpochs = new Map<string, AbortController>()
+  private readonly snapshotLifetime = new WeakMap<PathSnapshot, AbortSignal>()
+  private readonly deferredDocuments = new Map<string, string>()
   private readonly waitingForSignIn = new Map<string, string>()
   private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
@@ -692,7 +695,7 @@ export class KnowledgeService extends Service {
 
   async login(username: string, password: string, peer?: string) {
     const result = await this.authService.login(username, password, peer)
-    if ([...this.waitingForSignIn.values()].includes(result.user.id)) {
+    if ([...this.waitingForSignIn.values(), ...this.deferredDocuments.values()].includes(result.user.id)) {
       this.runBackground('authenticated import recovery', this.queueResumePass(result.user.id))
     }
     return result
@@ -1429,7 +1432,14 @@ export class KnowledgeService extends Service {
    * a DSH_HOME cannot start the same job.
    */
   private queueResumePass(account?: string): Promise<void> {
-    const run = () => this.resumePersistedDirectoryImports(account)
+    const run = async () => {
+      if (account) {
+        for (const [id, owner] of [...this.deferredDocuments]) {
+          if (owner === account) await this.resumeInterruptedDocument(id)
+        }
+      }
+      await this.resumePersistedDirectoryImports(account)
+    }
     this.resumePass = this.resumePass.then(run, run)
     return this.resumePass
   }
@@ -1646,10 +1656,35 @@ export class KnowledgeService extends Service {
       const store = this.requireStore()
       await this.processingGate.wait()
       const doc = store.getDocument(id)
-      if (doc === undefined || doc.sourceType === 'directory') return
+      if (doc === undefined || doc.sourceType === 'directory') { this.deferredDocuments.delete(id); return }
       // A live reindex/import already owns this document; recovery must not
       // start a second generation for it.
       if (this.indexing.has(id)) return
+      const account = this.interruptedAccount(doc)
+      if (account) {
+        this.deferredDocuments.set(id, account)
+        const actor = this.authMode === 'ad' ? this.authService.activeUser(account) : undefined
+        if (!actor?.permissions.includes('sync')) return
+        // Re-read and verify the live object with this sign-in. A staged copy
+        // is never proof of current permission to send its bytes to a model.
+        await this.sourceActor.run(actor, async () => {
+          const signal = this.delegatedLifetime(doc.baseId)
+          if (!await this.canAccessDocument(actor, id, signal)) return
+          const candidate = store.getStagedDocumentGeneration(id)?.document
+          const path = candidate?.sourcePath ?? doc.sourcePath
+          const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? account)
+          const result = await this.reindexDocument(id, { mode: 'reparse', strictSource: true,
+            ...(path && path !== doc.sourcePath ? { replacementPath: path } : {}), quota })
+          if (!result.incomplete) {
+            this.deferredDocuments.delete(id)
+            if (candidate?.rawFilePath && candidate.rawFilePath !== result.rawFilePath && candidate.rawFilePath !== doc.rawFilePath) {
+              await store.raw?.delete(candidate.rawFilePath)
+            }
+          }
+        })
+        return
+      }
+      this.deferredDocuments.delete(id)
       const controller = new AbortController()
       this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller })
       reserved = true
@@ -1704,7 +1739,7 @@ export class KnowledgeService extends Service {
     } catch (error) {
       // A shutdown or delete can interrupt the wait itself. Never stamp a
       // terminal provider error over a recoverable generation in that case.
-      if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
+      if (this.deferredDocuments.has(id) || this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
       // A storage failure says nothing about parsing/embedding. Preserve the
       // resumable row and any published-generation journal for the next boot.
       if (isMetadataWriteFailure(error) || (error as { published?: boolean } | null)?.published === true) {
@@ -2429,6 +2464,7 @@ export class KnowledgeService extends Service {
     } catch (error) {
       this.ctx.logger.warn(`knowledge: could not remove artifacts for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
     }
+    this.endDelegatedWork(id)
     this.access.clear()
     // A whole-base delete frees a large chunk of pages; hand them back to the
     // OS (threshold-gated, so a small base never pays for a VACUUM).
@@ -2442,7 +2478,7 @@ export class KnowledgeService extends Service {
     if (request.config && Object.keys(request.config).some(key => /^(?:embedding|localEmbedding|ovPython|ovModelDir)/.test(key))) {
       return this.processingGate.change(() => this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request)))
     }
-    if (request.config && 'sharepoint' in request.config) return this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request))
+    if (request.config && ['smb', 'shared', 'sharepoint'].some(key => key in request.config!)) return this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request))
     return this.renameBaseChecked(id, request)
   }
 
@@ -2451,6 +2487,7 @@ export class KnowledgeService extends Service {
     if (!store.getBase(id)) throw new NotFoundError('knowledge base not found')
     const group = request.group?.trim()
     if (group && !store.getGroups().includes(group)) await store.setGroups([...store.getGroups(), group])
+    const policyBefore = accessPolicy(store.getBase(id))
     const patch = withoutBaseOwnership(request.config)
     const before = this.getConfigFor(id)
     const prospective = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), mergeBaseConfig(store.getBase(id)?.config, patch ?? {}))
@@ -2498,6 +2535,7 @@ export class KnowledgeService extends Service {
       return updated
     })
     if (!next) throw new NotFoundError('knowledge base not found')
+    if (policyBefore !== accessPolicy(next)) this.endDelegatedWork(id)
     if (patch) this.access.clear()
     if (backfill) await this.scheduleBackfill(id)
     return next
@@ -2588,7 +2626,7 @@ export class KnowledgeService extends Service {
     if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     const source = base.config?.sharepoint
     let sanitized: SharePointSource | undefined
-    if (source !== undefined) {
+    if (source != null) {
       const { deltaToken: _cursor, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = source
       sanitized = rest
     }
@@ -3084,7 +3122,7 @@ export class KnowledgeService extends Service {
       }
     })
     if ('replacement' in lockResult && lockResult.replacement) {
-      return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota)
+      return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota, actor)
     }
     // keep-strategy skip: the duplicate already exists — report it instead of
     // creating a row (the caller surfaces it as "skipped", not as a failure).
@@ -3197,13 +3235,14 @@ export class KnowledgeService extends Service {
   /** Replacement IDs remain distinct. Neither a bad upload nor a rejected
    * charge can destroy the previously published document. */
   private async replaceUpload(previous: KnowledgeDocument, request: AddFileDocumentRequest, bytes: Uint8Array,
-    sourceHash: string, mimeType?: string, quota?: ImportQuota): Promise<KnowledgeDocument> {
+    sourceHash: string, mimeType?: string, quota?: ImportQuota, actor?: SessionUser): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const baseId = previous.baseId
     const id = crypto.randomUUID()
     const title = request.title?.trim() || request.fileName
     const controller = new AbortController()
-    const signal = AbortSignal.any([this.shutdown.signal, controller.signal])
+    const session = actor && this.authMode !== 'none' ? this.authService.sessionSignal(actor) : undefined
+    const signal = AbortSignal.any([this.shutdown.signal, controller.signal, ...(session ? [session] : [])])
     this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let rawFilePath: string | undefined
     try {
@@ -3227,6 +3266,15 @@ export class KnowledgeService extends Service {
         const old = store.getDocument(previous.id)
         if (!old || old.baseId !== baseId || old.createdAt !== previous.createdAt || old.fileName !== request.fileName || old.parentDirectoryId !== request.parentDirectoryId
           || old.sourceHash !== previous.sourceHash || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
+        const guard = actor && this.documentReadGuard(old.id)
+        const validate = () => {
+          signal.throwIfAborted()
+          if (actor && ((!actor.permissions.includes('settings') && !this.baseOwnedBy(actor, baseId)) || !guard?.())) {
+            throw new AuthError(403, 'forbidden', 'The replacement is no longer authorized')
+          }
+        }
+        if (actor && !await this.canAccessDocument(actor, old.id, signal)) throw new NotFoundError('document not found')
+        validate()
         const contentHash = sha256(file.text)
         this.assertUniqueContent(baseId, contentHash, old.id)
         const bypassCeiling = quota === undefined
@@ -3247,7 +3295,7 @@ export class KnowledgeService extends Service {
         try {
           signal.throwIfAborted()
           await this.publishGeneration(store, next, chunks, {
-            replace: { id: old.id, createdAt: old.createdAt }, expectedUpdatedAt: old.updatedAt,
+            replace: { id: old.id, createdAt: old.createdAt }, expectedUpdatedAt: old.updatedAt, validate,
           })
         } catch (error) {
           if (!store.getDocument(id)) {
@@ -3844,7 +3892,7 @@ export class KnowledgeService extends Service {
 
   private async waitForJobResume(job: BackgroundJob): Promise<boolean> {
     try {
-      await this.processingGate.wait(job.baseId)
+      await this.processingGate.wait(job.baseId, this.delegatedLifetime(job.baseId))
       return !job.cancelled
     } catch {
       return false // explicit cancel, base removal or shutdown while parked
@@ -4092,6 +4140,30 @@ export class KnowledgeService extends Service {
     return this.authMode === 'ad' && !user.permissions.includes('settings') ? this.sourceActor.run(user, run) : run()
   }
 
+  private endDelegatedWork(baseId: string): void {
+    this.delegatedEpochs.get(baseId)?.abort(new AuthError(403, 'forbidden', 'The source binding changed'))
+    this.delegatedEpochs.delete(baseId)
+  }
+
+  private delegatedLifetime(baseId: string, caller = this.shutdown.signal, snapshot?: PathSnapshot): AbortSignal {
+    const actor = this.sourceActor.getStore()
+    if (!actor) return caller
+    let epoch = this.delegatedEpochs.get(baseId)
+    if (!epoch) this.delegatedEpochs.set(baseId, epoch = new AbortController())
+    const admission = snapshot && this.snapshotLifetime.get(snapshot)
+    const signal = AbortSignal.any([caller, this.authService.sessionSignal(actor), epoch.signal, ...(admission ? [admission] : [])])
+    signal.throwIfAborted()
+    return signal
+  }
+
+  private interruptedAccount(doc: KnowledgeDocument): string | undefined {
+    if (doc.processingAccountId) return doc.processingAccountId
+    // Older path imports recorded the operator but had no explicit grant marker.
+    const base = this.requireStore().getBase(doc.baseId)
+    return this.authMode === 'ad' && doc.incomplete && doc.sourcePath && base?.config?.smb && !base.config.shared
+      ? doc.importedBy : undefined
+  }
+
   private expiredSourceActor(): SessionUser | undefined {
     const actor = this.sourceActor.getStore()
     return actor && !this.authService.sessionActive(actor) ? actor : undefined
@@ -4138,16 +4210,18 @@ export class KnowledgeService extends Service {
     if (!actor) return
     const base = this.requireStore().getBase(baseId)
     const root = base?.config?.smb?.localRoot
-    if (!base || !root || !this.authService.sessionActive(actor) || !withinLocalRoot(root, path)
+    if (!base || !this.ownerAllows(actor, base) || !root || !this.authService.sessionActive(actor) || !withinLocalRoot(root, path)
       || !await this.access.canImportPath(actor, base, relative(root, path), false, hash, signal)) {
       throw new AuthError(403, 'forbidden', 'The import source is unavailable')
     }
+    signal.throwIfAborted()
     this.assertSourceSession()
+    if (accessPolicy(base) !== accessPolicy(this.requireStore().getBase(baseId))) throw new AuthError(403, 'forbidden', 'The import source changed')
   }
 
   private async importSnapshot(baseId: string, path: string, signal?: AbortSignal): Promise<PathSnapshot> {
     const actor = this.sourceActor.getStore()
-    if (actor) signal = AbortSignal.any([this.authService.sessionSignal(actor), ...(signal ? [signal] : [])])
+    if (actor) signal = this.delegatedLifetime(baseId, signal)
     let owned: PathSnapshot | undefined
     try {
       return await this.processingGate.parse(baseId, signal, async attempt => {
@@ -4157,6 +4231,7 @@ export class KnowledgeService extends Service {
         owned = await readPathSnapshot(path, attempt)
         await this.verifyImportDigest(baseId, path, owned.sourceHash, attempt)
         attempt.throwIfAborted()
+        if (actor && signal) this.snapshotLifetime.set(owned, signal)
         return owned
       })
     } catch (error) { owned?.release(); throw error }
@@ -4164,7 +4239,7 @@ export class KnowledgeService extends Service {
 
   private async importDigest(baseId: string, path: string, signal?: AbortSignal) {
     const actor = this.sourceActor.getStore()
-    if (actor) signal = AbortSignal.any([this.authService.sessionSignal(actor), ...(signal ? [signal] : [])])
+    if (actor) signal = this.delegatedLifetime(baseId, signal)
     return this.processingGate.parse(baseId, signal, async attempt => {
       if (actor) await this.checkImportPath(actor, baseId, path, attempt)
       const info = await readPathDigest(path, attempt)
@@ -4189,7 +4264,7 @@ export class KnowledgeService extends Service {
     const root = base?.config?.smb?.localRoot
     const denied = new AuthError(403, 'forbidden', 'Path imports require an authorized SMB source or settings permission')
     const requested = path.trim()
-    if (!base || !root || !isAbsolute(root) || !isAbsolute(requested) || !this.authService.sessionActive(user)
+    if (!base || !this.ownerAllows(user, base) || !root || !isAbsolute(root) || !isAbsolute(requested) || !this.authService.sessionActive(user)
       || base.config?.shared || base.config?.sharepoint || !user.permissions.includes('sync')) throw denied
     try {
       const approved = resolve(root)
@@ -4202,7 +4277,7 @@ export class KnowledgeService extends Service {
       if (sep !== '\\' && rel.includes('\\')) throw denied
       const info = await stat(canonical)
       if ((!info.isFile() && !info.isDirectory()) || !await this.access.canImportPath(user, base, rel, info.isDirectory(), undefined, signal)) throw denied
-      if (!this.authService.sessionActive(user)) throw denied
+      if (!this.authService.sessionActive(user) || accessPolicy(base) !== accessPolicy(this.requireStore().getBase(baseId))) throw denied
       return canonical
     } catch (error) {
       signal.throwIfAborted()
@@ -4783,6 +4858,9 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
+    const actor = this.sourceActor.getStore()
+    const account = this.interruptedAccount(document)
+    if (account && actor?.id !== account) throw new AuthError(403, 'forbidden', 'The original account must resume this source')
     // A directory container has no content of its own: reindexing it means
     // reindexing its whole subtree (Cherry's reindex-subtree semantics).
     // In-flight leaves are skipped (Cherry's REINDEX_ALLOWED_STATUSES), not
@@ -4844,12 +4922,21 @@ export class KnowledgeService extends Service {
     // file is gone or unreadable — a reindex must never wipe vectors for a
     // source that cannot be rebuilt.
     const controller = new AbortController()
+    const signal = this.delegatedLifetime(document.baseId, controller.signal, options.snapshot)
     // Reserve the slot before any await: two callers that pass the check above
     // before either sets `indexing` would otherwise reindex the same document
     // concurrently and race their generation commits.
     this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
     let rebuilt: RebuiltSource
     try {
+      if (actor) {
+        if (!await this.canAccessDocument(actor, id, signal)) throw new NotFoundError('document not found')
+        if (options.mode === 'rechunk' && document.sourcePath) {
+          if (!document.sourceHash) throw new AuthError(403, 'forbidden', 'The source digest could not be verified')
+          await this.verifyImportDigest(document.baseId, document.sourcePath, document.sourceHash, signal)
+        }
+      }
+      signal.throwIfAborted()
       await this.restoreRawFromText(document)
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
@@ -4860,10 +4947,10 @@ export class KnowledgeService extends Service {
       } else {
         const path = options.replacementPath
         const target = path === undefined ? document : { ...document, sourcePath: path, fileName: basename(path), mimeType: undefined }
-        rebuilt = await this.sourceTextOf(target, controller.signal, path !== undefined || options.strictSource, options.snapshot)
+        rebuilt = await this.sourceTextOf(target, signal, path !== undefined || options.strictSource, options.snapshot)
         if (path !== undefined) rebuilt.replacementPath = path
       }
-      return await this.commitRebuiltDocument(document, rebuilt, controller.signal, options.quota)
+      return await this.commitRebuiltDocument(document, rebuilt, signal, options.quota)
     } finally {
       this.indexing.delete(id)
       this.processingProgress.delete(id)
@@ -4912,9 +4999,11 @@ export class KnowledgeService extends Service {
       // later metadata edit changes it and the final commit is rejected instead
       // of overwriting fields this reindex does not own.
       markerAt = Date.now()
-      await store.putDocument({ ...current, incomplete: true, updatedAt: markerAt })
+      const account = this.sourceActor.getStore()?.id
+      const provenance = account ? { processingAccountId: account } : {}
+      await store.putDocument({ ...current, ...provenance, incomplete: true, updatedAt: markerAt })
       generationStarted = true
-      const candidate: KnowledgeDocument = { ...current, rawText: rebuilt.text,
+      const candidate: KnowledgeDocument = { ...current, ...provenance, rawText: rebuilt.text,
         ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
         sourceHash: rebuilt.processed?.processing.sourceHash ?? current.sourceHash,
         ...(rebuilt.fileSize !== undefined ? { fileSize: rebuilt.fileSize, fileMtime: rebuilt.fileMtime } : {}),
@@ -4928,7 +5017,7 @@ export class KnowledgeService extends Service {
       const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => store.stageDocumentGeneration(candidate, batch), signal, candidate.processing?.revision)
       signal.throwIfAborted()
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
-      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, contentHash: _staleHash, ...rest } = candidate
+      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, processingAccountId: _account, contentHash: _staleHash, ...rest } = candidate
       const contentHash = sha256(rebuilt.text)
       // A processor artifact knows the hash of the source bytes it parsed. When
       // the raw file changed (for example `verifyFiles` was just enabled), the
@@ -4990,10 +5079,10 @@ export class KnowledgeService extends Service {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
           if (!this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
-          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt })
+          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => signal.throwIfAborted() })
         })
       } else {
-        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt })
+        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => signal.throwIfAborted() })
       }
       candidateCommitted = true
       if (quota && quotaMarker) this.quotaLedgerOf(quota).baseline.delete(id)
@@ -5035,7 +5124,8 @@ export class KnowledgeService extends Service {
         // metadata edit instead of restoring the stale pre-reindex snapshot.
         const current = store.getDocument(id)
         if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
-          const { incomplete: _marker, ...restored } = current
+          const { incomplete: _marker, processingAccountId: _actor, ...prior } = current
+          const restored = { ...prior, ...(document.incomplete ? { incomplete: true, processingAccountId: document.processingAccountId } : {}) }
           // Restore the pre-marker revision when no concurrent edit landed;
           // otherwise leave the newer updatedAt untouched.
           await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored)
@@ -5143,7 +5233,7 @@ export class KnowledgeService extends Service {
       try {
         const source = snapshot ?? (owned = await this.importSnapshot(document.baseId, document.sourcePath, signal))
         const { bytes: buffer, fileSize, fileMtime } = source
-        if (strictSource && !buffer.length) throw new Error('live source is empty')
+        if ((strictSource || this.sourceActor.getStore()) && !buffer.length) throw new Error('live source is empty')
         if (buffer.byteLength > 0) {
           const fileName = basename(document.sourcePath)
           // A repointed source may use a different extension. Dispatch from
@@ -5182,7 +5272,7 @@ export class KnowledgeService extends Service {
         }
       } catch (error) {
         signal?.throwIfAborted()
-        if (strictSource) throw error
+        if (strictSource || this.sourceActor.getStore()) throw error
         const reason = error instanceof Error ? error.message : String(error)
         sourceFailures.push(`source path: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
@@ -5803,17 +5893,21 @@ export class KnowledgeService extends Service {
     const { bytes: buffer, sourceHash, fileSize, fileMtime } = source
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
-    const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
     const controller = new AbortController()
+    const signal = this.delegatedLifetime(baseId, controller.signal, source)
+    const account = this.sourceActor.getStore()?.id
+    const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
     try {
+      signal.throwIfAborted()
       if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
       await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
         ...(mimeType !== undefined ? { mimeType } : {}),
         sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
         ...(importedBy !== undefined ? { importedBy } : {}),
+        ...(account ? { processingAccountId: account } : {}),
         charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
-      const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal: controller.signal })
+      const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal })
       return await this.ingestDocument({
         baseId,
         title: fileName,
@@ -5829,7 +5923,7 @@ export class KnowledgeService extends Service {
         ...(importedBy !== undefined ? { importedBy } : {}),
         text: processed.text,
         ...(quota !== undefined ? { quota } : {}),
-      }, controller.signal)
+      }, signal)
     } catch (error) {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
@@ -7798,8 +7892,10 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const row = documentHeaderById(store, id)
     if (!row) return () => false
-    const policy = accessPolicy(store.getBase(row.baseId))
-    return () => policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, documentHeaderById(store, id))
+    const base = store.getBase(row.baseId)
+    const policy = accessPolicy(base)
+    const mapping = this.authMode === 'ad' ? inheritedSmbGuard(store, base, row) : undefined
+    return () => (mapping?.() ?? true) && policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, documentHeaderById(store, id))
   }
 
   async canAccessDocument(user: SessionUser | undefined, documentId: string, signal?: AbortSignal): Promise<boolean> {
@@ -8237,7 +8333,7 @@ export class KnowledgeService extends Service {
     // A graph base needs the signed-in user's identity for its per-item
     // permission snapshot; the ticketless service context cannot match one.
     if (base.config?.sharepoint) return false
-    return base.config?.smb === undefined
+    return base.config?.smb == null
   }
 
   documentVisibleToService(id: string): boolean {
@@ -8442,6 +8538,7 @@ export class KnowledgeService extends Service {
         charCount: input.text.length,
         tokenCount: estimateTokens(input.text),
         chunkCount: 0,
+        ...(prior?.processingAccountId ? { processingAccountId: prior.processingAccountId } : {}),
         incomplete: true,
         createdAt,
         updatedAt: Math.max(Date.now(), (prior?.updatedAt ?? 0) + 1),
@@ -8541,7 +8638,7 @@ export class KnowledgeService extends Service {
           if (!current || current.baseId !== half.baseId || current.createdAt !== half.createdAt
             || current.contentHash !== half.contentHash || current.rawFilePath !== half.rawFilePath
             || current.incomplete !== true) throw new Error('document_changed_during_generation')
-          const { incomplete: _resumableMarker, ...completed } = current
+          const { incomplete: _resumableMarker, processingAccountId: _actor, ...completed } = current
           const next: KnowledgeDocument = {
             ...completed,
             ...(quotaMarker ?? {}),
@@ -8551,7 +8648,7 @@ export class KnowledgeService extends Service {
               : {}),
             updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
           }
-          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt })
+          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt, validate: () => signal?.throwIfAborted() })
           return next
         })
       } catch (error) {
@@ -8604,6 +8701,8 @@ export class KnowledgeService extends Service {
   private publishGeneration(store: Store, document: KnowledgeDocument, chunks: KnowledgeChunk[],
     options?: Parameters<Store['commitDocumentGeneration']>[2]): Promise<void> {
     const validate = () => {
+      options?.validate?.()
+      this.assertSourceSession()
       if (!chunks.some(chunk => chunk.embedding !== undefined)) return
       const config = this.getConfigFor(document.baseId)
       const key = embeddingKey(config, this.runtimeFor(config))
@@ -9087,6 +9186,7 @@ function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | u
     && before.createdAt === after.createdAt && before.updatedAt === after.updatedAt
     && before.sourceHash === after.sourceHash && before.contentHash === after.contentHash
     && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
+    && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource
     && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId
     && before.processing?.revision === after.processing?.revision && sameAcl(before.acl, after.acl)
@@ -9176,7 +9276,7 @@ function compactBaseConfig(config: BaseConfig): BaseConfig {
       if (value.trim().length > 0) next[key] = value
     } else if (typeof value === 'boolean') {
       next[key] = value
-    } else if (value !== undefined && (Number.isFinite(value) || typeof value === 'object')) {
+    } else if (value != null && (Number.isFinite(value) || typeof value === 'object')) {
       next[key] = value
     }
   }
@@ -9194,13 +9294,13 @@ function intersectFilter(filter: SearchFilter | undefined, allowed: ReadonlySet<
 function mergeBaseConfig(existing: BaseConfig | undefined, patch: BaseConfig): BaseConfig | undefined {
   const merged: Record<string, unknown> = { ...(existing ?? {}) }
   for (const [key, value] of Object.entries(patch)) {
-    if (typeof value === 'string' && value.trim() === '') {
+    if (value == null || (typeof value === 'string' && value.trim() === '')) {
       delete merged[key]
     } else {
       merged[key] = value
     }
   }
-  return merged as BaseConfig
+  return compactBaseConfig(merged as BaseConfig)
 }
 
 /* Restore is a rebuild, never an implicit publication or ACL migration. */

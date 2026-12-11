@@ -31,6 +31,7 @@ export class SearchReranker {
     topK: number,
     allowRerank: boolean,
     signal?: AbortSignal,
+    accepts?: (docId: string) => boolean,
   ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
     throwIfAborted(signal)
     const cap = config.rerankCandidates ?? 0
@@ -79,6 +80,9 @@ export class SearchReranker {
           text: rerankEvidenceText(hit),
         })),
         {
+          beforeSend: accepts && (() => {
+            if (!contextual.every(hit => accepts(hit.docId))) throw new Error('Rerank passage access changed')
+          }),
           topN: topK,
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,

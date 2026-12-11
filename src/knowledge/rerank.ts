@@ -30,6 +30,8 @@ export interface RerankExecutionOptions {
   deadlineAt?: number
   /** Extra remote attempts after the first failure (default 1). */
   retries?: number
+  /** Recheck permission for every passage before sending it to the provider. */
+  beforeSend?: () => void
   /** Owner cancellation. An external abort is never retried. */
   signal?: AbortSignal
 }
@@ -118,6 +120,7 @@ export async function rerankCandidates(
     throwIfAborted(options.signal)
     const timeoutMs = remainingTimeoutMs(options)
     if (timeoutMs <= 0) throw new LocalRerankError('timeout', 'local rerank deadline expired before inference', true)
+    options.beforeSend?.()
     const scores = await withAbortSignal(rerankInLocalProcess(
       modelId,
       localModelCacheDir(),
@@ -159,6 +162,7 @@ export async function rerankCandidates(
       timeoutMs: options.timeoutMs,
       ...(options.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
       retries: options.retries,
+      beforeSend: options.beforeSend,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     })
   } catch (error) {

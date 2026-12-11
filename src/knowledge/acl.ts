@@ -51,7 +51,7 @@ export function probeForDocument(
   doc: KnowledgeDocument,
 ): Probe | 'deny' | undefined {
   const smb = base.config?.smb
-  if (smb === undefined) return undefined
+  if (smb == null) return undefined
   // Graph-backed documents carry their own permission snapshot; never probe
   // them against the base's (unrelated) SMB share.
   if (base.config?.sharepoint) return undefined
@@ -86,17 +86,42 @@ function directoryRoot(store: Store, doc: KnowledgeDocument): string | undefined
   let current: KnowledgeDocument | undefined = doc
   let top = doc.sourceType === 'directory' && doc.sourcePath !== undefined ? doc.sourcePath : undefined
   const seen = new Set<string>()
-  while (current?.parentDirectoryId !== undefined && !seen.has(current.parentDirectoryId)) {
+  if (doc.relocatingSource) return undefined
+  while (current?.parentDirectoryId !== undefined) {
+    if (seen.has(current.parentDirectoryId)) return undefined
     seen.add(current.parentDirectoryId)
     const parent = documentHeaderById(store, current.parentDirectoryId)
     // A moved root with no fixed SMB mount cannot yet prove which
     // share-relative path authorized the previously published descendants.
-    if (parent?.relocatingSource) return undefined
-    if (parent === undefined) break
+    if (!parent || parent.baseId !== doc.baseId || parent.sourceType !== 'directory' || parent.relocatingSource) return undefined
     if (parent.sourceType === 'directory' && parent.sourcePath !== undefined) top = parent.sourcePath
     current = parent
   }
   return top
+}
+
+// An implicit mount depends on ancestor rows outside the child's publication.
+// Capture the actual remote object so an unrelated import cannot end a read.
+export function inheritedSmbGuard(store: Store, base: KnowledgeBase | undefined, doc: KnowledgeDocument,
+  admitted?: Probe): (() => boolean) | undefined {
+  if (!base?.config?.smb || base.config.smb.localRoot !== undefined || base.config.shared
+    || base.config.sharepoint || !doc.sourcePath || doc.sourceType === 'text' || doc.sourceType === 'url') return undefined
+  const initial = admitted ?? probeForDocument(store, base, doc)
+  if (!initial || initial === 'deny') return () => false
+  const identity = probeDigest(initial)
+  return () => {
+    const live = documentHeaderById(store, doc.id)
+    const current = store.getBase(doc.baseId)
+    const probe = live && current && probeForDocument(store, current, live)
+    return !!probe && probe !== 'deny' && probeDigest(probe) === identity
+  }
+}
+
+class DocumentGrants extends Set<string> {
+  readonly inherited = new Map<string, () => boolean>()
+  override has(id: string): boolean {
+    return super.has(id) && (this.inherited.get(id)?.() ?? true)
+  }
 }
 
 /** Split a share-relative path into safe components. `undefined` = unsafe. */
@@ -136,7 +161,7 @@ export class AccessController {
     // documents are filtered individually by their Graph permission snapshot.
     if (base.config?.sharepoint) return true
     const smb = base.config?.smb
-    if (smb === undefined) return true
+    if (smb == null) return true
     const parts = splitParts(smb.prefix)
     if (parts === undefined) return false
     const probe: Probe = { server: smb.server, share: smb.share, parts, directory: true }
@@ -185,7 +210,7 @@ export class AccessController {
   async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[], signal?: AbortSignal, fresh = false): Promise<Set<string>> {
     if (this.deps.authMode() !== 'ad') return new Set(rows.map(doc => doc.id))
     signal?.throwIfAborted()
-    const allowed = new Set<string>()
+    const allowed = new DocumentGrants()
     const probes = new Map<string, { ids: string[]; probe: Probe }>()
     for (const doc of rows) {
       const id = doc.id
@@ -208,6 +233,8 @@ export class AccessController {
       if (resolved === 'deny') continue
       // In folder mode a 50k-file import may need only one SMB handle.
       // File mode still keys by path AND digest. Never collapse distinct ACLs.
+      const guard = inheritedSmbGuard(this.deps.store(), base, doc, resolved)
+      if (guard) allowed.inherited.set(id, guard)
       const key = probeDigest(resolved)
       const entry = probes.get(key)
       if (entry) entry.ids.push(id)
@@ -220,7 +247,10 @@ export class AccessController {
         if (granted) for (const id of entries[index]!.ids) allowed.add(id)
       })
     }
-    return allowed
+    // Iteration is the snapshot at admission. Membership checks also verify
+    // any inherited mapping used by an ongoing read.
+    for (const id of allowed.inherited.keys()) if (!allowed.has(id)) allowed.delete(id)
+    return allowed.inherited.size ? allowed : new Set(allowed)
   }
 
   private async check(user: SessionUser | undefined, probes: readonly Probe[], strict = false, signal?: AbortSignal, fresh = false): Promise<boolean[]> {

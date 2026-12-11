@@ -39,6 +39,20 @@ describe('httpFetch execution budget', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('requires a current grant after resolution and on every transport attempt', async () => {
+    let grant = true
+    const beforeSend = () => { if (!grant) throw new Error('grant ended') }
+    const send = vi.fn(async () => { grant = false; throw new Error('retry') })
+    vi.stubGlobal('fetch', send)
+    await expect(httpFetchPinned('https://fixture.test/model', { beforeSend, retries: 2,
+      resolve: async () => { grant = false; return [{ address: '127.0.0.1', family: 4 }] },
+    })).rejects.toThrow('grant ended')
+    expect(send).not.toHaveBeenCalled()
+    grant = true
+    await expect(httpFetch('https://fixture.test/model', { beforeSend, retries: 2 })).rejects.toThrow('grant ended')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('shares one absolute deadline across all retry attempts', async () => {
     let fetchCalls = 0
     vi.spyOn(Date, 'now').mockImplementation(() => fetchCalls === 0 ? 1_000 : 2_000)

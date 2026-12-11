@@ -348,7 +348,7 @@ export class KnowledgeSearch {
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, Math.max(topK * 4, 20)))
-    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal)
+    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts)
     hits = applied.hits.filter(hit => !accepts || accepts(hit.docId))
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
@@ -405,7 +405,7 @@ export class KnowledgeSearch {
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
-    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal)
+    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts)
 
     // Cherry's applyRelevanceThreshold: only 'relevance' scores are
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked

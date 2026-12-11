@@ -60,6 +60,8 @@ export interface HttpFetchOptions {
   redirect?: 'follow' | 'manual'
   /** External abort (e.g. a delete cancelling an in-flight paid request). */
   signal?: AbortSignal
+  /** Validate current permission to send the body, after DNS and before each attempt. */
+  beforeSend?: () => void
   /** Pin the transport (URL imports resolve every address before connecting). */
   dispatcher?: Dispatcher
 }
@@ -81,6 +83,7 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
       break
     }
     const attemptTimeoutMs = Math.max(1, Math.min(timeoutMs, remainingMs))
+    options.beforeSend?.()
     try {
       return await fetch(url, {
         method,

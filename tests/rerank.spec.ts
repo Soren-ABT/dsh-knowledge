@@ -91,6 +91,16 @@ describe('rerank provider validation', () => {
     expect([...result.keys()]).toEqual(['b', 'a'])
   })
 
+  it('honors the passage grant again before a remote retry', async () => {
+    let allowed = true
+    const send = vi.fn(async () => { allowed = false; throw new Error('Transport unavailable') })
+    vi.stubGlobal('fetch', send)
+    await expect(rerankCandidates('https://rerank.test', 'model', '', 'query', [{ id: '1', text: 'One' }], {
+      retries: 2, beforeSend: () => { if (!allowed) throw new Error('Passage grant ended') },
+    })).rejects.toThrow()
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('accepts execution options and applies the shared deadline to local inference', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_000)
     const result = await rerankCandidates('', 'local:Xenova/bge-reranker-base', '', 'q', [

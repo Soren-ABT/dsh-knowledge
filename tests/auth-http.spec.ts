@@ -517,6 +517,40 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.listBases().find(base => base.id === privateBase.id)?.name).toBe('submitted')
   })
 
+  it('preserves the original file when its owner loses editing rights during replacement', async () => {
+    const { service, root } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw'), user = service.auth.userForToken(tokenFromCookie(cookie)!)!
+    const base = await service.createBase({ name: 'draft', config: { ownerId: 'alice' } })
+    const req = (text: string) => ({ baseId: base.id, fileName: 'memo.md', contentBase64: Buffer.from(text).toString('base64') })
+    const original = await service.addFileDocument(req('Original approved memo'))
+    const internals = service as unknown as { store: import('../src/knowledge/store.js').Store; extractDocumentText: (input: unknown) => Promise<unknown> }
+    await vi.waitFor(() => expect(internals.store.getDocument(original.id)?.chunkCount).toBe(1))
+    let entered!: () => void, finish!: () => void
+    const running = new Promise<void>(done => { entered = done }), gate = new Promise<void>(done => { finish = done })
+    const parse = internals.extractDocumentText.bind(service)
+    vi.spyOn(internals, 'extractDocumentText').mockImplementationOnce(async input => { entered(); await gate; return parse(input) })
+    const pending = service.addFileDocument({ ...req('Updated private memo'), conflict: 'replace' }, undefined, user)
+    const rejected = expect(pending).rejects.toMatchObject({ status: 403 })
+    await running
+    try { await service.renameBase(base.id, { config: { shared: true } }) } finally { finish() }
+    await rejected
+    expect(internals.store.listDocuments(base.id).map(doc => [doc.id, doc.rawText])).toEqual([[original.id, 'Original approved memo']])
+  })
+
+  it('lists bases with a cleared or legacy null SMB binding', async () => {
+    const { service, root, engineeringBaseId: id } = await adFixture()
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const cookie = await login(root, 'alice', 'alice-pw')
+    await service.renameBase(id, { config: { smb: null } as never })
+    expect(store.getBase(id)?.config).not.toHaveProperty('smb')
+    for (const legacy of [false, true]) {
+      if (legacy) { const b = store.getBase(id)!; await store.putBase({ ...b, config: { ...b.config, smb: null } as never }) }
+      const list = await call(root, 'GET', '/bases', { cookie })
+      expect(list.status).toBe(200)
+      expect((list.body.value as Array<{ id: string }>).some(row => row.id === id)).toBe(true)
+    }
+  })
+
   it('counts visible children and hides live scan paths and signed URLs from readers', async () => {
     const { root, service, engineeringBaseId: baseId, secretId, noteId } = await adFixture()
     const directory = await service.createDirectory(baseId, 'Public')
@@ -956,6 +990,54 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       expect(await settled).toBe(false)
       expect(stopped).toBe(true)
     }
+  }, 15_000)
+
+  it('keeps the delegated session attached after the file snapshot and while its parser is parked', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-parser-')), path = join(dir, 'allowed.md')
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(path, 'Delegated parser memo')
+    const { root, service, engineeringBaseId: base } = await adFixture(dir)
+    const cookie = await login(root, 'dave', 'dave-pw'), user = service.auth.userForToken(tokenFromCookie(cookie)!)!
+    const internals = service as unknown as { store: import('../src/knowledge/store.js').Store;
+      ingestPathFile(base: string, path: string, file: string): Promise<unknown>;
+      extractDocumentText(input: { signal: AbortSignal }): Promise<unknown> }
+    let admitted!: () => void, resume!: () => void, ended = false
+    const ready = new Promise<void>(done => { admitted = done }), gate = new Promise<void>(done => { resume = done })
+    const parse = internals.extractDocumentText.bind(service)
+    vi.spyOn(internals, 'extractDocumentText').mockImplementationOnce(async input => {
+      admitted(); await gate; ended = input.signal.aborted; return parse(input)
+    })
+    const task = service.withSourceAccess(user, () => internals.ingestPathFile(base, path, 'allowed.md'))
+    const rejected = expect(task).rejects.toThrow()
+    await ready
+    expect(internals.store.findDocumentByFileName(base, 'allowed.md')?.processingAccountId).toBe('dave')
+    try { await service.pauseAllProcessing(); await service.logout(tokenFromCookie(cookie)) } finally { resume(); await service.resumeAllProcessing() }
+    await rejected
+    expect(ended).toBe(true)
+    expect(internals.store.findDocumentByFileName(base, 'allowed.md')).toBeUndefined()
+  }, 15_000)
+
+  it('waits for the delegated account at startup and re-verifies the live source before recovery', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(path, 'The newly verified source.')
+    const { root, service, pubId: id } = await adFixture(dir)
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store;
+      recoverStartupDocuments(ids: string[]): Promise<void>; resumePass: Promise<void> }
+    const old = internal.store.getDocument(id)!
+    await internal.store.putDocument({ ...old, sourcePath: path, processingAccountId: 'dave', importedBy: 'dave', incomplete: true })
+    await internal.recoverStartupDocuments([id])
+    await login(root, 'bob', 'bob-pw')
+    await internal.resumePass
+    expect(internal.store.getDocument(id)?.rawText).toBe(old.rawText)
+    const probe = vi.spyOn(service.auth.backend!, 'checkAccess')
+    await login(root, 'dave', 'dave-pw')
+    await internal.resumePass
+    const final = internal.store.getDocument(id)!
+    expect(final.rawText).toBe('The newly verified source.')
+    expect(final.incomplete).toBeFalsy()
+    expect(final.processingAccountId).toBeUndefined()
+    expect(probe.mock.calls.some(([, probes]) => probes.some(item => item.digest === final.sourceHash))).toBe(true)
   }, 15_000)
 
   it('applies prefilter ACLs before ranking and still hides denied documents', async () => {
