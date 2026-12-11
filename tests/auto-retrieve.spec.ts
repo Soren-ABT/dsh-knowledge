@@ -43,6 +43,7 @@ function stubKnowledge(overrides: Partial<{
   rerankByBase: Record<string, { model: string; baseUrl: string; apiKey: string }>
   weights: Record<string, number>
   autoByBase: Record<string, boolean>
+  modeByBase: Record<string, 'first' | 'every' | 'manual'>
   baseNames: string[]
   scope: string[] | undefined
   warn: (message: string) => void
@@ -68,6 +69,7 @@ function stubKnowledge(overrides: Partial<{
       const baseRerank = baseId !== undefined ? overrides.rerankByBase?.[baseId] : undefined
       return {
         autoRetrieve: baseId === undefined ? overrides.autoRetrieve ?? true : overrides.autoByBase?.[baseId] ?? overrides.autoRetrieve ?? true,
+        autoRetrieveMode: baseId === undefined ? overrides.autoRetrieveMode : overrides.modeByBase?.[baseId] ?? overrides.autoRetrieveMode,
         autoRetrieveWeight: baseId === undefined ? 3 : overrides.weights?.[baseId] ?? 3,
         rerankModel: baseRerank?.model ?? '',
         rerankBaseUrl: baseRerank?.baseUrl ?? '',
@@ -173,6 +175,27 @@ describe('autoRetrieveBackground', () => {
     const knowledge = stubKnowledge({ search, autoRetrieveMode: 'manual' })
     const agent = stubAgent()
     expect(await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')).toBeUndefined()
+  })
+
+  it('honors per-base manual and first modes before search and evidence rendering', async () => {
+    const scopes: string[][] = []
+    const knowledge = stubKnowledge({
+      baseCount: 3, modeByBase: { b0: 'manual', b1: 'first', b2: 'every' },
+      search: async request => {
+        scopes.push(request?.baseIds ?? [])
+        return { query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0, hits: [
+          hit('报销流程和发票要求 confidential', 0.99, 'private', undefined, 'b0'),
+          hit('报销流程和发票要求 ordinary', 0.95, 'guide', undefined, 'b1'),
+        ] }
+      },
+    })
+    const agent = stubAgent()
+    const message = await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')
+    expect(message?.message.content[0]?.text).toContain('ordinary')
+    expect(message?.message.content[0]?.text).not.toContain('confidential')
+    message!.commit()
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')).toBeUndefined()
+    expect(scopes).toEqual([['b1', 'b2'], ['b2']])
   })
 
   it('injects only the first message in first mode', async () => {
@@ -682,6 +705,7 @@ describe('autoRetrieveBackground', () => {
       stubKnowledge({ baseCount: 2, scope: ['b1'], baseNames: ['private', 'public'] }),
       stubKnowledge({ baseCount: 2, autoByBase: { b0: false, b1: true }, baseNames: ['private', 'public'] }),
       stubKnowledge({ baseCount: 2, weights: { b0: 0 }, baseNames: ['private', 'public'] }),
+      stubKnowledge({ baseCount: 2, modeByBase: { b0: 'manual' }, baseNames: ['private', 'public'] }),
     ]) {
       let searches = 0
       ;(knowledge as unknown as { search: () => Promise<SearchResult> }).search = async () => {

@@ -201,14 +201,16 @@ export async function buildAutoRetrieveMessage(
     const namedBase = findNamedBase(scope.all, text)
     const scopedBases = scope.enabled
     if (scopedBases.length === 0) return undefined
-    if (namedBase !== undefined) {
-      if (!scopedBases.some(base => base.id === namedBase.id)) return undefined
-      const namedConfig = knowledge.getConfigFor(namedBase.id)
-      if (!namedConfig.autoRetrieve || namedConfig.autoRetrieveWeight <= 0) return undefined
-    }
+    // A profile can turn off automatic retrieval for the whole session.
+    // A base may narrow that permission without widening the global scope.
+    const history = retrievalHistory(knowledge, agent.id)
+    if (retrievalMode === 'first' && history.firstInjected) return undefined
     const bases = scopedBases.filter(base => {
+      if (namedBase !== undefined && base.id !== namedBase.id) return false
       const config = knowledge.getConfigFor(base.id)
       return config.autoRetrieve && config.autoRetrieveWeight > 0
+        && config.autoRetrieveMode !== 'manual'
+        && !(config.autoRetrieveMode === 'first' && history.firstInjected)
     })
     if (bases.length === 0) return undefined
 
@@ -216,8 +218,6 @@ export async function buildAutoRetrieveMessage(
     const queryPlan = planAutoRetrieveQueries(text, contextText)
     const currentQuery = queryPlan.primary
     if (currentQuery.length === 0) return undefined
-    const history = retrievalHistory(knowledge, agent.id)
-    if (retrievalMode === 'first' && history.firstInjected) return undefined
     const throttled = now - history.lastInjection < AUTO_RETRIEVE_MIN_INTERVAL_MS
     const prevKeywords = history.keywords
     const intent = retrievalIntent(text, queryPlan)
@@ -278,6 +278,7 @@ export async function buildAutoRetrieveMessage(
     const citationOfHit = (hit: SearchHit): OriginalSourceCitation | undefined => knowledge.citationFor?.(hit)
     const omittedAuto = knowledge.omittedFor(agent.id)
     const scored = searchResult.hits
+      .filter(hit => basesById.has(hit.baseId))
       .map(hit => pruneInjectedEvidence(hit, injected))
       .filter((hit): hit is SearchHit => hit !== undefined)
       .filter(hit => !omittedAuto.has(hit.chunkId))

@@ -7,22 +7,25 @@
 | mode | behavior |
 |---|---|
 | `every` (default) | search automatically on each user message (throttled by topic/interval) |
-| `first` | only the first message of a session; later turns rely on explicit `knowledge_search` |
+| `first` | only until the first successful evidence injection in the session |
 | `manual` | never automatic — the model must call `knowledge_search` |
 
 Configure per profile/base in the RAG settings panel or `cordis.patch.yml`
 (`autoRetrieveMode: every|first|manual`). `autoRetrieve: false` still disables
-the feature entirely.
+the feature entirely. A base can narrow the profile policy. With a profile
+set to `every`, a base set to `manual` stays out of automatic retrieval,
+and a base set to `first` is eligible until the first committed injection.
+Naming an excluded base does not silently fall back to a different one.
 
 ## Tool schema
 
-`knowledge_search` lists every configured base (`Name (id)`) in its
-description and accepts:
+Use `knowledge_list_bases` to discover visible base IDs. The
+`knowledge_search` tool accepts the following parameters.
 
 - `query` — a model-written search string, **or**
 - `userMessage` — the user's latest message verbatim (used for the vector query),
 - `keywords[]` — a few extra terms added as variants (max 3),
-- `baseIds[]` — search a subset; omit to search all.
+- `baseIds[]` — search a subset of the enabled, visible bases.
 
 In `manual` mode the description tells the model to search the internal bases
 before any web search.
