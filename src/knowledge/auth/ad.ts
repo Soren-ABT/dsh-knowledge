@@ -152,7 +152,7 @@ export class SambaAdBackend implements AdBackend {
         })),
       }), ticket, this.options.timeoutMs ?? 90_000)
       const parsed = JSON.parse(output) as { allowed?: unknown }
-      if (!Array.isArray(parsed.allowed) || parsed.allowed.length !== batch.length) {
+      if (!Array.isArray(parsed.allowed) || parsed.allowed.length !== batch.length || parsed.allowed.some(value => typeof value !== 'boolean')) {
         throw new Error('SMB access check returned an incomplete result')
       }
       results.push(...parsed.allowed.map(value => value === true))

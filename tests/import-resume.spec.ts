@@ -319,6 +319,41 @@ describe('directory import resume', () => {
     expect(row.quotaChargedBytes).toBe((await second.service.beginStorageQuota('importer'))?.usedBytes)
   })
 
+  it.each(['tree', 'flat'])('defers %s SMB work on logout and resumes only with the original account', async kind => {
+    const source = join(home, 'share')
+    await writeSourceFile(source, 'first.md', 'first article')
+    await writeSourceFile(source, 'second.md', 'second article')
+    const users = { anna: { password: 'user-pw', groups: ['Sync'], paths: ['Engineering', 'Engineering/**'] },
+      ben: { password: 'user-pw', groups: ['Sync'], paths: ['Engineering', 'Engineering/**'] } }
+    const adMockFile = await writeSourceFile(home, 'users.json', JSON.stringify({ users }))
+    const adGroupPolicyFile = await writeSourceFile(home, 'policy.json', JSON.stringify({ sync: ['Sync'] }))
+    const { service } = await mountService({ authMode: 'ad', adBackend: 'mock', adMockFile, adGroupPolicyFile, importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'share', config: {
+      smb: { server: 'server.example', share: 'data', prefix: 'Engineering', localRoot: source, verifyFiles: true },
+    } })
+    const { user, token } = await service.login('anna', 'user-pw')
+    const internal = service as unknown as { importSnapshot(baseId: string, path: string): Promise<unknown> }
+    const snapshot = internal.importSnapshot.bind(service)
+    vi.spyOn(internal, 'importSnapshot').mockImplementationOnce(async (id, path) => {
+      await service.logout(token)
+      return snapshot(id, path)
+    })
+    if (kind === 'tree') {
+      await expect(service.withSourceAccess(user, () => service.importDirectoryTree(base.id, source, undefined, user.id))).rejects.toMatchObject({ status: 401 })
+    } else {
+      const { jobId } = await service.withSourceAccess(user, () => service.importDirectory({ baseId: base.id, path: source, importedBy: user.id }))
+      await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    }
+    expect((await records().list()).map(record => record.importedBy)).toEqual([user.id])
+    await service.login('ben', 'user-pw')
+    await service.waitForIdle()
+    expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(0)
+    await service.login('anna', 'user-pw')
+    await waitFor(async () => (await records().list()).length === 0)
+    expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
+  })
+
   it('resumes a flat import through a fresh service mount and removes its record', async () => {
     const source = join(home, 'flat-source')
     await writeSourceFile(source, 'a.md', '# A\n\nfirst article')

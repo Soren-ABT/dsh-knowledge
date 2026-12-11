@@ -18,6 +18,7 @@
  * @module dsh-knowledge/knowledge/acl
  */
 
+import { AuthError } from './auth/service.js'
 import { isAbsolute, relative } from 'node:path'
 import type { AdBackend, Probe } from './auth/ad.js'
 import type { SessionUser } from './auth/session.js'
@@ -158,7 +159,7 @@ export class AccessController {
         directory: entry.directory, ...(entry.digest ? { digest: entry.digest } : {}) })
       indexes.push(index)
     }
-    const decisions = await this.check(user, probes)
+    const decisions = await this.check(user, probes, true)
     for (const [i, index] of indexes.entries()) result[index] = decisions[i] === true
     return result
   }
@@ -213,12 +214,16 @@ export class AccessController {
     return allowed
   }
 
-  private async check(user: SessionUser | undefined, probes: readonly Probe[]): Promise<boolean[]> {
+  private async check(user: SessionUser | undefined, probes: readonly Probe[], strict = false): Promise<boolean[]> {
     const ticket = user?.ticket
     const ad = this.deps.ad()
     // Even an unexpired allow from a previous sign-in must not authorize a
     // ticketless caller or a new ticket after membership has changed.
-    if (!user || !ticket || !ad) return probes.map(() => false)
+    const unavailable = () => new AuthError(503, 'access_check_unavailable', 'The file server could not verify access. Retry the import.')
+    if (!user || !ticket || !ad) {
+      if (strict) throw unavailable()
+      return probes.map(() => false)
+    }
     const keys = probes.map(probe => JSON.stringify([user.id, ticket, probeDigest(probe)]))
     const now = this.now()
     const results: Array<boolean | undefined> = keys.map(key => {
@@ -226,15 +231,19 @@ export class AccessController {
       return cached !== undefined && cached.until > now ? cached.allowed : undefined
     })
     const missing = results.flatMap((value, index) => value === undefined ? [index] : [])
-    if (missing.length > 0) {
+    // Preserve successful batches. A failed probe is not a denial, and
+    // must never populate the negative cache or imply an empty source.
+    for (let start = 0; start < missing.length; start += 64) {
+      const indexes = missing.slice(start, start + 64)
       let decisions: boolean[]
       try {
-        decisions = await ad.checkAccess(ticket, missing.map(index => probes[index]!))
-        if (decisions.length !== missing.length) decisions = missing.map(() => false)
+        decisions = await ad.checkAccess(ticket, indexes.map(index => probes[index]!))
+        if (decisions.length !== indexes.length || decisions.some(value => typeof value !== 'boolean')) throw unavailable()
       } catch {
-        decisions = missing.map(() => false)
+        if (strict) throw unavailable()
+        break
       }
-      missing.forEach((index, position) => {
+      indexes.forEach((index, position) => {
         const granted = decisions[position] === true
         this.remember(keys[index]!, granted)
         results[index] = granted

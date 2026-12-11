@@ -162,6 +162,21 @@ describe('AccessController', () => {
     expect((await failing.allowed(alice, ['pub'])).size).toBe(0)
   })
 
+  it('retains verified batches but retries an SMB outage without caching it as denial', async () => {
+    const sizes: number[] = []
+    const acl = await controller({ ad: () => ({
+      checkAccess: async (_ticket: string, probes: readonly Probe[]) => {
+        sizes.push(probes.length)
+        if (sizes.length === 2) throw new Error('unreachable')
+        return probes.map(() => true)
+      },
+    }) as AdBackend })
+    const entries = Array.from({ length: 66 }, (_, i) => ({ relativePath: i + '.md', directory: false }))
+    await expect(acl.canImportPaths(alice, base('b', { smb: SMB }), entries)).rejects.toMatchObject({ status: 503 })
+    expect((await acl.canImportPaths(alice, base('b', { smb: SMB }), entries)).every(Boolean)).toBe(true)
+    expect(sizes).toEqual([64, 2, 2])
+  })
+
   it('caches decisions for about a minute', async () => {
     let now = 1_000
     let calls = 0

@@ -521,7 +521,7 @@ export class KnowledgeService extends Service {
   /** One durable intent file per in-flight directory import (flat or tree). */
   /** Keep live Kerberos credentials out of durable jobs and public progress. */
   private readonly sourceActor = new AsyncLocalStorage<SessionUser>()
-  private readonly waitingForSignIn = new Set<string>()
+  private readonly waitingForSignIn = new Map<string, string>()
   private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
   /** Startup recovery may still be listing records when the first HTTP
@@ -669,7 +669,7 @@ export class KnowledgeService extends Service {
 
   async login(username: string, password: string, peer?: string) {
     const result = await this.authService.login(username, password, peer)
-    if (this.waitingForSignIn.delete(result.user.id)) {
+    if ([...this.waitingForSignIn.values()].includes(result.user.id)) {
       this.runBackground('authenticated import recovery', this.queueResumePass(result.user.id))
     }
     return result
@@ -1358,16 +1358,25 @@ export class KnowledgeService extends Service {
       this.ctx.logger.info(`knowledge: found ${records.length} interrupted directory import record(s)`)
       for (const record of records) {
         if (this.shutdown.signal.aborted) return
-        if (account && (record.importedBy !== account || record.kind === 'reindex')) continue
+        if (account && (record.importedBy !== account || record.kind === 'reindex'
+          || this.waitingForSignIn.get(record.jobId) !== account)) continue
         try {
           await this.processingGate.wait(record.baseId)
           if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
             const actor = this.authService.activeUser(record.importedBy)
-            if (!actor) { this.waitingForSignIn.add(record.importedBy); continue }
-            if (!await this.canAccessBase(actor, record.baseId)) continue
+            this.waitingForSignIn.set(record.jobId, record.importedBy)
+            if (!actor || !actor.permissions.includes('sync') || !await this.canAccessBase(actor, record.baseId)) continue
             await this.withSourceAccess(actor, async () => {
               await this.authorizedImportPath(actor, record.baseId, record.path)
-              await this.resumeDirectoryImport(record)
+              this.waitingForSignIn.delete(record.jobId)
+              try {
+                await this.resumeDirectoryImport(record)
+              } finally {
+                if (!this.authService.sessionActive(actor) && !this.waitingForSignIn.has(record.jobId)
+                  && (await this.resumeStore.list()).some(row => row.jobId === record.jobId)) {
+                  this.deferSourceJob(record.jobId, actor)
+                }
+              }
             })
           } else {
             await this.resumeDirectoryImport(record)
@@ -3396,7 +3405,8 @@ export class KnowledgeService extends Service {
 
   private async cancelJob(jobId: string, kind: BackgroundJob['kind']): Promise<void> {
     const job = this.jobs.get(jobId)
-    if (job?.kind !== kind || (job.done && !job.cancelCleanupPending)) return
+    if (job?.kind !== kind || (job.done && !job.cancelCleanupPending && !this.waitingForSignIn.has(jobId))) return
+    this.waitingForSignIn.delete(jobId)
     job.cancelled = true
     job.explicitCancel = true
     job.cancelCleanupPending = true
@@ -3463,7 +3473,7 @@ export class KnowledgeService extends Service {
           // while the documents already in flight still finish atomically. A
           // job that exhausted its storage ceiling stops the same way; the
           // remaining files would only be parsed and rejected.
-          if (job.cancelled || job.quotaExhausted === true) return
+          if (job.cancelled || job.quotaExhausted === true || this.expiredSourceActor()) return
           if (this.processingGate.paused && !await this.waitForJobResume(job)) return
           const claimed = claim()
           if (claimed === undefined) return
@@ -3555,6 +3565,12 @@ export class KnowledgeService extends Service {
         }
       }
       await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => this.processingGate.withJob(job, worker)))
+      const expired = this.expiredSourceActor()
+      if (expired && !job.cancelled) {
+        job.retainResumeRecord = true
+        job.errors.push({ file: '.', error: 'Import suspended until the original account signs in again.' })
+        return
+      }
       // Files cancelled before they were claimed stay holes; every claimed file
       // has settled, so this appends any failure still waiting on an earlier one.
       flushErrors()
@@ -3580,6 +3596,10 @@ export class KnowledgeService extends Service {
       const retainRecord = job.explicitCancel !== true
         && (this.shutdown.signal.aborted || job.cancelled || job.retainResumeRecord === true)
       if (!retainRecord) await this.forgetResumeJob(jobId)
+      else {
+        const expired = this.expiredSourceActor()
+        if (expired && !job.cancelled) this.deferSourceJob(jobId, expired)
+      }
     }
   }
 
@@ -3596,7 +3616,7 @@ export class KnowledgeService extends Service {
   private pruneJobs(): void {
     if (this.jobs.size < 50) return
     for (const [id, job] of this.jobs) {
-      if (job.done && !job.cancelCleanupPending) this.jobs.delete(id)
+      if (job.done && !job.cancelCleanupPending && !this.waitingForSignIn.has(id)) this.jobs.delete(id)
     }
   }
 
@@ -3687,6 +3707,7 @@ export class KnowledgeService extends Service {
     try {
       const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
       this.shutdown.signal.throwIfAborted()
+      this.assertSourceSession()
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
@@ -3708,6 +3729,8 @@ export class KnowledgeService extends Service {
       const baseGone = this.store === undefined || this.store.getBase(baseId) === undefined
       if (baseGone) {
         await this.forgetResumeJob(jobId)
+      } else if (this.expiredSourceActor()) {
+        this.deferSourceJob(jobId, this.expiredSourceActor()!)
       } else if (this.shutdown.signal.aborted || resume !== undefined) {
         // A graceful stop is resumable too. A resumed attempt that hit an
         // I/O or transient error must keep its record for the next boot.
@@ -3826,6 +3849,24 @@ export class KnowledgeService extends Service {
     return this.authMode === 'ad' && !user.permissions.includes('settings') ? this.sourceActor.run(user, run) : run()
   }
 
+  private expiredSourceActor(): SessionUser | undefined {
+    const actor = this.sourceActor.getStore()
+    return actor && !this.authService.sessionActive(actor) ? actor : undefined
+  }
+
+  private assertSourceSession(): void {
+    if (this.expiredSourceActor()) throw new AuthError(401, 'unauthorized', 'Import suspended until the original account signs in again.')
+  }
+
+  private deferSourceJob(jobId: string, actor: SessionUser): void {
+    if (!this.store?.raw || this.shutdown.signal.aborted) return
+    this.waitingForSignIn.set(jobId, actor.id)
+    // A replacement sign-in can race the drain of the old workers.
+    if (this.authService.activeUser(actor.id)) {
+      this.runBackground('renewed import recovery', this.queueResumePass(actor.id))
+    }
+  }
+
   private async sourceEntries(baseId: string, dir: string) {
     const actor = this.sourceActor.getStore()
     if (!actor) return sourceDirectory(dir)
@@ -3841,6 +3882,7 @@ export class KnowledgeService extends Service {
     const decisions = await this.access.canImportPaths(actor, base, entries.map(entry => ({
       relativePath: relative(root, join(dir, entry.name)), directory: entry.isDirectory(),
     })))
+    this.assertSourceSession()
     return entries.filter((_, i) => decisions[i])
   }
 
@@ -3855,6 +3897,7 @@ export class KnowledgeService extends Service {
       || !await this.access.canImportPath(actor, base, relative(root, path), false, snapshot.sourceHash)) {
       throw new AuthError(403, 'forbidden', 'The import source is unavailable')
     }
+    this.assertSourceSession()
     return snapshot
   }
 
@@ -3880,8 +3923,10 @@ export class KnowledgeService extends Service {
       if (sep !== '\\' && rel.includes('\\')) throw denied
       const info = await stat(canonical)
       if ((!info.isFile() && !info.isDirectory()) || !await this.access.canImportPath(user, base, rel, info.isDirectory())) throw denied
+      if (!this.authService.sessionActive(user)) throw denied
       return canonical
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthError && error.status === 503) throw error
       // Do not disclose existence/metadata for unauthorized host paths.
       throw denied
     }
@@ -5002,6 +5047,7 @@ export class KnowledgeService extends Service {
       if (actor) await this.authorizedImportPath(actor, root.baseId, canonicalSource)
       else await sourceDirectory(canonicalSource)
     } catch (error) {
+      if (error instanceof AuthError) throw error
       throw new Error(`source directory is unreadable: ${error instanceof Error ? error.message : String(error)}`)
     }
 
@@ -5124,6 +5170,7 @@ export class KnowledgeService extends Service {
   }): Promise<void> {
     const { rootPath, diskPath, directory, depth, childrenByParent, items, budget, importedBy, quota } = args
     await this.processingGate.nextItem(directory.baseId)
+    this.assertSourceSession()
     if (budget.capReached) return
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
@@ -5166,6 +5213,7 @@ export class KnowledgeService extends Service {
     // A restricted enumeration can never prove that a path disappeared.
     for (const child of this.sourceActor.getStore() ? [] : children) {
       await this.processingGate.nextItem(directory.baseId)
+      this.assertSourceSession()
       const candidate = childPath(child)
       if (!candidate || this.sourcePathKey(dirname(candidate)) !== this.sourcePathKey(diskPath)) continue
       const entry = entriesByName.get(this.sourcePathKey(candidate))
@@ -5226,6 +5274,7 @@ export class KnowledgeService extends Service {
             // Replay the stored evidence on byte-identical leaves without
             // repeating OCR or consuming the changed-file scan budget.
             await this.processingGate.nextItem(directory.baseId)
+            this.assertSourceSession()
             const owner = document.quotaUserId ?? document.importedBy
             const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
             const result = await this.reindexDocument(document.id, { mode: 'rechunk', quota: account })
@@ -5259,6 +5308,7 @@ export class KnowledgeService extends Service {
         try {
           while (cursor < files.length && !stopped && !budget.capReached) {
             await this.processingGate.nextItem(directory.baseId)
+            this.assertSourceSession()
             if (stopped || budget.capReached || cursor >= files.length) return
             if (active > 0 && budget.files + active >= this.directoryMaxFiles) return
             if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
@@ -5280,6 +5330,7 @@ export class KnowledgeService extends Service {
 
     for (const entry of entries) {
       await this.processingGate.nextItem(directory.baseId)
+      this.assertSourceSession()
       if (budget.capReached) return
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
       if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
@@ -5289,6 +5340,7 @@ export class KnowledgeService extends Service {
       if (!entry.isDirectory()) continue
       await flushFiles()
       await this.processingGate.nextItem(directory.baseId)
+      this.assertSourceSession()
       if (budget.capReached) return
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
