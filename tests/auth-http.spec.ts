@@ -1210,3 +1210,43 @@ describe('trusted-local mutation CSRF boundary', () => {
     expect(service.listBases()).toHaveLength(before + 1)
   }, 30_000)
 })
+
+// Optional end-to-end check against an isolated disposable LAB.INVALID DC.
+// The test account belongs to a nested reader group and only alice has SMB
+// rights. No domain is contacted by a regular unit-test run.
+if (process.env.DSH_KB_AD_TEST_PASSWORD) {
+  it('enforces real Kerberos, nested LDAP groups and signed encrypted SMB reads over HTTP', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-lab-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const groupPolicyFile = join(dir, 'policy.json')
+    const adConfigPath = join(dir, 'ad.json')
+    await writeFile(groupPolicyFile, JSON.stringify({ read: ['KB-Readers'], settings: ['KB-Editors'] }))
+    await writeFile(adConfigPath, JSON.stringify({
+      realm: 'LAB.INVALID', domainController: 'dc1.lab.invalid', groupPolicyFile, sessionMinutes: 10,
+      workerPath: join(process.cwd(), 'src/runtime/ad/check_access.py'),
+    }))
+    const service = await mountService({ authMode: 'ad', adBackend: 'samba', adConfigPath })
+    const base = await service.createBase({ name: 'Facts', config: { smb: {
+      server: 'dc1.lab.invalid', share: 'Data', prefix: 'Facts', localRoot: '/srv/facts', verifyFiles: true,
+    } } })
+    const bytes = Buffer.from('Known content')
+    const file = await service.addFileDocument({ baseId: base.id, fileName: 'hello.md', contentBase64: bytes.toString('base64') })
+    await service.waitForIdle()
+    await bindSource(service, file.id, '/srv/facts/hello.md', bytes)
+    const root = await startServer(service)
+    for (const account of ['alice', 'bob']) {
+      const cookie = await login(root, account, process.env.DSH_KB_AD_TEST_PASSWORD!)
+      const permitted = account === 'alice'
+      const status = await call(root, 'GET', '/auth/status', { cookie })
+      expect(status.body.value).toMatchObject({ signedIn: true, canConfigure: permitted, user: { id: account + '@lab.invalid' } })
+      expect((await call(root, 'GET', '/processing', { cookie })).status).toBe(permitted ? 200 : 403)
+      expect((await call(root, 'GET', '/bases', { cookie })).body.value).toHaveLength(permitted ? 1 : 0)
+      expect((await call(root, 'GET', '/documents/' + file.id + '/raw', { cookie })).status).toBe(permitted ? 200 : 404)
+      const response = await call(root, 'POST', '/search', { cookie, body: { query: 'Known content' } })
+      expect(response.status).toBe(200)
+      expect((response.body.value as { hits: unknown[] }).hits).toHaveLength(permitted ? 1 : 0)
+      await call(root, 'POST', '/auth/logout', { cookie })
+      expect((await call(root, 'GET', '/bases', { cookie })).status).toBe(401)
+    }
+  }, 60_000)
+}

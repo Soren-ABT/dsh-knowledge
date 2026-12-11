@@ -129,8 +129,7 @@ export class AccessController {
     const parts = splitParts(smb.prefix)
     if (parts === undefined) return false
     const probe: Probe = { server: smb.server, share: smb.share, parts, directory: true }
-    const key = `base\u0000${user?.id ?? 'service'}\u0000${base.id}\u0000${probeDigest(probe)}`
-    const results = await this.check(user, [key], [probe])
+    const results = await this.check(user, [probe])
     return results[0] === true
   }
 
@@ -139,7 +138,7 @@ export class AccessController {
   async allowed(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
     if (this.deps.authMode() !== 'ad') return new Set(documentIds)
     const allowed = new Set<string>()
-    const probes: Array<{ id: string; key: string; probe: Probe }> = []
+    const probes = new Map<string, { ids: string[]; probe: Probe }>()
     for (const id of new Set(documentIds)) {
       const doc = this.deps.store().getDocument(id)
       if (doc === undefined) continue
@@ -159,26 +158,30 @@ export class AccessController {
         continue
       }
       if (resolved === 'deny') continue
-      const key = `doc\u0000${user?.id ?? 'service'}\u0000${id}\u0000${probeDigest(resolved)}`
-      const cached = this.cache.get(key)
-      if (cached !== undefined && cached.until > this.now()) {
-        if (cached.allowed) allowed.add(id)
-        continue
-      }
-      probes.push({ id, key, probe: resolved })
+      // In folder mode a 50k-file import may need only one SMB handle.
+      // File mode still keys by path AND digest. Never collapse distinct ACLs.
+      const key = probeDigest(resolved)
+      const entry = probes.get(key)
+      if (entry) entry.ids.push(id)
+      else probes.set(key, { ids: [id], probe: resolved })
     }
-    if (probes.length > 0) {
-      const results = await this.check(user, probes.map(entry => entry.key), probes.map(entry => entry.probe))
+    if (probes.size > 0) {
+      const entries = [...probes.values()]
+      const results = await this.check(user, entries.map(entry => entry.probe))
       results.forEach((granted, index) => {
-        const entry = probes[index]!
-        this.remember(entry.key, granted)
-        if (granted) allowed.add(entry.id)
+        if (granted) for (const id of entries[index]!.ids) allowed.add(id)
       })
     }
     return allowed
   }
 
-  private async check(user: SessionUser | undefined, keys: readonly string[], probes: readonly Probe[]): Promise<boolean[]> {
+  private async check(user: SessionUser | undefined, probes: readonly Probe[]): Promise<boolean[]> {
+    const ticket = user?.ticket
+    const ad = this.deps.ad()
+    // Even an unexpired allow from a previous sign-in must not authorize a
+    // ticketless caller or a new ticket after membership has changed.
+    if (!user || !ticket || !ad) return probes.map(() => false)
+    const keys = probes.map(probe => JSON.stringify([user.id, ticket, probeDigest(probe)]))
     const now = this.now()
     const results: Array<boolean | undefined> = keys.map(key => {
       const cached = this.cache.get(key)
@@ -186,15 +189,10 @@ export class AccessController {
     })
     const missing = results.flatMap((value, index) => value === undefined ? [index] : [])
     if (missing.length > 0) {
-      // A principal without a Kerberos ticket (local reader or a bounded
-      // service context) cannot prove share access: fail closed.
-      const ticket = user?.ticket
-      const ad = this.deps.ad()
       let decisions: boolean[]
       try {
-        decisions = ticket === undefined || ad === undefined
-          ? missing.map(() => false)
-          : await ad.checkAccess(ticket, missing.map(index => probes[index]!))
+        decisions = await ad.checkAccess(ticket, missing.map(index => probes[index]!))
+        if (decisions.length !== missing.length) decisions = missing.map(() => false)
       } catch {
         decisions = missing.map(() => false)
       }
@@ -208,11 +206,10 @@ export class AccessController {
   }
 
   private remember(key: string, allowed: boolean): void {
+    // Bounded FIFO. A full scan on each new file beyond 50k is quadratic.
+    this.cache.delete(key)
     this.cache.set(key, { allowed, until: this.now() + this.cacheMs })
-    if (this.cache.size > 50_000) {
-      const cutoff = this.now()
-      for (const [entryKey, value] of this.cache) if (value.until <= cutoff) this.cache.delete(entryKey)
-    }
+    if (this.cache.size > 50_000) this.cache.delete(this.cache.keys().next().value!)
   }
 
   private now(): number {

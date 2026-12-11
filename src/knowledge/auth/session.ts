@@ -55,7 +55,7 @@ export function publicUser(user: SessionUser): PublicSessionUser {
 }
 
 export function canConfigure(user: SessionUser): boolean {
-  return user.permissions.includes('settings') || user.permissions.includes('policy')
+  return user.permissions.includes('settings')
 }
 
 export const SESSION_COOKIE = 'dsh_kb_session'

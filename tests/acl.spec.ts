@@ -185,6 +185,36 @@ describe('AccessController', () => {
     expect(calls).toBe(2)
   })
 
+  it('does not carry cached grants across tickets or into ticketless requests', async () => {
+    const acl = await controller()
+    expect(await acl.allowed(alice, ['pub'])).toEqual(new Set(['pub']))
+    expect(await acl.baseVisible(alice, bases[0]!)).toBe(true)
+    for (const ticket of [undefined, '', 'mock:other']) {
+      expect((await acl.allowed({ ...alice, ticket }, ['pub'])).size).toBe(0)
+      expect(await acl.baseVisible({ ...alice, ticket }, bases[0]!)).toBe(false)
+    }
+  })
+
+  it('probes each containing folder once, without crossing file or share boundaries', async () => {
+    const probes: Probe[] = []
+    const backend: AdBackend = {
+      login: async () => { throw new Error('not called') }, groups: async () => [],
+      checkAccess: async (_ticket, batch) => {
+        probes.push(...batch)
+        return batch.map(probe => probe.parts.join('/') === 'Engineering')
+      },
+      dispose: async () => undefined,
+    }
+    const store = fakeStore([base('eng', { smb: { ...SMB, verifyFiles: false } })], [
+      ...documents, doc('other', 'eng', { sourcePath: '/srv/kb/Finance/report.md' }),
+    ])
+    const acl = await controller({ store: () => store, ad: () => backend })
+    expect(await acl.allowed(alice, ['pub', 'secret', 'other'])).toEqual(new Set(['pub', 'secret']))
+    expect(probes.map(probe => probe.parts)).toEqual([['Engineering'], ['Engineering', 'Finance']])
+    expect(await acl.baseVisible(alice, bases[0]!)).toBe(true)
+    expect(probes).toHaveLength(2)
+  })
+
   it('decides base visibility from the share root', async () => {
     const acl = await controller()
     expect(await acl.baseVisible(alice, bases[0]!)).toBe(true)
