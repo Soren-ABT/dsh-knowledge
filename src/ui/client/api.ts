@@ -1,3 +1,4 @@
+import { checkSession, sessionChanged } from './session-events.js'
 /**
  * Browser fetch client for the knowledge host service. Same-origin JSON calls
  * against `/knowledge/*`, with local types mirroring the host vocabulary (the
@@ -627,9 +628,7 @@ export class KnowledgeApi {
       method,
       headers: {
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-        // Every mutating call carries the panel header the host requires in
-        // `authMode: none`; a cross-origin page cannot set it without a
-        // preflight, which is the CSRF boundary for the unauthenticated mode.
+        // A custom header forces cross-origin calls through a preflight.
         ...(method !== 'GET' ? { 'x-dsh-knowledge-management': '1' } : {}),
         ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}),
       },
@@ -640,6 +639,7 @@ export class KnowledgeApi {
       // not cut short while the server is still working.
       signal: AbortSignal.timeout(timeoutMs),
     })
+    if (!path.startsWith('/auth/')) checkSession(response)
     let envelope: Envelope<T>
     try {
       envelope = (await response.json()) as Envelope<T>
@@ -650,6 +650,8 @@ export class KnowledgeApi {
     if (!response.ok || envelope.ok !== true || envelope.value === undefined) {
       throw new KnowledgeApiError(envelope.error?.message ?? `knowledge request failed (HTTP ${response.status})`, response.status)
     }
+    if (path === '/auth/logout') sessionChanged('clear')
+    if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh')
     return envelope.value
   }
 

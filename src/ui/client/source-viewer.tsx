@@ -1,3 +1,4 @@
+import { checkSession, watchSession } from './session-events.js'
 /**
  * Right-sidebar source viewer: a citation click opens the cited document,
  * scrolls to the passage and keeps the highlight attached to its source.
@@ -59,6 +60,7 @@ function parseTarget(href: string): CitationTarget | undefined {
 
 async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { credentials: 'same-origin', signal })
+  checkSession(response)
   const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string } }
   if (!response.ok || body.ok !== true) throw new Error(body.error?.message ?? `HTTP ${response.status}`)
   return body.value as T
@@ -110,13 +112,25 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   )
 })
 
+// Unmount the old document, including image and text caches, on 401 or
+// logout. A different signed-in account must fetch its own authorized copy.
+function useViewerSession(): number {
+  const [revision, setRevision] = useState(1)
+  useLayoutEffect(() => watchSession(change => {
+    setRevision(value => change === 'clear' ? 0 : value + 1)
+  }), [])
+  return revision
+}
+
 export function KnowledgeSource(props: SourceProps & { revision?: string; onReload?: () => void }): React.ReactElement {
   const params = props.useTabInfo().tab.navigation.params
   const href = params?.href ?? ''
   const [attempt, setAttempt] = useState(0)
   const target = useMemo(() => parseTarget(href), [href])
+  const session = useViewerSession()
+  if (!session) return <p>Sign in to view this source.</p>
   if (!target) return <p>This citation is not a document source.</p>
-  return <TextDocument key={JSON.stringify([href, props.revision, attempt])}
+  return <TextDocument key={JSON.stringify([session, href, props.revision, attempt])}
     target={target} title={params?.title} revision={props.revision}
     reload={props.onReload ?? (() => setAttempt(value => value + 1))} />
 }
@@ -301,7 +315,9 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
 export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
   const info = useTabInfo()
   const params = (info.tab.navigation.params ?? {}) as OriginalParams
-  return <CitationDocument key={JSON.stringify([params.href, params.page, params.chunkId])} params={params} />
+  const session = useViewerSession()
+  if (!session) return <p>Sign in to view this source.</p>
+  return <CitationDocument key={JSON.stringify([session, params.href, params.page, params.chunkId])} params={params} />
 }
 
 function CitationDocument({ params }: { params: OriginalParams }): React.ReactElement {

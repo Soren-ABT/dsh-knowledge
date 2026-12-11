@@ -43,6 +43,24 @@ function browser(api) {
 }
 
 describe('continuous source viewer', () => {
+  it('unmounts protected pages on same-window and sibling-tab sign-out', async () => {
+    const { window, doc, close } = browser(() => ({
+      kind: 'pdf', page: 1, pageCount: 1, revision: 'r1', width: 500, height: 690, imageUrl: 'page-image', boxes: [],
+    }))
+    const image = () => doc.querySelector('.kb-original-page img')
+    try {
+      window.show()
+      await vi.waitFor(() => expect(image()).toBeTruthy())
+      const key = 'dsh-knowledge-session'
+      window.dispatchEvent(new window.CustomEvent(key, { detail: 'clear' }))
+      await vi.waitFor(() => expect(image()).toBeNull())
+      window.dispatchEvent(new window.StorageEvent('storage', { key, newValue: 'refresh:1' }))
+      await vi.waitFor(() => expect(image()).toBeTruthy())
+      window.dispatchEvent(new window.StorageEvent('storage', { key, newValue: 'clear:2' }))
+      await vi.waitFor(() => expect(image()).toBeNull())
+    } finally { close() }
+  })
+
   it('binds every visible page to the same revision and shows boxes only on a loaded cited image', async () => {
     let revision = 1
     const { window, doc, close } = browser(() => ({

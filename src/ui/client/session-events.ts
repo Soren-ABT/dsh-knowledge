@@ -1,0 +1,28 @@
+// No token or account identifier leaves the HttpOnly cookie boundary.
+const channel = 'dsh-knowledge-session'
+type SessionChange = 'clear' | 'refresh'
+
+export function sessionChanged(change: SessionChange): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(channel, { detail: change }))
+  try {
+    window.localStorage.setItem(channel, change + ':' + crypto.randomUUID())
+  } catch { /* Same-window tabs are still notified in storage-restricted browsers. */ }
+}
+
+export function watchSession(listener: (change: SessionChange) => void): () => void {
+  const local = (event: Event) => listener((event as CustomEvent<SessionChange>).detail)
+  const other = (event: StorageEvent) => {
+    if (event.key === channel) listener(event.newValue?.startsWith('refresh:') ? 'refresh' : 'clear')
+  }
+  window.addEventListener(channel, local)
+  window.addEventListener('storage', other)
+  return () => {
+    window.removeEventListener(channel, local)
+    window.removeEventListener('storage', other)
+  }
+}
+
+export function checkSession(response: Response): void {
+  if (response.status === 401) sessionChanged('clear')
+}

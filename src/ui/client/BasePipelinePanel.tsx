@@ -1,3 +1,4 @@
+import { checkSession } from './session-events.js'
 import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 
@@ -86,6 +87,7 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
           credentials: 'same-origin',
           signal: request.signal,
         })
+        checkSession(response)
         const envelope = await response.json() as { ok: boolean; value?: PipelineSnapshot }
         if (cancelled || sequence !== requestSequence.current) return
         if (envelope.ok && envelope.value) {
@@ -160,6 +162,7 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
         credentials: 'same-origin',
         headers: { 'x-dsh-knowledge-management': '1' },
       })
+      checkSession(response)
       const envelope = await response.json() as { ok: boolean; value?: { paused?: boolean }; error?: { message?: string } }
       if (!response.ok || !envelope.ok) {
         setProcessingError(envelope.error?.message ?? `Could not ${action} processing (HTTP ${response.status})`)
@@ -190,6 +193,7 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
         headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
         body: JSON.stringify({ damagedOnly: true }),
       })
+      checkSession(response)
       if (!response.ok) {
         const result = await response.json() as { error?: { message?: string } }
         throw new Error(result.error?.message ?? `Could not rebuild index (HTTP ${response.status})`)

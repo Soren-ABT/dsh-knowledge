@@ -1,3 +1,4 @@
+import { watchSession } from './session-events.js'
 /**
  * Cherry Studio-style knowledge base UI: a sidebar-foot nav action plus a
  * frame-wide floating panel. Left navigator holds search + base cards; the
@@ -189,10 +190,22 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       setAuth({ mode: 'none', signedIn: true, canConfigure: true, bootstrap: false })
       return () => { cancelled = true }
     }
-    void api.authStatus().then(status => { if (!cancelled) setAuth(status) }).catch((failure: unknown) => {
-      if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure))
+    let generation = 0
+    const refresh = () => {
+      const current = ++generation
+      void api.authStatus().then(status => {
+        if (!cancelled && current === generation) setAuth(status)
+      }).catch((failure: unknown) => {
+        if (!cancelled && current === generation) setError(failure instanceof Error ? failure.message : String(failure))
+      })
+    }
+    const unwatch = watchSession(() => {
+      setAuth(null)
+      setError(null)
+      refresh()
     })
-    return () => { cancelled = true }
+    refresh()
+    return () => { cancelled = true; unwatch() }
   }, [api])
   if (auth === null) {
     return (
@@ -212,9 +225,12 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     return <SignInScreen api={api} t={t} status={auth} onClose={onClose} onSignedIn={setAuth} />
   }
   const signOut = async (): Promise<void> => {
-    await api.logout().catch(() => undefined)
-    const next = await api.authStatus().catch(() => null)
-    if (next !== null) setAuth(next)
+    try {
+      await api.logout()
+    } catch (failure) {
+      setAuth(null)
+      setError(failure instanceof Error ? failure.message : String(failure))
+    }
   }
   return <KnowledgeWorkspace api={api} t={t} onClose={onClose} auth={auth} onSignOut={() => void signOut()} />
 }
