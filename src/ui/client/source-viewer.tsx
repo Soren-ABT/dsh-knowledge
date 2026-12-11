@@ -26,8 +26,10 @@ a.kb-original-link{display:inline-block;padding:.08em .4em;margin:0 .18em;border
 a.kb-original-link:hover{text-decoration:underline}
 .kb-setup-banner button{margin-top:8px;padding:3px 10px;border:1px solid #2563eb66;border-radius:6px;background:#2563eb;color:#fff;font:11px/1.6 system-ui,sans-serif;cursor:pointer}
 .kb-setup-banner button:disabled{opacity:.6;cursor:default}
-.kb-original-page{position:relative;margin:0 auto;background:#fff;box-shadow:0 1px 4px #0002}
-.kb-original-page img{display:block;width:100%;height:auto}
+.kb-original-page{position:relative;margin:0 auto 14px;background:#fff;box-shadow:0 1px 4px #0002;overflow:hidden}
+.kb-original-page img{position:absolute;inset:0;display:block;width:100%;height:100%}
+.kb-original-scroll{overflow-y:auto;height:calc(100vh - 150px);min-height:320px;padding:12px 12px 24px;background:#f4f4f5}
+.kb-original-placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;font:12px/1.6 system-ui,sans-serif;background:#fff}
 .kb-original-box{position:absolute;background:#f5cb5566;border:1px solid #ce9b13;pointer-events:none}
 .kb-original-note{margin:10px 14px;padding:8px 10px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font:12px/1.6 system-ui,sans-serif}
 .kb-original-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;font:12px/1.6 system-ui,sans-serif;border-bottom:1px solid #8882}
@@ -216,35 +218,105 @@ interface CitationViewResponse {
 
 interface OriginalParams { href?: string; title?: string; chunkId?: string; page?: number }
 
+interface OriginalPageProps {
+  docId: string
+  page: number
+  width: number
+  height: number
+  active: boolean
+  boxes: CitationViewResponse['boxes']
+  title: string
+}
+
+function OriginalPage({ docId, page, width, height, active, boxes, title }: OriginalPageProps): React.ReactElement {
+  const holder = useRef<HTMLDivElement | null>(null)
+  const [shown, setShown] = useState(active)
+  useEffect(() => {
+    if (active) { setShown(true); return }
+    const node = holder.current
+    if (node === null) return
+    if (typeof IntersectionObserver === 'undefined') { setShown(true); return }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setShown(true); observer.disconnect() }
+    }, { root: document.scrollingElement, rootMargin: '1200px 0px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [active])
+  return (
+    <div ref={holder} className="kb-original-page" style={{ aspectRatio: `${width} / ${height}` }}
+      data-kb-page={page} aria-label={`Page ${page + 1}`}>
+      {shown
+        ? <img src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}`} alt={`Page ${page + 1} of ${title}`} />
+        : <div className="kb-original-placeholder">Page {page + 1}</div>}
+      {active && boxes.map((box, index) => (
+        <span
+          key={index}
+          className="kb-original-box"
+          style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+        />
+      ))}
+    </div>
+  )
+}
+
 export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
   const info = useTabInfo()
   const params = (info.tab.navigation.params ?? {}) as OriginalParams
   const target = params.href === undefined ? undefined : parseTarget(params.href)
   const docId = target?.docId
-  const initialPage = params.page ?? target?.page
+  const requestedPage = params.page ?? target?.page
   const chunkId = params.chunkId ?? target?.chunkId
-  const [page, setPage] = useState<number | undefined>(initialPage)
   const [view, setView] = useState<CitationViewResponse | undefined>()
+  const [displayPage, setDisplayPage] = useState(0)
   const [error, setError] = useState<string | undefined>()
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const pageRefs = useRef<Array<HTMLDivElement | null>>([])
   useEffect(() => {
     if (docId === undefined) { setError('The citation did not include a document.'); return }
     let cancelled = false
     const query = new URLSearchParams()
-    // Omit page on the first load so the service locates the cited passage;
-    // Prev/Next always send an explicit page and never re-locate.
-    if (page !== undefined) query.set('page', String(page))
+    if (requestedPage !== undefined) query.set('page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.quote !== undefined) query.set('quote', target.quote)
     setView(undefined)
+    setError(undefined)
     void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`)
-      .then(next => { if (!cancelled) { setView(next); setError(undefined) } })
+      .then(next => {
+        if (cancelled) return
+        setView(next)
+        setDisplayPage(next.page)
+        requestAnimationFrame(() => requestAnimationFrame(() => { scrollToPage(next.page) }))
+      })
       .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => { cancelled = true }
-  }, [docId, chunkId, page])
-  // A new citation in the same tab must not inherit the old page number.
+  }, [docId, chunkId, requestedPage, target?.quote])
   useEffect(() => {
-    setPage(params.page ?? target?.page)
-  }, [docId, chunkId, params.page, target?.page])
+    pageRefs.current = pageRefs.current.slice(0, view?.pageCount ?? 0)
+  }, [view?.pageCount])
+  const scrollToPage = (index: number): void => {
+    const container = scroller.current
+    const node = pageRefs.current[index]
+    if (container === null || node === null || node === undefined) return
+    const offset = node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+    container.scrollTop = Math.max(0, offset - 8)
+  }
+  const goTo = (next: number): void => {
+    if (view === undefined) return
+    const bounded = Math.max(0, Math.min(view.pageCount - 1, next))
+    scrollToPage(bounded)
+    setDisplayPage(bounded)
+  }
+  const onScroll = (): void => {
+    const container = scroller.current
+    if (container === null || view === undefined) return
+    const marker = container.scrollTop + container.clientHeight * 0.35
+    let current = 0
+    for (let index = 0; index < view.pageCount; index += 1) {
+      const node = pageRefs.current[index]
+      if (node !== null && node !== undefined && node.offsetTop <= marker) current = index
+    }
+    setDisplayPage(current)
+  }
   if (error !== undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p></section>
   }
@@ -255,9 +327,9 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
     <section style={{ minHeight: '100%' }}>
       <div className="kb-original-bar">
         <span style={{ fontWeight: 600 }}>{params.title ?? 'Original'}</span>
-        <span style={{ opacity: .7 }}>Page {view.page + 1} of {Math.max(1, view.pageCount)}</span>
-        <button type="button" disabled={view.page <= 0} onClick={() => setPage(view.page - 1)}>Prev</button>
-        <button type="button" disabled={view.page + 1 >= view.pageCount} onClick={() => setPage(view.page + 1)}>Next</button>
+        <span style={{ opacity: .7 }}>Page {displayPage + 1} of {Math.max(1, view.pageCount)}</span>
+        <button type="button" disabled={displayPage <= 0} onClick={() => goTo(displayPage - 1)}>Prev</button>
+        <button type="button" disabled={displayPage + 1 >= view.pageCount} onClick={() => goTo(displayPage + 1)}>Next</button>
         {target !== undefined && <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
       </div>
       {(view.kind === 'scan' || view.kind === 'no-match' || view.kind === 'unsupported') && view.reason !== undefined && (
@@ -268,14 +340,19 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
           This format has no page image. Use the cited source link to read the extracted text.
         </p>
       ) : (
-        <div className="kb-original-page">
-          <img src={view.imageUrl} alt={`Page ${view.page + 1} of ${params.title ?? 'the original document'}`} />
-          {view.boxes.map((box, index) => (
-            <span
-              key={index}
-              className="kb-original-box"
-              style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
-            />
+        <div ref={scroller} className="kb-original-scroll" onScroll={onScroll}>
+          {Array.from({ length: Math.max(1, view.pageCount) }, (_, page) => (
+            <div key={page} ref={node => { pageRefs.current[page] = node }}>
+              <OriginalPage
+                docId={docId ?? ''}
+                page={page}
+                width={view.width}
+                height={view.height}
+                active={page === view.page}
+                boxes={page === view.page ? view.boxes : []}
+                title={params.title ?? 'the original document'}
+              />
+            </div>
           ))}
         </div>
       )}
