@@ -26,6 +26,7 @@
  * @module dsh-knowledge/knowledge/pdf-parse-worker
  */
 
+import { hasPdfHeader } from './pdf-signature.mjs'
 import { parentPort } from 'node:worker_threads'
 
 // Installing a listener keeps this thread alive through a library-internal
@@ -83,7 +84,7 @@ function visibleInk(space, color, alpha) {
 }
 
 async function inspectPages(data) {
-  if (!Buffer.from(data.subarray(0, 1024)).includes('%PDF-')) throw new Error('Invalid PDF')
+  if (!hasPdfHeader(data)) throw new Error('Invalid PDF')
   const lib = await import('mupdf')
   const doc = lib.Document.openDocument(data, 'application/pdf')
   const pages = []

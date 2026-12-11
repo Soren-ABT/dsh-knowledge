@@ -1,3 +1,4 @@
+import { parseDocumentBuffer, disposePdfParseWorker } from '../src/knowledge/parse.js'
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -50,6 +51,18 @@ describe('citation PDF matching', () => {
 
   it('reports the page count without rendering or extracting text', async () => {
     expect(await pdfPageCount(fixture)).toBe(1)
+  })
+
+  it('opens the same prefixed PDF in the importer and the continuous viewer', async () => {
+    const prefixed = Buffer.concat([Buffer.from('\ufeff \n'), fixture])
+    expect(isPdfBytes(prefixed)).toBe(true)
+    expect(isPdfBytes(Buffer.concat([Buffer.alloc(1024), fixture]))).toBe(false)
+    try {
+      expect(await parseDocumentBuffer(prefixed, 'source.pdf')).toMatch(/black holes/i)
+      expect(await pdfPageCount(prefixed)).toBe(1)
+      const page = await readPdfPageText(prefixed, 0)
+      expect(matchCitation(page, 'cited passage about black holes').kind).toBe('match')
+    } finally { await disposePdfParseWorker() }
   })
 
   it('recognizes and renders PDF bytes', async () => {
