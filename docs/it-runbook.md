@@ -1,0 +1,97 @@
+# Operating the Knowledge plugin
+
+The [architecture map](architecture.md) identifies the owner and contract of each processing stage. This runbook takes an IT operator from an empty test profile to a verified deployment. It also explains what the plugin can establish during an investigation. Keep the live service on its approved release until the staging checks and your change approval are complete.
+
+## Install into a separate profile
+
+1. Select a distinct `DSH_HOME`, profile name, loopback port, and storage locations for staging. Record the target plugin commit and package version. A version string by itself can identify more than one development build.
+2. From the reviewed checkout, install the locked dependencies, build, and verify the packed artifact. The [installation reference](USAGE.md#1-install-and-first-boot) lists the host requirements and exact pnpm build permissions. The installer preserves the profile’s existing build decisions and rejects conflicts.
+3. Install the reviewed archive into the chosen profile. Set authentication in its `cordis.patch.yml` before admitting users. The example uses environment variables so you choose the profile, archive, and port explicitly.
+
+```sh
+pnpm install --frozen-lockfile
+npx tsc --noEmit
+node build.mjs
+pnpm pack
+pnpm run verify:package
+sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "${KB_ARCHIVE:?set the absolute archive path}"
+dsh "$KB_PROFILE" --port "${KB_PORT:?set a free staging port}" --no-open
+```
+
+4. Open the Harness URL from the staging host log. Open **Knowledge**, check setup status, import a harmless known document, and open one citation. Select a sample with a page image as well if OCR is required. Verify vector searches separately from word searches.
+5. If text can leave the host only under certain conditions, review embedding, reranking, OCR, remote source, and notification endpoints before importing sensitive files. A remote embedding service can receive the input passage. A remote reranker can receive the query and shortlisted evidence. A remote document processor can receive the source file.
+
+## Sign-in and AD administration
+
+**Trusted local** (`authMode: none`) gives the trusted loopback user full control. **Local administrator** (`local`) uses a scrypt-protected password. Bootstrap from loopback with the one-time setup token from the service log. Rotating the password revokes existing local-admin sessions. **Active Directory** (`ad`) uses Kerberos to authenticate and the Samba backend to read current group membership. The Harness URL token and the plugin session cookie have separate purposes. A host token alone does not grant a reader’s SMB access.
+
+For AD, start with the [configuration and policy examples](authentication.md). Use a service account for running the host, protect configuration and storage at the OS level, configure DNS and time synchronization, and verify that Kerberos, LDAP and encrypted SMB work against your own domain. The reader authenticates with their own ticket. Configure TLS and a trusted proxy for users connecting over the network. Keep local runtime management bound to loopback.
+
+| Permission | What it is for |
+| --- | --- |
+| `read` | Open permitted bases, run searches and read citations. A reader can create their own private base and upload to it. |
+| `sync` | Run authorized source imports and rescans. A delegated operator needs a mapped SMB source and access to its files. |
+| `settings` | Manage service and base settings, sharing, limits, usage, and processing controls. Private-base ownership and source rules still apply. |
+| `models` | Use permitted model and processor operations. Some installation and infrastructure actions also require administrative or loopback access. |
+| `policy` | Inspect the configured role policy. IT changes mappings in the protected policy file. |
+
+Grant the permissions each group needs. A new sign-in looks up directory membership. Editing the plugin's group-to-role mapping file requires a plugin reload or planned profile restart to read the new policy. For urgent removal, disable the account in Knowledge to revoke its sessions before waiting for normal expiry. Review authenticating accounts, group mappings, and example allow/deny cases after changes. For a migration from account names to stable AD SIDs, follow the [legacy identity mapping procedure](authentication.md#existing-domain-accounts) before opening private bases.
+
+**File access.** Set the SMB server, share, prefix and canonical local mount to the same source. Folder mode checks the containing directory. Enable `verifyFiles` for per-file access and verification of the indexed content digest. Successful checks can be cached briefly. Missing credentials, a denied path, an unavailable verifier, or an unverified source must not be treated as permission. A delegated import interrupted by logout or restart waits for the original account and verifies the source again.
+
+**Sharing.** Marking a base available to everyone publishes it to authenticated readers. For valid bound sources, this can bypass per-file SMB or Graph checks. A missing, mismatched, or reconciling Graph drive remains withheld. The chat tools use a separate service identity and do not inherit the panel user's Kerberos ticket. Avoid publishing restricted material simply to make it appear in chat. For Graph tenant consent, drive identity, and permission synchronization, use the [SharePoint guide](sharepoint.md).
+
+## Use the API from an integration
+
+The plugin is served under `/knowledge` on the Harness origin. A normal JSON response has `ok` and either `value` or `error`. Check the HTTP status as well. Raw downloads and page images return bytes. All non-GET requests, including login and search, need `x-dsh-knowledge-management: 1`. Browsers must send them from the same origin. An authenticated client must retain its own session cookie. Keep credentials and cookies out of command-line arguments and logs.
+
+This read-only library example signs in, lists visible bases, searches one base and signs out. Set `KB_ORIGIN` to your own trusted HTTPS origin, or to an isolated loopback HTTP listener. It keeps the password prompt and cookies in memory.
+
+```python
+import getpass, http.cookiejar, json, os, urllib.parse, urllib.request
+
+origin = os.environ["KB_ORIGIN"].rstrip("/")
+url = urllib.parse.urlsplit(origin)
+if url.scheme != "https" and not (url.scheme == "http" and url.hostname in {"127.0.0.1", "::1", "localhost"}):
+    raise ValueError("Use HTTPS for a remote installation")
+client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def call(path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(origin + "/knowledge" + path, data=data,
+        headers={"Content-Type": "application/json", "x-dsh-knowledge-management": "1"})
+    with client.open(request, timeout=60) as response:
+        result = json.load(response)
+    if not result["ok"]:
+        raise RuntimeError(result["error"]["code"])
+    return result.get("value")
+
+mode = call("/auth/status")["mode"]
+if mode != "none":
+    call("/auth/login", {"username": input("Account: "), "password": getpass.getpass()})
+try:
+    bases = call("/bases")
+    if bases:
+        base = bases[0]
+        answer = call("/search", {"baseId": base["id"], "query": "receipt", "mode": "auto", "topK": 3})
+        print(base["name"], answer["retrieval"]["effectiveMode"])
+        for hit in answer["hits"]:
+            print(hit["documentTitle"], hit["docId"], hit["chunkId"])
+finally:
+    if mode != "none":
+        call("/auth/logout", {})
+```
+
+A `401` generally calls for sign-in. A `403` can indicate missing permissions or a missing request header. A protected resource may return `404` to avoid disclosing its existence. A throttled login returns `429`. Inspect the structured error code and the effective search method before retrying. The [HTTP reference](FEATURES.md) lists route-specific permissions, inputs, limits and errors. The [developer integration guide](USAGE.md#9-developer-integration) distinguishes this API from Harness session and tool RPC.
+
+## Observe, audit and recover
+
+| Operator question | Where to look and what it establishes |
+| --- | --- |
+| Which stage is progressing? | `GET /knowledge/pipeline?baseId=…` and `GET /knowledge/processing` show job state, published chunks, vectors, pending work and worker completions. Compare deltas over an interval. Allocated GPU memory alone does not prove the device is processing passages. |
+| Who signed in? | The administration view and `GET /knowledge/admin/auth-events` expose recorded login outcomes and timestamps to settings administrators. Protect these records as account data. |
+| What did an account consume? | `GET /knowledge/usage` and `GET /knowledge/usage/timeseries` expose metered usage. Counts and estimated tokens do not reconstruct search text or document contents. |
+| Can I prove who downloaded, uploaded, deleted or shared a file? | The plugin does not maintain a complete immutable event log for those actions. For that requirement, configure your host, access proxy, file-server and Microsoft 365 auditing, log retention, clocks and access controls. Review sensitive URL and credential redaction before retaining logs. |
+| Can I temporarily free the accelerators? | Use the panel’s pause-all control or `POST /knowledge/processing/pause`. Confirm the paused state and worker shutdown. `POST /knowledge/processing/resume` continues retained work. Some workers load on demand. |
+| What do I back up? | During a planned stop, back up the host profile, domain settings, SQLite store, raw originals, parsed artifacts, resume records and any external configured paths as one consistent set. Protect provider secrets and AD mappings. Test restore with an isolated profile before relying on the backup. See [backup and restore](USAGE.md#76-backup-and-restore). |
+
+Before rollout, check a permitted and a denied file using separate test accounts, open a citation from each permitted source type, and confirm private data is absent from another user's results. Exercise a restart, a pause/resume, and an isolated restore. For accelerated deployments, verify the model identity and per-worker completion counters while importing a representative sample. The [performance report](performance.md) gives the tested configuration, rates and limitations. The [verification record](verification.md) identifies which checks used real hardware, Samba, or Graph fixtures. Production tenant consent, local group policy, mounted share permissions, backup locations, and change approval remain site-specific.

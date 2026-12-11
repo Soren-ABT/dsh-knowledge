@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Bind delegated source processing, upload replacement, and model dispatch to the current permission grant. Verify interrupted delegated work with a new sign-in from the original account.
+- Read quoted rows from their stored table-block offsets and keep vector ranking consistent when a document is reindexed mid-search.
+- Add a [plain-English search guide](docs/search-guide.md) and an [IT operations runbook](docs/it-runbook.md) covering deployment, AD, the API and audit limits.
+
 ### Processing and indexing
 
 - SharePoint rows retain their drive identity during access checks. Changing an active drive requires a separate base or removal of the previous documents. A private owner receives a completion acknowledgment for sync.

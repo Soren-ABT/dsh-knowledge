@@ -1,5 +1,7 @@
 # dsh-knowledge user, administrator and developer guide
 
+Start with the [plain-English search guide](search-guide.md) or the [IT deployment and audit runbook](it-runbook.md).
+
 This guide covers the `ovis-integration` checkout. [Features](FEATURES.md)
 describes current behavior, [Usage](USAGE.md) covers setup and verification,
 and [Performance](performance.md) reports the isolated hardware tests.

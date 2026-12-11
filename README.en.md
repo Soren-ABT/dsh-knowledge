@@ -1,5 +1,6 @@
 <div align="center">
 
+
 # dsh-knowledge
 
 **A knowledge base plugin for DSH**
@@ -17,6 +18,9 @@
 A **knowledge base system** as a standalone, open-source bundle plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH): bases (with **groups**) and documents, text chunking, embeddings (OpenAI-compatible / Ollama / **local model** / lexical fallback), retrieval, model-facing tools, and a browser management panel.
 
 </div>
+
+Start with the [plain-English search guide](docs/search-guide.md) or the [IT deployment and audit runbook](docs/it-runbook.md).
+
 
 ---
 

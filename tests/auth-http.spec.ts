@@ -505,6 +505,28 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await call(root, 'GET', '/auth/status', { cookie: alice })).body.value).toMatchObject({ signedIn: false })
   }, 30_000)
 
+  it('executes the IT runbook sign-in, base listing, search and logout example against the API', async () => {
+    const { root, service } = await adFixture()
+    const { promisify } = await import('node:util')
+    const { execFile } = await import('node:child_process')
+    const run = promisify(execFile)
+    const source = await (await import('node:fs/promises')).readFile(new URL('../docs/it-runbook.md', import.meta.url), 'utf8')
+    const example = /```python\r?\n([\s\S]*?)\r?\n```/.exec(source)?.[1]
+    expect(example).toBeTruthy()
+    const fixture = "import builtins,getpass; builtins.input=lambda *a:'alice'; getpass.getpass=lambda *a:'alice-pw'\n"
+    // AD support requires Python on the host. The core suite also runs on
+    // Windows installations without AD or Python.
+    const commands = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3']
+    for (const name of commands) {
+      try {
+        const { stdout } = await run(name, ['-c', fixture + example], { env: { ...process.env, KB_ORIGIN: new URL(root).origin, NO_PROXY: '127.0.0.1' }, timeout: 15_000 })
+        expect(stdout).toMatch(/(lexical|hybrid|vector)/)
+        expect(service.auth.activeUser('alice')).toBeUndefined()
+        return
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    }
+    if (process.platform !== 'win32') throw new Error('Python 3 is required for the AD runbook verification')
+  })
   it('ends owner-only editing when an administrator publishes a private base', async () => {
     const { service, root } = await adFixture()
     const cookie = await login(root, 'alice', 'alice-pw')

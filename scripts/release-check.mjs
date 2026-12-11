@@ -21,6 +21,7 @@ function run(command, args) {
 
 try {
   const releaseArguments = process.argv.slice(2)
+  run('node', ['scripts/check-guides.mjs'])
   run('node', ['scripts/verify-build-policy.mjs', '--self-test'])
   run('node', ['scripts/verify-build-policy.mjs'])
   run('node', ['scripts/verify-release.mjs', '--self-test'])

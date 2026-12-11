@@ -10,8 +10,10 @@ import.
 Chunks, the recovery journal and the document row commit in one SQLite
 transaction (`publishDocumentGeneration`). A document cannot be marked ready
 before its passages exist, and a published chunk cannot exist without its
-document row. Chunk vectors are written after commit; a crash between them is
-replayed idempotently by the generation journal at startup.
+document row. SQLite publishes the passages and any completed vectors together
+with the document. Startup replays a pending journal acknowledgement after a
+commit and can resume an interrupted generation from staged work. A completed
+lexical-only document may legitimately have no vectors.
 
 A reindex commits with an optimistic check on the document's `updatedAt`.
 If another writer changed the document after the rebuild started, the commit
@@ -126,15 +128,12 @@ example:
 chunkStorePath: /home/user/.dsh/storages/knowledge-v2/knowledge-chunks.sqlite
 ```
 
-Raw files follow the chunk store directory (`knowledge-raw` beside it), so the
-old plugin cannot reach them either. Reindex once after moving; rebuilt
-documents restore text-based raw originals from their stored text. PDF
-originals deleted by the old plugin cannot be reconstructed and must be
-re-imported.
+Raw files normally live beside the chunk store in `knowledge-raw`. Preserve
+the raw directory, database, domain settings and artifacts together before a
+migration. Reindex alone cannot recover lost original bytes.
 
-Missing text originals do not have to break citation links. When a document's
-stored raw file is gone but its extracted text is present, the raw route serves
-that text as `text/markdown; charset=utf-8` instead of returning "source
-unavailable". The fallback is limited to text formats (`.md`, `.txt`, `.csv`,
-`.json`, `.html`); binary originals such as PDF and Office files still require
-re-import, because extracted text cannot reproduce their bytes.
+For eligible text formats, the plugin can reproduce a missing original only
+when UTF-8 encoding of the stored text matches the recorded original digest.
+A successful fallback uses the source MIME type. Transformed HTML, legacy
+files without a digest, PDFs and Office originals can require re-import even
+if their extracted text is still searchable.

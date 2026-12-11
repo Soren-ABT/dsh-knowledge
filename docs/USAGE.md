@@ -1,5 +1,7 @@
 # Using and operating dsh-knowledge
 
+Start with the [plain-English search guide](search-guide.md) or the [IT deployment and audit runbook](it-runbook.md).
+
 This guide describes the unreleased `ovis-integration` changes on top of
 `dsh-knowledge` 0.9.21. Use the tarball from the reviewed checkout to try them.
 The registry version alone does not identify these changes.
@@ -730,7 +732,7 @@ Private base behavior:
 - The owner can add files to the private base.
 - A settings administrator cannot read the private content merely by being an administrator.
 - A settings administrator can rename, reconfigure, publish or delete a private base for maintenance. This is an explicit administrative capability, not a read path: content, raw files and document lists still enforce ownership and ACL rules.
-- An administrator can mark another user's private base as shared. That is a deliberate publication action; after it, the base is a catalog entry and bypasses per-file SMB and Graph checks.
+- An administrator can mark another user's private base as shared. That is a deliberate publication action; after it, readers can see current, bound documents. A detached, mismatched or reconciling Graph publication is still withheld.
 - Ownership is assigned at creation. `PATCH /knowledge/bases/<id>` rejects a payload that tries to change `ownerId`.
 
 Shared base behavior:
@@ -1086,7 +1088,7 @@ a synchronized SID receive no implicit grant. Group display names are ignored.
 Run a full drive sync when migrating old permission snapshots. The first
 SID-aware pass ignores the old delta cursor. A failed item refresh clears
 the stale grant and leaves the sync eligible for retry. A missing or empty
-snapshot denies access. A **shared** base deliberately bypasses these checks.
+snapshot denies access on a restricted base. Sharing admits readers to items on the current, reconciled drive. Detached, mismatched, or reconciling drives stay withheld.
 Graph permissions are snapshots as of sync. Group changes require a fresh
 sign-in. Keep a restricted base private and verify allow and deny cases before
 making it available to readers.
@@ -1157,7 +1159,7 @@ Imports are resumable when the document carries an `incomplete` marker and a raw
 5. If `resumeInterruptedOnStartup` is `false`, it marks the documents failed with the message `import was interrupted by a shutdown; reindex to resume` and does not re-spend embedding work.
 6. If the ceiling is exceeded, it logs the skip and waits for a manual reindex.
 
-Recovery reuses the parse artifact when the source hash and processor fingerprint match. Otherwise it re-parses the stored raw source or re-reads the live path. Embedding reuse means only missing batches are re-embedded. A document with no raw source is dropped and logged.
+Recovery reuses the parse artifact when the source hash and processor fingerprint match. Otherwise it re-parses the stored raw source or re-reads the live path. Embedding reuse means only missing batches are re-embedded. If the retained raw copy is unavailable, recovery can rebuild a path import from bytes matching its original digest. Otherwise an interrupted file with a recorded raw path is retained for repair. See [index durability](durability.md) for the separate startup cleanup of placeholders that never had a recoverable source.
 
 Directory imports (the flat `POST /bases/:id/import-directory` job and the tree/path import used by the panel's Path/folder action) also persist one intent record per job under `$DSH_HOME/storages/knowledge-resume/<jobId>.json`. After document recovery settles, the next boot validates the canonical source path, checks the base's `resumeInterruptedOnStartup`, and re-enters the flat scan or the tree sync. The chunkless-repair ceiling `autoRepairMaxDocuments` does not bound directory resume; a large interrupted import must still be able to finish. A skip keeps the record and logs why. It stops retrying after three attempts. Single-file path imports and uploads do not use this record; they rely on the document recovery above.
 

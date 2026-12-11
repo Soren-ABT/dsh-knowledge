@@ -1,5 +1,7 @@
 # dsh-knowledge feature reference
 
+Start with the [plain-English search guide](search-guide.md) or the [IT deployment and audit runbook](it-runbook.md).
+
 Package: `dsh-knowledge` 0.9.21 (`package.json`). Branch: `ovis-integration`.
 This reference includes unreleased changes on `ovis-integration`. See the
 [usage guide](USAGE.md) for procedures, the [scheduler guide](SCHEDULER.md)
@@ -776,10 +778,10 @@ The chunk database is opened with WAL, `synchronous=NORMAL`,
 | Domain documents to SQLite | `documents-migrated` not `1` | Marker set after a batched, idempotent upsert; legacy rows cleared |
 | Legacy JSON chunks to SQLite | `knowledge.json` has `tables.chunks` | Per-document guard: a document whose chunks already exist is skipped |
 
-The domain document migration compares row counts first. If SQLite already
-holds at least as many rows as the legacy unit, it adopts SQLite and marks the
-migration complete instead of copying stale rows over live ones. Batches are
-500 documents, each independently committed.
+The migration copies legacy document IDs missing from SQLite in batches of
+500. An existing SQLite row stays authoritative. Before recording completion
+and clearing the legacy unit, the migration verifies that each legacy ID is
+present. Equal row counts alone cannot establish that.
 
 The legacy chunk migration is resumable per document: it reads the JSON file,
 groups chunks by document, skips documents that already have chunk rows, and
@@ -1069,7 +1071,7 @@ AD retrieval always filters before ranking:
 - The alternative rank-first strategy was removed: it sent forbidden passages
   to the reranker and exposed their titles through the score path.
 
-Shared bases bypass both SMB and Graph checks. A Graph base is visible in the
+Sharing opens current, bound publications to authenticated readers. Detached, mismatched, or reconciling Graph drives remain withheld until the binding is valid. A Graph base is visible in the
 base list but its documents are filtered individually by their ACL snapshot.
 
 ### 4.8 Automatic retrieval

@@ -26,7 +26,7 @@ from the browser.
 ### Local admin password
 
 `authMode: local` starts in setup mode. The first `POST /knowledge/auth/password`
-sets the password (minimum 10 characters) and signs the operator in. The scrypt
+requires the one-time setup token shown in the host log and a loopback connection. It sets the password (minimum 10 characters) and signs the operator in. The scrypt
 hash is stored in the knowledge domain; the password itself is never stored or
 sent to a model. Later changes require a signed-in administrator.
 
@@ -89,8 +89,7 @@ Group values may be sAMAccountName values or SIDs. At sign-in the Samba
 worker checks the authenticated identity and intersects the ticket’s groups
 with the current directory membership, including nested groups, over sealed
 LDAP. The verified user and group SIDs can match [synchronized Graph
-grants](sharepoint.md#identity-matching). Sign in again after a policy or
-group change. A user with no
+grants](sharepoint.md#identity-matching). New sign-ins pick up directory group membership changes. After editing the role mapping file, reload the plugin or restart the profile during a maintenance window so the service reads the new mapping and drops old sessions. Verify access with a fresh sign-in. A user with no
 matching group cannot sign in. `read` is required for retrieval, document
 lists, citation/raw downloads; `settings` gates base/content administration;
 `sync` gates directory imports/rescans; `models` gates local model/processor
