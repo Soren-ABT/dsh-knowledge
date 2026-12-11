@@ -267,7 +267,7 @@ export interface Store {
    *  (they scope by base, not by document existence). */
   reconcileOrphanChunks(): Promise<number>
   /** Aggregate chunk stats without loading chunk rows. */
-  chunkStats(baseIds: readonly string[]): ChunkStats
+  chunkStats(baseIds: readonly string[], documentIds?: readonly string[]): ChunkStats
   firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined
   documentsWithoutChunks(baseIds: readonly string[]): number
   /** SQL-backed retrieval lanes (FTS5 + vector scan); absent on in-memory stores. */
@@ -1001,8 +1001,8 @@ class DomainStore implements Store {
     return this.chunkDb.firstEmbeddingDimension(baseId, documentIds)
   }
 
-  chunkStats(baseIds: readonly string[]): ChunkStats {
-    return this.chunkDb.chunkStats(baseIds)
+  chunkStats(baseIds: readonly string[], documentIds?: readonly string[]): ChunkStats {
+    return this.chunkDb.chunkStats(baseIds, documentIds)
   }
 
   documentsWithoutChunks(baseIds: readonly string[]): number {
@@ -1491,14 +1491,15 @@ class MemoryStore implements Store {
     return undefined
   }
 
-  chunkStats(baseIds: readonly string[]): ChunkStats {
+  chunkStats(baseIds: readonly string[], documentIds?: readonly string[]): ChunkStats {
     const scope = new Set(baseIds)
+    const allowed = documentIds ? new Set(documentIds) : undefined
     const modelCounts = new Map<string, number>()
     let count = 0
     let embedded = false
     let dimensions: number | undefined
     for (const chunk of this.chunks.values()) {
-      if (!scope.has(chunk.baseId)) continue
+      if (!scope.has(chunk.baseId) || (allowed && !allowed.has(chunk.docId))) continue
       count += 1
       if (chunk.embedding === undefined) continue
       embedded = true

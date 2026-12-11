@@ -614,14 +614,18 @@ async function route(
 
   // /knowledge-toggle (invocation on/off + pinned base scope)
   if (segments[0] === 'knowledge-toggle') {
-    if (method === 'GET') {
-      return { enabled: service.isEnabled(), enabledBaseIds: service.getEnabledBaseIds() }
+    const visibleSettings = async () => {
+      const ids = service.getEnabledBaseIds()
+      const enabledBaseIds = authModeOf(service) !== 'ad' ? ids : (await Promise.all(ids.map(async id =>
+        await canAccessBase(service, user, id) ? id : undefined))).filter(id => id !== undefined)
+      return { enabled: service.isEnabled(), enabledBaseIds }
     }
+    if (method === 'GET') return visibleSettings()
     if (method === 'PUT') {
       if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new InvalidRequestError('enabled must be a boolean')
       const enabledBaseIds = optionalStringList(body.enabledBaseIds, 'enabledBaseIds')
       await service.setInvocationSettings({ enabled: body.enabled, enabledBaseIds })
-      return { enabled: service.isEnabled(), enabledBaseIds: service.getEnabledBaseIds() }
+      return visibleSettings()
     }
     return undefined
   }
@@ -761,7 +765,9 @@ async function route(
     }
     return jobs
       .filter(job => visible.has(job.baseId))
-      .map(job => ({ ...job, current: '' }))
+      .map(({ jobId, baseId, kind, startedAt, done, cancelled }) => ({
+        jobId, baseId, kind, startedAt, done, cancelled, current: '', total: 0, imported: 0, skipped: 0, errors: 0, queuePosition: null,
+      }))
   }
 
   // /notifications — in-app notices for the signed-in user's own long jobs.
@@ -900,11 +906,8 @@ async function route(
       // A job records the file names and failures of its base.
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('import job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
-      // Readers get progress counts only: current file names and failure text
-      // can name material from another part of a mixed tree, and the importing
-      // account (plus its live quota reservation) is administrative detail.
-      const { importedBy: _importedBy, quota: _quota, ...progress } = job
-      return { ...progress, current: '', errors: [] }
+      return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
+        cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       const job = service.directoryImportStatus(jobId)
@@ -923,10 +926,8 @@ async function route(
       const job = service.reindexJobStatus(jobId)
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('reindex job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
-      // A reindex job never carries importer attribution itself, but strip the
-      // fields defensively so a job record cannot leak them through this route.
-      const { importedBy: _importedBy, quota: _quota, ...progress } = job
-      return { ...progress, current: '', errors: [] }
+      return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
+        cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       await service.cancelReindexJob(jobId)
@@ -965,11 +966,14 @@ async function route(
         throw new InvalidRequestError('nameHint must be a string')
       }
       const resolved = await service.ensureDefaultBase(body.nameHint as string | undefined)
+      if (!await canAccessBase(service, user, resolved.base.id)) throw new NotFoundError('knowledge base not found')
+      const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === resolved.base.id)
+      if (!summary) throw new NotFoundError('knowledge base not found')
       return {
-        baseId: resolved.base.id,
-        baseName: resolved.base.name,
+        baseId: summary.id,
+        baseName: summary.name,
         baseCreated: resolved.created,
-        base: service.listBases([resolved.base.id])[0] ?? null,
+        base: redactBaseSummary(summary, user),
       }
     }
     return undefined
@@ -1394,7 +1398,7 @@ async function route(
         const impact = service.getDeleteImpact(documentId)
         // Aggregate chunk/raw counts cover hidden descendants; readers get the
         // delete decision fields without the totals.
-        return user.permissions.includes('settings') ? impact : { ...impact, chunks: 0, rawSnapshots: 0 }
+        return user.permissions.includes('settings') ? impact : { ...impact, directories: 0, files: 0, chunks: 0, rawSnapshots: 0 }
       }
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
       if (segments[2] === 'text-window' && method === 'GET') {
@@ -1693,12 +1697,10 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
   return value
 }
 
-/** A persisted sync run keeps its counts for readers but drops the free-form
- *  error, which can embed an absolute server path (or an OS error naming one). */
-function redactDirectorySyncRun<T extends { error?: string }>(run: T): T {
-  if (run.error === undefined) return run
+// A directory status may span descendants with different access rights.
+function redactDirectorySyncRun(run: NonNullable<DirectoryScanSnapshot['last']>): NonNullable<DirectoryScanSnapshot['last']> {
   const { error: _error, ...rest } = run
-  return rest as T
+  return { ...rest, created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
 }
 
 function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot, user: SessionUser | undefined): DirectoryScanSnapshot {
@@ -1706,7 +1708,7 @@ function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot, user: Sess
   const { lastPath: _path, ...active } = snapshot.active ?? {}
   return {
     ...(snapshot.last ? { last: redactDirectorySyncRun(snapshot.last) } : {}),
-    ...(snapshot.active ? { active: active as NonNullable<DirectoryScanSnapshot['active']> } : {}),
+    ...(snapshot.active ? { active: { ...active, processed: 0 } as NonNullable<DirectoryScanSnapshot['active']> } : {}),
   }
 }
 

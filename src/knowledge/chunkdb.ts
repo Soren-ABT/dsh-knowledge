@@ -1507,7 +1507,7 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Aggregate chunk stats for `stats()`: counts, embedding presence/dimensions, model tags. */
-  chunkStats(baseIds: readonly string[]): {
+  chunkStats(baseIds: readonly string[], documentIds?: readonly string[]): {
     count: number
     embedded: boolean
     dimensions?: number
@@ -1515,6 +1515,26 @@ export class ChunkDatabase implements RetrievalLane {
   } {
     const scope = [...baseIds]
     const placeholders = scope.map(() => '?').join(',')
+    if (documentIds) {
+      const embeddingModelCounts: Array<{ baseId: string; model: string; count: number }> = []
+      let count = 0
+      let dimensions: number | undefined
+      const unique = [...new Set(documentIds)]
+      for (let start = 0; scope.length > 0 && start < unique.length; start += 500) {
+        const batch = unique.slice(start, start + 500)
+        const rows = this.db.prepare(`SELECT base_id, embedding_model, length(embedding)/4 AS width, COUNT(*) AS c
+          FROM chunk INDEXED BY chunk_doc_scope_idx WHERE base_id IN (${placeholders})
+          AND doc_id IN (${batch.map(() => '?').join(',')}) GROUP BY base_id, embedding_model, width`)
+          .all(...scope, ...batch) as Array<{ base_id: string; embedding_model: string | null; width: number | null; c: number }>
+        for (const row of rows) {
+          count += row.c
+          if (row.width === null) continue
+          dimensions ??= row.width
+          if (row.embedding_model !== null) embeddingModelCounts.push({ baseId: row.base_id, model: row.embedding_model, count: row.c })
+        }
+      }
+      return { count, embedded: dimensions !== undefined, dimensions, embeddingModelCounts }
+    }
     const count = scope.length > 0
       ? (this.db.prepare(`SELECT COUNT(*) AS c FROM chunk WHERE base_id IN (${placeholders})`).get(...scope) as { c: number }).c
       : 0

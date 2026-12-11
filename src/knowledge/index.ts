@@ -3285,20 +3285,22 @@ export class KnowledgeService extends Service {
     const all = documentHeaders(store, baseId)
     const visible = new Set(await this.filterDocumentIds(user, all.map(doc => doc.id)))
     const documents = all.filter(doc => visible.has(doc.id))
-    const globalStats = this.stats(baseId)
+    const stats = store.chunkStats([baseId], [...visible])
+    const config = this.getConfigFor(baseId)
+    const key = embeddingKey(config, this.runtimeFor(config))
+    const stale = key === undefined ? 0 : stats.embeddingModelCounts.reduce((n, row) => n + (row.model === key ? 0 : row.count), 0)
     return {
       baseId,
       documentCount: documents.filter(doc => doc.sourceType !== 'directory').length,
       // "Stored" means a persisted original file, not reconstructed rawText.
       storedDocCount: documents.filter(doc => doc.sourceType !== 'directory' && doc.rawFilePath !== undefined).length,
-      chunkCount: documents.reduce((sum, doc) => sum + doc.chunkCount, 0),
+      chunkCount: stats.count,
       chunklessDocumentCount: documents.filter(doc => doc.sourceType !== 'directory' && doc.chunkCount === 0).length,
       charCount: documents.reduce((sum, doc) => sum + doc.charCount, 0),
       tokenCount: documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0),
-      embedded: documents.some(doc => doc.chunkCount > 0),
-      embeddingDimensions: globalStats.embeddingDimensions,
-      ...(globalStats.staleEmbeddings === undefined ? {} : { staleEmbeddings: globalStats.staleEmbeddings }),
-      ...(globalStats.staleChunkCount === undefined ? {} : { staleChunkCount: globalStats.staleChunkCount }),
+      embedded: stats.embedded,
+      embeddingDimensions: stats.dimensions,
+      ...(stale ? { staleEmbeddings: true, staleChunkCount: stale } : {}),
     }
   }
 
