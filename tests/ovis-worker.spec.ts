@@ -74,6 +74,30 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     await expect(queued).resolves.toEqual([{ page: 1, text: 'accepted' }])
   }, 10_000)
 
+  it.runIf(process.platform !== 'win32')('cancels queued work immediately without retiring the active owner', async () => {
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', 'hang')
+    await fakeOvisInstall()
+    const active = new AbortController()
+    const pending = new AbortController()
+    const first = ovisOcrPdfPages(Buffer.from('first'), active.signal).catch(error => error)
+    const second = ovisOcrPdfPages(Buffer.from('second'), pending.signal)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    pending.abort()
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' })
+    active.abort()
+    expect(await first).toMatchObject({ name: 'AbortError' })
+  })
+
+  it.runIf(process.platform !== 'win32')('refuses native watermark reuse as proof of OCR', async () => {
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 1, page_results: [
+      { page: 1, text: 'watermark'.repeat(32), method: 'native_pdf', finish_reason: 'stop' },
+    ] }))
+    await fakeOvisInstall()
+    await expect(ocrPdfText(Buffer.from('mixed'), undefined, [{ text: 'watermark', scan: true }])).rejects.toMatchObject({ code: 'ocr_incomplete' })
+  })
+
   it('requires a successful GPU probe when a reserve is configured', async () => {
     if (process.platform === 'win32') return
     const dir = await fakeOvisInstall()
@@ -117,7 +141,7 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     if (process.platform === 'win32') return
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
     vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 2, page_results: [
-      { page: 2, text: 'scan result' }, { page: 1, text: 'abbreviated' },
+      { page: 2, text: 'scan result', method: 'ovisocr3', finish_reason: 'stop' }, { page: 1, text: 'abbreviated' },
     ] }))
     await fakeOvisInstall()
     const pdf = Buffer.from('mixed')

@@ -68,6 +68,7 @@ export function ovisInstallPath(): string | undefined {
 }
 
 interface Pending {
+  required: ReadonlySet<number>
   resolve: (value: OvisResult) => void
   reject: (error: Error) => void
 }
@@ -140,17 +141,27 @@ class OvisWorker {
     return this.warm && !this.isDead
   }
 
-  recognize(bytes: Uint8Array, signal?: AbortSignal): Promise<OvisResult> {
+  recognize(bytes: Uint8Array, required: ReadonlySet<number>, force: boolean, signal?: AbortSignal): Promise<OvisResult> {
     if (this.failed !== undefined) return Promise.reject(new OvisWorkerGoneError(this.failed))
-    const run = this.queue.then(() => {
-      signal?.throwIfAborted()
-      return this.request(bytes, signal)
+    signal?.throwIfAborted()
+    // A queued owner can leave immediately without disturbing the owner
+    // currently using the child. Drop its potentially large PDF reference.
+    const slot: { data?: Uint8Array } = { data: bytes }
+    return new Promise((resolve, reject) => {
+      const cancel = () => { slot.data = undefined; reject(signal?.reason) }
+      signal?.addEventListener('abort', cancel, { once: true })
+      this.queue = this.queue.then(async () => {
+        signal?.removeEventListener('abort', cancel)
+        if (!slot.data) return
+        const input = slot.data
+        slot.data = undefined
+        try { resolve(await this.request(input, required, force, signal)) }
+        catch (error) { reject(error) }
+      })
     })
-    this.queue = run.catch(() => undefined)
-    return run
   }
 
-  private async request(bytes: Uint8Array, signal?: AbortSignal): Promise<OvisResult> {
+  private async request(bytes: Uint8Array, required: ReadonlySet<number>, force: boolean, signal?: AbortSignal): Promise<OvisResult> {
     if (this.failed) throw new OvisWorkerGoneError(this.failed)
     const directory = await mkdtemp(join(tmpdir(), 'ovis-ocr-'))
     const input = join(directory, 'document.pdf')
@@ -169,7 +180,7 @@ class OvisWorker {
       signal?.throwIfAborted()
       if (this.failed) throw new OvisWorkerGoneError(this.failed)
       return await new Promise<OvisResult>((resolve, reject) => {
-        this.pending.set(id, { resolve, reject })
+        this.pending.set(id, { resolve, reject, required })
         signal?.addEventListener('abort', cancel, { once: true })
         timer = setTimeout(() => {
           const timeout = new OvisTimeoutError()
@@ -179,7 +190,7 @@ class OvisWorker {
         }, 15 * 60_000)
         timer.unref()
         this.child.stdin.write(
-          JSON.stringify({ version: 1, id, input, ocr_only: false, dpi: 200 }) + '\n',
+          JSON.stringify({ version: 1, id, input, ocr_only: force, dpi: 200 }) + '\n',
           error => {
             if (error == null) return
             this.writeFailed(error)
@@ -224,6 +235,7 @@ class OvisWorker {
       (message.review_pages !== undefined && (!Array.isArray(message.review_pages) || message.review_pages.length)) ||
       (message.complete_pages !== undefined && message.complete_pages !== rows.length) ||
       rows.some(row => !row || !Number.isInteger(row.page) || row.page! < 1 || row.page! > rows.length ||
+        (pending.required.has(row.page!) && (row.method !== 'ovisocr3' || row.finish_reason !== 'stop')) ||
         typeof row.text !== 'string' || (row.finish_reason !== undefined && row.finish_reason !== 'stop') ||
         (!row.text.trim() && !(row.method === 'native_pdf' && row.finish_reason === 'stop'))) ||
       new Set(rows.map(row => row.page)).size !== rows.length) {
@@ -312,10 +324,10 @@ function gpuFreeMiB(device: string): Promise<number | undefined> {
   })
 }
 
-let ocrActivityListener: ((active: boolean, resident: boolean) => void) | undefined
+let ocrActivityListener: ((active: boolean, resident: boolean, refresh?: boolean) => void) | undefined
 
 /** Lets the host park GPU bulk lanes while an OCR request runs. */
-export function setOcrActivityListener(listener: ((active: boolean, resident: boolean) => void) | undefined): () => void {
+export function setOcrActivityListener(listener: ((active: boolean, resident: boolean, refresh?: boolean) => void) | undefined): () => void {
   ocrActivityListener = listener
   return () => { if (ocrActivityListener === listener) ocrActivityListener = undefined }
 }
@@ -329,7 +341,7 @@ async function checkFreeMemory(limit: number): Promise<number | undefined> {
   }
 }
 
-export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): Promise<OvisPage[]> {
+export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, required: ReadonlySet<number> = new Set(), force = false): Promise<OvisPage[]> {
   signal?.throwIfAborted()
   const started = generation
   const install = findOvisInstall()
@@ -342,19 +354,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): 
   const notifyActivity = ocrActivityListener
   try {
     notifyActivity?.(true, worker?.resident === true)
-    // The startup reserve applies to a cold engine. A warm engine already
-    // owns its allocation and must not be denied by its own VRAM usage.
-    const limit = ocrMinFreeGpuMiB()
-    if (limit > 0 && !worker?.resident) {
-      const admission = pendingAdmission ??= checkFreeMemory(limit)
-      const free = await admission.finally(() => { if (pendingAdmission === admission) pendingAdmission = undefined })
-      signal?.throwIfAborted()
-      if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
-      if (free < limit) {
-        throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
-      }
-    }
-    const result = await recognizeOnSharedWorker(install, bytes, started, signal)
+    const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, notifyActivity)
     // Keep certified blank pages until the parser checks the source page count.
     return result.pages.map(({ page, text }) => ({ page, text: text.trim() })).sort((a, b) => a.page - b.page)
   } catch (error) {
@@ -392,15 +392,35 @@ export async function disposeOvis(): Promise<void> {
  * that hit its own timeout is the exception: its promise is the only one that
  * rejects, and its dead child is not reused.
  */
-async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array, started: number, signal?: AbortSignal): Promise<OvisResult> {
+async function recognizeOnSharedWorker(
+  install: OvisInstall, bytes: Uint8Array, started: number, signal: AbortSignal | undefined,
+  required: ReadonlySet<number>, force: boolean, notify: typeof ocrActivityListener,
+): Promise<OvisResult> {
   let lastError: unknown
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (retirement) await retirement
     signal?.throwIfAborted()
     if (started !== generation) throw new Error('OvisOCR3 worker disposed')
+    // A warm child may have died while this request was queued. Refresh
+    // the same activity ticket before every replacement allocation.
+    if (!worker) notify?.(true, false, true)
+    // The startup reserve applies to a cold engine. A warm engine already
+    // owns its allocation and must not be denied by its own VRAM usage.
+    const limit = ocrMinFreeGpuMiB()
+    if (limit > 0 && !worker) {
+      const admission = pendingAdmission ??= checkFreeMemory(limit)
+      const free = await admission.finally(() => { if (pendingAdmission === admission) pendingAdmission = undefined })
+      signal?.throwIfAborted()
+      if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
+      if (free < limit) {
+        throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
+      }
+    }
+    signal?.throwIfAborted()
+    if (started !== generation) throw new Error('OvisOCR3 worker disposed')
     const current = worker ??= new OvisWorker(install)
     try {
-      return await current.recognize(bytes, signal)
+      return await current.recognize(bytes, required, force, signal)
     } catch (error) {
       lastError = error
       if (!current.isDead) throw error

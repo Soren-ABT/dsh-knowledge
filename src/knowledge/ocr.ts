@@ -567,8 +567,17 @@ function crc32(buffer: Buffer): number {
  */
 export async function ocrPdfText(
   bytes: Uint8Array, signal?: AbortSignal, native?: readonly { text: string; scan: boolean }[],
+  scannedSubset?: Uint8Array,
 ): Promise<string> {
-  const pages = await ovisOcrPdfPages(bytes, signal)
+  const indices = native?.flatMap((page, i) => page.scan ? [i] : []) ?? []
+  const required = new Set(indices.map((page, i) => (scannedSubset ? i : page) + 1))
+  const force = !!scannedSubset || (indices.length > 0 && indices.length === native?.length)
+  let pages = await ovisOcrPdfPages(scannedSubset ?? bytes, signal, required, force)
+  if (scannedSubset && native) {
+    if (pages.length !== indices.length) throw ocrError('ocr_incomplete', 'OCR response does not cover every scanned page')
+    let scan = 0
+    pages = native.map((original, i) => ({ page: i + 1, text: original.scan ? pages[scan++]!.text : original.text }))
+  }
   signal?.throwIfAborted()
   const expected = native?.length ?? await (await import('./citation-pdf.js')).pdfPageCount(bytes)
   if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {

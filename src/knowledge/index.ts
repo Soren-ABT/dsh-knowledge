@@ -1108,8 +1108,8 @@ export class KnowledgeService extends Service {
       }
       this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
     }
-    const stopOcrListener = setOcrActivityListener((active, resident) => {
-      this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
+    const stopOcrListener = setOcrActivityListener((active, resident, refresh) => {
+      if (!refresh) this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
       this.setEmbeddingOcrActive(this.activeOcrRequests > 0, resident)
     })
     this.ctx.effect(() => stopOcrListener, 'knowledge: detach OCR activity listener')
