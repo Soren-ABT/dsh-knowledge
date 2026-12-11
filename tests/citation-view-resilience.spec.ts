@@ -17,7 +17,7 @@ import { knowledgeRoute } from '../src/knowledge/http.js'
 import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
-const pdfState = vi.hoisted(() => ({ fail: false, pages: 1, footer: false }))
+const pdfState = vi.hoisted(() => ({ fail: false, pages: 1, footer: false, lines: undefined as undefined | string[] }))
 const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[], hold: undefined as undefined | { start(signal: AbortSignal): void; wait: Promise<void> } }))
 
 vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
@@ -26,6 +26,8 @@ vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
     ...actual,
     readPdfPagesText: async (_bytes: Uint8Array, pages: readonly number[]) => {
       if (pdfState.fail) throw new Error('internal mupdf batch failure')
+      if (pdfState.lines) return pages.map(i => ({ width: 100, height: 100, pageCount: pdfState.lines!.length,
+        text: pdfState.lines![i]!, lines: [{ text: pdfState.lines![i]!, x: 1, y: 20, w: 92, h: 2 }] }))
       // Every requested page is a scan: no text layer, so the viewer must use
       // the OCR fallback.
       return pages.map(() => ({ width: 100, height: 100, lines: pdfState.footer ? [{ text: 'Page 1', x: 0, y: 99, w: 1, h: 1 }] : [], text: '', pageCount: pdfState.pages }))
@@ -139,6 +141,36 @@ async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: s
 }
 
 describe('citation view resilience', () => {
+  it('requires an explicit quote to belong to the selected chunk', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const chunk = knowledge.listChunks(docId)[0]!
+    pdfState.lines = ['A phrase absent from this chunk']
+    try {
+      for (const id of [chunk.id, 'stale-chunk']) {
+        const view = await knowledge.getCitationView(docId, id, undefined, pdfState.lines[0])
+        expect(view).toMatchObject({ kind: 'no-match', page: 0, boxes: [] })
+      }
+    } finally { pdfState.lines = undefined }
+  })
+
+  it.each([false, true])('uses cross-page context for legacy chunks and leaves ties unmarked (tie %s)', async tie => {
+    const { knowledge, docId } = await serviceFixture()
+    const chunk = knowledge.listChunks(docId)[0]!
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const here = 'in the 2024 account, the exact amount was paid on June 18'
+    await store.putChunkBatch([{ ...chunk, text: here, sourceSpans: undefined }])
+    pdfState.lines = [tie ? here : 'in a different account, the exact amount remains disputed', here]
+    try {
+      const found = await knowledge.getCitationView(docId, chunk.id, undefined, 'the exact amount', undefined, 0)
+      if (tie) expect(found).toMatchObject({ kind: 'no-match', boxes: [] })
+      else {
+        expect(found).toMatchObject({ kind: 'pdf', page: 1, source: 'text' })
+        expect(found.boxes).toHaveLength(1)
+        expect(await knowledge.getCitationView(docId, chunk.id, 0, 'the exact amount')).toMatchObject({ kind: 'no-match', page: 0, boxes: [] })
+      }
+    } finally { pdfState.lines = undefined }
+  })
+
   it('returns an unsupported result with a static reason when the page batch rejects', async () => {
     pdfState.fail = true
     try {

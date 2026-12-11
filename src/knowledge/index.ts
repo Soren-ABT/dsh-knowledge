@@ -82,7 +82,7 @@ import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
-  matchCitation,
+  legacyCitationPage, matchCitation,
   pdfPageCount,
   readPdfPagesText,
   renderPdfPage,
@@ -7093,17 +7093,18 @@ export class KnowledgeService extends Service {
     const spans = chunk?.docId === documentId ? chunk.sourceSpans ?? [] : []
     const range = explicit && wanted && chunkText ? locateCitationText(chunkText, chunkText, () => [], wanted) : undefined
     const relevant = range ? spans.filter(span => span.chunkStart < range.end && span.chunkEnd > range.start) : []
-    const spanPage = (relevant.length ? relevant : spans).find(span => span.pageIndex !== undefined)?.pageIndex
+    const anchored = explicit ? relevant : spans
+    const spanPage = anchored.find(span => span.pageIndex !== undefined)?.pageIndex
     const evidence = (page: number): CitationEvidence => ({
-      explicit, context: chunkText, regions: (relevant.length ? relevant : spans).flatMap(span => span.pageIndex === page && span.bbox ? [span.bbox] : []),
+      explicit, context: chunkText, regions: anchored.flatMap(span => span.pageIndex === page && span.bbox ? [span.bbox] : []),
     })
-    const requested = pageIndex ?? spanPage ?? pageHint ?? 0
+    const initialPage = pageIndex ?? spanPage ?? pageHint ?? 0
     const revision = this.citationHeaderRevision(document)
     return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
       if (!raw) {
         return {
           kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
-          reason: 'The original file is not a PDF. The Markdown view highlights the cited passage.',
+          reason: 'The original could not be opened in the PDF viewer. Use the extracted text or download the original file.',
         }
       }
       this.assertCitationRevision(documentId, revision)
@@ -7158,11 +7159,36 @@ export class KnowledgeService extends Service {
         signal?.throwIfAborted()
         return pages.map((_page, index) => results[index] ?? resolved[index])
       }
+      const requested = pageIndex !== undefined || validPageIndex(initialPage, raw.pageCount) ? initialPage : 0
       const first = (await loadMany([requested]))[0]
       if (first === undefined) {
         return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
       }
       let page = Math.max(0, Math.min(first.pageCount - 1, requested))
+      const show = (index: number, text: PdfPageText, boxes: readonly CitationRect[], reason?: string) => {
+        this.assertCitationRevision(documentId, revision)
+        return { kind: boxes.length ? 'pdf' as const : 'no-match' as const, page: index,
+          pageCount: first.pageCount, width: text.width, height: text.height, boxes, reason, revision,
+          ...(boxes.length ? { source: 'text' as const } : {}),
+          imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
+      }
+      if (chunkId !== undefined && (!chunkText || (explicit && !range))) {
+        return show(page, first, [], 'The quoted passage could not be verified in the cited chunk.')
+      }
+      if (pageIndex !== undefined && spanPage !== undefined && !anchored.some(span => span.pageIndex === pageIndex)) {
+        return show(page, first, [], 'The cited passage belongs to a different page.')
+      }
+      if (chunkText && wanted && spanPage === undefined && first.pageCount > 1) {
+        let found
+        if (this.activeCitationScans < 2) {
+          this.activeCitationScans++
+          try { found = await legacyCitationPage(first, page, wanted, chunkText, explicit, loadMany, signal) }
+          finally { this.activeCitationScans-- }
+        }
+        return found && (pageIndex === undefined || found.page === pageIndex)
+          ? show(found.page, found.text, found.boxes)
+          : show(page, first, [], 'This older citation has no page reference. Its location could not be verified across the document.')
+      }
       let match: CitationMatch = matchCitation(first, wanted, evidence(page))
       // A scanned body can share a page with a native footer. Prefer a
       // verified OCR hit on the cited page to a repeated quote elsewhere.
@@ -7172,7 +7198,7 @@ export class KnowledgeService extends Service {
       const onScan = !!located?.boxes.length
       // Only an initial citation click (no explicit page) searches other pages.
       // Explicit page links should never snap back to a different match.
-      if (!onScan && !match.ambiguous && !located?.ambiguous && pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
+      if (!onScan && !match.ambiguous && !located?.ambiguous && pageIndex === undefined && spanPage === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
         // Search outward from the cited page in both directions, nearest page
         // first, under one total budget (the current page counts toward it).
         const limit = Math.min(first.pageCount, 200)

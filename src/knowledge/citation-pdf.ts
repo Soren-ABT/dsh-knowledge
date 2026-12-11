@@ -1,5 +1,5 @@
 import { hasPdfHeader } from './pdf-signature.mjs'
-import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
+import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity } from './shared-work.js'
 /**
  * PDF page rendering and citation-box matching for the original-document
@@ -231,6 +231,7 @@ export interface CitationMatch {
   readonly boxes: readonly CitationRect[]
   readonly reason?: string
   readonly ambiguous?: boolean
+  readonly rank?: number
 }
 
 export function matchCitation(page: PdfPageText, chunkText: string | undefined, evidence: CitationEvidence = {}): CitationMatch {
@@ -280,9 +281,47 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
     })))
     if (pick === undefined) return { kind: 'no-match', boxes: [], ambiguous: true, reason: 'The passage occurs more than once here. Its exact location could not be verified.' }
     const boxes = boxesAt(matches[pick]!)
-    if (boxes.length) return { kind: 'match', boxes }
+    if (boxes.length) {
+      const { start, end } = matches[pick]!
+      return { kind: 'match', boxes, ...(evidence.rankPages ? {
+        rank: (end - start) * 512 + occurrenceContextScore(pageText, normalized(evidence.context ?? ''), start, end),
+      } : {}) }
+    }
   }
   return { kind: 'no-match', boxes: [], reason: 'The cited passage could not be located on this page. Use the extracted text to inspect it.' }
+}
+
+/** A legacy chunk without a recorded page needs a unique winner across the
+ * document. Unreadable pages, equal candidates and incomplete scans cannot
+ * establish its location. Never OCR hundreds of pages on a citation click. */
+export async function legacyCitationPage(
+  first: PdfPageText & { pageCount: number }, requested: number, wanted: string, context: string, explicit: boolean,
+  load: (pages: readonly number[]) => Promise<Array<PdfPageText | undefined>>, signal?: AbortSignal,
+): Promise<{ page: number; text: PdfPageText; boxes: readonly CitationRect[] } | undefined> {
+  if (first.pageCount > 200) return undefined
+  const deadline = performance.now() + 4000
+  let best: { page: number; text: PdfPageText; boxes: readonly CitationRect[] } | undefined
+  let rank = -1, tied = false
+  for (let start = 0; start < first.pageCount; start += 8) {
+    signal?.throwIfAborted()
+    if (performance.now() >= deadline) return undefined
+    const indices = Array.from({ length: Math.min(8, first.pageCount - start) }, (_, i) => i + start)
+    const other = indices.filter(i => i !== requested)
+    const texts = other.length ? await load(other) : []
+    let next = 0
+    for (const page of indices) {
+      const text = page === requested ? first : texts[next++]
+      if (!text) return undefined
+      const match = matchCitation(text, wanted, { explicit, context, rankPages: true })
+      if (match.ambiguous || match.kind === 'scan') return undefined
+      if (match.kind !== 'match' || match.rank === undefined) continue
+      if (match.rank > rank) { rank = match.rank; best = { page, text, boxes: match.boxes }; tied = false }
+      else if (match.rank === rank) tied = true
+    }
+    if (start + 8 < first.pageCount) await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  signal?.throwIfAborted()
+  return !tied && performance.now() < deadline ? best : undefined
 }
 
 /** True when the raw bytes are a PDF (the only format the page viewer renders). */
