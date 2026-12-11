@@ -7,7 +7,7 @@
  */
 import type { DocumentSourceSpan } from './processing-types.js'
 import { sliceSourceSpans } from './source-spans.js'
-import { snapSliceEnd } from './text-safety.js'
+import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
 /** One chunk: its text plus the markdown heading path introducing it. */
 export interface ChunkPiece {
@@ -56,7 +56,7 @@ export function chunkText(
     // A user-defined delimiter can consume the entire source (e.g. "END").
     // Keep the legacy fallback only when no nonblank piece was filtered out.
     if (pieces.length === 0 && delimiterConsumedText(source, separator)) {
-      return [{ text: normalized.slice(0, safeSize) }]
+      return [{ text: normalized.slice(0, snapSliceEnd(normalized, safeSize)) }]
     }
     return pieces.flatMap(piece => windowOrKeep(piece, safeSize, safeOverlap, undefined))
   }
@@ -397,8 +397,8 @@ function windowBlock(block: string, size: number, overlap: number): string[] {
     // Prefer a high-quality break within the last WINDOW_RATIO of the budget
     // (heading > code edge > rule > paragraph > list > sentence > newline).
     const windowStart = Math.max(start + 1, end - Math.max(1, Math.round(size * WINDOW_RATIO)))
-    let cut = Math.max(findCut(block, end, windowStart), start + 1)
-    const tailStart = Math.max(cut - overlap, start + 1)
+    let cut = Math.max(snapSliceEnd(block, findCut(block, end, windowStart)), snapSliceStart(block, start + 1))
+    const tailStart = snapSliceStart(block, Math.max(cut - overlap, start + 1))
     if (block.length - tailStart <= size) {
       const tail = block.slice(tailStart)
       if (tail.trim() && isSyntaxOnlyBlock(tail)) {
@@ -412,7 +412,7 @@ function windowBlock(block: string, size: number, overlap: number): string[] {
       }
     }
     chunks.push(block.slice(start, cut).trim())
-    const next = Math.max(cut - overlap, start + 1)
+    const next = snapSliceStart(block, Math.max(cut - overlap, start + 1))
     if (next <= start) break
     start = next
   }

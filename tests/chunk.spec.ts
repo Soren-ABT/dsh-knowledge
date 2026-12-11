@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { chunkText, mergeSemanticSegments, normalizeText, refineChunksByTokenLimit, splitSemanticSegments } from '../src/knowledge/chunk.js'
 
 describe('chunkText', () => {
+  it('preserves Unicode at hard cuts, overlap starts and a delimiter-only fallback', () => {
+    const source = 'a'.repeat(255) + '😀' + 'x'.repeat(255)
+    const atCut = chunkText(source, 64, 0)
+    expect(atCut.map(chunk => chunk.text).join('')).toBe(source)
+    const atOverlap = chunkText('a'.repeat(251) + '😀' + 'x'.repeat(259), 64, 1)
+    const delimiter = chunkText(source, 64, 0, { smartChunk: false, separator: source })
+    expect(delimiter).toHaveLength(1)
+    for (const { text } of [...atCut, ...atOverlap, ...delimiter]) {
+      expect(Buffer.from(text).toString('utf8')).toBe(text)
+    }
+  })
+
   it('returns [] for empty input', () => {
     expect(chunkText('', 800, 100)).toEqual([])
   })
