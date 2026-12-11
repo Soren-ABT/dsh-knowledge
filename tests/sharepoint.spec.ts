@@ -103,6 +103,12 @@ function startFakeGraph(): {
         nextLink: `${origin}/v1.0/drives/drive-hr/root/delta?page=2`,
       })
     }
+    const metadata = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)$/.exec(pathname)
+    if (metadata) {
+      const id = metadata[1] as keyof typeof FILES
+      return json({ id, name: FILES[id].name, eTag: 'version-1', file: { mimeType: 'text/markdown' },
+        parentReference: { path: '/drives/drive-hr/root:/' + ({ item1: 'Policies', item2: 'Engineering', item3: 'Board' })[id] } })
+    }
     const content = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)\/content$/.exec(pathname)
     if (content !== null) {
       const file = FILES[content[1] as keyof typeof FILES]
@@ -250,7 +256,7 @@ describe('SharePoint Graph ingestion', () => {
     expect(first.failed).toBe(0)
     expect(first.created).toBe(3)
     expect(first.deltaCommitted).toBe(true)
-    expect(seen.permissions.sort()).toEqual(['item1', 'item2', 'item3'])
+    expect(seen.permissions.sort()).toEqual(['item1', 'item1', 'item2', 'item2', 'item3', 'item3'])
 
     const documents = service.listDocuments(base.id)
     expect(documents.map(doc => doc.title).sort()).toEqual(['handbook.md', 'policy.md', 'secret.md'])
@@ -278,6 +284,10 @@ describe('SharePoint Graph ingestion', () => {
     expect(await service.canAccessDocument(toUser('u-bob'), secret.id)).toBe(true)
     expect(await service.canAccessDocument(undefined, policy.id)).toBe(false)
 
+    const readerBase = (await service.listBasesFor(toUser('u-alice'))).find(row => row.id === base.id)
+    expect(readerBase).toBeDefined()
+    expect(readerBase?.sourceInfo).toBeUndefined()
+    expect(readerBase?.config?.sharepoint).toBeUndefined()
     const aliceHits = await service.searchAuthorized(toUser('u-alice'), { query: 'Travel', baseId: base.id, mode: 'lexical' })
     expect(aliceHits.hits.map(hit => hit.docId)).toEqual([policy.id])
     const carolHits = await service.searchAuthorized(toUser('u-carol', ['g-eng']), { query: 'deploy', baseId: base.id, mode: 'lexical' })
@@ -378,6 +388,21 @@ describe('SharePoint Graph ingestion', () => {
 })
 
 describe('SharePoint Graph vocabulary', () => {
+  it('restricts access and replays a delta if the download and grant span versions', async () => {
+    const item = { id: 'a', name: 'file.md', file: {}, eTag: 'v1' }
+    const client = {
+      get: vi.fn().mockResolvedValueOnce({ value: [item], deltaLink: '/next' })
+        .mockResolvedValueOnce(item).mockResolvedValueOnce({ ...item, eTag: 'v2' }),
+      downloadItem: vi.fn(async () => Buffer.from('old confidential bytes')),
+      permissions: vi.fn(async () => [{ principal: 'new reader', kind: 'user', permission: 'read' }]),
+    } as unknown as GraphClient
+    const host = { ingest: vi.fn(), restrict: vi.fn() } as unknown as SharePointSyncHost
+    const outcome = await syncSharePoint({ baseId: 'base', source: { target: 'drive', driveId: 'd' }, client, host })
+    expect(outcome).toMatchObject({ failed: 1, deltaCommitted: false })
+    expect(host.restrict).toHaveBeenCalledWith('d', 'a')
+    expect(host.ingest).not.toHaveBeenCalled()
+  })
+
   it('resumes within a page and across pages without committing a partial or failed delta', async () => {
     const seen: string[] = []
     const source = { target: 'drive', driveId: 'drive', deltaToken: 'old' }

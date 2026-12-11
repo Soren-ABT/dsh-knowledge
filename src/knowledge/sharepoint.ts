@@ -101,6 +101,8 @@ export interface SharePointIngestInput {
   readonly name: string
   readonly mimeType?: string
   readonly bytes: Uint8Array
+  /** Renew the version-bound grant after potentially long parsing or a pause. */
+  readonly refreshGrant?: () => Promise<readonly SharePointAclEntry[]>
   readonly acl: readonly SharePointAclEntry[]
 }
 
@@ -520,6 +522,26 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         continue
       }
       try {
+        // A delta page may be old. Bind the download and permission pages
+        // to the current drive item, never to the event's stale name or path.
+        const itemUrl = `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(item.id)}?$select=id,name,eTag,file,size,parentReference`
+        const current = await client.get<GraphDriveItem>(itemUrl, signal)
+        if (current.id !== item.id || !current.file || !current.name || !isSupportedSharePointFile(current.name)
+          || typeof current.eTag !== 'string' || !current.eTag.trim() || (current.size ?? 0) > maxFileBytes) {
+          throw new Error('SharePoint item is unavailable or has no verifiable version')
+        }
+        const refreshGrant = async () => {
+          await options.checkpoint?.()
+          const snapshot = await client.permissions(source.driveId, item.id, signal)
+          await options.checkpoint?.()
+          const checked = await client.get<GraphDriveItem>(itemUrl, signal)
+          if (checked.id !== current.id || checked.eTag !== current.eTag || checked.name !== current.name
+            || !checked.file || sharePointRelPath(checked) !== sharePointRelPath(current)) {
+            throw new Error('SharePoint item changed during synchronization')
+          }
+          return snapshot
+        }
+        await options.checkpoint?.()
         const bytes = await client.downloadItem(source.driveId, item.id, signal)
         if (bytes.byteLength > maxFileBytes) {
           await host.restrict?.(source.driveId, item.id)
@@ -527,21 +549,16 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           report.push({ path: itemPath, action: 'failed', error: `file exceeds the ${maxFileBytes} byte sync limit` })
           continue
         }
-        // Permissions are fetched BEFORE ingest. A document without a
-        // permission snapshot must not be indexed into a non-shared base: the
-        // ACL layer fails closed on an absent/empty snapshot, so a failure
-        // here would otherwise create an invisible document with no retry path.
-        await options.checkpoint?.()
-        const acl = await client.permissions(source.driveId, item.id, signal)
-        await options.checkpoint?.()
+        const acl = await refreshGrant()
         const result = await host.ingest({
           baseId,
           driveId: source.driveId,
           ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
           itemId: item.id,
-          relPath: itemPath,
-          name: item.name,
-          ...(item.file.mimeType !== undefined ? { mimeType: item.file.mimeType } : {}),
+          relPath: sharePointRelPath(current) ?? current.name,
+          name: current.name,
+          refreshGrant,
+          ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
           bytes,
           acl,
         })

@@ -2572,6 +2572,7 @@ export class KnowledgeService extends Service {
       const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, marker.title, extracted.text,
         config, this.processingChunks(extracted, config), undefined, signal, extracted.processing.revision)
       if (embeddingError !== undefined) throw new Error('SharePoint embedding failed')
+      const grant = input.refreshGrant ? await input.refreshGrant() : input.acl
       await this.withBaseWriteLock(input.baseId, async () => {
         signal.throwIfAborted()
         const contentHash = sha256(extracted.text)
@@ -2581,7 +2582,7 @@ export class KnowledgeService extends Service {
           ...rest, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
-          ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: input.acl,
+          ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant,
           updatedAt: Math.max(Date.now(), marker.updatedAt! + 1),
         }, chunks, { expectedUpdatedAt: marker.updatedAt })
       })
@@ -7388,7 +7389,7 @@ export class KnowledgeService extends Service {
       const docs = await this.filterDocuments(user, allDocs)
       // Absolute source paths are server layout; readers get basenames whether
       // or not this particular base happens to be fully visible to them.
-      const sourceInfo = baseSourceLines(stored, docs).map(line => ({
+      const sourceInfo = (stored.config?.sharepoint ? [] : baseSourceLines(stored, docs)).map(line => ({
         ...line,
         text: basename(line.text),
         ...(line.sourcePath === undefined ? {} : { sourcePath: undefined, sourceBound: true }),
