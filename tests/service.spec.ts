@@ -1526,6 +1526,40 @@ describe('KnowledgeService', () => {
     expect(after?.incomplete).toBeUndefined()
   })
 
+  it.each(['rename', 'delete'])('honors a concurrent %s while repairing missing raw bytes', async action => {
+    const service = await mountService(), base = await service.createBase({ name: 'repair race' })
+    const text = 'exact UTF-8 bytes', bytes = Buffer.from(text)
+    const doc = await service.addFileDocument({ baseId: base.id, fileName: 'repair.txt', contentBase64: bytes.toString('base64') })
+    await service.waitForIdle()
+    const store = (service as unknown as { store: Store }).store
+    const saved = { ...store.getDocument(doc.id)!, rawFilePath: 'missing.txt', sourceHash: createHash('sha256').update(bytes).digest('hex') }
+    await store.putDocument(saved)
+    const files = new Map<string, Uint8Array>()
+    let start!: () => void, release!: () => void, first = true
+    const started = new Promise<void>(done => { start = done }), held = new Promise<void>(done => { release = done })
+    Object.defineProperty(store, 'raw', { value: {
+      size: async (path: string) => { if (first) { first = false; start(); await held }; return files.get(path)?.byteLength ?? null },
+      write: async (_base: string, id: string, ext: string, data: Uint8Array) => { files.set(id + ext, data); return id + ext },
+      read: async (path: string) => files.get(path), delete: async (path: string) => { files.delete(path) },
+    } })
+    const attempt = service.reindexDocument(doc.id)
+    void attempt.catch(() => {})
+    await started
+    try {
+      if (action === 'delete') await service.deleteDocument(doc.id)
+      else await service.renameDocument(doc.id, 'retained title')
+    } finally { release() }
+    if (action === 'delete') {
+      await expect(attempt).rejects.toThrow()
+      expect(store.getDocument(doc.id)).toBeUndefined()
+      expect(files.size).toBe(0)
+    } else {
+      await attempt
+      expect(store.getDocument(doc.id)?.title).toBe('retained title')
+      expect(Buffer.from(files.get(store.getDocument(doc.id)!.rawFilePath!)!)).toEqual(bytes)
+    }
+  })
+
   it('reindexes a file document from its persisted raw source bytes', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'raw-reindex' })

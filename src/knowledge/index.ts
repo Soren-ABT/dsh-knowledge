@@ -4966,23 +4966,37 @@ export class KnowledgeService extends Service {
    * the stored text so citations can open the original again. Binary originals
    * such as PDFs cannot be reconstructed this way and stay missing.
    */
-  private async restoreRawFromText(document: KnowledgeDocument): Promise<KnowledgeDocument> {
-    if (document.sourceType !== 'file' || document.rawFilePath === undefined || document.rawText === undefined) return document
-    const store = this.requireStore()
-    if (store.raw === undefined) return document
+  private async restoreRawFromText(document: KnowledgeDocument, signal: AbortSignal): Promise<KnowledgeDocument> {
+    const store = this.requireStore(), raw = store.raw
+    if (!raw || document.sourceType !== 'file' || !document.rawFilePath || document.rawText === undefined) return document
     const extension = extname(document.rawFilePath).toLowerCase()
     if (!['.md', '.markdown', '.txt', '.csv', '.json', '.html', '.htm'].includes(extension)) return document
+    let written: string | undefined
     try {
-      const existing = await store.raw.size(document.rawFilePath)
-      if (existing !== null) return document
+      if (await raw.size(document.rawFilePath) !== null) return document
       const verified = this.verifiedOriginalText(document)
       if (!verified) return document
-      const relativePath = await store.raw.write(document.baseId, document.id, extension, verified)
-      const restored = { ...document, rawFilePath: relativePath }
-      await store.putDocument(restored)
-      return restored
+      return await this.withProcessingPublication(document.baseId, signal, () => undefined, async () => {
+        const current = store.getDocument(document.id)
+        if (!current || current.createdAt !== document.createdAt || current.baseId !== document.baseId
+          || current.rawFilePath !== document.rawFilePath || current.rawText !== document.rawText
+          || current.sourceHash !== document.sourceHash || current.contentHash !== document.contentHash) {
+          throw new ConflictError('Document changed while restoring its original bytes')
+        }
+        if (await raw.size(current.rawFilePath!) !== null) return current
+        signal.throwIfAborted()
+        written = await raw.write(current.baseId, crypto.randomUUID(), extension, verified)
+        signal.throwIfAborted()
+        if (!samePublication(current, store.getDocument(current.id))) throw new ConflictError('Document changed while restoring its original bytes')
+        const restored = { ...current, rawFilePath: written, updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }
+        await store.putDocument(restored)
+        return restored
+      })
     } catch (error) {
-      this.ctx.logger.warn(`knowledge: could not restore raw source for ${document.id}: ${error instanceof Error ? error.message : String(error)}`)
+      if (written && store.getDocument(document.id)?.rawFilePath !== written) await raw.delete(written).catch(() => {})
+      signal.throwIfAborted()
+      if (error instanceof ConflictError || isMetadataWriteFailure(error)) throw error
+      this.ctx.logger.warn('knowledge: could not restore original bytes for ' + document.id)
       return document
     }
   }
@@ -4990,8 +5004,9 @@ export class KnowledgeService extends Service {
   async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
-    const document = store.getDocument(id)
-    if (document === undefined) throw new Error(`document not found: ${id}`)
+    const saved = store.getDocument(id)
+    if (saved === undefined) throw new Error(`document not found: ${id}`)
+    let document: KnowledgeDocument = saved
     const actor = this.sourceActor.getStore()
     const account = this.interruptedAccount(document)
     if (account && actor?.id !== account) throw new AuthError(403, 'forbidden', 'The original account must resume this source')
@@ -5071,7 +5086,7 @@ export class KnowledgeService extends Service {
         }
       }
       signal.throwIfAborted()
-      await this.restoreRawFromText(document)
+      document = await this.restoreRawFromText(document, signal)
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
           ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined
