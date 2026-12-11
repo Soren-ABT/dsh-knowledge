@@ -628,6 +628,9 @@ export class KnowledgeService extends Service {
   private readonly downloadSlots = new Capacity(4, 24, () => new AuthError(503, 'busy', 'All original downloads are busy. Retry shortly.'))
   private readonly downloadBytes = new Capacity(128 * 1024 * 1024)
   private readonly rawReadSlots = new Capacity(2, 32)
+  // A parked background parse may still own its input. Opening an already
+  // published PDF has its own bounded byte admission and never needs Resume.
+  private readonly citationReadBytes = new Capacity(sourceBufferBudget.limit)
   private readonly citationSources = new SharedResources<{ bytes: Uint8Array; pageCount: number } | undefined>()
   private readonly recentCitationSources = new Map<string, { at: number; bytes: Uint8Array; pageCount: number }>()
 
@@ -5421,7 +5424,7 @@ export class KnowledgeService extends Service {
         const reason = error instanceof Error ? error.message : String(error)
         sourceFailures.push(`source path: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
-      } finally { owned?.release() }
+      } finally { (owned ?? snapshot)?.release() }
     }
     if (document.rawFilePath !== undefined && store.raw) {
       snapshot?.release()
@@ -6035,24 +6038,29 @@ export class KnowledgeService extends Service {
 
   private async ingestCapturedFile(store: Store, source: PathSnapshot, baseId: string, sourcePath: string, fileName: string,
     parentDirectoryId?: string, importedBy?: string, quota?: ImportQuota): Promise<KnowledgeDocument> {
-    const { bytes: buffer, sourceHash, fileSize, fileMtime } = source
+    const { sourceHash, fileSize, fileMtime } = source
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const controller = new AbortController()
     const signal = this.delegatedLifetime(baseId, controller.signal, source)
     const account = this.sourceActor.getStore()?.id
-    const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
+    const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), source.bytes)
     try {
       signal.throwIfAborted()
-      if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
-      await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
-        ...(mimeType !== undefined ? { mimeType } : {}),
-        sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
-        ...(importedBy !== undefined ? { importedBy } : {}),
-        ...(account ? { processingAccountId: account } : {}),
-        charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+      await this.withProcessingPublication(baseId, signal, () => undefined, async () => {
+        this.assertSourceSession()
+        this.requireUploadParent(baseId, parentDirectoryId)
+        if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
+        await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
+          ...(mimeType !== undefined ? { mimeType } : {}),
+          sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
+          ...(importedBy !== undefined ? { importedBy } : {}),
+          ...(account ? { processingAccountId: account } : {}),
+          charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+      })
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
-      const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal })
+      const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal })
+      source.release()
       return await this.ingestDocument({
         baseId,
         title: fileName,
@@ -7215,8 +7223,8 @@ export class KnowledgeService extends Service {
         if (cached) { cached.at = Date.now(); return { value: cached, release } }
         const store = this.requireStore(), header = documentHeaderById(store, id)
         const prefix = header?.rawFilePath && store.raw ? await store.raw.prefix(header.rawFilePath, owner) : undefined
-        if (!prefix || !isPdfBytes(prefix.bytes) || prefix.size > sourceBufferBudget.limit) return { value: undefined, release }
-        releaseBytes = await sourceBufferBudget.acquire(prefix.size, owner)
+        if (!prefix || !isPdfBytes(prefix.bytes) || prefix.size > this.citationReadBytes.limit) return { value: undefined, release }
+        releaseBytes = await this.citationReadBytes.acquire(prefix.size, owner)
         this.assertCitationRevision(id, revision)
         const raw = await this.getRawFile(id, owner, prefix.size)
         owner.throwIfAborted()

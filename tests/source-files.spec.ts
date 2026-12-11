@@ -20,6 +20,8 @@ describe('queued source identity', () => {
       await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
       expect((await readPathDigest(file)).sourceHash).toBe(first.sourceHash)
       first.release()
+      expect(first.bytes.byteLength).toBe(0)
+      first.release()
       const second = await readPathSnapshot(file, undefined, budget)
       second.release()
       await expect(readPathSnapshot(file, undefined, new Capacity(7))).rejects.toThrow(/memory budget/)

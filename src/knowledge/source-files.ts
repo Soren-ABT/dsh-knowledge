@@ -82,6 +82,7 @@ const configuredMiB = Number(process.env.DSH_KNOWLEDGE_SOURCE_BUFFER_MIB ?? 512)
 export const sourceBufferBudget = new Capacity((Number.isSafeInteger(configuredMiB) && configuredMiB >= 1 && configuredMiB <= 4096 ? configuredMiB : 512) * 1024 * 1024)
 const sourceHandles = new Capacity(64)
 const BLOCK = 512 * 1024
+const EMPTY = Buffer.alloc(0)
 
 /** Pin the open file, hash sequential blocks, and verify the same identity
  * before publishing. An import keeps its byte reservation through parsing. */
@@ -113,7 +114,12 @@ async function capture(path: string, signal: AbortSignal | undefined, budget: Ca
       || before.ino !== after.ino || before.dev !== after.dev) throw changed()
     await handle.close()
     handle = undefined
-    const result = { bytes, sourceHash: digest.digest('hex'), fileSize: before.size, fileMtime: Math.floor(before.mtimeMs), release }
+    const giveBack = release
+    const result = { bytes, sourceHash: digest.digest('hex'), fileSize: before.size, fileMtime: Math.floor(before.mtimeMs),
+      release() {
+        result.bytes = EMPTY
+        giveBack()
+      } }
     release = undefined
     return result
   } finally { release?.(); try { await handle?.close() } finally { closeSlot() } }

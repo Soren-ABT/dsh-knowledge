@@ -141,6 +141,18 @@ async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: s
 }
 
 describe('citation view resilience', () => {
+  it('opens a published PDF while a paused parser owns the background byte budget', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')
+    await knowledge.pauseAllProcessing()
+    const release = await sourceBufferBudget.acquire(sourceBufferBudget.limit)
+    try {
+      const view = await knowledge.getCitationView(docId, undefined, 0, '', AbortSignal.timeout(3000))
+      expect(['pdf', 'scan']).toContain(view.kind)
+      expect(view.pageCount).toBeGreaterThan(0)
+    } finally { release(); await knowledge.resumeAllProcessing() }
+  })
+
   it('requires an explicit quote to belong to the selected chunk', async () => {
     const { knowledge, docId } = await serviceFixture()
     const chunk = knowledge.listChunks(docId)[0]!

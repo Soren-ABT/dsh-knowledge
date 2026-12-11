@@ -223,6 +223,23 @@ describe('processing pause (service)', () => {
     await service.resumeAllProcessing()
   })
 
+  it('returns path input capacity before embedding the extracted text', async () => {
+    const service = await mountService(), base = await service.createBase({ name: 'input lifetime' })
+    const dir = await mkdtemp(join(tmpdir(), 'kb-input-lifetime-')), file = join(dir, 'input.md')
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(file, 'A real file for the path importer.')
+    const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')
+    const target = service as unknown as { ingestDocument(...args: unknown[]): Promise<unknown> }
+    const ingest = target.ingestDocument.bind(target)
+    const probe = vi.spyOn(target, 'ingestDocument').mockImplementation(async (...args) => {
+      const release = await sourceBufferBudget.acquire(sourceBufferBudget.limit, AbortSignal.timeout(2000))
+      release()
+      return ingest(...args)
+    })
+    expect(await service.importFileFromPath(base.id, file)).toMatchObject({ imported: true })
+    expect(probe).toHaveBeenCalledTimes(1)
+  })
+
   it('deletes a parked direct text import without a resume or an orphaned batch', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'delete', config: { embeddingProvider: 'local', embeddingModel: 'fixture' } })
