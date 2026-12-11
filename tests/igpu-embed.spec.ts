@@ -68,6 +68,7 @@ describe('IgpuEmbedder child generations', () => {
     const embedder = new IgpuEmbedder({ python: process.execPath, modelDir: '.', workerPath: worker, device: 'cpu' })
     try {
       await expect(embedder.embed(['binary-short'])).rejects.toThrow('payload length')
+      await expect(embedder.embed(['binary-nan'])).rejects.toThrow('Invalid embedding worker vectors')
       expect(await embedder.embed(['binary-1', 'binary-2'])).toEqual([[0.25, 0], [1.25, 0]])
     } finally {
       await embedder.dispose()

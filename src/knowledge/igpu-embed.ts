@@ -36,11 +36,22 @@ interface Pending {
 // while avoiding thousands of decimal conversions per inference request.
 function unpackVectors(encoded: string, dims: number | undefined, rows: number): number[][] {
   if (!dims || !Number.isSafeInteger(dims) || dims < 1 || dims > 65536) throw new Error('invalid worker vector dimensions')
+  if (encoded.length !== 4 * Math.ceil(rows * dims * 4 / 3)) throw new Error('invalid worker vector payload length')
   const buffer = Buffer.from(encoded, 'base64')
   if (buffer.length !== rows * dims * 4) throw new Error('invalid worker vector payload length')
   if (endianness() === 'BE') buffer.swap32()
   const floats = new Float32Array(buffer.buffer, buffer.byteOffset, rows * dims)
-  return Array.from({ length: rows }, (_, i) => Array.from(floats.subarray(i * dims, (i + 1) * dims)))
+  const vectors = new Array<number[]>(rows)
+  for (let i = 0, at = 0; i < rows; i++) {
+    const row = new Array<number>(dims)
+    for (let j = 0; j < dims; j++) {
+      const value = floats[at++]!
+      if (!Number.isFinite(value)) throw new Error('Invalid embedding worker vectors')
+      row[j] = value
+    }
+    vectors[i] = row
+  }
+  return vectors
 }
 
 export class IgpuEmbedder {
@@ -144,12 +155,14 @@ export class IgpuEmbedder {
     if (typeof message.error === 'string') pending.reject(new Error(message.error))
     else if (message.needsFullLength === true) pending.reject(new NeedsFullLength())
     else {
-      const vectors = typeof message.vectorsF32 === 'string'
-        ? unpackVectors(message.vectorsF32, message.dims, pending.rows) : message.vectors
-      const width = message.dims ?? vectors?.[0]?.length
-      if (!Array.isArray(vectors) || vectors.length !== pending.rows || !width || width > 65536 ||
-        vectors.some(row => !Array.isArray(row) || row.length !== width || !row.every(Number.isFinite))) {
-        throw new Error('Invalid embedding worker vectors')
+      let vectors: number[][]
+      if (typeof message.vectorsF32 === 'string') vectors = unpackVectors(message.vectorsF32, message.dims, pending.rows)
+      else {
+        const rows = message.vectors
+        const width = message.dims ?? rows?.[0]?.length
+        if (!Array.isArray(rows) || rows.length !== pending.rows || !width || !Number.isSafeInteger(width) || width > 65536 ||
+          rows.some(row => !Array.isArray(row) || row.length !== width || !row.every(Number.isFinite))) throw new Error('Invalid embedding worker vectors')
+        vectors = rows
       }
       if (typeof message.device === 'string') {
         if (message.device !== this.lastDevice) console.error(`[kb-embed] worker device ${message.device}`)

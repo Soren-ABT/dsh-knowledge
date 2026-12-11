@@ -19,6 +19,7 @@ process.stdin.on('data', chunk => {
       if (request.format === 'f32le' && request.texts[0].startsWith('binary')) {
         const bytes = Buffer.alloc(request.texts.length * 8)
         request.texts.forEach((_, index) => bytes.writeFloatLE(index + 0.25, index * 8))
+        if (request.texts[0] === 'binary-nan') bytes.writeFloatLE(Number.NaN)
         delete payload.vectors
         payload.dims = 2
         payload.vectorsF32 = request.texts[0] === 'binary-short' ? 'AA==' : bytes.toString('base64')
