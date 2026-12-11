@@ -2184,28 +2184,38 @@ export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase
   let raw: string
   try {
     raw = await readFile(jsonPath, 'utf8')
-  } catch {
-    return 0
-  }
-  let document: unknown
-  try {
-    document = JSON.parse(raw)
   } catch (error) {
-    log(`dsh-knowledge: legacy chunk file is not valid JSON, skipping migration: ${error instanceof Error ? error.message : String(error)}`)
-    return 0
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0
+    throw error
   }
-  const chunks = (document as { tables?: Record<string, unknown> }).tables?.chunks
-  if (typeof chunks !== 'object' || chunks === null || Array.isArray(chunks)) return 0
+  const invalid = () => new Error('Invalid legacy knowledge file. Restore a readable copy before continuing migration.')
+  const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+  let document: unknown
+  try { document = JSON.parse(raw) } catch { throw invalid() }
+  if (!record(document) || !record(document.tables)) throw invalid()
+  const { tables } = document
+  if (!('chunks' in tables)) {
+    // The current storage-domain unit deliberately omits the retired table.
+    if (record(document.unit) && document.unit.name === 'knowledge' && document.unit.version === 0
+      && record(tables.bases) && record(tables.documents)) return 0
+    throw invalid()
+  }
+  if (!record(tables.chunks)) throw invalid()
   const byDoc = new Map<string, KnowledgeChunk[]>()
-  for (const [key, value] of Object.entries(chunks as Record<string, unknown>)) {
-    if (Array.isArray(value)) {
-      if (value.length === 0) continue
-      byDoc.set(key, [...(byDoc.get(key) ?? []), ...(value as KnowledgeChunk[])])
-    } else if (typeof value === 'object' && value !== null) {
-      const chunk = value as KnowledgeChunk
-      const list = byDoc.get(chunk.docId) ?? []
-      list.push(chunk)
-      byDoc.set(chunk.docId, list)
+  const owners = new Map<string, string>()
+  for (const [key, value] of Object.entries(tables.chunks)) {
+    const bundled = Array.isArray(value)
+    for (const row of bundled ? value : [value]) {
+      if (!record(row) || typeof row.id !== 'string' || !row.id || typeof row.docId !== 'string' || !row.docId
+        || typeof row.baseId !== 'string' || !row.baseId || typeof row.text !== 'string' || typeof row.index !== 'number'
+        || !Number.isSafeInteger(row.index) || row.index < 0 || (bundled ? row.docId : row.id) !== key
+        || (owners.has(row.id) && owners.get(row.id) !== row.docId)
+        || (row.embedding != null && (!Array.isArray(row.embedding) || !row.embedding.every(Number.isFinite)))) throw invalid()
+      const list = byDoc.get(row.docId)
+      const chunk = row as unknown as KnowledgeChunk
+      if (list) { if (list[0]!.baseId !== chunk.baseId) throw invalid(); list.push(chunk) }
+      else byDoc.set(row.docId, [chunk])
+      owners.set(row.id, row.docId)
     }
   }
   const alreadyStored = db.docIdsWithChunks()

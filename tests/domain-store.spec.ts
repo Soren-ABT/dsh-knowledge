@@ -232,6 +232,22 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
     }
   })
 
+  it('stops before startup recovery when a legacy file is unreadable or malformed and accepts the current unit', async () => {
+    const dir = await tempDir(), file = join(dir, 'knowledge.json')
+    const db = new ChunkDatabase(join(dir, 'chunks.sqlite'))
+    try {
+      expect(await migrateLegacyChunkFile(file, db, () => {})).toBe(0)
+      await expect(migrateLegacyChunkFile(dir, db, () => {})).rejects.toThrow()
+      for (const bytes of ['{', 'null', '{}', '{"tables":{"chunks":null}}', '{"tables":{"chunks":{"doc":[null]}}}']) {
+        await writeFile(file, bytes)
+        await expect(migrateLegacyChunkFile(file, db, () => {})).rejects.toThrow(/legacy knowledge file/)
+        expect(db.size).toBe(0)
+      }
+      await writeFile(file, JSON.stringify({ unit: { name: 'knowledge', version: 0 }, tables: { bases: {}, documents: {} } }))
+      expect(await migrateLegacyChunkFile(file, db, () => {})).toBe(0)
+    } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('resumes the unit-file migration per document instead of skipping it wholesale', async () => {
     const dir = await tempDir()
     try {
