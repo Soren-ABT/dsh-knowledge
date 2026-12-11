@@ -247,10 +247,10 @@ Key ingestion properties:
   deployment patch sets 800/100; the schema defaults are 1024/200.
 - Ingest concurrency is 5 per base (`INGEST_CONCURRENCY` in
   `src/knowledge/index.ts`); there is no global cap across bases.
-- Directory paths are limited to depth 8; the legacy single-call directory scan
-  is also capped at 500 files (`DIRECTORY_MAX_DEPTH`, `DIRECTORY_MAX_FILES` in
-  `src/knowledge/index.ts`). The panel's directory upload uses per-file uploads
-  and is not subject to the 500-file scan cap.
+- Server scans support eight directory levels and up to 60,000 files per
+  pass. A flat scan reports `partial` and a limit error if it omits content.
+  Tree sync counts only changed or added files. Browser uploads use a separate
+  per-file path.
 
 ### 2.5 Retrieval pipeline
 

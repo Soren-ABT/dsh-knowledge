@@ -343,6 +343,8 @@ interface BackgroundJob {
   readonly importedBy?: string
   /** Actual-storage reservation shared by every file in this job. */
   readonly quota?: ImportQuota
+  /** A bounded scan omitted at least one supported file or subtree. */
+  readonly partial?: boolean
   /** The job hit its actual-storage ceiling: stop claiming new files instead
    *  of parsing every remaining file just to reject it. */
   quotaExhausted?: boolean
@@ -1386,6 +1388,13 @@ export class KnowledgeService extends Service {
       await this.recordResumeFailure(record, error)
       return
     }
+    const mount = store.getBase(record.baseId)?.config?.smb?.localRoot
+    if (!this.sameSourcePath(record.path, canonical) || (mount &&
+      (!this.sameSourcePath(mount, canonical) && !withinLocalRoot(mount, canonical)))) {
+      this.ctx.logger.warn(`knowledge: interrupted job ${record.jobId} no longer matches the approved source`)
+      await this.forgetResumeJob(record.jobId)
+      return
+    }
     // The tree record carries the root container it was written for. Verify
     // that identity before re-entering the sync: a deleted container, a
     // repointed root, or a root that no longer belongs to this base makes the
@@ -1398,14 +1407,6 @@ export class KnowledgeService extends Service {
         await this.forgetResumeJob(record.jobId)
         return
       }
-    }
-    let files: string[]
-    try {
-      files = await scanDirectory(canonical, () => this.processingGate.wait(record.baseId))
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: cannot scan the interrupted import source ${canonical}: ${error instanceof Error ? error.message : String(error)}; attempt recorded for the next boot`)
-      await this.recordResumeFailure(record, error)
-      return
     }
     const next = await this.resumeStore.incrementAttempt(record)
     if (next === undefined) {
@@ -1420,7 +1421,7 @@ export class KnowledgeService extends Service {
         await this.withDirectorySyncLock(record.baseId, async () => {
           const started = await this.startFlatDirectoryImport(
             { baseId: record.baseId, path: canonical, ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}) },
-            { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt, files },
+            { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
           )
           try {
             await started.done
@@ -3112,11 +3113,11 @@ export class KnowledgeService extends Service {
   }
 
   /** Start importing a local directory as a cancellable background job. */
-  async importDirectory(request: ImportDirectoryRequest): Promise<{ jobId: string; total: number }> {
+  async importDirectory(request: ImportDirectoryRequest): Promise<{ jobId: string; total: number; partial?: boolean }> {
     this.assertProcessingActive()
     const started = await this.startFlatDirectoryImport(request)
     this.runBackground('directory import job', started.done)
-    return { jobId: started.jobId, total: started.total }
+    return { jobId: started.jobId, total: started.total, ...(started.partial && { partial: true }) }
   }
 
   /**
@@ -3127,8 +3128,8 @@ export class KnowledgeService extends Service {
    */
   private async startFlatDirectoryImport(
     request: ImportDirectoryRequest,
-    resume?: { jobId: string; attempts: number; startedAt: number; files: readonly string[] },
-  ): Promise<{ jobId: string; total: number; done: Promise<void> }> {
+    resume?: { jobId: string; attempts: number; startedAt: number },
+  ): Promise<{ jobId: string; total: number; partial?: boolean; done: Promise<void> }> {
     await this.processingGate.wait(request.baseId)
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
@@ -3137,7 +3138,9 @@ export class KnowledgeService extends Service {
     }
     // Persist the canonical source identity, never the caller's spelling.
     const path = await this.canonicalDirectoryPath(request.path)
-    const files = resume?.files ?? await scanDirectory(path, () => this.processingGate.wait(request.baseId))
+    if (resume && !this.sameSourcePath(request.path, path)) throw new Error('Interrupted directory source changed')
+    const { files, limits } = await scanDirectory(path, () => this.processingGate.wait(request.baseId), this.directoryMaxFiles,
+      dir => sourceDirectory(dir))
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // One actual-storage reservation for the whole job, seeded from the
     // importer's current usage. A resumed job re-seeds from today's total, so
@@ -3154,7 +3157,8 @@ export class KnowledgeService extends Service {
       skipped: 0,
       total: files.length,
       current: '',
-      errors: [],
+      ...(limits.length ? { partial: true } : {}),
+      errors: limits.map(error => ({ file: '.', error })),
       done: false,
       startedAt: resume?.startedAt ?? Date.now(),
       ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
@@ -3169,7 +3173,7 @@ export class KnowledgeService extends Service {
       attempts: resume?.attempts ?? 0,
       ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
     })
-    return { jobId, total: files.length, done: this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }) }
+    return { jobId, total: files.length, partial: limits.length > 0, done: this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }) }
   }
 
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
@@ -3321,13 +3325,15 @@ export class KnowledgeService extends Service {
     return job?.kind === 'directory' ? job : undefined
   }
 
-  cancelDirectoryImport(jobId: string): void {
+  async cancelDirectoryImport(jobId: string): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job?.kind === 'directory' && !job.done) {
       job.cancelled = true
       job.stopInFlight = this.processingGate.paused || job.stopInFlight
       job.explicitCancel = true
       this.processingGate.wake()
+      // Do not acknowledge cancellation while a restart could replay the job.
+      if (this.store?.raw) await this.resumeStore.forget(jobId, true)
     }
   }
 
@@ -8365,29 +8371,40 @@ const DIRECTORY_MAX_FILES = 60_000
 const DIRECTORY_MAX_DEPTH = 8
 
 /** Recursively collect supported files under a directory (bounded). */
-async function scanDirectory(root: string, checkpoint: () => Promise<void>): Promise<string[]> {
-  const found: string[] = []
+async function scanDirectory(root: string, checkpoint: () => Promise<void>, maximum: number, list: typeof sourceDirectory) {
+  const files: string[] = []
+  const limits = new Set<string>()
+  let full = false
   async function walk(dir: string, depth: number): Promise<void> {
     await checkpoint()
-    if (depth > DIRECTORY_MAX_DEPTH || found.length >= DIRECTORY_MAX_FILES) return
+    if (depth > DIRECTORY_MAX_DEPTH) {
+      limits.add(`Partial import. Directory depth exceeds ${DIRECTORY_MAX_DEPTH} levels.`)
+      return
+    }
     let entries
     try {
-      entries = await sourceDirectory(dir)
+      entries = await list(dir)
     } catch (error) {
+      if (error instanceof AuthError) throw error
       throw new Error(`cannot read directory ${root}: ${error instanceof Error ? error.message : String(error)}`)
     }
     for (const entry of entries) {
-      if (found.length >= DIRECTORY_MAX_FILES) return
-      const full = join(dir, entry.name)
+      if (full) return
+      const path = join(dir, entry.name)
       if (entry.isDirectory()) {
-        await walk(full, depth + 1)
+        await walk(path, depth + 1)
       } else if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
-        found.push(full)
+        if (files.length >= maximum) {
+          full = true
+          limits.add(`Partial import. Directory contains more than ${maximum} supported files.`)
+          return
+        }
+        files.push(path)
       }
     }
   }
   await walk(root, 0)
-  return found
+  return { files, limits: [...limits] }
 }
 
 export default KnowledgeService

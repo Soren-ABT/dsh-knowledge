@@ -913,7 +913,7 @@ async function route(
       const job = service.directoryImportStatus(jobId)
       // Same visibility rule as the status route: a job belongs to its base.
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('import job not found')
-      service.cancelDirectoryImport(jobId)
+      await service.cancelDirectoryImport(jobId)
       return { cancelled: true }
     }
     return undefined

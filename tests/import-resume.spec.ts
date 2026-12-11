@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -318,6 +318,23 @@ describe('directory import resume', () => {
     expect(stored?.importedBy).toBe('dave')
   }, 30_000)
 
+  it.skipIf(process.platform === 'win32')('never follows a replaced flat root across restart', async () => {
+    const source = join(home, 'interrupted')
+    const outside = join(home, 'other')
+    await mkdir(source)
+    await writeSourceFile(outside, 'private.md', 'outside')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'replaced' })
+    await records().remember({ jobId: randomUUID(), kind: 'flat', baseId: base.id, path: await realpath(source) })
+    await first.fiber.dispose()
+    await rm(source, { recursive: true })
+    await symlink(outside, source)
+    const second = await mountService()
+    await waitFor(async () => (await pendingRecords()).length === 0)
+    expect(second.service.listDocuments(base.id)).toEqual([])
+  })
+
   it('resumes a tree import through a fresh service mount using the persisted source id', async () => {
     const source = join(home, 'tree-source')
     await writeSourceFile(source, 'a.md', '# A\n\nfirst article')
@@ -567,10 +584,8 @@ describe('directory import resume', () => {
     const fastJob = await service.importDirectory({ baseId: base.id, path: fast })
     await waitFor(() => service.importJobs().find(job => job.jobId === fastJob.jobId)?.done === true)
     expect(await pendingRecords()).toContain(`${slowJob.jobId}.json`)
-    service.cancelDirectoryImport(slowJob.jobId)
+    await service.cancelDirectoryImport(slowJob.jobId)
+    expect(await pendingRecords()).not.toContain(`${slowJob.jobId}.json`)
     await waitFor(() => service.importJobs().every(job => job.done))
-    // `done` is set before the durable record is unlinked, so wait for the
-    // record cleanup rather than racing the final await.
-    await waitFor(async () => (await pendingRecords()).length === 0)
   }, 30_000)
 })

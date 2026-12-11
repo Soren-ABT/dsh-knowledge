@@ -331,6 +331,17 @@ describe('directory import concurrency', () => {
     expect(service.listChunks(docs[0]!.id).length).toBeGreaterThan(0)
   })
 
+  it('reports partial flat imports at the file limit', async () => {
+    const dir = await makeScanDir('cap', { 'one.md': 'one', 'two.md': 'two' })
+    const { service } = await mount(1)
+    Object.assign(service, { directoryMaxFiles: 1 })
+    const base = await service.createBase({ name: 'limited' })
+    const started = await service.importDirectory({ baseId: base.id, path: dir })
+    expect(started).toMatchObject({ total: 1, partial: true })
+    await waitFor(() => service.directoryImportStatus(started.jobId)?.done === true)
+    expect(service.directoryImportStatus(started.jobId)?.errors[0]?.error).toMatch(/partial import/i)
+  })
+
   it('stops scheduling new files when the job is cancelled', async () => {
     const files = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`doc-${index}.md`, markdownFor(index)]))
     const scanDir = await makeScanDir('cancel', files)

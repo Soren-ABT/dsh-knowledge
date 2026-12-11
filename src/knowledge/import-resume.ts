@@ -240,7 +240,7 @@ export class DirectoryImportResumeStore {
    * Remove one job's record. A record belonging to another store is never
    * touched, even when the job id happens to match.
    */
-  async forget(jobId: string): Promise<void> {
+  async forget(jobId: string, strict = false): Promise<void> {
     if (!JOB_ID.test(jobId)) return
     const file = join(this.directory, `${jobId}.json`)
     let record: ResumeRecord | undefined
@@ -248,14 +248,17 @@ export class DirectoryImportResumeStore {
       record = parseRecord(JSON.parse(await readFile(file, 'utf8')))
     } catch (error) {
       if (isErrno(error, 'ENOENT')) return
+      if (strict) throw new Error('Unable to confirm removal of the interrupted import')
       this.log(`could not read import resume record ${jobId}; retaining it: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
     if (record === undefined) {
+      if (strict) throw new Error('Unable to confirm removal of the interrupted import')
       this.log(`could not parse import resume record ${jobId}; retaining it`)
       return
     }
     if (!this.matchesIdentity(record)) {
+      if (strict) throw new Error('Unable to confirm removal of the interrupted import')
       this.log(`refusing to delete import resume record ${jobId}: it belongs to another store/profile`)
       return
     }
