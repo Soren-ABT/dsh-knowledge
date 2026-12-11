@@ -62,8 +62,10 @@ describe('bound directory rescan (#84)', () => {
     await vi.waitFor(() => expect(doc.body.textContent).toContain('Manuals'))
     expect(doc.querySelector('[aria-label="selectAll"]')).toBeNull()
     expect(doc.body.textContent).not.toMatch(/newGroup|sourcePathEdit|directoryBind|bulkReindex/)
-    const scan = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
-    expect(scan?.disabled).toBe(sync ? false : undefined)
+    await vi.waitFor(() => {
+      const scan = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
+      expect(scan?.disabled).toBe(sync ? false : undefined)
+    })
     // Manual sync never delegates the power to schedule service-account scans.
     expect(doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBeNull()
   })
