@@ -1243,7 +1243,7 @@ async function route(
         const config = typeof body.config === 'object' && body.config !== null
           ? body.config as BaseConfig
           : undefined
-        return service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config, user)
+        return service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config, user, disconnect)
       }
       if (['import-directory', 'import-directory-tree', 'import-path'].includes(segments[2] ?? '') && method === 'POST') {
         // `sync` is deployment-wide; the base still has to be visible to this

@@ -2174,7 +2174,7 @@ export class KnowledgeService extends Service {
   /** Cherry-style restore: re-embed every source document into a fresh base
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
-  async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig, actor?: SessionUser): Promise<KnowledgeBase> {
+  async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig, actor?: SessionUser, request?: AbortSignal): Promise<KnowledgeBase> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const source = store.getBase(sourceBaseId)
@@ -2188,19 +2188,25 @@ export class KnowledgeService extends Service {
     // Restoring can send the source to a different embedding provider. Deny
     // the entire operation before creating a destination or reading any bytes.
     const policy = accessPolicy(source)
-    if (this.authMode === 'ad') {
-      if (!actor || !await this.canAccessBase(actor, source.id)
-        || (await this.access.allowedRows(actor, sourceHeaders)).size !== sourceHeaders.length) {
-        throw new AuthError(403, 'forbidden', 'Restoring requires access to every source document')
+    const stop = new AbortController()
+    const signal = AbortSignal.any([this.shutdown.signal, stop.signal, ...(request ? [request] : [])])
+    const authorize = async (headers: readonly DocumentHeader[]) => {
+      signal.throwIfAborted()
+      if (this.authMode === 'ad' && (!actor || !await this.canAccessBase(actor, source.id, signal, true)
+        || (await this.access.allowedRows(actor, headers, signal, true)).size !== headers.length)) {
+        const error = new AuthError(403, 'forbidden', 'Restoring requires current access to every source document')
+        stop.abort(error)
+        throw error
+      }
+      signal.throwIfAborted()
+      if (policy !== accessPolicy(store.getBase(source.id))
+        || headers.some(header => !samePublication(header, documentHeaderById(store, header.id)))) {
+        const error = new ConflictError('Source changed during restore. Retry the restore.')
+        stop.abort(error)
+        throw error
       }
     }
-    const assertCurrent = (header: DocumentHeader) => {
-      const current = store.getDocument(header.id)
-      if (!current || !samePublication(header, current) || policy !== accessPolicy(store.getBase(source.id))) {
-        throw new Error('Source changed during restore. Retry the restore.')
-      }
-      return current
-    }
+    await authorize(sourceHeaders)
     const mergedConfig = mergeRestoreConfig(source.config, config)
     const restoredOwner = mergedConfig?.ownerId
     const base = await this.prepareBase({
@@ -2225,8 +2231,8 @@ export class KnowledgeService extends Service {
       const failures: string[] = []
       try {
         for (const doc of directories) {
-          await this.processingGate.wait(base.id)
-          assertCurrent(doc)
+          await this.processingGate.wait(base.id, signal)
+          await authorize([doc])
           const id = directoryIds.get(doc.id)!
           await store.putDocument({
             id,
@@ -2245,8 +2251,9 @@ export class KnowledgeService extends Service {
         }
         for (const header of sourceHeaders) {
           if (header.sourceType === 'directory') continue
-          await this.processingGate.wait(base.id)
-          const doc = assertCurrent(header)
+          await this.processingGate.wait(base.id, signal)
+          await authorize([header])
+          const doc = store.getDocument(header.id)!
           const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
           if (!text.trim() || (doc.incomplete && !doc.rawText) || doc.processing?.completeness === 'partial') {
             failures.push(`${doc.title}: source is empty or incomplete`)
@@ -2258,7 +2265,8 @@ export class KnowledgeService extends Service {
           if (store.raw !== undefined && doc.rawFilePath !== undefined) {
             const storage = store.raw
             const ext = rawExtensionOf(doc.rawFilePath)
-            rawFilePath = await this.withStoredSource(base.id, doc.rawFilePath, undefined, this.shutdown.signal, async bytes => {
+            rawFilePath = await this.withStoredSource(base.id, doc.rawFilePath, undefined, signal, async bytes => {
+              await authorize([header])
               restoredHash ??= sha256Bytes(bytes)
               return storage.write(base.id, crypto.randomUUID(), ext, bytes)
             }, restoredHash)
@@ -2267,9 +2275,9 @@ export class KnowledgeService extends Service {
           try {
             const processed = doc.processing ? await this.artifacts.copyRevision(
               source.id, doc.id, doc.processing, base.id, documentId) : undefined
-            assertCurrent(header)
+            await authorize([header])
             const next = await this.ingestDocument({
-              documentId, processed,
+              documentId, processed, authorize: () => authorize([header]),
               baseId: base.id,
               title: doc.title,
               sourceType: doc.sourceType,
@@ -2293,7 +2301,7 @@ export class KnowledgeService extends Service {
               ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
               ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
               text,
-            })
+            }, signal)
             if (next.embeddingError) throw new Error(next.embeddingError)
             restored += 1
           } catch (error) {
@@ -2305,12 +2313,13 @@ export class KnowledgeService extends Service {
             }
             await this.deleteOrphanArtifacts(base.id, documentId)
             if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
+            signal.throwIfAborted()
           }
         }
         if (failures.length > 0) {
           throw new Error(`restore failed for ${failures.length} of ${restored + failures.length} documents. ${failures.slice(0, 5).join(', ')}`)
         }
-        for (const doc of sourceHeaders) assertCurrent(doc)
+        await authorize(sourceHeaders)
         await store.putBase(base)
       } catch (error) {
         // A fatal failure (storage, raw copy) must not leave a half-restored base
@@ -7562,12 +7571,12 @@ export class KnowledgeService extends Service {
       && samePublication(document, documentHeaderById(store, documentId))
   }
 
-  async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal): Promise<boolean> {
+  async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
     const base = this.requireStore().getBase(baseId)
     if (base === undefined) return false
     if (!this.ownerAllows(user, base)) return false
     if (this.authMode !== 'ad') return true
-    return await this.access.baseVisible(user, base, signal) && accessPolicy(base) === accessPolicy(this.requireStore().getBase(baseId))
+    return await this.access.baseVisible(user, base, signal, fresh) && accessPolicy(base) === accessPolicy(this.requireStore().getBase(baseId))
   }
 
   /** Best-effort in-app notification for long-running work. */
@@ -8108,6 +8117,7 @@ export class KnowledgeService extends Service {
     urlTitleOverride?: boolean
     parentDirectoryId?: string
     text: string
+    authorize?: () => Promise<void>
     documentId?: string
     processed?: ProcessedFile
     /** Base-relative path of the persisted original source bytes (file docs). */
@@ -8134,6 +8144,7 @@ export class KnowledgeService extends Service {
     quota?: ImportQuota
   }, signal?: AbortSignal): Promise<KnowledgeDocument> {
     await this.processingGate.wait(input.baseId, signal)
+    if (input.authorize) await input.authorize()
     const store = this.requireStore()
     const config = this.getConfigFor(input.baseId)
     const contentHash = sha256(input.text)
@@ -8242,7 +8253,7 @@ export class KnowledgeService extends Service {
       signal = controller.signal
     }
     try {
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision, input.authorize)
       signal.throwIfAborted()
       // A delete that landed mid-embedding must not resurrect the row nor write
       // chunks under a deleted base (Cherry's deleting-guard).
@@ -8291,6 +8302,7 @@ export class KnowledgeService extends Service {
       let document: KnowledgeDocument
       try {
         document = await this.withBaseWriteLock(half.baseId, async () => {
+          if (input.authorize) await input.authorize()
           signal.throwIfAborted()
           const current = store.getDocument(half.id)
           if (!current || current.baseId !== half.baseId || current.createdAt !== half.createdAt
@@ -8377,6 +8389,7 @@ export class KnowledgeService extends Service {
     onBatch?: (chunks: KnowledgeChunk[]) => Promise<void>,
     signal?: AbortSignal,
     processingRevision?: string,
+    authorize?: () => Promise<void>,
   ): Promise<{ chunks: KnowledgeChunk[]; embeddingError?: string; embeddingErrorCode?: 'dimension_mismatch' | 'embedding_provider' }> {
     await this.processingGate.wait(baseId, signal)
     let preparingError: unknown
@@ -8412,7 +8425,7 @@ export class KnowledgeService extends Service {
             const batch = segments.slice(i, i + batchSize)
             let embedded: number[][]
             try {
-              embedded = await this.embedWithRetry(config, batch.map(segment => segment.text), assertEncoder, signal)
+              embedded = await this.embedWithRetry(config, batch.map(segment => segment.text), assertEncoder, signal, authorize)
             } catch (error) {
               batchSize = this.reduceEmbeddingBatchSize(error, batch.length, signal)
               continue
@@ -8536,7 +8549,7 @@ export class KnowledgeService extends Service {
         let completed = 0
         await runEmbeddingWindow(need.length, batchSize, window, async (start, end) => {
           const batch = embeddingIndexes.slice(start, end)
-          const vectors = await this.embedWithRetry(config, embeddingTexts.slice(start, end), assertEncoder, signal)
+          const vectors = await this.embedWithRetry(config, embeddingTexts.slice(start, end), assertEncoder, signal, authorize)
           if (vectors.length !== batch.length) throw new Error('embedding provider returned the wrong number of vectors')
           // Same-width guarantee across the whole batch (a provider mixing
           // widths would poison every vector comparison in the store).
@@ -8670,12 +8683,14 @@ export class KnowledgeService extends Service {
    * degrading a whole import to lexical-only. An external abort (delete)
    * interrupts the request chain immediately.
    */
-  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], assertEncoder: () => void, signal?: AbortSignal): Promise<number[][]> {
+  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], assertEncoder: () => void, signal?: AbortSignal, authorize?: () => Promise<void>): Promise<number[][]> {
     let attempt = 1
     for (;;) {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
       try {
         const embed = async (owner: AbortSignal) => {
+          if (authorize) await authorize()
+          owner.throwIfAborted()
           assertEncoder()
           const result = await this.embedTextsOnce(config, texts, owner)
           assertEncoder()

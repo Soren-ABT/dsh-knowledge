@@ -127,7 +127,7 @@ export class AccessController {
   }
 
   /** True when the base itself is reachable by this principal. */
-  async baseVisible(user: SessionUser | undefined, base: KnowledgeBase, signal?: AbortSignal): Promise<boolean> {
+  async baseVisible(user: SessionUser | undefined, base: KnowledgeBase, signal?: AbortSignal, fresh = false): Promise<boolean> {
     if (this.deps.authMode() !== 'ad') return true
     if (base.config?.shared === true) return true
     // A graph base is visible so the panel can show its sync status; its
@@ -138,7 +138,7 @@ export class AccessController {
     const parts = splitParts(smb.prefix)
     if (parts === undefined) return false
     const probe: Probe = { server: smb.server, share: smb.share, parts, directory: true }
-    const results = await this.check(user, [probe], false, signal)
+    const results = await this.check(user, [probe], false, signal, fresh)
     return results[0] === true
   }
 
@@ -180,7 +180,7 @@ export class AccessController {
 
   /** Only accept rows from an authoritative store snapshot. Reusing them
    * avoids loading every full document again for AD prefiltering. */
-  async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[], signal?: AbortSignal): Promise<Set<string>> {
+  async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[], signal?: AbortSignal, fresh = false): Promise<Set<string>> {
     if (this.deps.authMode() !== 'ad') return new Set(rows.map(doc => doc.id))
     signal?.throwIfAborted()
     const allowed = new Set<string>()
@@ -213,7 +213,7 @@ export class AccessController {
     }
     if (probes.size > 0) {
       const entries = [...probes.values()]
-      const results = await this.check(user, entries.map(entry => entry.probe), false, signal)
+      const results = await this.check(user, entries.map(entry => entry.probe), false, signal, fresh)
       results.forEach((granted, index) => {
         if (granted) for (const id of entries[index]!.ids) allowed.add(id)
       })
@@ -221,7 +221,7 @@ export class AccessController {
     return allowed
   }
 
-  private async check(user: SessionUser | undefined, probes: readonly Probe[], strict = false, signal?: AbortSignal): Promise<boolean[]> {
+  private async check(user: SessionUser | undefined, probes: readonly Probe[], strict = false, signal?: AbortSignal, fresh = false): Promise<boolean[]> {
     signal?.throwIfAborted()
     const ticket = user?.ticket
     const ad = this.deps.ad()
@@ -235,7 +235,7 @@ export class AccessController {
     const keys = probes.map(probe => JSON.stringify([user.id, ticket, probeDigest(probe)]))
     const now = this.now()
     const results: Array<boolean | undefined> = keys.map(key => {
-      const cached = this.cache.get(key)
+      const cached = fresh ? undefined : this.cache.get(key)
       return cached !== undefined && cached.until > now ? cached.allowed : undefined
     })
     const missing = results.flatMap((value, index) => value === undefined ? [index] : [])

@@ -647,6 +647,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(await response).toBe(401)
   })
 
+  it.each(['session', 'source grant'])('cancels a long restore after its %s is revoked and keeps the destination unpublished', async reason => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const read = store.raw!.read.bind(store.raw)
+    const send = vi.spyOn(service as unknown as { embedTextsOnce: (...args: unknown[]) => Promise<number[][]> }, 'embedTextsOnce')
+    const readOnce = vi.spyOn(store.raw!, 'read').mockImplementationOnce(async (...args) => {
+      const bytes = await read(...args)
+      if (reason === 'session') await service.logout(tokenFromCookie(cookie))
+      else vi.spyOn(service.auth.backend!, 'checkAccess').mockImplementation(async (_ticket, probes) => probes.map(() => false))
+      return bytes
+    })
+    const result = await call(root, 'POST', '/bases/' + engineeringBaseId + '/restore', { cookie, body: { name: 'unpublished restore' } })
+    expect(readOnce).toHaveBeenCalled()
+    expect(result.status).toBe(reason === 'session' ? 401 : 403)
+    expect(send).not.toHaveBeenCalled()
+    expect(store.listBases().some(base => base.name === 'unpublished restore')).toBe(false)
+  })
+
   it('withholds an in-flight download when its original session ends', async () => {
     const { root, service, pubId } = await adFixture()
     const cookie = await login(root, 'alice', 'alice-pw')
