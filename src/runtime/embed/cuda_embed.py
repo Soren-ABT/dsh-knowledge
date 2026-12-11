@@ -101,13 +101,14 @@ class GraphCache:
             return output.cpu().numpy()
 
 
+replayed_texts = 0
 graph_cache = None
 graph_enabled = os.environ.get("DSH_KNOWLEDGE_CUDA_GRAPHS", "1") == "1"
 
 
 @torch.inference_mode()
 def packed(texts):
-    global graph_cache, graph_enabled
+    global graph_cache, graph_enabled, replayed_texts
     items = tokenizer(texts, truncation=True, max_length=512, return_attention_mask=False)["input_ids"]
     lengths = [len(item) for item in items]
     if not all(lengths):
@@ -117,7 +118,9 @@ def packed(texts):
         try:
             if graph_cache is None:
                 graph_cache = GraphCache()
-            return graph_cache.run(items, lengths, (sum(lengths) // 256 + 1) * 256)
+            result = graph_cache.run(items, lengths, (sum(lengths) // 256 + 1) * 256)
+            replayed_texts += len(texts)
+            return result
         except Exception as error:
             graph_enabled = False
             graph_cache = None
@@ -190,8 +193,13 @@ def infer(texts):
 benchmark_runtime = None
 if os.environ.get('DSH_KNOWLEDGE_BENCHMARK_NONCE'):
     import transformers
+    from importlib.metadata import version, PackageNotFoundError
+    try:
+        triton_version = version('triton')
+    except PackageNotFoundError:
+        triton_version = ''
     benchmark_runtime = {
-        'versions': {'python': sys.version.split()[0], 'transformers': transformers.__version__, 'torch': str(torch.__version__), 'cuda': str(torch.version.cuda), 'device': torch.cuda.get_device_name(0)},
+        'versions': {'python': sys.version.split()[0], 'transformers': transformers.__version__, 'torch': str(torch.__version__), 'cuda': str(torch.version.cuda), 'device': torch.cuda.get_device_name(0), 'capability': '.'.join(map(str, torch.cuda.get_device_capability(0))), 'triton': triton_version},
         'affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else [],
     }
 
@@ -204,8 +212,10 @@ for line in sys.stdin:
         vectors = infer(texts) if texts else []
         reply = {"id": request["id"], "dims": 1024, "device": "GPU.1"}
         if benchmark_runtime is not None:
-            reply['runtime'] = benchmark_runtime
-            benchmark_runtime = None
+            reply['runtime'] = {**benchmark_runtime, 'execution': {
+                'attention': 'packed' if embed is packed else 'sdpa', 'fused': fused is not None,
+                'graphs': graph_enabled, 'replayedTexts': replayed_texts,
+            }}
         if texts and request.get("format") == "f32le":
             reply["vectorsF32"] = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
         else:

@@ -45,7 +45,7 @@ export class IgpuEmbedder {
   private child: ChildProcess | undefined
   private readonly pending = new Map<number, Pending>()
   private lastDevice: string | undefined
-  runtime?: { versions: Record<string, string>; affinity: number[] }
+  runtime?: { versions: Record<string, string>; affinity: number[]; execution?: { attention: string; fused: boolean; graphs: boolean; replayedTexts: number } }
   private sequence = 0
   private incarnation = 0
   private readonly retiring = new Set<Promise<void>>()

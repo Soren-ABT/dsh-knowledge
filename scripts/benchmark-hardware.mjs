@@ -109,10 +109,17 @@ function topology({ lanes, modelDir: defaultDir }) {
     && new Set(cpus.flat()).size === 20, 'CPU workers must report 20 distinct cores from the running processes')
   for (const lane of lanes) {
     const versions = lane.runtime?.versions
+    if (lane.backend === 'cuda') {
+      assert(/Blackwell/i.test(versions?.device ?? '') && versions.capability === '12.0' && versions.triton,
+        'Expected the Blackwell workstation GPU with compute capability 12.0 and Triton')
+      const run = lane.runtime.execution
+      assert(run?.attention === 'packed' && run.fused === true && run.graphs === true &&
+        Number.isSafeInteger(run.replayedTexts) && run.replayedTexts >= 0, 'CUDA inference path degraded')
+    }
     assert(versions?.python && versions.transformers &&
       (lane.backend === 'cuda' ? versions.torch && versions.cuda && versions.device : versions.openvino && versions.numpy), 'Missing worker provenance')
   }
-  return lanes.map(({ device, backend, threads, modelDir, runtime }) => [device, backend, threads, modelDir ?? defaultDir, runtime])
+  return lanes.map(({ device, backend, threads, modelDir, runtime }) => [device, backend, threads, modelDir ?? defaultDir, runtime.versions, runtime.affinity])
 }
 
 // A labeled search exercises the actual hybrid engine on each hardware arm.
@@ -235,7 +242,9 @@ try {
     const texts = lane.completed - old.completed
     assert(texts > 0, 'Worker did not contribute: ' + lane.device)
     byDevice[lane.device] = (byDevice[lane.device] ?? 0) + texts
-    return { device: lane.device, backend: lane.backend, runtime: lane.runtime, threads: lane.threads, texts, cosine: lane.cosine }
+    const replayedTexts = lane.backend === 'cuda' ? lane.runtime.execution.replayedTexts - old.runtime.execution.replayedTexts : undefined
+    if (replayedTexts !== undefined) assert(replayedTexts > 0 && replayedTexts <= texts, 'No valid graph replay measured during the import')
+    return { device: lane.device, backend: lane.backend, runtime: lane.runtime, threads: lane.threads, texts, replayedTexts, cosine: lane.cosine }
   })
   const total = Object.values(byDevice).reduce((sum, n) => sum + n, 0)
   if (snapshot) await backup(db, snapshot)

@@ -74,6 +74,11 @@ def common_workers(report):
         counts[device] += worker["texts"]
         if device == "GPU.1":
             require(worker["backend"] == "cuda" and versions["cuda"] and versions["torch"] and versions["device"], "Invalid CUDA worker")
+            run = runtime["execution"]
+            require("blackwell" in versions["device"].lower() and versions["capability"] == "12.0" and versions["triton"],
+                    "Unexpected CUDA hardware or runtime")
+            require(run["attention"] == "packed" and run["graphs"] is True and run["fused"] is True and
+                    0 < worker["replayedTexts"] <= min(run["replayedTexts"], worker["texts"]), "Unverified CUDA acceleration")
             continue
         require(worker["backend"] == "openvino" and versions["openvino"] and versions["numpy"], "Invalid OpenVINO worker")
         if device == "CPU":
