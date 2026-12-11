@@ -2,6 +2,12 @@
 
 The [architecture map](architecture.md) identifies the owner and contract of each processing stage. This runbook takes an IT operator from an empty test profile to a verified deployment. It also explains what the plugin can establish during an investigation. Keep the live service on its approved release until the staging checks and your change approval are complete.
 
+## Protect local data and verify restores
+
+Use a private service account. Restrict access to the whole profile, backup location, model cache and custom storage paths. New SQLite files, originals and parsed artifacts on POSIX systems are created with owner-only access. The plugin leaves existing permissions and administrator-owned parent directories unchanged. Check older files separately. Use equivalent account permissions on Windows.
+
+If startup reports a missing base or mismatched database, stop that profile and restore the catalog, database, ownership records, jobs and originals from the same snapshot. A partial catalog can have valid entries and still omit an entire library. Keep the original filename and verify document counts and a known citation in an isolated profile before reopening access. Never delete an ownership record to bypass a mismatch.
+
 ## Install into a separate profile
 
 1. Select a distinct `DSH_HOME`, profile name, loopback port, and storage locations for staging. Record the target plugin commit and package version. A version string by itself can identify more than one development build.

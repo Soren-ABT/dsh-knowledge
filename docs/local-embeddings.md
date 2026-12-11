@@ -39,6 +39,8 @@ discrete worker and CUDA uses the first visible NVIDIA device. The primary
 worker tries native inference when configured, then the OpenVINO IR, then
 a sibling `<modelDir>-int8` or `model-int8` export if present. Alternate
 weights must reach 0.99 cosine against a CPU reference before serving texts.
+Before compilation, the OpenVINO fallback verifies the NVIDIA adapter against the visible CUDA device by UUID or PCI address. An unknown or mismatched identity leaves that lane unavailable.
+
 The native worker loads local safetensors, uses FP16 weights and last-token
 pooling, and normalizes 1,024-dimensional vectors in FP32. With compatible
 PyTorch and Transformers it packs variable-length passages together with

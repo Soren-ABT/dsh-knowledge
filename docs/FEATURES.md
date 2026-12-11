@@ -40,7 +40,7 @@ Physical CUDA memory checks identify the worker device by UUID. The viewer rende
 
 Parallel imports of one mapped path share a document ID. Separate paths keep their own permissions even when their bytes match. Resumed delegated work verifies access to the named file and its digest again before provider dispatch and publication. An authorized edit is checked against its new bytes. Search rechecks the current document permissions and revision after reranking using indexed metadata.
 
-Local folder imports share a bounded source buffer and release it after extraction. Reading original PDFs has a separate bounded allocation. Startup recovery reads staged document metadata independently of its vectors. An active store checkpoints large SQLite write-ahead logs on a short-lived worker. Jobs report skipped, failed and unstarted files separately after a quota stop. Office and EPUB imports use the package reading order. Scrolling citations share short-lived PDF data and keep each highlight in its own page coordinates. Closing the last viewer cancels its outstanding OCR.
+Local folder imports and Graph downloads share a bounded source buffer and release it after extraction. Reading original PDFs has a separate bounded allocation. Startup recovery reads staged document metadata independently of its vectors. An active store checkpoints large SQLite write-ahead logs on a short-lived worker. Jobs report skipped, failed and unstarted files separately after a quota stop. Office and EPUB imports use the package reading order. Scrolling citations share short-lived PDF data and keep each highlight in its own page coordinates. Closing the last viewer cancels its outstanding OCR.
 
 ## 1. Architecture
 
@@ -814,9 +814,9 @@ actual chunk counts.
 
 | Condition | Action |
 |---|---|
-| Base table is empty while documents exist | Refuse all removals; return `{removed: 0, resume: []}`. |
-| Removal count reaches `max(50, 10% of documents)` | Stop the pass and log the limit. |
-| Document's `baseId` has no base | Delete chunks, delete row, discard generations. |
+| The domain identity differs from SQLite, or the catalog omits an indexed base | Suspend library operations and preserve the data until the matching backup is restored. |
+| Removal count reaches `max(50, 10% of documents)` | Stop removing placeholders. |
+| A durable deletion record exists and its base is absent from the paired catalog | Finish the recorded base deletion. |
 | Published generation is awaiting metadata | Skip; the journal pass owns it. |
 | `sourceType: 'directory'` | Skip. |
 | `errorCode: 'parse_failed'` | Skip; never re-run a paid processor at boot. |
@@ -847,8 +847,7 @@ boot.
 
 ### 3.6 Orphan cleanup
 
-- `reconcileOrphanChunks` removes chunk sets whose document row or base no
-  longer exists. It refuses when the document table is empty and the orphan
+- `reconcileOrphanChunks` removes chunk sets whose document row no longer exists in a verified base. It refuses when the document table is empty and the orphan
   count is positive. It also refuses a single pass larger than
   `max(50, 10% of documents)` and asks for an explicit cleanup instead.
 - `reconcileOrphanRaws` removes raw files not referenced by a live document or
@@ -911,12 +910,7 @@ delete never reports failure because reclamation failed.
 
 ### 3.9 Backup and restore
 
-The durable set is: the domain unit (bases, config, admin hash), the chunk
-database including its `-wal` and `-shm` files or a checkpointed copy, the raw
-store, and the artifact store. Copying only `knowledge-chunks.sqlite` while WAL
-is active can lose recent writes. A mismatched restore can trigger orphan
-cleanup. `docs/REVIEW.md` discusses this; the code does not enforce a consistent
-backup set.
+Stop the profile and copy the domain unit (bases, settings, admin hash and database identity), the SQLite database and its sidecars, the ownership receipt, originals, artifact directories, job records and any `knowledge-stores` directories as one set. Restore them together, preserving the database filename. Copying only the main database while WAL is active can lose recent writes. Startup checks the database identity and base inventory before recovery. Files from different dates can still share an identity. Always verify a restore in an isolated profile.
 
 ### 3.10 Multi-process caveats
 

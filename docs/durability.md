@@ -30,19 +30,11 @@ skips any document that a live import or reindex already owns.
 
 ## Startup recovery
 
-Three routines touch the index at boot, and each fails closed:
+Before recovery, the plugin checks the SQLite identity saved in the domain and verifies that the catalog covers every indexed, staged and pending base. Older profiles acquire the identity on their first successful pairing. A missing base, even in a nonempty catalog, stops library startup. The exception is an explicit base deletion recorded in the paired database. When its base row is gone, startup finishes that deletion. If the row survived, startup cancels the deletion record.
 
-1. `recoverDocumentGenerations` replays the journal. It deletes chunks only for
-   a missing target, a missing base, or a stale `createdAt`.
-2. `recoverInterruptedImports` deletes documents when their base is absent or
-   when a placeholder never persisted a source; both cases are unrecoverable.
-   It caps one pass at `max(50, 10% of documents)` and refuses to remove
-   anything when the base table is empty while documents exist.
-3. `reconcileOrphanChunks` refuses to delete chunk sets when document metadata
-   is empty, or when a pass would remove more than `max(50, 10%)` of them.
-
-Both destructive paths log `dsh-knowledge: refusing ...` and return zero rather
-than wiping a live index.
+1. `recoverDocumentGenerations` replays pending publication acknowledgements. A missing document or replaced target can invalidate a generation. An empty document inventory suspends destructive replay.
+2. `recoverInterruptedImports` removes old placeholders that never persisted a source or index. Each pass is capped at `max(50, 10% of documents)`.
+3. `reconcileOrphanChunks` skips cleanup if the document inventory is empty or the number of unmatched chunk sets exceeds the same limit.
 
 ## Observed checklist
 
@@ -91,7 +83,7 @@ over.
 
 The first database in a storage directory keeps the existing `knowledge-raw` and `knowledge-artifacts` paths. A `knowledge-store-owner.json` receipt binds them to that database’s filename and persistent identity. Additional new databases in the same directory use private material directories under `knowledge-stores`. Keep those directories and their receipts in the backup. If older populated databases previously shared a directory, restore each database with its own originals and parsed evidence in a separate directory. Keep its filename. A mismatched receipt or ambiguous legacy inventory stops opening the store. Removing a receipt is unsafe while ownership is uncertain.
 
-If SQLite contains indexed data and the domain has no bases, the library reports storage unavailable until the matching metadata is restored. It preserves the default and job records. An empty document inventory for a base also suspends artifact orphan cleanup. With a positive inventory, the plugin checks seven-day-old candidates twice, skips a base if its eligible count exceeds its allowance, and removes at most 1,000 trees per startup. Live and staged references remain protected. A newly approved rescan of an edited SMB source independently verifies the current named file before processing it.
+If the domain omits any indexed base without a recorded deletion, the library reports storage unavailable until the matching metadata is restored. It preserves the default and job records. An empty document inventory for a base also suspends artifact orphan cleanup. With a positive inventory, the plugin checks seven-day-old candidates twice, skips a base if its eligible count exceeds its allowance, and removes at most 1,000 trees per startup. Live and staged references remain protected. A newly approved rescan of an edited SMB source independently verifies the current named file before processing it.
 
 ## Backup
 

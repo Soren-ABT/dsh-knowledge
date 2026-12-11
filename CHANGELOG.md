@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Stop recovery when a partial restore omits an indexed base. Pair the catalog with its database and finish only recorded base deletions. Protect newly created local files and count parallel artifact removals accurately.
+- Limit concurrent Graph downloads to the shared source memory budget. Release original bytes before embedding and follow package relationships to relocated spreadsheet and presentation parts.
+- Keep legacy PDF citations readable when switching to extracted text. Preserve the underlying processor error when a failed import has no saved text.
+- Match the OpenVINO fallback to the selected NVIDIA adapter, verify the complete tokenizer inventory on explicit restore and recognize both Linux NPU device paths.
+
 - Verify the current edited file when a delegated SMB rescan or recovery replaces an older revision. A later definitive Graph change can settle an earlier failed event for the same file, including across bounded sync runs.
 - Tie originals and parsed artifacts to the SQLite database that owns them. Incomplete metadata no longer discards saved jobs, defaults or evidence. Large orphan cleanup passes are withheld.
 - Resolve the physical CUDA device before admitting a memory-sensitive embedding or OCR worker. The worker uses that same UUID.

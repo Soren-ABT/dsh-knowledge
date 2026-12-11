@@ -769,7 +769,7 @@ Base creation, deletion, sharing, document uploads, and downloads are not writte
 
 ### Managing large local imports
 
-The plugin reads local files in blocks and hashes unchanged sources while scanning. Its default budget is 512 MiB of live path-source buffers across jobs. To import a larger single file, set `DSH_KNOWLEDGE_SOURCE_BUFFER_MIB` in the host environment before starting the isolated profile. The supported range is 1–4096 MiB. Leave additional memory for the parser, workers and database.
+The plugin reads local files in blocks and hashes unchanged sources while scanning. Its default budget is 512 MiB shared across local source reads and Graph downloads. A Graph file reserves its reported size or, if unknown, up to the 50 MiB per-file limit. Its reservation ends after extraction. An oversized or changed response cannot exceed the reserved space. To import a larger single file, set `DSH_KNOWLEDGE_SOURCE_BUFFER_MIB` in the host environment before starting the isolated profile. The supported range is 1–4096 MiB. Leave additional memory for the parser, workers and database.
 
 If a quota stops an import, the panel shows how many files were never started. The service keeps its recovery record. Raise the limit or free space before retrying. Use the job cancel endpoint to discard an outstanding partial job.
 
@@ -1294,7 +1294,7 @@ These guards refuse destructive or surprising actions instead of repairing them 
 | Guard | What it refuses | Why |
 | --- | --- | --- |
 | Store open failure | Does not substitute an in-memory store | An empty in-memory library would look valid while the data is on disk, and later writes would be discarded. The plugin stays alive and returns 503 `storage_unavailable` |
-| Interrupted-import recovery with an empty base table | Refuses to delete documents when `listBases()` is empty | A metadata read failure would make every document look like an orphan |
+| Incomplete restore or mismatched database | Library startup stops if any indexed base lacks matching metadata, except for a recorded deletion | Restore the matching profile and database together |
 | Recovery removal cap | Stops after `max(50, 10% of documents)` removals | A recovery pass must not become the largest deleter in the database |
 | Orphan-chunk cleanup with empty document metadata | Refuses to remove chunks | A metadata hiccup would otherwise wipe the index |
 | Orphan-chunk cleanup cap | Refuses to remove more than `max(50, 10% of documents)` chunk sets in one pass | Larger cleanup needs an explicit operator decision |
