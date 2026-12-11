@@ -61,7 +61,7 @@ export interface HttpFetchOptions {
   /** External abort (e.g. a delete cancelling an in-flight paid request). */
   signal?: AbortSignal
   /** Validate current permission to send the body, after DNS and before each attempt. */
-  beforeSend?: () => void
+  beforeSend?: () => void | Promise<void>
   /** Pin the transport (URL imports resolve every address before connecting). */
   dispatcher?: Dispatcher
 }
@@ -77,13 +77,19 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
   let lastError: unknown
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     throwIfAborted(signal)
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      lastError = new DOMException('The operation timed out', 'TimeoutError')
+      break
+    }
+    const grant = options.beforeSend?.()
+    if (grant) await grant
+    throwIfAborted(signal)
     const remainingMs = deadlineAt !== undefined ? Math.ceil(deadlineAt - Date.now()) : timeoutMs
     if (remainingMs <= 0) {
       lastError = new DOMException('The operation timed out', 'TimeoutError')
       break
     }
     const attemptTimeoutMs = Math.max(1, Math.min(timeoutMs, remainingMs))
-    options.beforeSend?.()
     try {
       return await fetch(url, {
         method,

@@ -342,6 +342,9 @@ export async function buildAutoRetrieveMessage(
             timeoutMs: remainingMs,
             deadlineAt,
             retries: 0,
+            beforeSend: () => {
+              if (!scored.every(candidate => accepts(candidate.hit.docId))) throw new Error('Rerank passage access changed')
+            },
             signal: rerankSignal,
           },
         ), rerankSignal)

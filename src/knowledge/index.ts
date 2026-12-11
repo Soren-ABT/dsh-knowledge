@@ -9044,7 +9044,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Embed one batch through the configured provider (empty input → empty output). */
-  private async embedTextsOnce(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+  private async embedTextsOnce(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal, beforeSend?: () => Promise<void>): Promise<number[][]> {
     if (texts.length === 0) return []
     const embed = (batch: readonly string[]): Promise<number[][]> => embedTexts(
       config.embeddingProvider,
@@ -9052,7 +9052,7 @@ export class KnowledgeService extends Service {
       config.embeddingModel,
       config.embeddingApiKey,
       batch,
-      signal, undefined, this.runtimeFor(config), 'bulk',
+      signal, undefined, this.runtimeFor(config), 'bulk', beforeSend,
     )
     if (config.embeddingProvider !== 'local' || (this.acceleratorFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder)) return embed(texts)
     const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
@@ -9076,10 +9076,10 @@ export class KnowledgeService extends Service {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
       try {
         const embed = async (owner: AbortSignal) => {
-          if (authorize) await authorize()
+          if (authorize && config.embeddingProvider === 'local') await authorize()
           owner.throwIfAborted()
           assertEncoder()
-          const result = await this.embedTextsOnce(config, texts, owner)
+          const result = await this.embedTextsOnce(config, texts, owner, authorize)
           assertEncoder()
           return result
         }
