@@ -2,7 +2,7 @@
  * A pull that receives headers and then stalls must be abandoned by the
  * inactivity watchdog, not left waiting for the six-hour hard timeout.
  */
-import { activeOllamaPulls, cancelOllamaPull, getOllamaPullStatus, ollamaPullId, pullOllamaModel } from '../src/knowledge/ollama.js'
+import { activeOllamaPulls, cancelOllamaPull, getOllamaPullStatus, startOllamaPull, pullOllamaModel } from '../src/knowledge/ollama.js'
 import { createServer } from 'node:http'
 import { afterAll as vitestAfterAll, beforeAll, expect, it, vi } from 'vitest'
 import type { AddressInfo } from 'node:net'
@@ -52,8 +52,9 @@ it('accepts a final record without a newline and verifies an unconfirmed cached 
   const sender = vi.fn(async (input: string) => input.endsWith('/api/tags') ? Response.json({ models: installed.map(name => ({ name })) }) : new Response(body))
   vi.stubGlobal('fetch', sender)
   try {
-    await pullOllamaModel(model, endpoint)
-    expect(getOllamaPullStatus(model, ollamaPullId(model, endpoint)).status).toBe('ready')
+    const initial = startOllamaPull(model, endpoint)
+    await initial.task
+    expect(getOllamaPullStatus(model, initial.jobId).status).toBe('ready')
     expect(sender).toHaveBeenCalledTimes(1)
     body = '{"status":"pulling"}'
     await expect(pullOllamaModel(model, endpoint)).rejects.toThrow(/confirming/)
@@ -78,15 +79,42 @@ it('isolates two active pulls of one model by endpoint and cancels only the sele
   })
   vi.stubGlobal('fetch', send)
   try {
-    const first = pullOllamaModel(model, bases[0]!), same = pullOllamaModel(model + ':latest', bases[0]! + '/')
-    const other = pullOllamaModel(model, bases[1]!)
+    const first = startOllamaPull(model, bases[0]!), same = startOllamaPull(model + ':latest', bases[0]! + '/')
+    expect(first.jobId).toBe(same.jobId)
+    const other = startOllamaPull(model, bases[1]!)
     expect(activeOllamaPulls().filter(job => job.model === model)).toHaveLength(2)
     expect(send).toHaveBeenCalledTimes(2)
-    cancelOllamaPull(model, ollamaPullId(model, bases[0]!))
-    await Promise.all([first, same])
-    expect(getOllamaPullStatus(model, ollamaPullId(model, bases[1]!)).status).toBe('pulling')
+    cancelOllamaPull(model, first.jobId)
+    await Promise.all([first.task, same.task])
+    expect(getOllamaPullStatus(model, other.jobId).status).toBe('pulling')
     second()
-    await other
-    expect(getOllamaPullStatus(model, ollamaPullId(model, bases[1]!)).status).toBe('ready')
+    await other.task
+    expect(getOllamaPullStatus(model, other.jobId).status).toBe('ready')
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('serializes an immediate retry and ignores a delayed cancel of the previous attempt', async () => {
+  let finishOld!: () => void, finishNew!: () => void
+  const send = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+    if (send.mock.calls.length === 1) {
+      init.signal?.addEventListener('abort', () => { finishOld = () => reject(new Error('cancelled')) }, { once: true })
+    } else finishNew = () => resolve(new Response('{"status":"success"}'))
+  }))
+  vi.stubGlobal('fetch', send)
+  try {
+    const model = 'retry-job', endpoint = 'https://fixture.test'
+    const first = startOllamaPull(model, endpoint)
+    cancelOllamaPull(model, first.jobId)
+    const next = startOllamaPull(model, endpoint)
+    expect(next.jobId).not.toBe(first.jobId)
+    expect(send).toHaveBeenCalledTimes(1)
+    finishOld()
+    await first.task
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    cancelOllamaPull(model, first.jobId)
+    expect(getOllamaPullStatus(model, next.jobId).status).toBe('pulling')
+    finishNew()
+    await next.task
+    expect(getOllamaPullStatus(model, next.jobId).status).toBe('ready')
   } finally { vi.unstubAllGlobals() }
 })

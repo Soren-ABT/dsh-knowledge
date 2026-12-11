@@ -6,7 +6,8 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
-import { createHash } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { ollamaBase } from '../ollama-endpoint.js'
 import { nativeState } from './native-scope.js'
 import { errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
 import { readJsonResponse } from './response-body.js'
@@ -34,29 +35,21 @@ interface PullJob {
   controller?: AbortController
   task?: Promise<void>
 }
-class OllamaPulls { readonly jobs = new Map<string, PullJob>() }
+class OllamaPulls {
+  readonly jobs = new Map<string, PullJob>()
+  readonly latest = new Map<string, PullJob>()
+}
 const idleStatus = (): OllamaPullStatus => ({ status: 'idle', progress: 0, message: '' })
 
-function ollamaBase(raw: string): string {
-  const url = new URL(raw.trim() || 'http://127.0.0.1:11434')
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('Ollama requires an HTTP(S) base URL without credentials, query or fragment')
-  }
-  return url.href.replace(/\/+$/, '')
-}
 function modelTag(model: string): string {
   const name = model.trim()
   return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : name + ':latest'
 }
-/** A model can be installed independently on several servers in the same profile. */
-export function ollamaPullId(model: string, baseUrl: string): string {
-  return createHash('sha256').update(JSON.stringify([ollamaBase(baseUrl), modelTag(model)])).digest('hex')
-}
 function findJob(model: string, jobId?: string): PullJob | undefined {
-  const jobs = nativeState(OllamaPulls).jobs
+  const { jobs, latest } = nativeState(OllamaPulls)
   const matches = (job: PullJob | undefined) => job && modelTag(job.model) === modelTag(model)
   if (jobId !== undefined) { const job = jobs.get(jobId); return matches(job) ? job : undefined }
-  const named = [...jobs.values()].filter(matches)
+  const named = [...latest.values()].filter(matches)
   return named.length === 1 ? named[0] : undefined
 }
 export function getOllamaPullStatus(model: string, jobId?: string): OllamaPullStatus {
@@ -104,19 +97,22 @@ export async function deleteOllamaModel(model: string, baseUrl: string): Promise
  * swallowed) and rethrow. {@link cancelOllamaPull} aborts the stream; the
  * partial download stays in Ollama's store (it resumes on the next pull).
  */
-export async function pullOllamaModel(model: string, baseUrl: string): Promise<void> {
-  const jobs = nativeState(OllamaPulls).jobs
-  const jobId = ollamaPullId(model, baseUrl)
-  const prior = jobs.get(jobId)?.task
-  if (prior) return prior
+export function startOllamaPull(model: string, baseUrl: string): { jobId: string; task: Promise<void> } {
+  const { jobs, latest } = nativeState(OllamaPulls)
+  const endpoint = ollamaBase(baseUrl)
+  const key = JSON.stringify([endpoint, modelTag(model)])
+  const prior = latest.get(key)
+  if (prior?.task && !prior.controller?.signal.aborted) return { jobId: prior.jobId, task: prior.task }
+  const jobId = randomUUID()
   const controller = new AbortController()
-  const job: PullJob = { jobId, model, endpoint: ollamaBase(baseUrl), controller, status: { status: 'pulling', progress: 0, message: '' } }
-  jobs.delete(jobId)
+  const job: PullJob = { jobId, model, endpoint, controller, status: { status: 'pulling', progress: 0, message: '' } }
+  latest.set(key, job)
   jobs.set(jobId, job)
   let timedOut = false
   const expire = () => { timedOut = true; controller.abort() }
   const watchdog = setTimeout(expire, PULL_TIMEOUT_MS)
   const run = async () => {
+    controller.signal.throwIfAborted()
     const response = await httpFetchPinnedNoRedirect(job.endpoint + '/api/pull', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, stream: true }),
       timeoutMs: PULL_TIMEOUT_MS, signal: controller.signal,
@@ -159,7 +155,9 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
     controller.signal.throwIfAborted()
     job.status = { status: 'ready', progress: 100, message: '' }
   }
-  job.task = run().catch(error => {
+  // A cancelled attempt may still be closing its response stream. A retry
+  // gets its own identity immediately and starts when that attempt settles.
+  job.task = (prior?.task ? prior.task.then(run, run) : run()).catch(error => {
     if (controller.signal.aborted && !timedOut) { job.status = idleStatus(); return }
     job.status = { status: 'error', progress: 0, message: timedOut ? 'pull timed out' : String(error instanceof Error ? error.message : error).slice(0, 512) }
     if (!timedOut) throw error
@@ -168,19 +166,27 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
     delete job.controller
     delete job.task
     if (jobs.size > 256) for (const [id, entry] of jobs) {
-      if (!entry.task) jobs.delete(id)
+      if (!entry.task) {
+        jobs.delete(id)
+        const route = JSON.stringify([entry.endpoint, modelTag(entry.model)])
+        if (latest.get(route) === entry) latest.delete(route)
+      }
       if (jobs.size <= 256) break
     }
   })
-  return job.task
+  return { jobId, task: job.task }
+}
+
+export async function pullOllamaModel(model: string, baseUrl: string): Promise<void> {
+  return startOllamaPull(model, baseUrl).task
 }
 
 export function cancelOllamaPull(model: string, jobId?: string): void {
   const job = findJob(model, jobId)
-  if (job) { job.status = idleStatus(); job.controller?.abort() }
+  if (job?.controller) { job.status = idleStatus(); job.controller.abort() }
 }
 
 export function activeOllamaPulls(): Array<{ jobId: string; model: string; endpoint: string } & OllamaPullStatus> {
-  return [...nativeState(OllamaPulls).jobs.values()].filter(job => job.controller !== undefined)
+  return [...nativeState(OllamaPulls).jobs.values()].filter(job => job.controller && !job.controller.signal.aborted)
     .map(({ jobId, model, endpoint, status }) => ({ jobId, model, endpoint: new URL(endpoint).origin, ...status }))
 }

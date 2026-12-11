@@ -6,8 +6,9 @@
  * @module dsh-knowledge/client/LocalModelsSection
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { ollamaBase as canonicalServer } from '../../ollama-endpoint.js'
 import { KnowledgeApi } from './api.js'
 import type { LocalModelSummary } from './api.js'
 import { C, style } from './theme.js'
@@ -24,6 +25,10 @@ export interface LocalModelsSectionProps {
   t: Translate
   /** Verified native/host capabilities; picker and opener are independent. */
   directoryActions?: DirectoryActions
+}
+
+function serverFor(input: string): string | undefined {
+  try { return canonicalServer(input) } catch { return undefined }
 }
 
 export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element {
@@ -46,7 +51,22 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // Ollama: base URL + model picker + pull progress.
   const [ollamaBase, setOllamaBase] = useState('http://127.0.0.1:11434')
   const [ollamaModel, setOllamaModel] = useState('')
-  const [ollamaInstalled, setOllamaInstalled] = useState<Array<{ name: string; size?: number }>>([])
+  const endpoint = serverFor(ollamaBase)
+  const owner = useRef({ endpoint, list: 0 })
+  const [inventory, setInventory] = useState<{ endpoint: string; models: Array<{ name: string; size?: number }> }>()
+  const ollamaInstalled = inventory && inventory.endpoint === endpoint ? inventory.models : []
+  const [pendingDelete, setPendingDelete] = useState<{ server: string; model: string } | null>(null)
+  const changeServer = (raw: string): void => {
+    const next = serverFor(raw)
+    if (owner.current.endpoint !== next) {
+      owner.current = { endpoint: next, list: 0 }
+      setInventory(undefined)
+      setPendingDelete(null)
+      setOllamaBusy(false)
+      setError(null)
+    }
+    setOllamaBase(raw)
+  }
   // In-flight pulls keyed by model — independent of the input field, so
   // editing the input mid-pull never desyncs the progress cards or the
   // cancel buttons (the status API is keyed by model name, not the input).
@@ -195,17 +215,21 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   }, [api, cacheDir, t])
 
   const refreshOllamaTags = useCallback(async (): Promise<void> => {
+    const target = owner.current
+    if (!endpoint || target.endpoint !== endpoint) return
+    const list = ++target.list
+    const current = () => owner.current === target && list === target.list
     setOllamaBusy(true)
     setError(null)
     try {
-      const { models: installed } = await api.listOllamaModels(ollamaBase)
-      setOllamaInstalled(installed)
+      const { models } = await api.listOllamaModels(endpoint)
+      if (current()) setInventory({ endpoint, models })
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
+      if (current()) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
     } finally {
-      setOllamaBusy(false)
+      if (current()) setOllamaBusy(false)
     }
-  }, [api, ollamaBase, t])
+  }, [api, endpoint, t])
 
   // Live Ollama pull progress (polled only while a pull is actually running).
   // The moment a pull leaves the `pulling` state its card clears and, on
@@ -220,7 +244,9 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         return status ? { ...pull, ...status } : pull
       })).then(rows => {
         if (!current) return
-        setPullingModels(rows.filter(row => row.status === 'pulling' || row.status === 'error'))
+        const results = new Map(rows.map(row => [row.jobId, row]))
+        setPullingModels(previous => previous.map(row => results.get(row.jobId) ?? row)
+          .filter(row => row.status === 'pulling' || row.status === 'error'))
         if (rows.some(row => row.status === 'ready')) void refreshOllamaTags()
       })
     }, 1000)
@@ -238,63 +264,61 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // Restore progress cards after a panel close/reopen: the pull lives in the
   // service (it survives the component), only the UI state was lost.
   useEffect(() => {
+    let mounted = true
     void api.listActiveOllamaPulls().then(({ pulls }) => {
-      if (pulls.length > 0) setPullingModels(pulls)
+      if (mounted && pulls.length) setPullingModels(prev => [...prev, ...pulls.filter(job => !prev.some(row => row.jobId === job.jobId))])
     }).catch(() => {})
+    return () => { mounted = false }
   }, [api])
 
   // Two-step delete: the first click arms the chip, the second executes.
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null)
   const deleteOllama = useCallback(async (model: string): Promise<void> => {
-    if (pendingDelete !== model) {
-      setPendingDelete(model)
-      window.setTimeout(() => setPendingDelete(current => (current === model ? null : current)), 3000)
+    const target = owner.current
+    if (!endpoint || target.endpoint !== endpoint || inventory?.endpoint !== endpoint || !inventory.models.some(row => row.name === model)) return
+    if (pendingDelete?.model !== model || pendingDelete.server !== endpoint) {
+      const confirmation = { server: endpoint, model }
+      setPendingDelete(confirmation)
+      window.setTimeout(() => setPendingDelete(current => current === confirmation ? null : current), 3000)
       return
     }
     setPendingDelete(null)
     setOllamaBusy(true)
     setError(null)
     try {
-      await api.deleteOllamaModel(model, ollamaBase)
-      const { models: installed } = await api.listOllamaModels(ollamaBase)
-      setOllamaInstalled(installed)
+      await api.deleteOllamaModel(model, endpoint)
+      if (owner.current === target) await refreshOllamaTags()
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
+      if (owner.current === target) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
     } finally {
-      setOllamaBusy(false)
+      if (owner.current === target) setOllamaBusy(false)
     }
-  }, [api, ollamaBase, pendingDelete, t])
+  }, [api, endpoint, inventory, pendingDelete, refreshOllamaTags, t])
 
   const pullOllama = useCallback(async (): Promise<void> => {
     const model = ollamaModel.trim()
-    if (model === '') return
+    const target = owner.current
+    if (model === '' || !endpoint || target.endpoint !== endpoint) return
     setOllamaBusy(true)
     setError(null)
     try {
-      const { jobId } = await api.pullOllamaModel(model, ollamaBase)
-      const endpoint = new URL(ollamaBase.trim() || 'http://127.0.0.1:11434').origin
+      const { jobId } = await api.pullOllamaModel(model, endpoint)
       setPullingModels(prev => prev.some(p => p.jobId === jobId)
         ? prev
         : [...prev, { model, jobId, endpoint, status: 'pulling', progress: 0, message: '' }])
-      // The pull itself runs server-side; the busy flag must not stay set
-      // until the progress poll happens to observe `ready` (which is the
-      // only other path that resets it) — that would leave the refresh/pull
-      // buttons disabled if the ready observation never fires.
-      setOllamaBusy(false)
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
-      setOllamaBusy(false)
+      if (owner.current === target) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
+    } finally {
+      if (owner.current === target) setOllamaBusy(false)
     }
-  }, [api, ollamaModel, ollamaBase, t])
+  }, [api, ollamaModel, endpoint, t])
 
   const cancelOllama = useCallback(async (model: string, jobId: string): Promise<void> => {
     try {
       await api.cancelOllamaPull(model, jobId)
+      setPullingModels(prev => prev.filter(p => p.jobId !== jobId))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-    setPullingModels(prev => prev.filter(p => p.jobId !== jobId))
-    setOllamaBusy(false)
   }, [api])
 
   const download = useCallback(async (id: string): Promise<void> => {
@@ -510,9 +534,10 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
             style={{ ...style.input, flex: 1 }}
             placeholder="http://127.0.0.1:11434"
             value={ollamaBase}
-            onChange={(e) => setOllamaBase(e.target.value)}
+            aria-invalid={!endpoint}
+            onChange={(e) => changeServer(e.target.value)}
           />
-          <button className="kb-btn" style={style.button} disabled={ollamaBusy} onClick={() => void refreshOllamaTags()}>
+          <button className="kb-btn" style={style.button} disabled={ollamaBusy || !endpoint} onClick={() => void refreshOllamaTags()}>
             <IconRefresh size={13} />{t('ollamaRefresh')}
           </button>
         </div>
@@ -536,13 +561,13 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
                   <span style={{ fontSize: 11, color: C.muted, flexShrink: 0 }}>{formatBytes(item.size)}</span>
                 )}
                 <button
-                  style={{ border: 0, padding: '2px 6px', background: 'transparent', color: pendingDelete === item.name ? C.danger : C.muted, cursor: 'pointer', fontSize: 11, fontWeight: 600, flexShrink: 0 }}
+                  style={{ border: 0, padding: '2px 6px', background: 'transparent', color: pendingDelete?.model === item.name && pendingDelete.server === endpoint ? C.danger : C.muted, cursor: 'pointer', fontSize: 11, fontWeight: 600, flexShrink: 0 }}
                   title={t('ollamaDelete')}
                   aria-label={t('ollamaDelete')}
                   disabled={ollamaBusy}
                   onClick={() => void deleteOllama(item.name)}
                 >
-                  {pendingDelete === item.name ? t('ollamaConfirmDelete') : '×'}
+                  {pendingDelete?.model === item.name && pendingDelete.server === endpoint ? t('ollamaConfirmDelete') : '×'}
                 </button>
               </div>
             ))}
@@ -591,7 +616,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <button
             className="kb-btn"
             style={style.button}
-            disabled={ollamaBusy || ollamaModel.trim() === ''}
+            disabled={ollamaBusy || !endpoint || ollamaModel.trim() === ''}
             onClick={() => void pullOllama()}
           >
             <IconDownload size={13} />{t('ollamaPull')}

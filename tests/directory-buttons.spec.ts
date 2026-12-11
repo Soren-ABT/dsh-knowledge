@@ -1,3 +1,4 @@
+import { ollamaBase } from '../src/ollama-endpoint.js'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
@@ -134,6 +135,7 @@ function renderer(file: string, props: Record<string, unknown>) {
   }
   const exported = load(file, {
     react,
+    '../../ollama-endpoint.js': { ollamaBase },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     './theme.js': { C, accentSoft, style },
     './icons.js': new Proxy({}, { get: () => () => null }),
@@ -214,6 +216,42 @@ async function localFixture(directoryActions?: DirectoryActions, api = apiFixtur
   await settle()
   return { panel, api }
 }
+
+describe('Ollama model controls', () => {
+  it('binds list responses and delete confirmations to the server that displayed the model', async () => {
+    const api = { ...apiFixture(), deleteOllamaModel: vi.fn(async () => {}) }
+    const list = vi.fn(async (_endpoint: string) => ({ models: [{ name: 'shared-name' }] }))
+    const panel = renderer('LocalModelsSection.tsx', { api: { ...api, listOllamaModels: list }, t: translate, close: () => {} })
+    const field = () => input(panel.render(), row => row.props.placeholder === 'http://127.0.0.1:11434')
+    const remove = () => elements(panel.render()).find(row => row.props['aria-label'] === 'ollamaDelete')!
+    panel.render(); await settle()
+    await click(remove())
+    expect(text(remove())).toContain('ollamaConfirmDelete')
+    let complete!: (value: { models: Array<{ name: string }> }) => void
+    list.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    await click(button(panel.render(), 'ollamaRefresh'))
+    change(field(), 'https://b.test/api/')
+    expect(remove()).toBeUndefined()
+    await click(button(panel.render(), 'ollamaRefresh'))
+    complete({ models: [{ name: 'old-server-only' }] }); await settle()
+    expect(text(panel.render())).not.toContain('old-server-only')
+    await click(remove())
+    expect(api.deleteOllamaModel).not.toHaveBeenCalled()
+    await click(remove())
+    expect(api.deleteOllamaModel).toHaveBeenCalledWith('shared-name', 'https://b.test/api')
+  })
+
+  it('retains the active transfer when cancelling it fails', async () => {
+    const job = { jobId: 'id', model: 'pending-model', endpoint: 'https://a.test', status: 'pulling', progress: 17, message: '' }
+    const panel = renderer('LocalModelsSection.tsx', { api: { ...apiFixture(),
+      listActiveOllamaPulls: async () => ({ pulls: [job] }), cancelOllamaPull: async () => { throw new Error('offline') },
+    }, t: translate, close: () => {} })
+    panel.render(); await settle()
+    await click(button(panel.render(), 'localModelCancel'))
+    expect(text(panel.render())).toContain('pending-model')
+    expect(text(panel.render())).toContain('offline')
+  })
+})
 
 describe('directory button callbacks (#42)', () => {
   it('picks a cache path through the DSH 0.2 service without saving or migrating files', async () => {

@@ -24,7 +24,7 @@ import { OcrCapacityError } from './citation-ocr.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
-import { ollamaPullId } from './ollama.js'
+import { ollamaBase } from '../ollama-endpoint.js'
 import { normalizeHostname, withValidatedHost } from './net.js'
 import { AuthError } from './auth/service.js'
 import {
@@ -928,10 +928,9 @@ async function route(
       if (model === '') throw new InvalidRequestError('Ollama model name is empty')
       // Fire-and-forget with status polling (same posture as local models).
       return withModelEndpoint(body.baseUrl, user, url => {
-        let jobId: string
-        try { jobId = ollamaPullId(model, url) } catch { throw new InvalidRequestError('Invalid Ollama endpoint') }
-        if (service.processingStatus?.().paused) throw new ProcessingPausedError()
-        void service.pullOllamaModel(model, url).catch(() => {})
+        try { ollamaBase(url) } catch { throw new InvalidRequestError('Invalid Ollama endpoint') }
+        const { jobId, task } = service.startOllamaPull(model, url)
+        void task.catch(() => {})
         return { started: true, jobId }
       })
     }

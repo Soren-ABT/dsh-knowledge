@@ -117,7 +117,7 @@ import {
   deleteOllamaModel as deleteOllamaModelHelper,
   getOllamaPullStatus as getOllamaPullStatusHelper,
   listOllamaModels as listOllamaModelsHelper,
-  pullOllamaModel as pullOllamaModelHelper,
+  startOllamaPull as startOllamaPullHelper,
   type OllamaPullStatus,
 } from './ollama.js'
 import type {
@@ -6935,13 +6935,17 @@ export class KnowledgeService extends Service {
 
   private readonly pullTasks = new Set<Promise<void>>()
 
-  pullOllamaModel(model: string, baseUrl: string): Promise<void> {
+  startOllamaPull(model: string, baseUrl: string): { jobId: string; task: Promise<void> } {
     this.assertProcessingActive()
-    const task = pullOllamaModelHelper(model, baseUrl)
+    const { task, jobId } = startOllamaPullHelper(model, baseUrl)
     this.pullTasks.add(task)
     const clear = () => { this.pullTasks.delete(task) }
     void task.then(clear, clear)
-    return task
+    return { jobId, task }
+  }
+
+  async pullOllamaModel(model: string, baseUrl: string): Promise<void> {
+    return this.startOllamaPull(model, baseUrl).task
   }
 
   cancelOllamaPull(model: string, jobId?: string): void {
