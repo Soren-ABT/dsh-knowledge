@@ -2326,7 +2326,7 @@ parentheses when different. "Base" means the field exists in
 | `mineruLocalApiKey` | string | `''` | Yes | Yes | Self-hosted key. |
 | `mineruTier` | `flash`, `basic`, `standard`, `advanced` | `basic` | Yes | Yes | Requested parsing tier. |
 | `documentProcessingTimeoutMs` | integer 10,000 to 7,200,000 | `1800000` | Yes | Yes | Whole processing budget including queue wait. |
-| `importConcurrency` | integer 1 to 64 (runtime clamps 1 to 8) | `2` | Yes | Yes | Directory import workers. The durable schemas accept 1–64 so a legacy store opens and is clamped; the effective value is 1–8. Reindex jobs use the global value. |
+| `importConcurrency` | integer 1 to 64 (runtime clamps 1 to 8) | `2` | Yes | Yes | Directory imports and reindexes use the base override when set and otherwise use the global setting. The effective worker count is 1–8. |
 | `imageCaptionProvider` | `off`, `openai`, `ollama` | `off` | Yes | Yes | PDF image captioning. |
 | `imageCaptionModel` | string | `''` | Yes | Yes | Vision model id. |
 | `imageCaptionBaseUrl` | string | `''` | Yes | Yes | Caption API root. |
