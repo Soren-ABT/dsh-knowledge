@@ -1,3 +1,4 @@
+import { WorkerLines } from './worker-lines.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { endianness, homedir } from 'node:os'
@@ -52,7 +53,6 @@ export class IgpuEmbedder {
   get generation(): number | undefined {
     return this.child && this.child.exitCode === null && this.child.signalCode === null ? this.incarnation : undefined
   }
-  private buffer = ''
   private disposed = false
   private readonly closed = new WeakSet<ChildProcess>()
 
@@ -95,13 +95,14 @@ export class IgpuEmbedder {
       const summary = detail === '' ? '' : `: ${detail.slice(0, 2_000)}`
       return new Error(`iGPU embedding worker exited${summary}`)
     }
-    this.buffer = ''
+    const reader = new WorkerLines(16 * 1024 ** 2)
     child.stdout.setEncoding('utf8')
     // Bind every handler to this child. A superseded child can exit after a
     // replacement spawned; its exit must not fail the new child's requests.
     child.stdout.on('data', (chunk: string) => {
       if (this.child !== child) return
-      this.onData(chunk)
+      try { reader.feed(chunk, line => this.onLine(line)) }
+      catch (error) { this.interrupt(error instanceof Error ? error.message : 'Invalid embedding response') }
     })
     // A worker that exits immediately (unsupported device, missing model) can
     // make a late stdin write fail with EPIPE; surface it as a request error
@@ -126,39 +127,32 @@ export class IgpuEmbedder {
     return child
   }
 
-  private onData(chunk: string): void {
-    this.buffer += chunk
-    for (;;) {
-      const newline = this.buffer.indexOf('\n')
-      if (newline < 0) return
-      const line = this.buffer.slice(0, newline).trim()
-      this.buffer = this.buffer.slice(newline + 1)
-      if (line === '') continue
-      let message: { id?: number; needsFullLength?: boolean; vectors?: number[][]; vectorsF32?: string; dims?: number; error?: string; device?: string }
-      try {
-        message = JSON.parse(line) as typeof message
-      } catch {
-        continue
-      }
-      const id = message.id
-      if (typeof id !== 'number') continue
-      const pending = this.pending.get(id)
-      if (pending === undefined) continue
-      clearTimeout(pending.timer)
-      this.pending.delete(id)
-      if (message.error !== undefined) pending.reject(new Error(message.error))
-      else if (message.needsFullLength === true) pending.reject(new NeedsFullLength())
-      else {
-        if (typeof message.device === 'string') {
-          if (message.device !== this.lastDevice) console.error(`[kb-embed] worker device ${message.device}`)
-          this.lastDevice = message.device
-        }
-        try {
-          pending.resolve(message.vectorsF32 !== undefined
-            ? unpackVectors(message.vectorsF32, message.dims, pending.rows) : message.vectors ?? [])
-        } catch (error) { pending.reject(error instanceof Error ? error : new Error(String(error))) }
-      }
+  private onLine(line: string): void {
+    const message = JSON.parse(line) as {
+      id?: number; needsFullLength?: boolean; vectors?: number[][]; vectorsF32?: string; dims?: number; error?: string; device?: string
     }
+    if (!message || !Number.isSafeInteger(message.id)) throw new Error('Invalid embedding worker envelope')
+    const id = message.id!
+    const pending = this.pending.get(id)
+    if (!pending) return // cancelled or superseded
+    if (typeof message.error === 'string') pending.reject(new Error(message.error))
+    else if (message.needsFullLength === true) pending.reject(new NeedsFullLength())
+    else {
+      const vectors = typeof message.vectorsF32 === 'string'
+        ? unpackVectors(message.vectorsF32, message.dims, pending.rows) : message.vectors
+      const width = message.dims ?? vectors?.[0]?.length
+      if (!Array.isArray(vectors) || vectors.length !== pending.rows || !width || width > 65536 ||
+        vectors.some(row => !Array.isArray(row) || row.length !== width || !row.every(Number.isFinite))) {
+        throw new Error('Invalid embedding worker vectors')
+      }
+      if (typeof message.device === 'string') {
+        if (message.device !== this.lastDevice) console.error(`[kb-embed] worker device ${message.device}`)
+        this.lastDevice = message.device
+      }
+      pending.resolve(vectors)
+    }
+    clearTimeout(pending.timer)
+    this.pending.delete(id)
   }
 
   private failAll(error: Error): void {
@@ -177,8 +171,7 @@ export class IgpuEmbedder {
     const timeoutMs = this.options.timeoutMs ?? 300_000
     const response = new Promise<number[][]>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`iGPU embedding timed out after ${timeoutMs}ms`))
+        if (this.child === child && this.pending.has(id)) this.interrupt(`iGPU embedding timed out after ${timeoutMs}ms`)
       }, timeoutMs)
       timer.unref()
       this.pending.set(id, { rows: texts.length, resolve, reject, timer })

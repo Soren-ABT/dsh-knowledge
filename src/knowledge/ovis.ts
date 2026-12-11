@@ -9,6 +9,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { WorkerLines } from './worker-lines.js'
 import { ocrError } from './ocr-protocol.js'
 import { findLegacyOcr3Install, findManagedOcr3Install, ocr3RootGeneration, type OcrInstall } from './ocr3-release.js'
 
@@ -94,7 +95,7 @@ class OvisWorkerGoneError extends Error {
 class OvisWorker {
   private child: ChildProcessWithoutNullStreams
   private pending = new Map<string, Pending>()
-  private buffer = ''
+  private readonly reader = new WorkerLines(64 * 1024 ** 2)
   private nextId = 1
   private stderr = ''
   private queue: Promise<unknown> = Promise.resolve()
@@ -193,38 +194,41 @@ class OvisWorker {
   }
 
   private onData(chunk: string): void {
-    this.buffer += chunk
-    let index = this.buffer.indexOf('\n')
-    while (index >= 0) {
-      const line = this.buffer.slice(0, index).trim()
-      this.buffer = this.buffer.slice(index + 1)
-      if (line) this.onLine(line)
-      index = this.buffer.indexOf('\n')
+    if (this.failed) return
+    try { this.reader.feed(chunk, line => this.onLine(line)) }
+    catch {
+      this.failed = ocrError('ocr_incomplete', 'Invalid or oversized OCR response')
+      this.failAll(this.failed)
+      void this.dispose()
     }
   }
 
   private onLine(line: string): void {
-    let message: { id?: string; status?: string; pages?: number; native_pages?: number; error?: { message?: string }; page_results?: Array<{ page?: number; text?: string }>; review_pages?: number[] }
-    try {
-      message = JSON.parse(line)
-    } catch {
-      return
+    const message = JSON.parse(line) as {
+      id?: string; status?: string; pages?: number; native_pages?: number; error?: { message?: string }
+      page_results?: Array<{ page?: number; text?: string; method?: string; finish_reason?: string }>
+      review_pages?: number[]; complete_pages?: number; review_required?: boolean
     }
-    const pending = message.id === undefined ? undefined : this.pending.get(message.id)
-    if (pending === undefined) return
-    this.pending.delete(message.id!)
+    if (!message || typeof message.id !== 'string') throw new Error('Missing OCR response id')
+    const pending = this.pending.get(message.id)
+    if (!pending) throw new Error('Unknown OCR response id')
     if (message.status === 'error') {
-      pending.reject(new Error(message.error?.message ?? 'OvisOCR3 failed'))
+      this.pending.delete(message.id)
+      pending.reject(new Error(typeof message.error?.message === 'string' ? message.error.message : 'OvisOCR3 failed'))
       return
     }
     const rows = message.page_results
-    if (!Array.isArray(rows) || rows.length === 0 || message.status === 'partial' || message.review_pages?.length ||
-      (message.pages !== undefined && message.pages !== rows.length) ||
-      rows.some(row => !row || !Number.isInteger(row.page) || row.page! < 1 || row.page! > rows.length || typeof row.text !== 'string') ||
+    if (!Array.isArray(rows) || rows.length === 0 || !['complete', 'ok'].includes(message.status ?? '') ||
+      message.pages !== rows.length || message.review_required ||
+      (message.review_pages !== undefined && (!Array.isArray(message.review_pages) || message.review_pages.length)) ||
+      (message.complete_pages !== undefined && message.complete_pages !== rows.length) ||
+      rows.some(row => !row || !Number.isInteger(row.page) || row.page! < 1 || row.page! > rows.length ||
+        typeof row.text !== 'string' || (row.finish_reason !== undefined && row.finish_reason !== 'stop') ||
+        (!row.text.trim() && !(row.method === 'native_pdf' && row.finish_reason === 'stop'))) ||
       new Set(rows.map(row => row.page)).size !== rows.length) {
-      pending.reject(ocrError('ocr_incomplete', 'OCR returned incomplete or invalid page results'))
-      return
+      throw new Error('OCR returned incomplete or invalid page results')
     }
+    this.pending.delete(message.id)
     if (message.native_pages !== undefined && message.native_pages < rows.length) this.warm = true
     pending.resolve({ pages: rows.map(row => ({ page: row.page!, text: row.text! })), reviewPages: [] })
   }
@@ -350,16 +354,8 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): 
       }
     }
     const result = await recognizeOnSharedWorker(install, bytes, started, signal)
-    // Keep the page number with its text; the ingestion layer turns these
-    // boundaries into page markers and then into source-span page indexes.
-    const pages = new Map<number, string>()
-    for (const page of result.pages) {
-      const text = page.text.trim()
-      if (page.page > 0 && text.length > 0 && !pages.has(page.page)) pages.set(page.page, text)
-    }
-    return [...pages.entries()]
-      .sort(([left], [right]) => left - right)
-      .map(([page, text]) => ({ page, text }))
+    // Keep certified blank pages until the parser checks the source page count.
+    return result.pages.map(({ page, text }) => ({ page, text: text.trim() })).sort((a, b) => a.page - b.page)
   } catch (error) {
     // Do NOT dispose the shared worker here: a document-level failure (an
     // engine error result, a parse issue) leaves the child alive, and killing
@@ -411,7 +407,7 @@ async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array, 
       signal?.throwIfAborted()
       // This caller's own deadline (or a teardown) is not retried; every other
       // queued caller is requeued on a fresh worker.
-      if (error instanceof OvisTimeoutError || started !== generation) throw error
+      if (error instanceof OvisTimeoutError || (error as { code?: string })?.code === 'ocr_incomplete' || started !== generation) throw error
       // OvisWorkerGoneError and transport errors are retried once below.
     }
   }

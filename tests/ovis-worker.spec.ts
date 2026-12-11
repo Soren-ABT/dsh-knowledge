@@ -37,6 +37,7 @@ lines.on('line', line => {
   const message = JSON.parse(line)
   request += 1
   if (process.env.OVIS_TEST_REPLY === 'hang') return
+  if (process.env.OVIS_TEST_REPLY === 'null') { process.stdout.write('null\\n'); return }
   if (process.env.OVIS_TEST_REPLY) {
     process.stdout.write(JSON.stringify({ id: message.id, ...JSON.parse(process.env.OVIS_TEST_REPLY) }) + '\\n')
     return
@@ -45,7 +46,7 @@ lines.on('line', line => {
     process.stdout.write(JSON.stringify({ id: message.id, status: 'error', error: { message: 'bad document' } }) + '\\n')
     return
   }
-  process.stdout.write(JSON.stringify({ id: message.id, status: 'ok', page_results: [{ page: 1, text: 'recovered text' }], review_pages: [] }) + '\\n')
+  process.stdout.write(JSON.stringify({ id: message.id, status: 'ok', pages: 1, page_results: [{ page: 1, text: 'recovered text' }], review_pages: [] }) + '\\n')
 })
 `)
   const python = join(bin, 'python')
@@ -95,6 +96,11 @@ describe('shared OvisOCR3 worker lifecycle', () => {
   }, 10_000)
 
   it.each([
+    null,
+    { pages: 1, page_results: [{ page: 1, text: 'no status' }] },
+    { status: 'complete', page_results: [{ page: 1, text: 'no count' }] },
+    { status: 'complete', pages: 1, page_results: [{ page: 1, text: '   ' }] },
+    { status: 'complete', pages: 1, page_results: [{ page: 1, text: 'cut off', finish_reason: 'length' }] },
     { status: 'partial', review_pages: [1], page_results: [{ page: 1, text: 'incomplete' }] },
     { status: 'ok', pages: 2, page_results: [{ page: 1, text: 'missing' }] },
     { status: 'ok', page_results: [{ page: 2, text: 'duplicate' }, { page: 2, text: 'duplicate' }] },
@@ -104,6 +110,16 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify(reply))
     await fakeOvisInstall()
     await expect(ovisOcrPdfPages(Buffer.from('scan'))).rejects.toMatchObject({ code: 'ocr_incomplete' })
+  })
+
+  it('distinguishes an explicitly blank native page from a failed scan', async () => {
+    if (process.platform === 'win32') return
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 1, page_results: [
+      { page: 1, text: '', method: 'native_pdf', finish_reason: 'stop' },
+    ] }))
+    await fakeOvisInstall()
+    await expect(ovisOcrPdfPages(Buffer.from('blank'))).resolves.toEqual([{ page: 1, text: '' }])
   })
 
   it('keeps a live worker when one request fails and still serves the queued request', async () => {

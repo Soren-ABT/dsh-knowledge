@@ -10,6 +10,7 @@ process.stdin.on('data', chunk => {
     newline = buffer.indexOf('\n')
     if (line.trim() === '') continue
     const request = JSON.parse(line)
+    if (request.texts[0] === 'null') { process.stdout.write('null\n'); continue }
     const slow = Array.isArray(request.texts) && request.texts[0] === 'slow'
     const delay = slow ? 5_000 : 200
     setTimeout(() => {
