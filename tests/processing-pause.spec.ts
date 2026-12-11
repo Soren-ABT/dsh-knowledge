@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -494,6 +494,32 @@ describe('processing pause (service)', () => {
     await rejected
     expect(calls).toBe(dispatchedBeforeResume)
     expect(service.stats(base.id).chunkCount).toBe(0)
+  })
+
+  it('releases repeated requests on one idle event per agent', async () => {
+    const service = await mountService()
+    await service.pauseAllProcessing()
+    service.beginInteractiveEmbedding('a')
+    service.beginInteractiveEmbedding('a')
+    service.beginInteractiveEmbedding('b')
+    service.endInteractiveEmbedding('a')
+    const owners = (service as unknown as { activeInteractiveAgents: Set<string> }).activeInteractiveAgents
+    expect([...owners]).toEqual(['b'])
+    service.endInteractiveEmbedding('b')
+    expect(owners.size).toBe(0)
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps settings available for a broken inventory and rejects an unsafe change before persistence', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-inventory-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    await symlink(join(dir, 'missing'), join(dir, 'tokenizer.json'))
+    const service = await mountService({ embeddingProvider: 'local', localEmbeddingDevice: 'auto', localEmbeddingLanes: 'cpu:1', ovModelDir: dir, ovPython: process.execPath })
+    expect(service.getConfig().localEmbeddingLanes).toBe('cpu:1')
+    await expect(service.setConfig({ localEmbeddingLanes: 'cpu:2' })).rejects.toThrow()
+    expect(service.getConfig().localEmbeddingLanes).toBe('cpu:1')
+    await expect(service.setConfig({ ovPython: '/untrusted/python' })).rejects.toThrow(/host profile/)
+    await service.setConfig({ localEmbeddingDevice: 'cpu' })
   })
 
   it('binds accelerators to their model and worker settings and reopens the pool on a configuration change', async () => {

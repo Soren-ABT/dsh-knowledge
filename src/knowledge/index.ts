@@ -844,23 +844,19 @@ export class KnowledgeService extends Service {
     if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setSearchActive(active)
   }
 
-  // Counts, not a set: the same agent can have overlapping requests.
-  private readonly activeInteractiveAgents = new Map<string, number>()
+  // The host reports idle once per agent turn, including turns that dispatch
+  // several model requests. The HTTP active flag has the same level semantics.
+  private readonly activeInteractiveAgents = new Set<string>()
 
   beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
     if (!(this.localEmbedder instanceof MultiLaneEmbedder) && !this.processingGate.paused) return { paused: false }
-    const held = this.activeInteractiveAgents.get(agentId) ?? 0
-    this.activeInteractiveAgents.set(agentId, held + 1)
-    if (this.activeInteractiveAgents.size > 1) return { paused: true }
-    if (held === 0 && this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.preemptForInteractive()
+    if (!this.activeInteractiveAgents.size && this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.preemptForInteractive()
+    this.activeInteractiveAgents.add(agentId)
     return { paused: true }
   }
 
-  /** Resume bulk work after the interactive model call finishes. */
   endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
-    const held = this.activeInteractiveAgents.get(agentId) ?? 0
-    if (held <= 1) this.activeInteractiveAgents.delete(agentId)
-    else this.activeInteractiveAgents.set(agentId, held - 1)
+    if (!this.activeInteractiveAgents.delete(agentId)) return { resumed: false }
     if (this.activeInteractiveAgents.size > 0 || !(this.localEmbedder instanceof MultiLaneEmbedder)) return { resumed: false }
     this.localEmbedder.resumeAfterInteractive()
     return { resumed: true }
@@ -881,21 +877,23 @@ export class KnowledgeService extends Service {
   }
 
   private async configureLocalEmbedding(): Promise<void> {
-    const config = this.getConfig()
-    this.binding = undefined
+    await this.bindAcceleration(await this.prepareAcceleration(this.getConfig()))
+  }
+
+  /** No workers are started during validation. Keep the live pool intact if
+   * any model artifact is unreadable or changes during the inventory. */
+  private async prepareAcceleration(config: KnowledgeConfig) {
     if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL || config.localEmbeddingDevice === 'cpu' || config.localEmbeddingDevice === undefined) {
-      await this.disposeLocalEmbeddingWorkers()
       return
     }
     const modelDir = resolveIgpuModelDir(config.ovModelDir ?? '')
     if (modelDir === undefined) {
-      await this.disposeLocalEmbeddingWorkers()
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no model was found (set ovModelDir or place one under <DSH_HOME>/storages/knowledge-igpu/model); using CPU')
       return
     }
+    if (config.ovPython && config.ovPython !== this.baseConfig.ovPython) throw new Error('Configure ovPython in the host profile')
     const python = resolveIgpuPython(config.ovPython ?? '')
     if (python === '') {
-      await this.disposeLocalEmbeddingWorkers()
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no trusted Python interpreter was found (set ovPython or run scripts/setup-local-embeddings.sh); using CPU')
       return
     }
@@ -931,6 +929,16 @@ export class KnowledgeService extends Service {
           workerPath,
           device: config.localEmbeddingDevice,
         })
+    return { embedder, identity, multi, lanes, device: config.localEmbeddingDevice }
+  }
+
+  private async bindAcceleration(prepared: Awaited<ReturnType<KnowledgeService['prepareAcceleration']>>): Promise<void> {
+    if (!prepared) {
+      this.binding = undefined
+      await this.disposeLocalEmbeddingWorkers()
+      return
+    }
+    const { embedder, identity, multi, lanes, device } = prepared
     // Resume can construct a fresh pool after a pause disposed the previous
     // one, so replace any surviving pool instead of leaking its children.
     const previous = this.localEmbedder
@@ -956,7 +964,7 @@ export class KnowledgeService extends Service {
     }
     this.ctx.logger.info(multi
       ? `knowledge: local embeddings accelerated by the multi-lane OpenVINO pool (${lanes})`
-      : `knowledge: local embeddings accelerated on OpenVINO (${config.localEmbeddingDevice})`)
+      : `knowledge: local embeddings accelerated on OpenVINO (${device})`)
   }
 
   /**
@@ -1039,7 +1047,7 @@ export class KnowledgeService extends Service {
   /** Fresh installs should vectorize without a trip to Local Models. */
   private async autoProvisionLocalModels(): Promise<void> {
     try {
-      const config = this.baseConfig
+      const config = this.getConfig()
       const wanted: string[] = []
       if (config.embeddingProvider === 'local' && config.embeddingModel.trim() !== '') wanted.push(config.embeddingModel.trim())
       if (config.rerankModel.startsWith('local:')) wanted.push(config.rerankModel.slice('local:'.length))
@@ -1056,8 +1064,6 @@ export class KnowledgeService extends Service {
   }
 
   protected async [Service.init](): Promise<void> {
-    setLocalModelCacheDir(this.baseConfig.localModelCacheDir)
-    setHfEndpoint(this.baseConfig.hfEndpoint)
     const facility = this.ctx.get('storageDomain') as StorageDomainFacility | undefined
     // The memory fallback is an explicit opt-in, never an implicit production
     // behavior: a host without storageDomain must surface 503, not an empty
@@ -1095,9 +1101,15 @@ export class KnowledgeService extends Service {
     // Terminate the local-model inference worker on teardown so a loaded
     // ~600MB model can never outlive the plugin (Cherry: lifecycle-managed worker).
     this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
-    this.processingQueue = new ProcessingQueue(Math.min(8, this.getConfig().importConcurrency ?? 2))
-    void this.autoProvisionLocalModels()
-    await this.configureLocalEmbedding()
+    const resolved = this.getConfig()
+    this.applyModelSettings(resolved)
+    this.processingQueue = new ProcessingQueue(Math.min(8, resolved.importConcurrency ?? 2))
+    if (store) {
+      try { await this.configureLocalEmbedding() } catch (error) {
+        this.ctx.logger.warn(`knowledge: accelerator inventory unavailable, local CPU fallback enabled: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
+    }
     const stopOcrListener = setOcrActivityListener((active, resident) => {
       this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
       this.setEmbeddingOcrActive(this.activeOcrRequests > 0, resident)
@@ -1170,16 +1182,6 @@ export class KnowledgeService extends Service {
     // (7k+ documents) that could exceed the host's 60s startup budget. Run it
     // detached so the panel and tools become available immediately.
     this.runBackground('artifact cleanup', this.collectStaleArtifacts(), false)
-    // Reapply the RUNTIME overrides persisted in the domain (they survive
-    // restarts): without this, a saved localModelCacheDir / hfEndpoint was
-    // only live after the next explicit save — model downloads/checks and the
-    // mirror would silently use the deployment defaults until then.
-    const resolved = this.getConfig()
-    setConfiguredOcr3Root(resolved.ocrInstallDir)
-    setHfEndpoint(resolved.hfEndpoint)
-    setLocalModelCacheDir(resolved.localModelCacheDir)
-    setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     for (const source of documentHeaders(store)) {
       if (source.sourceType === 'directory' && source.sourcePath !== undefined && source.parentDirectoryId === undefined
           && store.getBase(source.baseId) !== undefined) {
@@ -1858,6 +1860,10 @@ export class KnowledgeService extends Service {
   }
 
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
+    return this.processingGate.change(() => this.saveConfig(overrides))
+  }
+
+  private async saveConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
     const store = this.requireStore()
     // Validate the managed OCR root before persisting it: an unsafe path must
     // fail the request, not silently fall back to a directory the operator did
@@ -1878,22 +1884,26 @@ export class KnowledgeService extends Service {
       if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
     }
     const previous = this.getConfig()
-    const changing = runtimeSettings(previous) !== runtimeSettings(resolveConfig(this.baseConfig, next))
+    const proposed = resolveConfig(this.baseConfig, next)
+    const changing = runtimeSettings(previous) !== runtimeSettings(proposed)
+    if (proposed.ovPython && proposed.ovPython !== this.baseConfig.ovPython) throw new Error('Configure ovPython in the host profile')
     if (changing && this.indexing.size) throw new ConflictError('Wait until active indexing finishes before changing embedding workers')
+    const prepared = changing ? await this.prepareAcceleration(proposed) : undefined
+    if (changing && this.indexing.size) throw new ConflictError('Indexing started while checking the embedding workers')
     await store.setConfigOverrides(overrides)
     const resolved = this.getConfig()
-    if (changing) await this.processingGate.change(async () => {
-      if (!this.processingGate.paused) await this.configureLocalEmbedding()
-    })
-    // Reapply the mirror switch, model cache dir, and worker idle timeout
-    // live, so the panel can change them without a restart.
+    this.applyModelSettings(resolved)
+    if (changing && !this.processingGate.paused) await this.bindAcceleration(prepared)
+    for (const baseId of backfill) await this.scheduleBackfill(baseId)
+    return resolved
+  }
+
+  private applyModelSettings(resolved: KnowledgeConfig): void {
     setConfiguredOcr3Root(resolved.ocrInstallDir)
     setHfEndpoint(resolved.hfEndpoint)
     setLocalModelCacheDir(resolved.localModelCacheDir)
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    for (const baseId of backfill) await this.scheduleBackfill(baseId)
-    return resolved
   }
 
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
