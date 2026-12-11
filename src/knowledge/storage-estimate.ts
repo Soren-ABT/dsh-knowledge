@@ -59,11 +59,22 @@ export function estimateFileChunkCount(bytes: number, chunkSize: number | undefi
 }
 
 /**
- * Conservative chunk total for an aggregate path import. Every file can add
- * at least one chunk, but the per-file floor must not be added on top of the
- * aggregate text estimate: doing both double-counts every document.
+ * Chunk total for an aggregate path import. When the caller has the per-file
+ * byte sizes, sum a ceiling per file: `ceil(sum(bytes) / budget)` can undershoot
+ * by up to one chunk per file (three 3,200-byte files at a 3,000-character
+ * budget need six chunks, not four). The aggregate fallback keeps the old
+ * conservative file-count floor, which must not be added on top of the text
+ * estimate or every document is double-counted.
  */
-export function estimatePathChunkCount(files: number, bytes: number, chunkSize: number | undefined): number {
+export function estimatePathChunkCount(
+  files: number,
+  bytes: number,
+  chunkSize: number | undefined,
+  fileBytes?: readonly number[],
+): number {
+  if (fileBytes !== undefined && fileBytes.length > 0) {
+    return fileBytes.reduce((sum, size) => sum + estimateFileChunkCount(size, chunkSize), 0)
+  }
   const count = Number.isFinite(files) && files > 0 ? Math.ceil(files) : 0
   if (!(bytes > 0)) return 0
   return Math.max(count, Math.ceil(bytes / chunkCharacterBudget(chunkSize)))
@@ -75,11 +86,32 @@ export function estimateFileStorageBytes(bytes: number, chunkSize: number | unde
   return raw * 2 + estimateFileChunkCount(raw, chunkSize) * CHUNK_STORAGE_BYTES + UPLOAD_FILE_OVERHEAD_BYTES
 }
 
-/** Incoming path import: aggregate bytes and file count plus their chunks. */
-export function estimatePathImportBytes(files: number, bytes: number, chunkSize: number | undefined): number {
+/** Directory containers are document rows too: 512 bytes each, no chunks. */
+export interface PathImportEstimateOptions {
+  /** New directory rows the import will create. */
+  readonly directories?: number
+  /** Bytes of each new/changed file, for per-file chunk ceilings. */
+  readonly fileBytes?: readonly number[]
+}
+
+/**
+ * Incoming path import: aggregate bytes and new/changed file count plus their
+ * chunks and any new directory rows.
+ */
+export function estimatePathImportBytes(
+  files: number,
+  bytes: number,
+  chunkSize: number | undefined,
+  options: PathImportEstimateOptions = {},
+): number {
   const raw = Number.isFinite(bytes) && bytes > 0 ? bytes : 0
   const count = Number.isFinite(files) && files > 0 ? Math.ceil(files) : 0
-  return raw * 2 + count * UPLOAD_FILE_OVERHEAD_BYTES + estimatePathChunkCount(count, raw, chunkSize) * CHUNK_STORAGE_BYTES
+  const directories = Number.isFinite(options.directories) && (options.directories ?? 0) > 0
+    ? Math.ceil(options.directories!)
+    : 0
+  return raw * 2
+    + (count + directories) * UPLOAD_FILE_OVERHEAD_BYTES
+    + estimatePathChunkCount(count, raw, chunkSize, options.fileBytes) * CHUNK_STORAGE_BYTES
 }
 
 /**

@@ -10,7 +10,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
-import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type KnowledgeService } from './index.js'
+import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type ImportQuota, type KnowledgeService } from './index.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -103,7 +103,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // (attacker.example → 127.0.0.1) gives the browser a matching pair. Require
     // a loopback peer and a loopback Host on every request, reads included, so
     // a foreign name can reach the socket but not the API.
-    if (authModeOf(service) === 'none') requireLoopbackKnowledgeRequest(req)
+    if (authModeOf(service) === 'none') requireTrustedKnowledgeRequest(req)
 
     if (segments[0] === 'processors' && segments[1] === 'managed') requireLocalManagement(req, service.managementBindHost)
 
@@ -347,19 +347,48 @@ function authModeOf(service: KnowledgeService): string {
 const LOOPBACK_KNOWLEDGE_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i
 
 /**
+ * Operator-configured extra Host names for a same-host reverse proxy. Entries
+ * are comma-separated `host[:port]` values matched case-insensitively against
+ * the whole Host header. The peer must still be loopback, so this only widens
+ * the name a local proxy may present, not the network position that may call.
+ */
+const TRUSTED_HOSTS_ENV = 'DSH_KNOWLEDGE_TRUSTED_HOSTS'
+let trustedHostsRaw: string | undefined
+let trustedHostsCache = new Set<string>()
+
+function configuredTrustedHosts(): Set<string> {
+  const raw = process.env[TRUSTED_HOSTS_ENV] ?? ''
+  if (raw === trustedHostsRaw) return trustedHostsCache
+  trustedHostsRaw = raw
+  trustedHostsCache = new Set(
+    raw.split(',').map(entry => entry.trim().toLowerCase()).filter(entry => entry !== ''),
+  )
+  return trustedHostsCache
+}
+
+function isTrustedKnowledgeHost(host: string | undefined): boolean {
+  if (host === undefined) return false
+  const normalized = host.trim().toLowerCase()
+  return normalized !== ''
+    && (LOOPBACK_KNOWLEDGE_HOST.test(normalized) || configuredTrustedHosts().has(normalized))
+}
+
+/**
  * DNS-rebinding boundary for trusted-local (`authMode: none`) requests. With no
  * credential, network position is the whole authentication, so the peer must
- * be loopback and the Host header must name a loopback host. A rebinding page
- * reaches 127.0.0.1 but sends its own Host (and typically a matching Origin),
- * which this rejects on reads as well as mutations.
+ * be loopback and the Host header must name a loopback host (or one explicitly
+ * listed in `DSH_KNOWLEDGE_TRUSTED_HOSTS` for a same-host reverse proxy). A
+ * rebinding page reaches 127.0.0.1 but sends its own Host (and typically a
+ * matching Origin), which this rejects on reads as well as mutations. A proxy
+ * that preserves the external Host must either rewrite it to a loopback name
+ * or list that exact `host[:port]` in the environment variable.
  */
-function requireLoopbackKnowledgeRequest(req: IncomingMessage): void {
+function requireTrustedKnowledgeRequest(req: IncomingMessage): void {
   if (!isLoopbackAddress(req.socket?.remoteAddress)) {
     throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests must come from this machine')
   }
-  const host = req.headers.host
-  if (host === undefined || !LOOPBACK_KNOWLEDGE_HOST.test(host)) {
-    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests require a loopback Host header')
+  if (!isTrustedKnowledgeHost(req.headers.host)) {
+    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests require a loopback or configured trusted Host header')
   }
 }
 
@@ -438,20 +467,36 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
 }
 
 /**
- * Pre-scan a server-side path import and reject it with 413 when the estimated
- * storage does not fit the owner's quota. The estimate mirrors `files-batch`
- * and the `usageOverview` formula: twice the raw bytes (source plus extracted
- * text) plus a 512-byte document row per file plus the per-chunk vector and
- * row cost; chunks are estimated from characters (`3.5 * chunkSize` per chunk)
- * because `chunkSize` is a token budget. Called under {@link withQuotaLock}, so
- * two parallel path imports cannot both pass the same read.
+ * Fast pre-scan for a server-side path import. It rejects an obviously
+ * oversized job before a durable record is written, but it is not the quota
+ * enforcement point: the service checks ACTUAL stored bytes before every
+ * document commit. The estimate mirrors `files-batch` and the `usageOverview`
+ * formula: twice the raw bytes (source plus extracted text) plus a 512-byte
+ * document row per new/changed file and per new directory row plus the
+ * per-chunk vector and row cost; chunks are estimated from characters
+ * (`3.5 * chunkSize` per chunk) because `chunkSize` is a token budget.
+ * Unchanged files contribute nothing, so an unchanged re-sync is not charged
+ * again. Called under {@link withQuotaLock}, so two parallel path imports
+ * cannot both pass the same read.
  */
-async function assertPathImportQuota(service: KnowledgeService, user: SessionUser, path: string, baseId: string): Promise<void> {
+async function assertPathImportQuota(
+  service: KnowledgeService,
+  user: SessionUser,
+  path: string,
+  baseId: string,
+  includesDirectories = true,
+): Promise<void> {
   const limit = service.storageLimitFor(user.id)
   if (limit === undefined) return
-  const estimate = await service.estimatePathImport(path)
+  const estimate = await service.estimatePathImport(path, baseId)
+  if (estimate.files === 0 && (estimate.directories === 0 || !includesDirectories)) return
   const chunkSize = service.getConfigFor(baseId).chunkSize
-  const incoming = estimatePathImportBytes(estimate.files, estimate.bytes, chunkSize)
+  const incoming = estimatePathImportBytes(estimate.files, estimate.bytes, chunkSize, {
+    // The flat `import-directory` job stores files without directory container
+    // rows; only tree/path imports create the 512-byte directory documents.
+    directories: includesDirectories ? estimate.directories : 0,
+    fileBytes: estimate.fileBytes,
+  })
   const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
   if (used + incoming > limit) {
     throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
@@ -822,8 +867,10 @@ async function route(
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('import job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
       // Readers get progress counts only: current file names and failure text
-      // can name material from another part of a mixed tree.
-      return { ...job, current: '', errors: [] }
+      // can name material from another part of a mixed tree, and the importing
+      // account (plus its live quota reservation) is administrative detail.
+      const { importedBy: _importedBy, quota: _quota, ...progress } = job
+      return { ...progress, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       const job = service.directoryImportStatus(jobId)
@@ -1053,12 +1100,12 @@ async function route(
             ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
           }
         })
-        const add = () => service.addFiles({
+        const add = (quota?: ImportQuota) => service.addFiles({
           baseId,
           files,
           ...(conflict !== undefined ? { conflict } : {}),
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
-        })
+        }, quota)
         if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
           const limit = service.storageLimitFor(user.id)
           if (limit !== undefined) {
@@ -1079,7 +1126,10 @@ async function route(
               if (used + incoming > limit) {
                 throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
               }
-              return add()
+              // The pre-check is only a fast reject. Queue each document with a
+              // running actual-bytes reservation; the background commit rejects
+              // a compressed source whose extracted text overruns the ceiling.
+              return add(await service.beginStorageQuota(user.id, used))
             })
           }
         }
@@ -1116,7 +1166,7 @@ async function route(
         // Settings administrators remain exempt (they administer the quota).
         if (user.permissions.includes('settings')) return start()
         return withQuotaLock(user.id, async () => {
-          await assertPathImportQuota(service, user, path, baseId)
+          await assertPathImportQuota(service, user, path, baseId, segments[2] !== 'import-directory')
           return start()
         })
       }
@@ -1151,6 +1201,10 @@ async function route(
             } satisfies ImportUrlRequest)
           }
           const request = body as Partial<AddTextDocumentRequest & AddFileDocumentRequest>
+          // Uploads are quota-checked only for a non-settings caller who owns
+          // the base: their storage row owns the document. A settings caller is
+          // the administrator, and another owner's base charges that owner.
+          const quotaApplies = !user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)
           if (typeof request.contentBase64 === 'string') {
             const conflict = body.conflict
             return service.addFileDocument({
@@ -1163,14 +1217,21 @@ async function route(
                 : {}),
               ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
               contentBase64: request.contentBase64,
-            })
+            }, quotaApplies ? await service.beginStorageQuota(user.id) : undefined)
           }
-          return service.addTextDocument({
+          const textRequest = {
             baseId,
             title: typeof body.title === 'string' ? body.title : 'untitled',
             content: typeof body.content === 'string' ? body.content : '',
             ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
-          })
+          }
+          // Text ingest is synchronous, so the actual-bytes check can answer
+          // 413 to this request. Re-seed inside the lock so a concurrent add by
+          // the same user is reflected in the running total.
+          if (quotaApplies) {
+            return withQuotaLock(user.id, async () => service.addTextDocument(textRequest, await service.beginStorageQuota(user.id)))
+          }
+          return service.addTextDocument(textRequest)
         }
       }
     }
@@ -1552,12 +1613,13 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
   return value
 }
 
-/** Absolute source paths are administrative detail; readers only need the
- *  document identity and display metadata. `settings` callers keep the field
- *  for the path/source-management UI. */
-function redactDocumentForReader<T extends { sourcePath?: string }>(document: T, user: SessionUser | undefined): T {
-  if (user?.permissions.includes('settings') === true || document.sourcePath === undefined) return document
-  const { sourcePath: _sourcePath, ...rest } = document
+/** Absolute source paths and the importing account are administrative detail;
+ *  readers only need the document identity and display metadata. `settings`
+ *  callers keep both fields for the path/source-management and usage UI. */
+function redactDocumentForReader<T extends { sourcePath?: string; importedBy?: string }>(document: T, user: SessionUser | undefined): T {
+  if (user?.permissions.includes('settings') === true) return document
+  if (document.sourcePath === undefined && document.importedBy === undefined) return document
+  const { sourcePath: _sourcePath, importedBy: _importedBy, ...rest } = document
   return rest as T
 }
 

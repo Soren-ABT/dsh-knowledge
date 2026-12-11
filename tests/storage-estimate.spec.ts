@@ -4,9 +4,11 @@
  * text-heavy import passed the pre-check and then consumed 3-4x its estimate.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
+import JSZip from 'jszip'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { Context } from '@deepseek-ai/cordis'
 import { KnowledgeService } from '../src/knowledge/index.js'
@@ -45,6 +47,56 @@ function makePdf(text: string): Buffer {
   let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
   for (const offset of offsets) xref += `${String(offset).padStart(10, '0')} 00000 n \n`
   chunks.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`))
+  return Buffer.concat(chunks)
+}
+
+/** A minimal valid DOCX whose single text run is highly compressible. */
+async function makeCompressedDocx(text: string): Promise<Buffer> {
+  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`)
+  zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`)
+  zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t xml:space="preserve">${escaped}</w:t></w:r></w:p></w:body></w:document>`)
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 9 } })
+}
+
+/** Same text as a Flate-compressed PDF content stream: small file, huge text. */
+function makeCompressedPdf(text: string): Buffer {
+  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`
+  const compressed = deflateSync(Buffer.from(stream, 'latin1'))
+  const objects: Buffer[] = []
+  const add = (body: string | Buffer): number => {
+    objects.push(Buffer.isBuffer(body) ? body : Buffer.from(body, 'latin1'))
+    return objects.length
+  }
+  add('<< /Type /Catalog /Pages 2 0 R >>')
+  add('<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+  add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>')
+  add(Buffer.concat([
+    Buffer.from(`<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+    compressed,
+    Buffer.from('\nendstream', 'latin1'),
+  ]))
+  add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')]
+  const offsets: number[] = []
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.concat(chunks).length)
+    chunks.push(Buffer.from(`${index + 1} 0 obj\n`, 'latin1'), body, Buffer.from('\nendobj\n', 'latin1'))
+  })
+  const xrefPos = Buffer.concat(chunks).length
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) xref += `${String(offset).padStart(10, '0')} 00000 n \n`
+  chunks.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`, 'latin1'))
   return Buffer.concat(chunks)
 }
 
@@ -158,4 +210,93 @@ describe('storage estimate', () => {
     expect(binaryEstimate).toBeGreaterThanOrEqual(binaryReported * 0.5)
     expect(binaryEstimate).toBeLessThanOrEqual(binaryReported * 1.7)
   }, 120_000)
+
+  it('charges a 512-byte row for each new directory container', () => {
+    // Ten files at a 1,000-token budget (3,500 chars/chunk) need ten chunks;
+    // three new directories add three document rows and no chunks.
+    expect(estimatePathImportBytes(10, 10_000, 1000, { directories: 3 }))
+      .toBe(20_000 + 13 * 512 + 10 * CHUNK_STORAGE_BYTES)
+  })
+
+  it('uses per-file chunk ceilings instead of one aggregate rounding', () => {
+    // 3 x 4,000 bytes at a 3,500-character budget: each file needs two chunks
+    // (six total). ceil(12,000 / 3,500) = 4 and the file-count floor is 3, so
+    // the aggregate form undercounts by two chunks.
+    const fileBytes = [4_000, 4_000, 4_000]
+    expect(estimatePathImportBytes(3, 12_000, 1000, { fileBytes }))
+      .toBe(24_000 + 3 * 512 + 6 * CHUNK_STORAGE_BYTES)
+    expect(estimatePathImportBytes(3, 12_000, 1000))
+      .toBe(24_000 + 3 * 512 + 4 * CHUNK_STORAGE_BYTES)
+  })
+
+  it('counts only new files/directories in a path pre-scan', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-path-estimate-'))
+    dirs.push(dir)
+    await writeFile(join(dir, 'a.md'), '# a\n\nunchanged body')
+    const base = await service.createBase({ name: 'path-estimate' })
+    await service.importFromPath(base.id, dir)
+    const stable = await service.estimatePathImport(dir, base.id)
+    // Every supported file and the root container are already bound.
+    expect(stable).toMatchObject({ kind: 'directory', files: 0, directories: 0, bytes: 0 })
+    expect(stable.fileBytes).toEqual([])
+
+    await mkdir(join(dir, 'new'))
+    const added = 'new file body '.repeat(30)
+    await writeFile(join(dir, 'new', 'b.md'), added)
+    const changed = await service.estimatePathImport(dir, base.id)
+    expect(changed.files).toBe(1)
+    expect(changed.directories).toBe(1)
+    expect(changed.bytes).toBe(Buffer.byteLength(added))
+    expect(changed.fileBytes).toEqual([Buffer.byteLength(added)])
+  }, 30_000)
+
+  it.each(['docx', 'pdf'] as const)(
+    'rejects a compressed %s whose actual extracted storage exceeds the limit',
+    async (kind) => {
+      const service = await mount()
+      const dir = await mkdtemp(join(tmpdir(), `kb-quota-${kind}-`))
+      dirs.push(dir)
+      service.setUserControls('dave', { storageLimitBytes: 100_000 })
+      const base = await service.createBase({ name: `compressed-${kind}` })
+      // 210k characters of repeated text: the ZIP/Flate container is ~1-2 KB,
+      // so the estimate pre-check passes easily; extraction and the vector term
+      // push the actual document far past the 100 KB ceiling.
+      const text = 'Compressed evidence sentence with enough words to survive extraction. '.repeat(3000)
+      const bytes = kind === 'docx' ? await makeCompressedDocx(text) : makeCompressedPdf(text)
+      const chunkSize = service.getConfigFor(base.id).chunkSize
+      expect(bytes.length).toBeLessThan(10_000)
+      expect(estimateFileStorageBytes(bytes.length, chunkSize)).toBeLessThan(100_000)
+      const file = join(dir, `compressed.${kind}`)
+      await writeFile(file, bytes)
+
+      await expect(service.importFromPath(base.id, file, 'dave'))
+        .rejects.toMatchObject({ status: 413, code: 'storage_quota_exceeded' })
+      // The rejected import leaves no row, chunk, raw copy, or charged byte.
+      expect(service.listDocuments(base.id)).toEqual([])
+      expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+    },
+    60_000,
+  )
+
+  it('removes an over-quota uploaded document during background ingest', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'compressed-upload' })
+    const text = 'Compressed evidence sentence with enough words to survive extraction. '.repeat(3000)
+    const bytes = await makeCompressedDocx(text)
+    const quota = await service.beginStorageQuota('dave')
+    expect(quota).toBeDefined()
+    const accepted = await service.addFileDocument({
+      baseId: base.id,
+      fileName: 'compressed.docx',
+      contentBase64: bytes.toString('base64'),
+    }, quota)
+    expect(accepted.id).toBeTruthy()
+    await service.waitForIdle(30_000)
+    // The queued ingest rejected at commit and cleaned the placeholder, raw
+    // copy and staged chunks instead of leaving a charged, unsearchable row.
+    expect(service.listDocuments(base.id)).toEqual([])
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+  }, 60_000)
 })

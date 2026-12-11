@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
+import { matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractCaches, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
   return ['5', '1', '1', String(line), '1', '95', String(left), String(top), String(width), String(height), '90', text].join('\t')
@@ -64,6 +64,34 @@ printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\tto
     expect(page?.languages).toEqual(['eng', 'chi_sim'])
     // The cache key can be rebuilt from the returned page's selection.
     expect(page?.languages?.join('+')).toBe(await ocrLanguageKey('中文测试'))
+  })
+
+  it('resetTesseractCaches invalidates both the binary and language probes', async () => {
+    const { dir, bin } = await fakeTesseract('exit 1')
+    const calls = join(dir, 'probe-calls.log')
+    const path = join(bin, 'tesseract')
+    await writeFile(path, `#!/bin/sh
+echo "$@" >> '${calls}'
+if [ "$1" = "--version" ]; then echo 'tesseract 5'; exit 0; fi
+if [ "$1" = "--list-langs" ]; then printf 'List of available languages (1):\\neng\\n'; exit 0; fi
+exit 1
+`)
+    await chmod(path, 0o755)
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
+    resetTesseractCaches()
+
+    expect(await ocrLanguageKey('plain latin')).toBe('eng')
+    // Both probes are cached: a second call spawns nothing.
+    expect(await ocrLanguageKey('plain latin')).toBe('eng')
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(2)
+
+    // The install/removal hook drops both caches, so the next lookup probes
+    // again instead of reporting the pre-install state for up to a minute.
+    resetTesseractCaches()
+    expect(await ocrLanguageKey('plain latin')).toBe('eng')
+    const invocations = (await readFile(calls, 'utf8')).trim().split('\n')
+    expect(invocations.filter(line => line === '--version')).toHaveLength(2)
+    expect(invocations.filter(line => line === '--list-langs')).toHaveLength(2)
   })
 })
 

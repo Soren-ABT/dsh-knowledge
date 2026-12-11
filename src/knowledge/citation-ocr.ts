@@ -366,6 +366,17 @@ async function tesseractLanguages(): Promise<string[]> {
 /** Test hook: forget the language probe. */
 export function resetTesseractLanguageCache(): void { tesseractLanguageProbe = undefined }
 
+/**
+ * Invalidate both tesseract probes after an install/removal changes what the
+ * host can run. The binary probe and the traineddata probe cache independently
+ * (60 s each); an install that completes inside that window would otherwise
+ * keep reporting the pre-install state until the TTL expired.
+ */
+export function resetTesseractCaches(): void {
+  resetTesseractProbeCache()
+  resetTesseractLanguageCache()
+}
+
 /** Run the system tesseract binary on a rendered page image. `languages` is
  *  the installed selection the caller already resolved (cache key); when
  *  omitted it is resolved here. The returned page records the set that ran. */

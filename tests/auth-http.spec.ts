@@ -5,7 +5,7 @@
  * required. The tests exercise login/logout/status, permission separation,
  * document-list/search/citation filtering and the shared-base bypass.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
@@ -23,6 +23,7 @@ import type { Store } from '../src/knowledge/store.js'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
+  vi.unstubAllEnvs()
   while (cleanups.length > 0) await cleanups.pop()!()
 })
 
@@ -462,6 +463,37 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((adminDetail.body.value as { sourcePath?: string }).sourcePath).toBe('/srv/kb/pub.md')
   }, 30_000)
 
+  it('hides the importing account from readers while administrators keep it', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-attribution-redaction-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'note.md'), '# note\n\nattribution body')
+    const dave = await login(root, 'dave', 'dave-pw')
+    const started = await call(root, 'POST', `/bases/${engineeringBaseId}/import-directory`, {
+      cookie: dave,
+      body: { path: dir },
+    })
+    expect(started.status, JSON.stringify(started.body)).toBe(200)
+    const jobId = (started.body.value as { jobId: string }).jobId
+    await service.waitForIdle(30_000)
+
+    // A reader who can see the base can read its progress, but not which
+    // account owns the job or the live quota reservation behind it.
+    const alice = await login(root, 'alice', 'alice-pw')
+    const readerStatus = await call(root, 'GET', `/import-directory/${jobId}`, { cookie: alice })
+    expect(readerStatus.status).toBe(200)
+    const readerJob = readerStatus.body.value as { importedBy?: string; quota?: unknown; current?: string }
+    expect(readerJob.importedBy).toBeUndefined()
+    expect(readerJob.quota).toBeUndefined()
+    expect(readerJob.current).toBe('')
+
+    // A settings administrator still receives the attribution field.
+    const bob = await login(root, 'bob', 'bob-pw')
+    const adminStatus = await call(root, 'GET', `/import-directory/${jobId}`, { cookie: bob })
+    expect(adminStatus.status).toBe(200)
+    expect((adminStatus.body.value as { importedBy?: string }).importedBy).toBe('dave')
+  }, 30_000)
+
   it('applies a sync operator storage quota to server-side path imports', async () => {
     const { service, root, engineeringBaseId } = await adFixture()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-path-'))
@@ -480,19 +512,24 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.importJobs().some(job => job.baseId === engineeringBaseId)).toBe(false)
   }, 30_000)
 
-  it('accumulates repeated path imports into an unowned base against the importer', async () => {
+  it('charges a path re-sync only for new files and attributes them to the importer', async () => {
     const { service, root, engineeringBaseId } = await adFixture()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-cumulative-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'small.md'), `# small\n\n${'quota body '.repeat(20)}`)
-    // One import fits; a second import of the same small tree does not, because
-    // the documents created by the first import count against Dave's row.
-    service.setUserControls('dave', { storageLimitBytes: 8_000 })
+    // Enough for the first file, the no-op resync and one small addition, but
+    // not for a large new file. The old pre-check recharged the whole tree, so
+    // an identical resync was rejected; only new/changed files may count.
+    service.setUserControls('dave', { storageLimitBytes: 30_000 })
     const dave = await login(root, 'dave', 'dave-pw')
     const importPath = () => call(root, 'POST', `/bases/${engineeringBaseId}/import-path`, {
       cookie: dave,
       body: { path: dir },
     })
+    const daveUsage = async () => {
+      const usage = (await service.usageOverview()).users.find(user => user.userId === 'dave')
+      return { bytes: usage?.storageBytes ?? 0, documents: usage?.documents ?? 0 }
+    }
 
     const before = await service.usageOverview()
     const daveBefore = before.users.find(user => user.userId === 'dave')?.storageBytes ?? 0
@@ -500,15 +537,34 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
 
     const first = await importPath()
     expect(first.status, JSON.stringify(first.body)).toBe(200)
-    const usage = await service.usageOverview()
-    expect(usage.users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBeGreaterThan(daveBefore)
+    const afterFirst = await daveUsage()
+    expect(afterFirst.bytes).toBeGreaterThan(daveBefore)
+    expect(afterFirst.documents).toBeGreaterThan(0)
     // Attribution moved off the unowned base's public row: the fixture's own
     // public documents are unchanged while Dave's row grew.
-    expect(usage.users.find(user => user.userId === 'public')?.storageBytes ?? 0).toBe(publicBefore)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'public')?.storageBytes ?? 0).toBe(publicBefore)
 
+    // An identical second import is a no-op: the estimate charges zero new
+    // bytes, and the sync leaves the tree unchanged (200, not 413).
     const second = await importPath()
-    expect(second.status, JSON.stringify(second.body)).toBe(413)
-    expect(second.body.error?.code).toBe('storage_quota_exceeded')
+    expect(second.status, JSON.stringify(second.body)).toBe(200)
+    expect(await daveUsage()).toEqual(afterFirst)
+
+    // A genuinely new file that fits is charged normally.
+    await writeFile(join(dir, 'new.md'), `# new\n\n${'fresh body '.repeat(20)}`)
+    const third = await importPath()
+    expect(third.status, JSON.stringify(third.body)).toBe(200)
+    const afterThird = await daveUsage()
+    expect(afterThird.bytes).toBeGreaterThan(afterFirst.bytes)
+    expect(afterThird.documents).toBeGreaterThan(afterFirst.documents)
+
+    // A large new file no longer fits; the fast pre-check still rejects it
+    // without touching the stored documents.
+    await writeFile(join(dir, 'large.md'), `# large\n\n${'quota body '.repeat(4_000)}`)
+    const rejected = await importPath()
+    expect(rejected.status, JSON.stringify(rejected.body)).toBe(413)
+    expect(rejected.body.error?.code).toBe('storage_quota_exceeded')
+    expect(await daveUsage()).toEqual(afterThird)
   }, 30_000)
 
   it('never sends ACL-denied passages to the reranker', async () => {
@@ -836,6 +892,27 @@ describe('trusted-local mutation CSRF boundary', () => {
       body: JSON.stringify({ name: 'loopback' }),
     })
     expect(mutation.status, JSON.stringify(await mutation.clone().json())).toBe(200)
+  }, 30_000)
+
+  it('accepts an operator-listed proxy Host and still rejects unlisted names', async () => {
+    // A same-host reverse proxy that preserves its external Host cannot present
+    // a loopback Host. The operator lists that exact host[:port]; the peer is
+    // still loopback, and any name not listed stays subject to rebinding 403.
+    vi.stubEnv('DSH_KNOWLEDGE_TRUSTED_HOSTS', ' kb.example.test:8443 ,[::1]:9443, ')
+    const service = await mountService({ authMode: 'none' })
+    const root = await startServer(service)
+
+    const listed = await rawCall(root, '/bases', { host: 'kb.example.test:8443' })
+    expect(listed.status, listed.body).toBe(200)
+    const listedIpv6 = await rawCall(root, '/bases', { host: '[::1]:9443' })
+    expect(listedIpv6.status, listedIpv6.body).toBe(200)
+
+    const unlisted = await rawCall(root, '/bases', { host: 'evil.example.test:8443' })
+    expect(unlisted.status).toBe(403)
+    expect(JSON.parse(unlisted.body)).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+    // A listed hostname without its configured port is a different Host value.
+    const wrongPort = await rawCall(root, '/bases', { host: 'kb.example.test' })
+    expect(wrongPort.status).toBe(403)
   }, 30_000)
 
   it('rejects cross-origin state changes and accepts the same-origin panel header', async () => {

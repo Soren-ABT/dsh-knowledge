@@ -60,12 +60,12 @@ import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
 import { AccessController } from './acl.js'
-import { AuthService } from './auth/service.js'
+import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { matchOcrCitation, OcrCapacityError, ocrPageWords, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
+import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
   matchCitation,
@@ -291,12 +291,32 @@ interface UrlTaskResult {
   changed: boolean
 }
 
+/**
+ * Per-job running quota reservation. The first check in a request is an
+ * estimate over the incoming payload/tree; this object is the enforcement
+ * counter that is seeded from `usageOverview(importedBy)` when the job starts
+ * and incremented with each document's ACTUAL stored bytes just before commit.
+ * One object is shared by every document in one job, so concurrent workers
+ * cannot each spend the same remaining bytes.
+ */
+export interface ImportQuota {
+  readonly userId: string
+  readonly limit: number
+  /** Running total of actual committed bytes (seeded with prior usage). */
+  usedBytes: number
+}
+
 interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
   kind: 'directory' | 'reindex'
   /** Signed-in importer for a directory job; stamped on created documents. */
   readonly importedBy?: string
+  /** Actual-storage reservation shared by every file in this job. */
+  readonly quota?: ImportQuota
+  /** The job hit its actual-storage ceiling: stop claiming new files instead
+   *  of parsing every remaining file just to reject it. */
+  quotaExhausted?: boolean
   cancelled: boolean
   imported: number
   skipped: number
@@ -527,7 +547,15 @@ export class KnowledgeService extends Service {
     setConfiguredOcr3Root(config.ocrInstallDir)
     this.ocr3Installer = new Ocr3Installer({
       root: () => this.ocrInstallRoot(),
-      onInstalled: () => resetOvisInstallCache(),
+      onInstalled: () => {
+        resetOvisInstallCache()
+        // Installing or removing the managed OCR pipeline can change which
+        // native OCR tools are usable (the installer owns a private Python
+        // environment; an operator may also provision system tesseract next to
+        // it). Drop both short-lived tesseract probes instead of letting the
+        // 60-second cache keep reporting the pre-install state.
+        resetTesseractCaches()
+      },
     })
     this.storeReady = new Promise<void>(resolve => { this.resolveStore = resolve })
     ctx.effect(() => ctx.webServer.register(knowledgeRoute(this)), 'knowledge: /knowledge route')
@@ -2344,7 +2372,7 @@ export class KnowledgeService extends Service {
 
   // ── documents ─────────────────────────────────────────────────────────────
 
-  async addTextDocument(request: AddTextDocumentRequest): Promise<KnowledgeDocument> {
+  async addTextDocument(request: AddTextDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     if (request.content.trim().length === 0) throw new Error('document content is empty')
@@ -2354,10 +2382,11 @@ export class KnowledgeService extends Service {
       sourceType: 'text',
       ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
       text: request.content,
+      ...(quota !== undefined ? { quota } : {}),
     })
   }
 
-  async addFileDocument(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean }> {
+  async addFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument & { skipped?: boolean }> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     // Reject unsupported formats before the row is created (Cherry's
@@ -2526,6 +2555,7 @@ export class KnowledgeService extends Service {
           sourceHash,
           text,
           processed: extracted,
+          ...(quota !== undefined ? { quota } : {}),
         }, taskController.signal)
       } catch (error) {
         this.indexing.delete(docId)
@@ -2569,7 +2599,7 @@ export class KnowledgeService extends Service {
    * contents (names alone suffice); a clean detect returns `clean` so the
    * caller re-submits with contents under the rename strategy.
    */
-  async addFiles(request: AddFilesRequest): Promise<AddFilesResult> {
+  async addFiles(request: AddFilesRequest, quota?: ImportQuota): Promise<AddFilesResult> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     for (const file of request.files) {
@@ -2601,7 +2631,7 @@ export class KnowledgeService extends Service {
         ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
         contentBase64: file.contentBase64 ?? '',
         ...(strategy !== undefined ? { conflict: strategy } : {}),
-      })
+      }, quota)
       accepted.push({
         id: doc.id,
         title: doc.title,
@@ -2618,7 +2648,7 @@ export class KnowledgeService extends Service {
    * default exists yet, one is created (named after the first file) and saved
    * as the default so every later bare import reuses it.
    */
-  async addFilesToDefault(request: DefaultImportRequest): Promise<DefaultImportResult> {
+  async addFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota): Promise<DefaultImportResult> {
     const store = this.requireStore()
     if (request.files.length === 0) throw new Error('import requires at least one file')
     let base: KnowledgeBase
@@ -2637,7 +2667,7 @@ export class KnowledgeService extends Service {
       files: request.files,
       ...(request.conflict !== undefined ? { conflict: request.conflict } : {}),
       ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
-    })
+    }, quota)
     return { ...result, baseId: base.id, baseName: base.name, baseCreated }
   }
 
@@ -2667,6 +2697,10 @@ export class KnowledgeService extends Service {
     const path = await this.canonicalDirectoryPath(request.path)
     const files = resume?.files ?? await scanDirectory(path)
     const jobId = resume?.jobId ?? crypto.randomUUID()
+    // One actual-storage reservation for the whole job, seeded from the
+    // importer's current usage. A resumed job re-seeds from today's total, so
+    // documents committed before the restart stay charged exactly once.
+    const quota = await this.beginStorageQuota(request.importedBy)
     this.pruneJobs()
     this.jobs.set(jobId, {
       baseId: request.baseId,
@@ -2680,6 +2714,7 @@ export class KnowledgeService extends Service {
       done: false,
       startedAt: resume?.startedAt ?? Date.now(),
       ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
+      ...(quota !== undefined ? { quota } : {}),
     })
     await this.rememberResumeJob({
       jobId,
@@ -2888,8 +2923,10 @@ export class KnowledgeService extends Service {
       const worker = async (): Promise<void> => {
         for (;;) {
           // Checked BEFORE claiming a file: cancelling stops scheduling new work
-          // while the documents already in flight still finish atomically.
-          if (job.cancelled) return
+          // while the documents already in flight still finish atomically. A
+          // job that exhausted its storage ceiling stops the same way; the
+          // remaining files would only be parsed and rejected.
+          if (job.cancelled || job.quotaExhausted === true) return
           const claimed = claim()
           if (claimed === undefined) return
           const { file, index } = claimed
@@ -2966,7 +3003,7 @@ export class KnowledgeService extends Service {
             }
           }
           try {
-            const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy)
+            const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
             known.set(this.sourcePathKey(file), { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
             job.imported += 1
             failedByIndex[index] = undefined
@@ -2993,6 +3030,7 @@ export class KnowledgeService extends Service {
               }
             } else {
               failedByIndex[index] = message
+              if (error instanceof AuthError && error.code === 'storage_quota_exceeded') job.quotaExhausted = true
             }
           }
           flushErrors()
@@ -3242,7 +3280,11 @@ export class KnowledgeService extends Service {
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
-    await this.ingestPathFile(baseId, sourcePath, name, undefined, undefined, importedBy)
+    // The file is a one-document job: seed its own reservation so the actual
+    // commit bytes are checked even when the HTTP pre-scan under-estimates a
+    // compressed source.
+    const quota = await this.beginStorageQuota(importedBy)
+    await this.ingestPathFile(baseId, sourcePath, name, undefined, undefined, importedBy, quota)
     return { imported: true, title: name }
   }
 
@@ -3286,10 +3328,23 @@ export class KnowledgeService extends Service {
    * Pre-scan a server-side path import for quota accounting before its job is
    * registered. Path imports bypass the upload payload, so their bytes are not
    * visible to the `files-batch` quota check; callers that are not `settings`
-   * must compare this estimate with the owner's remaining storage first. This
-   * only stats files — it never parses or copies them.
+   * must compare this estimate with the owner's remaining storage first.
+   *
+   * Only new or changed work is charged: an unchanged file (same size + mtime
+   * as a complete document already bound to that source path) contributes
+   * nothing, so re-syncing an unchanged tree is not rejected. New directory
+   * rows are counted separately (512 bytes each), and each changed file's byte
+   * size is returned so the caller can sum per-file chunk ceilings instead of
+   * rounding one aggregate. This only stats files/directories — it never
+   * parses or copies them.
    */
-  async estimatePathImport(path: string): Promise<{ kind: 'file' | 'directory'; files: number; bytes: number }> {
+  async estimatePathImport(path: string, baseId?: string): Promise<{
+    kind: 'file' | 'directory'
+    files: number
+    directories: number
+    bytes: number
+    fileBytes: number[]
+  }> {
     const trimmed = path.trim()
     if (trimmed.length === 0) throw new Error('path is required')
     if (!isAbsolute(trimmed)) throw new Error(`path must be absolute: ${trimmed}`)
@@ -3299,21 +3354,68 @@ export class KnowledgeService extends Service {
     } catch {
       throw new Error(`path not found: ${trimmed}`)
     }
+    // Existing documents can only be compared inside the target base. Without
+    // a base id every path is treated as new: under-counting would let an
+    // unknown target overrun its quota, over-counting is merely conservative.
+    const existing = new Map<string, KnowledgeDocument>()
+    if (baseId !== undefined && this.store?.getBase(baseId) !== undefined) {
+      for (const document of this.requireStore().listDocuments(baseId)) {
+        if (document.sourcePath !== undefined) existing.set(this.sourcePathKey(document.sourcePath), document)
+      }
+    }
+    const unchanged = (file: string, size: number, mtime: number): boolean => {
+      const document = existing.get(this.sourcePathKey(file))
+      return document !== undefined
+        && document.fileSize === size
+        && document.fileMtime === mtime
+        && hasCompleteIndex(document)
+    }
     if (st.isDirectory()) {
       const canonical = await this.canonicalDirectoryPath(trimmed)
-      const files = await scanDirectory(canonical)
+      let files = 0
+      let directories = 0
       let bytes = 0
-      for (const file of files) {
+      const fileBytes: number[] = []
+      const walk = async (dir: string): Promise<void> => {
+        if (!existing.has(this.sourcePathKey(dir))) directories += 1
+        let entries
         try {
-          const info = await stat(file)
-          if (info.isFile()) bytes += info.size
+          entries = await readdir(dir, { withFileTypes: true })
         } catch {
-          // A file removed between scan and stat is skipped by the import too.
+          // The import captures an unreadable subdirectory as a failed item.
+          return
+        }
+        for (const entry of entries) {
+          const full = join(dir, entry.name)
+          if (entry.isDirectory()) {
+            await walk(full)
+            continue
+          }
+          if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
+          try {
+            const info = await stat(full)
+            if (!info.isFile()) continue
+            const mtime = Math.floor(info.mtimeMs)
+            if (unchanged(full, info.size, mtime)) continue
+            files += 1
+            bytes += info.size
+            fileBytes.push(info.size)
+          } catch {
+            // A file removed between scan and stat is skipped by the import too.
+          }
         }
       }
-      return { kind: 'directory', files: files.length, bytes }
+      await walk(canonical)
+      return { kind: 'directory', files, directories, bytes, fileBytes }
     }
-    if (st.isFile()) return { kind: 'file', files: 1, bytes: st.size }
+    if (st.isFile()) {
+      const sourcePath = await this.canonicalSourcePath(trimmed)
+      const mtime = Math.floor(st.mtimeMs)
+      if (unchanged(sourcePath, st.size, mtime)) {
+        return { kind: 'file', files: 0, directories: 0, bytes: 0, fileBytes: [] }
+      }
+      return { kind: 'file', files: 1, directories: 0, bytes: st.size, fileBytes: [st.size] }
+    }
     throw new Error(`not a file or directory: ${trimmed}`)
   }
 
@@ -4068,14 +4170,19 @@ export class KnowledgeService extends Service {
     items: DirectorySyncItem[] = [],
     runId?: string,
     importedBy?: string,
+    quota?: ImportQuota,
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
+    // A manual tree import and the scheduled resync share this entry point.
+    // Seed one actual-storage reservation per pass; an existing guard from a
+    // flat directory job is reused so the whole job has one running total.
+    const jobQuota = quota ?? await this.beginStorageQuota(importedBy)
     const record = async (run: DirectorySyncRun): Promise<void> => {
       const current = this.requireStore().getDocument(root.id)
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
     }
     try {
-      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy)
+      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota)
       const { items: _items, sourceId: _sourceId, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
@@ -4096,6 +4203,7 @@ export class KnowledgeService extends Service {
     mode: 'created' | 'synced',
     items: DirectorySyncItem[],
     importedBy?: string,
+    quota?: ImportQuota,
   ): Promise<DirectorySyncResult> {
     const store = this.requireStore()
     if (root.sourceType !== 'directory') throw new Error('directory sync requires a directory source')
@@ -4131,6 +4239,7 @@ export class KnowledgeService extends Service {
         childrenByParent,
         items,
         ...(importedBy !== undefined ? { importedBy } : {}),
+        ...(quota !== undefined ? { quota } : {}),
       })
       const current = store.getDocument(root.id)
       if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
@@ -4204,8 +4313,10 @@ export class KnowledgeService extends Service {
     items: DirectorySyncItem[]
     /** Signed-in importer for this pass; absent when a rescan runs. */
     importedBy?: string
+    /** Shared actual-storage reservation for the files this pass creates. */
+    quota?: ImportQuota
   }): Promise<void> {
-    const { rootPath, diskPath, directory, depth, childrenByParent, items, importedBy } = args
+    const { rootPath, diskPath, directory, depth, childrenByParent, items, importedBy, quota } = args
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
@@ -4292,7 +4403,7 @@ export class KnowledgeService extends Service {
           const childIndex = children.findIndex(candidate => candidate.id === child!.id)
           if (childIndex >= 0) children[childIndex] = bound
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, ...(importedBy !== undefined ? { importedBy } : {}) })
+          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
         } catch (error) {
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
@@ -4313,7 +4424,7 @@ export class KnowledgeService extends Service {
         let document = resolved.document
         let action: DirectorySyncItem['action']
         if (document === undefined) {
-          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, importedBy)
+          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, importedBy, quota)
           action = 'created'
           children.push(document)
           childrenByParent.set(directory.id, children)
@@ -4341,8 +4452,9 @@ export class KnowledgeService extends Service {
     sourcePath: string,
     fileName: string,
     importedBy?: string,
+    quota?: ImportQuota,
   ): Promise<KnowledgeDocument> {
-    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, undefined, importedBy)
+    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, undefined, importedBy, quota)
   }
 
   /** Persist source/placeholder before parsing, so path imports recover just
@@ -4354,6 +4466,7 @@ export class KnowledgeService extends Service {
     parentDirectoryId?: string,
     prefetchedBytes?: Uint8Array,
     importedBy?: string,
+    quota?: ImportQuota,
   ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
@@ -4386,6 +4499,7 @@ export class KnowledgeService extends Service {
         sourcePath,
         ...(importedBy !== undefined ? { importedBy } : {}),
         text: processed.text,
+        ...(quota !== undefined ? { quota } : {}),
       }, controller.signal)
       try {
         const info = await stat(sourcePath)
@@ -6165,6 +6279,22 @@ export class KnowledgeService extends Service {
     return this.requireStore().managedUser(userId)?.storageLimitBytes
   }
 
+  /**
+   * Seed the per-job actual-storage reservation for one importer. Returns
+   * `undefined` when the account has no limit (or no identity is known), which
+   * keeps unlimited imports on the existing fast path. `seedBytes` lets a
+   * caller reuse a `usageOverview` read it already performed; otherwise the
+   * current attribution total is read here so a job's first commit is checked
+   * against everything the importer already stores.
+   */
+  async beginStorageQuota(userId: string | undefined, seedBytes?: number): Promise<ImportQuota | undefined> {
+    if (userId === undefined || userId === '') return undefined
+    const limit = this.storageLimitFor(userId)
+    if (limit === undefined) return undefined
+    const used = seedBytes ?? (await this.usageOverview()).users.find(entry => entry.userId === userId)?.storageBytes ?? 0
+    return { userId, limit, usedBytes: used }
+  }
+
   /** Base list visible to one principal (AD hides unreachable SMB bases). */
   async listBasesFor(user: SessionUser | undefined): Promise<BaseSummary[]> {
     const visibleIds = this.visibleBaseIds(user)
@@ -6345,6 +6475,9 @@ export class KnowledgeService extends Service {
     acl?: readonly SharePointAclEntry[]
     /** Pre-created placeholder id (already stored, shown while embedding). */
     placeholderId?: string
+    /** Per-job actual-storage reservation; absent for unlimited accounts and
+     *  internal rebuilds that do not add storage. */
+    quota?: ImportQuota
   }, signal?: AbortSignal): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const config = this.getConfigFor(input.baseId)
@@ -6431,6 +6564,27 @@ export class KnowledgeService extends Service {
       this.indexing.delete(half.id)
       return half
     }
+    // Enforce the storage ceiling on ACTUAL bytes, not the pre-import estimate:
+    // a compressed DOCX/PDF is small on disk but can extract to hundreds of
+    // kilobytes of text, so an estimate-based check is only a fast reject.
+    // This runs after chunking/embedding staged the generation and before the
+    // atomic commit, using the same per-document formula `usageOverview`
+    // reports, and charges the job's shared running total.
+    if (input.quota !== undefined) {
+      const rawBytes = half.rawFilePath === undefined
+        ? undefined
+        : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
+      const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
+      if (input.quota.usedBytes + actualBytes > input.quota.limit) {
+        await this.discardQuotaRejectedImport(half)
+        throw new AuthError(413, 'storage_quota_exceeded',
+          `This account's storage limit does not allow ${actualBytes} more bytes of imported content (${input.quota.usedBytes} of ${input.quota.limit} bytes already used)`)
+      }
+      // Reserve before the commit so two concurrent workers in one job cannot
+      // both pass against the same remaining allowance. A failed commit leaves
+      // the reservation in place (conservative, never over-admits).
+      input.quota.usedBytes += actualBytes
+    }
     // `half` carries the crash-resumable `incomplete` marker written before
     // embedding. The completing write must drop it: leaving it set made startup
     // recovery treat every imported document as an interrupted import, so a
@@ -6450,6 +6604,34 @@ export class KnowledgeService extends Service {
     this.indexing.delete(half.id)
     await this.touchBase(input.baseId)
     return document
+  }
+
+  /**
+   * Drop every artifact a quota-rejected import staged: the generation journal,
+   * chunk rows, the copied raw source, and the half/placeholder document row.
+   * Cleanup is best-effort and must never mask the 413; a leftover row would be
+   * charged to the importer as a 512-byte empty document, so the row delete is
+   * attempted last and its failure logged.
+   */
+  private async discardQuotaRejectedImport(document: KnowledgeDocument): Promise<void> {
+    const store = this.requireStore()
+    const steps: Array<[string, () => Promise<unknown>]> = [
+      ['staged generation', () => store.discardStagedDocumentGeneration(document.id)],
+      ['chunks', () => store.deleteChunks(document.id, document.baseId)],
+      ['raw source', async () => {
+        if (document.rawFilePath !== undefined) await store.raw?.delete(document.rawFilePath)
+      }],
+      ['document row', async () => {
+        if (store.getDocument(document.id) !== undefined) await store.deleteDocument(document.id)
+      }],
+    ]
+    for (const [label, step] of steps) {
+      try {
+        await step()
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: quota rejection could not remove ${label} for ${document.id}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
   }
 
   private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {
