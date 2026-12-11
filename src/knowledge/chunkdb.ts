@@ -1532,7 +1532,7 @@ export class ChunkDatabase implements RetrievalLane {
           count += row.c
           if (row.width === null) continue
           dimensions ??= row.width
-          if (row.embedding_model !== null) embeddingModelCounts.push({ baseId: row.base_id, model: row.embedding_model, count: row.c })
+          embeddingModelCounts.push({ baseId: row.base_id, model: row.embedding_model ?? '', count: row.c })
         }
       }
       return { count, embedded: dimensions !== undefined, dimensions, embeddingModelCounts }
@@ -1548,7 +1548,7 @@ export class ChunkDatabase implements RetrievalLane {
       dimensions = row !== undefined ? decodeEmbedding(row.embedding)?.length : undefined
     }
     const modelRows = this.db.prepare(
-      `SELECT base_id, embedding_model, COUNT(*) AS c FROM chunk WHERE embedding IS NOT NULL AND embedding_model IS NOT NULL AND base_id IN (${placeholders}) GROUP BY base_id, embedding_model`,
+      `SELECT base_id, COALESCE(embedding_model, '') AS embedding_model, COUNT(*) AS c FROM chunk WHERE embedding IS NOT NULL AND base_id IN (${placeholders}) GROUP BY base_id, embedding_model`,
     ).all(...scope) as Array<{ base_id: string; embedding_model: string; c: number }>
     return {
       count,

@@ -1506,10 +1506,9 @@ class MemoryStore implements Store {
       if (chunk.embedding === undefined) continue
       embedded = true
       if (dimensions === undefined) dimensions = chunk.embedding.length
-      if (chunk.embeddingModel !== undefined) {
-        const key = `${chunk.baseId}\u0000${chunk.embeddingModel}`
-        modelCounts.set(key, (modelCounts.get(key) ?? 0) + 1)
-      }
+      // Legacy untagged vectors are present but never compatible with an encoder.
+      const key = `${chunk.baseId}\u0000${chunk.embeddingModel ?? ''}`
+      modelCounts.set(key, (modelCounts.get(key) ?? 0) + 1)
     }
     return {
       count,

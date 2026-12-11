@@ -267,6 +267,18 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
     }
   })
 
+  it('accounts for legacy untagged vectors in whole-base and restricted statistics', async () => {
+    const dir = await tempDir()
+    const db = new ChunkDatabase(join(dir, 'chunks.sqlite'))
+    try {
+      db.putChunks([{ ...chunk('c1', 'd1', 'b1', 0, 'legacy'), embedding: [1, 0] }, chunk('c2', 'd2', 'b1', 0, 'lexical')])
+      const stale = [{ baseId: 'b1', model: '', count: 1 }]
+      expect(db.chunkStats(['b1']).embeddingModelCounts).toEqual(stale)
+      expect(db.chunkStats(['b1'], ['d1']).embeddingModelCounts).toEqual(stale)
+      expect(db.chunkStats(['b1'], ['d2']).embeddingModelCounts).toEqual([])
+    } finally { db.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('reuses stored vectors by embedding-text hash + model, across documents', async () => {
     const dir = await tempDir()
     try {

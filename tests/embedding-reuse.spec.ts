@@ -143,6 +143,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     await store.commitDocumentGeneration({ ...doc, chunkCount: 1 }, [
       { id: 'old-rule', docId: doc.id, baseId: base.id, index: 0, text: '---', embedding: [1, 0] },
     ])
+    expect(service.stats(base.id)).toMatchObject({ staleEmbeddings: true, staleChunkCount: 1 })
     const rebuilt = await service.reindexDocument(doc.id)
     expect(rebuilt).toMatchObject({ rawText: content, chunkCount: 0 })
     expect(service.listChunks(doc.id)).toEqual([])
