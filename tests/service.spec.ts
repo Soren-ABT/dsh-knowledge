@@ -1064,6 +1064,38 @@ describe('KnowledgeService', () => {
     expect(service.getConfigFor(base.id).embeddingModel).toBe('')
   })
 
+  it('drains one tracked removal, then rechecks a missing folder after resume', async () => {
+    const service = await mountService(), base = await service.createBase({ name: 'pause rescan' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-paused-prune-')), child = join(root, 'sub')
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    await mkdir(child)
+    for (let i = 0; i < 4; i++) await writeFile(join(child, i + '.md'), 'source file ' + i)
+    const { sourceId } = await service.importDirectoryTree(base.id, root)
+    await rm(child, { recursive: true })
+    const store = (service as unknown as { store: Store }).store
+    let start!: () => void, release!: () => void, removals = 0
+    const started = new Promise<void>(done => { start = done }), held = new Promise<void>(done => { release = done })
+    const remove = store.deleteDocument.bind(store)
+    vi.spyOn(store, 'deleteDocument').mockImplementation(async id => {
+      if (++removals === 1) { start(); await held }
+      return remove(id)
+    })
+    const syncing = service.reindexDocument(sourceId)
+    await started
+    const pause = service.pauseAllProcessing()
+    await new Promise<void>(done => setImmediate(done))
+    release()
+    await pause
+    expect(removals).toBe(1)
+    await mkdir(child)
+    for (let i = 0; i < 4; i++) await writeFile(join(child, i + '.md'), 'source file ' + i)
+    await service.resumeAllProcessing()
+    const result = await syncing
+    expect(removals).toBe(1)
+    expect(result.sync?.failed).toBeGreaterThan(0)
+    expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(3)
+  })
+
   it.each(['removed', 'replaced with a file'])('preserves manual documents when their tracked folder is %s', async transition => {
     const service = await mountService(), base = await service.createBase({ name: 'mixed hierarchy' })
     const root = await mkdtemp(join(tmpdir(), 'kb-mixed-tree-')), child = join(root, 'sources')

@@ -1829,7 +1829,7 @@ export class KnowledgeService extends Service {
     const processing = processed?.processing
     const staged = { ...candidate, rawText: text, processing }
     const result = await this.buildChunks(baseId, id, candidate.title, text, config,
-      this.processingChunks(processed, config), batch => store.stageDocumentGeneration(staged, batch), controller.signal, processing?.revision)
+      this.processingChunks(processed, config), batch => this.checkpoint(baseId, controller.signal, () => store.stageDocumentGeneration(staged, batch)), controller.signal, processing?.revision)
     controller.signal.throwIfAborted()
     if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
     const current = store.getDocument(id)
@@ -2805,6 +2805,19 @@ export class KnowledgeService extends Service {
 
   private readonly activePublications = new Set<Promise<unknown>>()
 
+  private async trackPublication<T>(write: () => Promise<T>): Promise<T> {
+    const task = Promise.resolve().then(write)
+    this.activePublications.add(task)
+    try { return await task } finally { this.activePublications.delete(task) }
+  }
+
+  private async checkpoint(baseId: string, signal: AbortSignal | undefined, write: () => Promise<void>): Promise<void> {
+    for (;;) {
+      await this.processingGate.wait(baseId, signal)
+      if (!this.processingGate.signal.aborted) return this.trackPublication(write)
+    }
+  }
+
   /** Renew remote evidence outside the write lock. Only the short local
    * transaction may finish while pause is draining, before pause returns. */
   private async withProcessingPublication<P, T>(baseId: string, signal: AbortSignal, prepare: () => P | Promise<P>,
@@ -2817,9 +2830,7 @@ export class KnowledgeService extends Service {
       const result = await this.withBaseWriteLock(baseId, async () => {
         signal.throwIfAborted()
         if (epoch.aborted || (current && !current(prepared))) return undefined
-        const task = Promise.resolve().then(() => write(prepared))
-        this.activePublications.add(task)
-        try { return { value: await task } } finally { this.activePublications.delete(task) }
+        return { value: await this.trackPublication(() => write(prepared)) }
       })
       if (result) return result.value
     }
@@ -4072,7 +4083,7 @@ export class KnowledgeService extends Service {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }
-    await this.withBaseWriteLock(baseId, async () => {
+    const create = async () => {
       if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
       this.requireUploadParent(baseId, parentDirectoryId)
       if (quota) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
@@ -4082,7 +4093,9 @@ export class KnowledgeService extends Service {
         if (quota && !store.getDocument(document.id)) await this.creditStorageQuota(quota, DOCUMENT_ROW_BYTES)
         throw error
       }
-    })
+    }
+    if (sourcePath) await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, create)
+    else await this.withBaseWriteLock(baseId, create)
     await this.touchBase(baseId)
     return document
   }
@@ -4754,7 +4767,10 @@ export class KnowledgeService extends Service {
       const title = current.urlTitleOverride ? current.title : extracted.title.trim() || current.title
       const urlCheckedAt = Date.now()
       if (extracted.text === current.rawText && title === current.title) {
-        if (this.getConfigFor(current.baseId).urlRefreshHours > 0) await store.putDocument({ ...current, urlCheckedAt })
+        if (this.getConfigFor(current.baseId).urlRefreshHours > 0) await this.withProcessingPublication(current.baseId, signal, () => undefined, async () => {
+          const live = store.getDocument(id)
+          if (live && samePublication(current, live)) await store.putDocument({ ...live, urlCheckedAt })
+        })
         return { document: current, changed: false }
       }
       const rawFilePath = await store.raw?.write(current.baseId, crypto.randomUUID(), '.md', encodeUtf8(extracted.text))
@@ -5143,17 +5159,20 @@ export class KnowledgeService extends Service {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
-      const current = store.getDocument(id)
-      if (current === undefined || current.baseId !== document.baseId) throw new Error('document_generation_target_missing')
-      if (current.updatedAt !== document.updatedAt) throw new Error('document_changed_during_reindex')
-      // Mark the document incomplete so a crash mid-reindex is resumed on the
-      // next start. The marker timestamp becomes the optimistic token: any
-      // later metadata edit changes it and the final commit is rejected instead
-      // of overwriting fields this reindex does not own.
-      markerAt = Date.now()
       const account = this.sourceActor.getStore()?.id
       const provenance = account ? { processingAccountId: account } : {}
-      await store.putDocument({ ...current, ...provenance, incomplete: true, updatedAt: markerAt })
+      const current = await this.withProcessingPublication(document.baseId, signal, () => undefined, async () => {
+        const current = store.getDocument(id)
+        if (current === undefined || current.baseId !== document.baseId) throw new Error('document_generation_target_missing')
+        if (current.updatedAt !== document.updatedAt) throw new Error('document_changed_during_reindex')
+        // Mark the document incomplete so a crash mid-reindex is resumed on the
+        // next start. The marker timestamp becomes the optimistic token: any
+        // later metadata edit changes it and the final commit is rejected instead
+        // of overwriting fields this reindex does not own.
+        markerAt = Math.max(Date.now(), (current.updatedAt ?? 0) + 1)
+        await store.putDocument({ ...current, ...provenance, incomplete: true, updatedAt: markerAt })
+        return current
+      })
       generationStarted = true
       const candidate: KnowledgeDocument = { ...current, ...provenance, rawText: rebuilt.text,
         ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
@@ -5165,8 +5184,8 @@ export class KnowledgeService extends Service {
         processing: rebuilt.processed?.processing,
       }
       const pieces = this.processingChunks(rebuilt.processed, config)
-      await store.stageDocumentGeneration(candidate, [])
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => store.stageDocumentGeneration(candidate, batch), signal, candidate.processing?.revision)
+      await this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, []))
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision)
       signal.throwIfAborted()
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
       const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, processingAccountId: _account, contentHash: _staleHash, ...rest } = candidate
@@ -5648,9 +5667,11 @@ export class KnowledgeService extends Service {
         ...(importedBy !== undefined ? { importedBy } : {}),
         ...(quota !== undefined ? { quota } : {}),
       })
-      const current = store.getDocument(root.id)
-      if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
-      await this.touchBase(root.baseId)
+      await this.withProcessingPublication(root.baseId, this.shutdown.signal, () => undefined, async () => {
+        const current = store.getDocument(root.id)
+        if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
+        await this.touchBase(root.baseId)
+      })
     } finally {
       this.indexing.delete(root.id)
     }
@@ -5671,17 +5692,19 @@ export class KnowledgeService extends Service {
 
   private async bindDocumentSourcePath(document: KnowledgeDocument, sourcePath: string): Promise<KnowledgeDocument> {
     if (document.sourcePath === sourcePath) return document
-    // A rescan may hold only a header. Never replace stored text with that
-    // projection or bind a stale id after a concurrent deletion.
-    const current = this.requireStore().getDocument(document.id)
-    if (!current || current.baseId !== document.baseId || current.createdAt !== document.createdAt) {
-      throw new Error('directory source changed during scan')
-    }
-    if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
-    const next = { ...current, sourcePath, updatedAt: Date.now(),
-      ...(current.sourcePath ? { relocatingSource: true } : {}) }
-    await this.requireStore().putDocument(next)
-    return next
+    return this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
+      // A rescan may hold only a header. Never replace stored text with that
+      // projection or bind a stale id after a concurrent deletion.
+      const current = this.requireStore().getDocument(document.id)
+      if (!current || current.baseId !== document.baseId || current.createdAt !== document.createdAt) {
+        throw new Error('directory source changed during scan')
+      }
+      if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
+      const next = { ...current, sourcePath, updatedAt: Date.now(),
+        ...(current.sourcePath ? { relocatingSource: true } : {}) }
+      await this.requireStore().putDocument(next)
+      return next
+    })
   }
 
   private directoryItemError(error: unknown): { code: string; message: string } {
@@ -5750,6 +5773,7 @@ export class KnowledgeService extends Service {
       })
       return
     }
+    const scannedEpoch = this.processingGate.signal
     let entries
     try {
       entries = await this.sourceEntries(directory.baseId, diskPath)
@@ -5787,7 +5811,7 @@ export class KnowledgeService extends Service {
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
       if (expectedKind === undefined || actualKind === expectedKind) continue
       try {
-        await this.deleteTrackedSyncSubtree(child, rootPath, items)
+        await this.deleteTrackedSyncSubtree(child, rootPath, items, { path: candidate, kind: expectedKind, epoch: scannedEpoch })
         removed.add(child.id)
       } catch (error) {
         items.push({
@@ -5941,7 +5965,7 @@ export class KnowledgeService extends Service {
         let child = resolved.document
         let action: DirectorySyncItem['action'] = 'unchanged'
         if (child === undefined) {
-          child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota)
+          child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota, fullPath)
           action = 'created'
         }
         const bound = await this.bindDocumentSourcePath(child, fullPath)
@@ -5956,11 +5980,13 @@ export class KnowledgeService extends Service {
     await flushFiles()
     if (directory.relocatingSource && !this.sourceActor.getStore() && !budget.capReached &&
         !items.slice(firstItem).some(item => item.action === 'failed')) {
-      const live = this.requireStore().getDocument(directory.id)
-      if (live?.sourcePath === diskPath) {
-        const { relocatingSource: _done, ...rest } = live
-        await this.requireStore().putDocument(rest)
-      }
+      await this.withProcessingPublication(directory.baseId, this.shutdown.signal, () => undefined, async () => {
+        const live = this.requireStore().getDocument(directory.id)
+        if (live?.sourcePath === diskPath) {
+          const { relocatingSource: _done, ...rest } = live
+          await this.requireStore().putDocument(rest)
+        }
+      })
     }
   }
 
@@ -6011,7 +6037,7 @@ export class KnowledgeService extends Service {
         let current = store.getDocument(existing.id)
         if (!current) throw new NotFoundError('document no longer exists')
         if (parentDirectoryId && !current.parentDirectoryId) {
-          current = await this.withBaseWriteLock(baseId, async () => {
+          current = await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, async () => {
             const live = store.getDocument(existing.id), parent = store.getDocument(parentDirectoryId)
             if (!live || live.sourcePath !== sourcePath || live.parentDirectoryId || parent?.sourceType !== 'directory' || parent.baseId !== baseId) {
               throw new ConflictError('The tracked source folder changed during import')
@@ -6128,10 +6154,12 @@ export class KnowledgeService extends Service {
     if (unchanged && !missingVectors && hasCompleteIndex(document)) {
       // Take a fresh full row. A tree scan can hold a header without rawText.
       if (document.fileSize !== info.fileSize || document.fileMtime !== info.fileMtime) {
-        const live = store.getDocument(document.id)
-        if (live && live.rawFilePath === document.rawFilePath && live.updatedAt === document.updatedAt) {
-          await store.putDocument({ ...live, fileSize: info.fileSize, fileMtime: info.fileMtime })
-        }
+        await this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
+          const live = store.getDocument(document.id)
+          if (live && live.rawFilePath === document.rawFilePath && live.updatedAt === document.updatedAt) {
+            await store.putDocument({ ...live, fileSize: info.fileSize, fileMtime: info.fileMtime })
+          }
+        })
       }
       return 'unchanged'
     }
@@ -6153,49 +6181,61 @@ export class KnowledgeService extends Service {
 
   private async deleteTrackedSyncSubtree(
     document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[],
+    missing?: { path: string; kind: 'directory' | 'file'; epoch: AbortSignal },
   ): Promise<void> {
-    const store = this.requireStore()
-    await this.withBaseWriteLock(document.baseId, async () => {
+    const store = this.requireStore(), base = document.baseId, signal = this.shutdown.signal
+    const children = (id: string) => store.childDocumentIds?.(base, id)
+      ?? documentHeaders(store, base).filter(child => child.parentDirectoryId === id).map(child => child.id)
+    const root = documentHeaderById(store, document.id)
+    if (!root || !samePublication(document, root)) throw new ConflictError('Directory membership changed during rescan')
+    const tracked = new Map<string, DocumentHeader>(), moved: DocumentHeader[] = [], pending = [root]
+    while (pending.length) {
+      if (tracked.size % 256 === 0) {
+        await new Promise<void>(done => setImmediate(done))
+        await this.processingGate.nextItem(base)
+      }
+      const node = pending.pop()!
+      if (tracked.has(node.id)) throw new ConflictError('Directory contains a parent cycle')
+      tracked.set(node.id, node)
+      if (node.sourceType !== 'directory') continue
+      for (const id of children(node.id)) {
+        const child = documentHeaderById(store, id)
+        if (!child || child.baseId !== base || child.parentDirectoryId !== node.id) continue
+        if ((child.sourceType === 'directory' || child.sourceType === 'file') && child.sourcePath && node.sourcePath
+          && this.sourcePathKey(dirname(child.sourcePath)) === this.sourcePathKey(node.sourcePath)) pending.push(child)
+        else moved.push(child)
+      }
+    }
+    let examined = missing?.epoch
+    const renew = async () => {
+      const epoch = this.processingGate.signal
+      if (!missing || examined === epoch) return
+      const entries = await this.sourceEntries(base, dirname(missing.path), signal)
+      const entry = entries.find(e => this.sourcePathKey(e.name) === this.sourcePathKey(basename(missing.path)))
+      if (missing.kind === 'file' ? entry?.isFile() : entry?.isDirectory()) throw new ConflictError('The source reappeared during the rescan')
+      examined = epoch
+    }
+    const validate = (node: DocumentHeader) => {
       this.processingGate.assertJobActive()
-      const live = documentHeaderById(store, document.id)
-      if (!live || !samePublication(document, live) || live.parentDirectoryId !== document.parentDirectoryId)
-        throw new ConflictError('Directory membership changed during rescan')
-      const tracked = new Map<string, string[]>(), moved: string[] = [], pending = [live]
-      const nodes: DocumentHeader[] = [], visited = new Set<string>()
-      while (pending.length) {
-        const node = pending.pop()!
-        if (visited.has(node.id)) throw new ConflictError('Directory contains a parent cycle')
-        visited.add(node.id)
-        nodes.push(node)
-        if (node.sourceType !== 'directory') continue
-        const ids = store.childDocumentIds?.(node.baseId, node.id)
-          ?? documentHeaders(store, node.baseId).filter(child => child.parentDirectoryId === node.id).map(child => child.id)
-        const bound: string[] = []
-        tracked.set(node.id, bound)
-        for (const id of ids) {
-          const child = documentHeaderById(store, id)
-          if (!child || child.baseId !== node.baseId || child.parentDirectoryId !== node.id) continue
-          if ((child.sourceType === 'directory' || child.sourceType === 'file') && child.sourcePath && node.sourcePath
-            && this.sourcePathKey(dirname(child.sourcePath)) === this.sourcePathKey(node.sourcePath)) {
-            bound.push(id)
-            pending.push(child)
-          } else moved.push(id)
-        }
+      this.assertSourceSession()
+      for (let candidate: DocumentHeader | undefined = node; candidate; candidate = tracked.get(candidate.parentDirectoryId ?? '')) {
+        if (!samePublication(candidate, documentHeaderById(store, candidate.id))) throw new ConflictError('Directory membership changed during rescan')
       }
-      // Preserve independent sources and manual notes under the nearest
-      // surviving parent. Move them before deleting their former containers.
-      for (const id of moved) {
-        const current = store.getDocument(id)
-        if (current && current.baseId === live.baseId && visited.has(current.parentDirectoryId ?? '')) {
-          await store.putDocument({ ...current, parentDirectoryId: live.parentDirectoryId,
-            updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
-        }
-      }
-      await this.deleteDocumentRecursive(document.id, tracked)
-      for (const node of nodes) items.push({
-        relativePath: node.sourcePath !== undefined ? this.relativeSourcePath(rootPath, node.sourcePath) : node.title,
-        kind: node.sourceType === 'directory' ? 'directory' : 'file', documentId: node.id, action: 'deleted',
-      })
+    }
+    // Keep manual children. Commit one move or removal per admission, and
+    // refuse to erase a directory if a new child appeared after enumeration.
+    for (const child of moved) await this.withProcessingPublication(base, signal, renew, async () => {
+      validate(child)
+      const current = store.getDocument(child.id)!
+      await store.putDocument({ ...current, parentDirectoryId: root.parentDirectoryId,
+        updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
+    })
+    for (const node of [...tracked.values()].reverse()) await this.withProcessingPublication(base, signal, renew, async () => {
+      validate(node)
+      if (node.sourceType === 'directory' && children(node.id).length) throw new ConflictError('Directory gained children during rescan')
+      await this.deleteDocumentRecursive(node.id, new Map())
+      items.push({ relativePath: node.sourcePath ? this.relativeSourcePath(rootPath, node.sourcePath) : node.title,
+        kind: node.sourceType === 'directory' ? 'directory' : 'file', documentId: node.id, action: 'deleted' })
     })
   }
 
@@ -8768,7 +8808,7 @@ export class KnowledgeService extends Service {
       signal = controller.signal
     }
     try {
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision, input.authorize)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => this.checkpoint(input.baseId, signal, () => store.stageDocumentGeneration(half, batch)), signal, half.processing?.revision, input.authorize)
       signal.throwIfAborted()
       // A delete that landed mid-embedding must not resurrect the row nor write
       // chunks under a deleted base (Cherry's deleting-guard).
