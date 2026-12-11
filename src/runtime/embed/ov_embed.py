@@ -22,6 +22,7 @@ INFERENCE_NUM_THREADS from the environment so a pool can size one process per
 This worker talks to OpenVINO directly; it does not import PyTorch or optimum.
 The runtime needs openvino, transformers and numpy.
 """
+import base64
 import json
 import os
 import sys
@@ -40,7 +41,7 @@ except ValueError:
     CPU_THREADS = 0
 
 core = ov.Core()
-tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR)
+tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, padding_side="right", local_files_only=True)
 
 
 def full_name(device: str) -> str:
@@ -84,14 +85,14 @@ class Backend:
             return normalize(rows)
         encoded = tokenizer(items, padding=True, truncation=True, max_length=MAX_LENGTH, return_tensors='np')
         feeds = {self.inputs[name]: encoded[name] for name in self.inputs}
-        hidden = self.compiled(feeds)[self.output]
+        hidden = self.compiled(feeds, share_inputs=True, share_outputs=True)[self.output]
         last = encoded['attention_mask'].sum(axis=1) - 1
         return normalize(hidden[np.arange(hidden.shape[0]), last])
 
     def _one(self, text):
         encoded = tokenizer([text], padding='max_length', truncation=True, max_length=MAX_LENGTH, return_tensors='np')
         feeds = {self.inputs[name]: encoded[name] for name in self.inputs}
-        hidden = self.compiled(feeds)[self.output]
+        hidden = self.compiled(feeds, share_inputs=True, share_outputs=True)[self.output]
         last = encoded['attention_mask'].sum(axis=1) - 1
         return hidden[np.arange(hidden.shape[0]), last]
 
@@ -162,12 +163,12 @@ for line in sys.stdin:
         texts = request.get('texts') or []
         name, backend = pick(len(texts))
         vectors = backend.embed(texts)
-        sys.stdout.write(json.dumps({
-            'id': request.get('id'),
-            'vectors': vectors.tolist(),
-            'dims': int(vectors.shape[1]),
-            'device': backend.device,
-        }) + '\n')
+        reply = {'id': request.get('id'), 'dims': int(vectors.shape[1]), 'device': backend.device}
+        if request.get('format') == 'f32le':
+            reply['vectorsF32'] = base64.b64encode(vectors.astype('<f4', copy=False).tobytes()).decode('ascii')
+        else:
+            reply['vectors'] = vectors.tolist()
+        sys.stdout.write(json.dumps(reply) + '\n')
         sys.stdout.flush()
     except Exception as error:  # keep the worker alive for the next request
         sys.stdout.write(json.dumps({'id': request.get('id') if request else None, 'error': str(error)}) + '\n')

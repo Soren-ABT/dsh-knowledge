@@ -108,7 +108,7 @@ export async function embedTexts(
     if (localEmbedOverride !== null) return await withAbortSignal(localEmbedOverride(safeTexts), signal)
     // The owning search can stop waiting immediately while the isolated child
     // finishes its current job; only a hard fault terminates that child.
-    return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts), signal)
+    return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts, signal), signal)
   }
   if (model.trim() === '') throw new Error('embedding model is empty')
   if (provider === 'openai') {
@@ -634,9 +634,10 @@ function callWorker(
   })
 }
 
-async function embedLocal(modelId: string, texts: readonly string[]): Promise<number[][]> {
+async function embedLocal(modelId: string, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
   const load = localEmbeddingLoads.get(modelId)
   if (load !== undefined) await load.promise
+  throwIfAborted(signal)
   try {
     const vectors = await callWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
     void writeLocalEmbeddingReadiness(modelId, vectors[0]?.length ?? 0).catch(() => {})
@@ -645,6 +646,7 @@ async function embedLocal(modelId: string, texts: readonly string[]): Promise<nu
     // One clean child restart is safe for a crashed/failed native session.
     // Do not retry malformed input or a repeatedly failing model indefinitely.
     if (!isRecoverableLocalProcessError(error)) throw error
+    throwIfAborted(signal)
     const vectors = await callWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
     void writeLocalEmbeddingReadiness(modelId, vectors[0]?.length ?? 0).catch(() => {})
     return vectors

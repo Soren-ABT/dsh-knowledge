@@ -14,7 +14,15 @@ process.stdin.on('data', chunk => {
     const delay = slow ? 5_000 : 200
     setTimeout(() => {
       const vectors = request.texts.map(() => Array.from({ length: 1024 }, (_, index) => index === 0 ? 1 : 0))
-      process.stdout.write(JSON.stringify({ id: request.id, vectors, dims: 1024, device: 'CPU' }) + '\n')
+      const payload = { id: request.id, vectors, dims: 1024, device: 'CPU' }
+      if (request.format === 'f32le' && request.texts[0].startsWith('binary')) {
+        const bytes = Buffer.alloc(request.texts.length * 8)
+        request.texts.forEach((_, index) => bytes.writeFloatLE(index + 0.25, index * 8))
+        delete payload.vectors
+        payload.dims = 2
+        payload.vectorsF32 = request.texts[0] === 'binary-short' ? 'AA==' : bytes.toString('base64')
+      }
+      process.stdout.write(JSON.stringify(payload) + '\n')
     }, delay)
   }
 })

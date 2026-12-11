@@ -1,4 +1,5 @@
 """Dedicated, offline Qwen3-Embedding CUDA worker. Same JSONL protocol as ov_embed."""
+import base64
 import json
 import os
 import sys
@@ -32,7 +33,7 @@ def embed(texts):
     # pad to its right. Omitting the dense mask lets SDPA use fused kernels.
     hidden = model(input_ids=inputs["input_ids"], use_cache=False).last_hidden_state
     rows = hidden[torch.arange(len(texts), device=hidden.device), last]
-    return torch.nn.functional.normalize(rows.float(), dim=-1).cpu().tolist()
+    return torch.nn.functional.normalize(rows.float(), dim=-1).cpu().numpy()
 
 
 for line in sys.stdin:
@@ -41,8 +42,12 @@ for line in sys.stdin:
         request = json.loads(line)
         texts = request["texts"]
         vectors = embed(texts) if texts else []
-        reply = json.dumps({"id": request["id"], "vectors": vectors,
-                            "dims": 1024, "device": "GPU.1"}, allow_nan=False)
+        reply = {"id": request["id"], "dims": 1024, "device": "GPU.1"}
+        if texts and request.get("format") == "f32le":
+            reply["vectorsF32"] = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
+        else:
+            reply["vectors"] = vectors.tolist() if texts else []
+        reply = json.dumps(reply, allow_nan=False)
     except Exception as error:
         reply = json.dumps({"id": request.get("id"), "error": str(error)})
     print(reply, flush=True)

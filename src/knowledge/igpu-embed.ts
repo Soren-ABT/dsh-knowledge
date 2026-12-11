@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { endianness, homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,9 +18,21 @@ export interface IgpuEmbedderOptions {
 }
 
 interface Pending {
+  readonly rows: number
   readonly resolve: (vectors: number[][]) => void
   readonly reject: (error: Error) => void
   readonly timer: NodeJS.Timeout
+}
+
+// Both bundled runtimes produce FP32. Keep older JSON workers compatible,
+// while avoiding thousands of decimal conversions per inference request.
+function unpackVectors(encoded: string, dims: number | undefined, rows: number): number[][] {
+  if (!dims || !Number.isSafeInteger(dims) || dims < 1 || dims > 65536) throw new Error('invalid worker vector dimensions')
+  const buffer = Buffer.from(encoded, 'base64')
+  if (buffer.length !== rows * dims * 4) throw new Error('invalid worker vector payload length')
+  if (endianness() === 'BE') buffer.swap32()
+  const floats = new Float32Array(buffer.buffer, buffer.byteOffset, rows * dims)
+  return Array.from({ length: rows }, (_, i) => Array.from(floats.subarray(i * dims, (i + 1) * dims)))
 }
 
 export class IgpuEmbedder {
@@ -108,7 +120,7 @@ export class IgpuEmbedder {
       const line = this.buffer.slice(0, newline).trim()
       this.buffer = this.buffer.slice(newline + 1)
       if (line === '') continue
-      let message: { id?: number; vectors?: number[][]; error?: string; device?: string }
+      let message: { id?: number; vectors?: number[][]; vectorsF32?: string; dims?: number; error?: string; device?: string }
       try {
         message = JSON.parse(line) as typeof message
       } catch {
@@ -126,7 +138,10 @@ export class IgpuEmbedder {
           if (message.device !== this.lastDevice) console.error(`[kb-embed] worker device ${message.device}`)
           this.lastDevice = message.device
         }
-        pending.resolve(message.vectors ?? [])
+        try {
+          pending.resolve(message.vectorsF32 !== undefined
+            ? unpackVectors(message.vectorsF32, message.dims, pending.rows) : message.vectors ?? [])
+        } catch (error) { pending.reject(error instanceof Error ? error : new Error(String(error))) }
       }
     }
   }
@@ -150,10 +165,10 @@ export class IgpuEmbedder {
         reject(new Error(`iGPU embedding timed out after ${timeoutMs}ms`))
       }, timeoutMs)
       timer.unref()
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { rows: texts.length, resolve, reject, timer })
     })
     if (child.stdin === null) throw new Error('iGPU worker stdin unavailable')
-    child.stdin.write(JSON.stringify({ id, texts }) + '\n')
+    child.stdin.write(JSON.stringify({ id, texts, format: 'f32le' }) + '\n')
     return response
   }
 

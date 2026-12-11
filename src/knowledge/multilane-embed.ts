@@ -88,7 +88,7 @@ export interface MultiLaneEmbedderOptions {
   /** Test hook: query free GPU.1 memory in MiB (defaults to nvidia-smi). */
   readonly freeMainGpuMemory?: () => Promise<number>
   /** Trusted host-only CUDA runtime. Never take an interpreter from API input. */
-  readonly cuda?: { python: string; modelDir: string; workerPath: string; batchSize?: number }
+  readonly cuda?: { python: string; modelDir: string; workerPath: string; batchSize?: number; workers?: number }
   /** Explicit model directory for the discrete-GPU lane (default: `modelDir`). */
   readonly mainGpuModelDir?: string
   /** Keep `localEmbeddingDevice` as a single-device override. */
@@ -159,7 +159,8 @@ export function cudaRuntime(workerPath: string, env = process.env): MultiLaneEmb
   const modelDir = env.DSH_KNOWLEDGE_CUDA_MODEL_DIR?.trim()
   if (!python || !modelDir || !isAbsolute(python) || !isAbsolute(modelDir)) return undefined
   return { python, modelDir, workerPath: join(dirname(workerPath), 'cuda_embed.py'),
-    batchSize: Number(env.DSH_KNOWLEDGE_CUDA_BATCH ?? 32) }
+    batchSize: Number(env.DSH_KNOWLEDGE_CUDA_BATCH ?? 16),
+    workers: Number(env.DSH_KNOWLEDGE_CUDA_WORKERS ?? 1) }
 }
 
 export const CPU_LANE_COUNT_MAX = 16
@@ -213,6 +214,7 @@ interface Job {
 interface Lane extends EmbeddingLaneDescriptor {
   worker: IgpuEmbedder
   cuda: boolean
+  readonly replica: number
   modelDir: string
   enabled: boolean
   qualified: boolean
@@ -262,6 +264,7 @@ class MainGpuAdmission {
   private readonly minFreeMiB: number
   private cachedAt = 0
   private cached: MainGpuAdmissionResult | undefined
+  private inFlight?: Promise<MainGpuAdmissionResult>
 
   constructor(minFreeMiB: number, private readonly query: () => Promise<number>) {
     const requested = Number.isFinite(minFreeMiB) ? Math.trunc(minFreeMiB) : MAIN_GPU_MIN_FREE_DEFAULT
@@ -269,6 +272,7 @@ class MainGpuAdmission {
   }
 
   invalidate(): void {
+    this.inFlight = undefined
     this.cached = undefined
   }
 
@@ -281,8 +285,21 @@ class MainGpuAdmission {
   async check(): Promise<MainGpuAdmissionResult> {
     // 0 disables admission entirely; no nvidia-smi call is made.
     if (this.minFreeMiB === 0) return { allowed: true }
-    const now = Date.now()
-    if (this.cached !== undefined && now - this.cachedAt < MAIN_GPU_MEMORY_CACHE_MS) return this.cached
+    const cached = this.peek()
+    if (cached !== undefined) return cached
+    if (this.inFlight !== undefined) return this.inFlight
+    const pending = this.probe()
+    this.inFlight = pending
+    const result = await pending
+    if (pending === this.inFlight) {
+      this.cached = result
+      this.cachedAt = Date.now()
+      this.inFlight = undefined
+    }
+    return result
+  }
+
+  private async probe(): Promise<MainGpuAdmissionResult> {
     let result: MainGpuAdmissionResult
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -314,8 +331,6 @@ class MainGpuAdmission {
     } finally {
       if (timer !== undefined) clearTimeout(timer)
     }
-    this.cached = result
-    this.cachedAt = now
     return result
   }
 }
@@ -540,6 +555,7 @@ export class MultiLaneEmbedder {
   private startupError: Error | undefined
   private liveFailure: Error | undefined
   private disposed = false
+  private mainGeneration = 0
   private mainPaused = false
   private ocrPaused = false
   private interactiveMainPaused = false
@@ -568,7 +584,11 @@ export class MultiLaneEmbedder {
       npuAvailable: options.npuAvailable,
       cores: options.cores,
     })
-    this.lanes = descriptors.map(descriptor => {
+    const cudaWorkers = clampInteger(finiteNumber(options.cuda?.workers, 1), 1, 3)
+    this.lanes = descriptors.flatMap(descriptor => {
+      const count = descriptor.kind === 'main' && options.cuda !== undefined ? cudaWorkers : 1
+      return Array.from({ length: count }, (_, replica) => ({ descriptor, replica }))
+    }).map(({ descriptor, replica }) => {
       const cuda = descriptor.kind === 'main' && options.cuda !== undefined
       const modelDir = cuda ? options.cuda!.modelDir
         : descriptor.kind === 'main' ? options.mainGpuModelDir ?? options.modelDir : options.modelDir
@@ -576,6 +596,7 @@ export class MultiLaneEmbedder {
         ...descriptor,
         modelDir,
         cuda,
+        replica,
         worker: this.createWorker(descriptor, modelDir, cuda),
         enabled: true,
         qualified: false,
@@ -605,7 +626,7 @@ export class MultiLaneEmbedder {
   /** Candidate order is explicit CUDA, the configured IR, then a calibrated
    * sibling int8 IR. A pause during a failed compile must not spawn another child. */
   private mainGpuFallbacks(lane: Lane): string[] {
-    if (lane.kind !== 'main') return []
+    if (lane.kind !== 'main' || lane.replica > 0) return []
     const modelDir = this.options.mainGpuModelDir ?? this.options.modelDir
     const candidates = new Set([`${modelDir}-int8`, join(dirname(modelDir), 'model-int8')])
     candidates.delete(modelDir)
@@ -647,6 +668,7 @@ export class MultiLaneEmbedder {
 
   /** Even an idle or still compiling worker owns VRAM. Requalify on return. */
   private releaseMainGpu(reason: string): void {
+    this.mainGeneration++
     this.mainAdmission.invalidate()
     for (const lane of this.lanes) {
       if (lane.kind !== 'main' || !lane.enabled) continue
@@ -835,7 +857,9 @@ export class MultiLaneEmbedder {
     await Promise.all(this.lanes.map(async lane => {
       if (lane.kind === 'main') {
         if (this.mainParked()) return
-        const admission = await this.mainAdmission.check()
+        const generation = this.mainGeneration
+        const admission = this.coldAdmission(lane, await this.mainAdmission.check())
+        if (generation !== this.mainGeneration) return
         this.applyMainAdmission(lane, admission)
         if (!admission.allowed || this.mainParked() || this.disposed) return
       }
@@ -856,10 +880,12 @@ export class MultiLaneEmbedder {
     }
     // Fill the admission cache before the first batch so the main lane can
     // compete for it instead of yielding to CPU/iGPU while nvidia-smi runs.
-    const mainLane = live.find(lane => lane.kind === 'main')
-    if (mainLane?.qualified && !this.mainParked()) {
-      this.applyMainAdmission(mainLane, await this.mainAdmission.check())
+    const mainLanes = live.filter(lane => lane.kind === 'main' && lane.qualified)
+    if (mainLanes.length && !this.mainParked()) {
+      if (mainLanes.some(lane => lane.cuda)) this.mainAdmission.invalidate()
+      const admission = await this.mainAdmission.check()
       if (this.disposed) throw new Error('multi-lane embedder disposed')
+      for (const lane of mainLanes) this.applyMainAdmission(lane, admission)
     }
     for (const lane of live) {
       lane.loop = this.runLane(lane).catch(error => {
@@ -875,6 +901,9 @@ export class MultiLaneEmbedder {
 
   /** Spawn one worker and prove it with a short text; never throws. */
   private async qualify(lane: Lane): Promise<void> {
+    const generation = this.mainGeneration
+    const interrupted = (): boolean => this.disposed ||
+      (lane.kind === 'main' && (this.mainParked() || generation !== this.mainGeneration))
     let failure: unknown
     try {
       await this.warmLane(lane)
@@ -885,11 +914,11 @@ export class MultiLaneEmbedder {
     // A failed CUDA runtime or an unsupported IR must not disable the
     // remaining candidates. Each alternative must still pass calibration.
     for (const fallback of this.mainGpuFallbacks(lane)) {
-      if (this.disposed || this.mainParked()) return
+      if (interrupted()) return
       const reason = errorMessage(failure)
       this.options.logger?.warn(`knowledge: embedding lane ${lane.device} failed to qualify with ${lane.modelDir}: ${reason}; retrying with ${fallback}`)
       await lane.worker.dispose().catch(() => {})
-      if (this.disposed || this.mainParked()) return
+      if (interrupted()) return
       lane.cuda = false
       lane.worker = this.createWorker(lane, fallback)
       lane.modelDir = fallback
@@ -901,7 +930,7 @@ export class MultiLaneEmbedder {
         failure = error
       }
     }
-    if (!this.disposed && !(lane.kind === 'main' && this.mainParked())) this.disableLane(lane, errorMessage(failure))
+    if (!interrupted()) this.disableLane(lane, errorMessage(failure))
   }
 
   private async warmLane(lane: Lane): Promise<void> {
@@ -1025,19 +1054,30 @@ export class MultiLaneEmbedder {
         // A fresh cached decision is applied synchronously so the dGPU can
         // claim a batch in the same wake-up as the other lanes; only a cold
         // cache pays the nvidia-smi await and may lose the first batch.
+        const generation = this.mainGeneration
         let admission = this.mainAdmission.peek()
         if (admission === undefined) admission = await this.mainAdmission.check()
+        if (generation !== this.mainGeneration) continue
+        admission = this.coldAdmission(lane, admission)
         this.applyMainAdmission(lane, admission)
         if (this.disposed) return
         if (!admission.allowed || this.mainParked()) {
-          // Re-check after the cache turns over; a new job also wakes us.
+          // A pool containing only a memory-blocked dGPU cannot drain any
+          // bulk request. Fail that call, but allow a later request to retry.
+          if (!admission.allowed && !this.mainParked() && this.lanes.every(other =>
+            !other.enabled || (other.kind === 'main' && other.blockedReason !== undefined))) {
+            this.failQueued(new Error(admission.blockedReason ?? 'main GPU unavailable'))
+          }
           await this.waitForWork(1_000)
           continue
         }
         if (!lane.qualified) {
           await this.qualify(lane)
           if (this.disposed) return
-          if (lane.qualified) await this.calibrateLane(lane)
+          if (lane.qualified) {
+            await this.calibrateLane(lane)
+            if (lane.cuda) this.mainAdmission.invalidate()
+          }
           if (!lane.enabled && !this.lanes.some(other => other.enabled)) {
             this.failQueued(new Error(lane.lastError ?? 'no live embedding lanes'))
           }
@@ -1109,7 +1149,7 @@ export class MultiLaneEmbedder {
     // waiting behind a single CPU forward pass while the dGPU sits idle.
     const hasCuda = !this.mainParked() && this.lanes.some(other =>
       other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
-    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 32), 1, 64)
+    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, 64)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
       while (batch.length < capacity && queue.length > 0) {
@@ -1128,6 +1168,17 @@ export class MultiLaneEmbedder {
 
   private hasPendingWork(): boolean {
     return this.hasPending(this.queryQueue) || this.hasPending(this.bulkQueue)
+  }
+
+  /** Budget for weights and scratch space before concurrently loading more
+   * copies. A zero reserve explicitly disables all nvidia-smi probing. */
+  private coldAdmission(lane: Lane, result: MainGpuAdmissionResult): MainGpuAdmissionResult {
+    if (!result.allowed || result.freeMiB === undefined || !lane.cuda || lane.qualified) return result
+    const reserve = clampInteger(finiteNumber(this.options.mainGpuMinFreeMiB, MAIN_GPU_MIN_FREE_DEFAULT), 0, MAIN_GPU_MIN_FREE_MAX)
+    const required = reserve + (lane.replica + 1) * 3072
+    if (result.freeMiB >= required) return result
+    return { allowed: false, freeMiB: result.freeMiB,
+      blockedReason: `CUDA worker ${lane.replica + 1} needs ${required} MiB free including the ${reserve} MiB reserve` }
   }
 
   private applyMainAdmission(lane: Lane, result: MainGpuAdmissionResult): void {

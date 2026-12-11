@@ -5,6 +5,16 @@ import { IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
 const worker = fileURLToPath(new URL('./fixtures/fake-igpu-worker.mjs', import.meta.url))
 
 describe('IgpuEmbedder child generations', () => {
+  it('decodes row-major FP32 results and rejects truncated replies without losing the worker', async () => {
+    const embedder = new IgpuEmbedder({ python: process.execPath, modelDir: '.', workerPath: worker, device: 'cpu' })
+    try {
+      await expect(embedder.embed(['binary-short'])).rejects.toThrow('payload length')
+      expect(await embedder.embed(['binary-1', 'binary-2'])).toEqual([[0.25, 0], [1.25, 0]])
+    } finally {
+      await embedder.dispose()
+    }
+  })
+
   it('ignores a superseded child exit after a replacement spawned', async () => {
     const embedder = new IgpuEmbedder({
       python: process.execPath,

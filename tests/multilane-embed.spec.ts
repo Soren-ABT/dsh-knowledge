@@ -24,7 +24,7 @@ async function poolFor(lanes: string, options: {
   mainGpu?: boolean
   mainGpuMinFreeMiB?: number
   freeMainGpuMemory?: () => Promise<number>
-  cuda?: { python: string; workerPath: string; modelDir: string; batchSize?: number }
+  cuda?: { python: string; workerPath: string; modelDir: string; batchSize?: number; workers?: number }
   warnings?: string[]
   npuAvailable?: boolean
 } = {}) {
@@ -412,6 +412,41 @@ describe('MultiLaneEmbedder', () => {
     expect(vectors.map(v => v[0])).toEqual(Array.from({ length: 64 }, (_, i) => i + 1))
     expect(pool.status().lanes[0]).toMatchObject({ backend: 'cuda', calibrated: true })
     expect(recordedTexts(log).some(row => row.device === 'main' && row.texts.length === 32)).toBe(true)
+  })
+
+  it('calibrates each native replica and preserves request order across independent CUDA workers', async () => {
+    const { pool } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 16, workers: 2 },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 16384,
+    })
+    const vectors = await pool.embed(Array.from({ length: 96 }, (_, i) => `text-${i}`))
+    expect(vectors.map(v => v[0])).toEqual(Array.from({ length: 96 }, (_, i) => i + 1))
+    const replicas = pool.status().lanes.filter(lane => lane.backend === 'cuda')
+    expect(replicas).toHaveLength(2)
+    expect(replicas.every(lane => lane.calibrated && lane.completed >= 16)).toBe(true)
+    pool.setOcrActive(true)
+    expect(pool.status().lanes.filter(lane => lane.backend === 'cuda').every(lane => !lane.qualified)).toBe(true)
+  })
+
+  it('does not load another CUDA worker when only one fits', async () => {
+    const { pool } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', workers: 2 },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 6100,
+    })
+    await pool.embed(['text-1', 'text-2'])
+    expect(pool.status().lanes[0]?.completed).toBe(2)
+    expect(pool.status().lanes[1]?.qualified).toBe(false)
+    expect(pool.status().lanes[1]?.blockedReason).toContain('reserve')
+  })
+
+  it('rejects bulk work when the only lane is memory blocked and retries after a fresh admission', async () => {
+    let free = 64
+    const { pool } = await poolFor('main', { mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => free })
+    await expect(pool.embed(['text-1', 'text-2'])).rejects.toThrow('reserve')
+    free = 6144
+    pool.setOcrActive(true)
+    pool.setOcrActive(false)
+    expect(await pool.embed(['text-1', 'text-2'])).toHaveLength(2)
   })
 
   it('never serves alternate weights without a qualified reference', async () => {
