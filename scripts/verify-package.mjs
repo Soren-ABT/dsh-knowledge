@@ -88,7 +88,13 @@ async function main() {
   // A devDependency alone hides a missing peer contract in source checkouts.
   if (!pkg.peerDependencies?.zod) errors.push('host-provided runtime import zod must be declared as a peer dependency')
   if (pkg.version !== manifest.version) errors.push(`manifest version ${manifest.version} differs from package version ${pkg.version}`)
-  for (const path of new Set([pkg.main, pkg.types, ...exportedPaths(pkg.exports)])) {
+  const exported = new Set([pkg.main, pkg.types, ...exportedPaths(pkg.exports)])
+  for (const path of pkg.files) {
+    if (!/^(?:scripts|benchmarks)(?:\/|$)/.test(path)) continue
+    if (!/^(?:scripts|benchmarks)\/[\w./+~-]+\.\w+$/.test(path)) errors.push(`select each script and benchmark file explicitly: ${path}`)
+    else allowed.add(path)
+  }
+  for (const path of exported) {
     if (typeof path !== 'string') continue
     const normalized = path.replace(/^\.\//, '')
     if (!(await exists(normalized))) errors.push(`declared package path is missing: ${path}`)
@@ -112,6 +118,9 @@ async function main() {
     if (entry?.name !== pkg.name || entry?.version !== pkg.version) errors.push('npm pack metadata differs from package.json')
     const files = new Set((entry?.files ?? []).map(file => String(file.path).replaceAll('\\', '/')))
     for (const path of allowed) if (!files.has(path)) errors.push(`packed artifact is missing ${path}`)
+    for (const path of exported) {
+      if (typeof path === 'string' && !files.has(path.replace(/^\.\//, ''))) errors.push(`packed artifact omits declared export ${path}`)
+    }
     for (const path of files) {
       if (FORBIDDEN_PREFIXES.some(prefix => path.startsWith(prefix))) errors.push(`packed artifact exposes forbidden path ${path}`)
       if (disallowedArtifact(path, allowed)) errors.push(`packed artifact exposes unexpected output ${path}`)

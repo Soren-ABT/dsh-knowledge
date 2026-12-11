@@ -17,6 +17,15 @@ describe('package source names and runtime allowlist', () => {
     const js = '// src/tool/index.ts\nconst url = "/api/hello"\nconst text = "file:///var/data"'
     expect(portableBundle(js)).toBe(js)
   })
+  it('excludes private benchmark copies and credentials even beside shipped scripts', () => {
+    const allowed = new Set(['scripts/compare-hardware.py', 'scripts/eval-rag.example.json',
+      'benchmarks/corpus/en-api.md', 'benchmarks/questions.json', 'scripts/secret.json', 'benchmarks/report.sqlite'])
+    for (const file of ['benchmarks/report.sqlite', 'benchmarks/questions-copy.json', 'benchmarks/raw.md',
+      'scripts/secret.json', 'scripts/raw.db-shm', 'scripts/profile.jsonl', 'scripts/private.mjs']) {
+      expect(disallowedArtifact(file, allowed)).toBe(true)
+    }
+    for (const file of [...allowed].slice(0, 4)) expect(disallowedArtifact(file, allowed)).toBe(false)
+  })
   it('rejects stale runtimes and interpreter caches in both scripts and bundles', () => {
     const allowed = new Set(['lib/index.js', 'lib/runtime/embed/cuda_embed.py'])
     for (const path of ['lib/runtime/abandoned.js', 'lib/knowledge/old.mjs', 'scripts/__pycache__/dump', 'scripts/demo.pyc', 'lib/old.js.map']) {
