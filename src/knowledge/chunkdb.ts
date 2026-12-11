@@ -1484,24 +1484,19 @@ export class ChunkDatabase implements RetrievalLane {
    */
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {
     const vectors = new Map<string, number[]>()
-    for (let i = 0; i < hashes.length; i += EMBEDDING_HASH_QUERY_BATCH) {
-      const batch = hashes.slice(i, i + EMBEDDING_HASH_QUERY_BATCH)
-      if (batch.length === 0) continue
-      const placeholders = batch.map(() => '?').join(',')
-      const rows = this.db.prepare(
-        `SELECT embedding_text_hash, embedding FROM chunk
-         WHERE embedding_text_hash IN (${placeholders}) AND embedding_model = ? AND embedding IS NOT NULL`,
-      ).all(...batch, embeddingModel) as Array<{ embedding_text_hash: string; embedding: Buffer }>
+    // Indexed point lookups stop at the first usable row even if an entire
+    // library shares the same footer. Prefer published content over staging.
+    const unique = [...new Set(hashes)]
+    for (let i = 0; i < unique.length; i += EMBEDDING_HASH_QUERY_BATCH) {
+      const wanted = unique.slice(i, i + EMBEDDING_HASH_QUERY_BATCH)
+      const first = (table: string) => `(SELECT embedding FROM ${table} WHERE embedding_text_hash = wanted.hash AND embedding_model = ?
+        AND length(embedding) > 0 AND length(embedding) % 4 = 0 LIMIT 1)`
+      const rows = this.db.prepare(`WITH wanted(hash) AS (VALUES ${wanted.map(() => '(?)').join(',')})
+        SELECT hash, coalesce(${first('chunk')}, ${first('document_generation_chunk')}) AS embedding FROM wanted`)
+        .iterate(...wanted, embeddingModel, embeddingModel) as Iterable<{ hash: string; embedding: Buffer | null }>
       for (const row of rows) {
         const vector = decodeEmbedding(row.embedding)
-        if (vector !== undefined) vectors.set(row.embedding_text_hash, vector)
-      }
-      const candidates = this.db.prepare(`SELECT embedding_text_hash, embedding FROM document_generation_chunk
-        WHERE embedding_text_hash IN (${placeholders}) AND embedding_model = ? AND embedding IS NOT NULL`)
-        .all(...batch, embeddingModel) as Array<{ embedding_text_hash: string; embedding: Buffer }>
-      for (const row of candidates) {
-        const vector = decodeEmbedding(row.embedding)
-        if (vector !== undefined && !vectors.has(row.embedding_text_hash)) vectors.set(row.embedding_text_hash, vector)
+        if (vector) vectors.set(row.hash, vector)
       }
     }
     return vectors
