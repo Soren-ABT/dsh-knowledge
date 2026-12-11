@@ -483,11 +483,16 @@ async function parsePptx(buffer: Uint8Array, signal?: AbortSignal): Promise<stri
 async function parseXlsx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
   signal?.throwIfAborted()
-  const shared = zip.files['xl/sharedStrings.xml']
+  let sharedPath: string | undefined
+  const order = await officeOrder(zip, false, path => {
+    if (sharedPath && sharedPath !== path) throw new Error('Spreadsheet has conflicting shared-string parts')
+    sharedPath = path
+  })
+  const shared = zip.files[sharedPath ?? 'xl/sharedStrings.xml']
   const strings = shared ? sharedCellStrings(await shared.async('string')) : []
   const sheets: string[] = []
   let remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES
-  for (const name of await officeOrder(zip, false)) {
+  for (const name of order) {
     signal?.throwIfAborted()
     if (sheets.length) remaining -= 2
     if (remaining < 0) throw new Error('Spreadsheet exceeds the text limit')

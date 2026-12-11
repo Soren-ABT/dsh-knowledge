@@ -52,6 +52,19 @@ describe('document reading order', () => {
       'OPS/end.xhtml': '', 'OPS/discoveries.xhtml': ''})
     expect(await epubOrder(zip)).toEqual(['OPS/discoveries.xhtml', 'OPS/end.xhtml'])
   })
+  it('uses a relocated shared-string part and reports an unresolved cell', async () => {
+    const zip = new JSZip(), ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    zip.file('xl/workbook.xml', `<workbook xmlns:r="${ns}"><sheets><sheet r:id="w"/></sheets></workbook>`)
+    zip.file('xl/_rels/workbook.xml.rels', `<Relationships><Relationship Id="w" Target="worksheets/report.xml"/><Relationship Id="strings" Type="${ns}/sharedStrings" Target="../data/strings.xml"/></Relationships>`)
+    zip.file('data/strings.xml', '<sst><si><t>Lab temperature</t></si></sst>')
+    const sheet = '<worksheet><row><c t="s"><v>0</v></c><c><v>23</v></c></row></worksheet>'
+    zip.file('xl/worksheets/report.xml', sheet)
+    const parse = async () => parseDocumentBuffer(await zip.generateAsync({ type: 'nodebuffer' }), 'report.xlsx')
+    expect(await parse()).toContain('Lab temperature\t23')
+    zip.file('xl/worksheets/report.xml', sheet.replace('<v>0</v>', '<v>5</v>'))
+    await expect(parse()).rejects.toThrow(/shared string/)
+  })
+
   it.each(['le', 'be'])('decodes UTF-16 %s document relationships and body parts inside real archives', async order => {
     const xml = (value: string, bom = true) => {
       const buffer = Buffer.from((bom ? '\ufeff' : '') + value, 'utf16le')

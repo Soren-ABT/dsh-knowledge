@@ -28,14 +28,21 @@ function orderedNames(zip: Archive, match: RegExp) {
   return Object.keys(zip.files).filter(name => match.test(name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
 }
 
-export async function officeOrder(zip: Archive, slides: boolean): Promise<string[]> {
+export async function officeOrder(zip: Archive, slides: boolean, sharedPart?: (path: string) => void): Promise<string[]> {
   const main = slides ? 'ppt/presentation.xml' : 'xl/workbook.xml'
   const rels = posix.join(posix.dirname(main), '_rels', posix.basename(main) + '.rels')
   if (!has(zip, main) || !has(zip, rels)) return orderedNames(zip, slides ? /^ppt\/slides\/slide\d+\.xml$/ : /^xl\/worksheets\/sheet\d+\.xml$/)
   const [book, relationships] = await Promise.all([zip.files[main]!.async('string'), zip.files[rels]!.async('string')])
   const targets = new Map<string, string>()
   readXml(relationships, { open(name, attrs) {
-    if (name !== 'Relationship' || attrs.TargetMode === 'External' || !attrs.Id || !attrs.Target) return
+    if (name !== 'Relationship') return
+    if (!slides && (attrs.Type === 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings'
+      || attrs.Type === 'http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings')) {
+      const path = attrs.TargetMode !== 'External' && attrs.Target && internal(main, attrs.Target)
+      if (!path || !has(zip, path)) throw new Error('Spreadsheet shared-string part is unavailable')
+      sharedPart?.(path)
+    }
+    if (attrs.TargetMode === 'External' || !attrs.Id || !attrs.Target) return
     const path = internal(main, attrs.Target)
     if (path && has(zip, path)) targets.set(attrs.Id, path)
   } })
@@ -183,8 +190,11 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
             if (!formula) unresolved = '[Unresolved shared formula at ' + columnLabel(column + 1) + row + ']'
           }
         }
+        if (type === 's' && (!/^\d+$/.test(value) || strings[Number(value)] === undefined)) {
+          throw new Error('Spreadsheet cell references an unavailable shared string')
+        }
         const cell = value === '' && (formula || unresolved) ? (formula ? '=' + formula : unresolved)
-          : type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
+          : type === 's' ? strings[Number(value)]! : value
         reserve(cell.length)
         cells[column] = cell
         inCell = false
