@@ -186,6 +186,56 @@ function chunkSnapshot(service: KnowledgeServiceType, baseId: string): Array<{
 }
 
 describe('directory import concurrency', () => {
+  it('overlaps bound tree files, preserving order and reserving the last change slots exactly once', async () => {
+    const { service } = await mount(4)
+    const base = await service.createBase({ name: 'tree concurrency' })
+    const files = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`doc-${index}.md`, markdownFor(index)]))
+    const path = await makeScanDir('bounded-tree', files)
+    const internals = service as unknown as {
+      directoryMaxFiles: number
+      ingestDirectoryFile(...args: unknown[]): Promise<unknown>
+    }
+    internals.directoryMaxFiles = 6
+    const ingest = internals.ingestDirectoryFile.bind(internals)
+    let active = 0
+    let peak = 0
+    internals.ingestDirectoryFile = async (...args) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (args[3] === 'doc-0.md') await new Promise(resolve => setTimeout(resolve, 20))
+        return await ingest(...args)
+      } finally { active-- }
+    }
+    const result = await service.importFromPath(base.id, path)
+    expect(peak).toBe(4)
+    expect(active).toBe(0)
+    expect(result.sync?.items.filter(row => row.kind === 'file').map(row => row.relativePath)).toEqual(Object.keys(files).slice(0, 7))
+    expect(result.sync?.items.at(-1)?.error?.code).toBe('max_files')
+    expect(chunkSnapshot(service, base.id)).toHaveLength(6)
+    const again = await service.reindexDocument(result.sourceId!)
+    expect(again.sync?.failed).toBe(0)
+    expect(again.sync?.created).toBe(4)
+    expect(chunkSnapshot(service, base.id)).toHaveLength(10)
+  })
+
+  it('keeps the stat snapshot of the bytes read when a source changes during embedding', async () => {
+    const { service } = await mount(2)
+    const base = await service.createBase({ name: 'snapshot' })
+    const path = await makeScanDir('snapshot', { 'changed.md': markdownFor(5) })
+    const internals = service as unknown as { ingestDocument(...args: unknown[]): Promise<unknown> }
+    const ingest = internals.ingestDocument.bind(internals)
+    internals.ingestDocument = async (...args) => {
+      await writeFile(join(path, 'changed.md'), 'A different article written during import.')
+      return ingest(...args)
+    }
+    const { jobId } = await service.importDirectory({ baseId: base.id, path })
+    await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    const doc = service.listDocuments(base.id)[0]!
+    const store = (service as unknown as { requireStore(): { getDocument(id: string): { fileSize: number } } }).requireStore()
+    expect(store.getDocument(doc.id).fileSize).toBe(Buffer.byteLength(markdownFor(5)))
+    expect(service.getDocument(doc.id).rawText).toContain('Document 5')
+  })
+
   it('produces identical chunk content for concurrency 1 and 4', async () => {
     const files = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`doc-${index}.md`, markdownFor(index)]))
     const scanDir = await makeScanDir('equivalence', files)

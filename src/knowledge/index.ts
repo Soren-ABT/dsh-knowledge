@@ -374,6 +374,19 @@ interface DirectorySyncBudget {
   capReached: boolean
 }
 
+/** Capture metadata with the bytes, never after a potentially long OCR or
+ * embedding run. A file changed during processing must be read on rescan. */
+async function readPathSnapshot(path: string) {
+  const before = await stat(path)
+  const bytes = await readFile(path)
+  const after = await stat(path)
+  if (before.size !== bytes.length || after.size !== bytes.length || before.mtimeMs !== after.mtimeMs
+    || before.ctimeMs !== after.ctimeMs || before.ino !== after.ino || before.dev !== after.dev) {
+    throw new Error('Source file changed while it was being read. Retry the import.')
+  }
+  return { bytes, sourceHash: sha256Bytes(bytes), fileSize: bytes.length, fileMtime: Math.floor(before.mtimeMs) }
+}
+
 interface IndexingFailure {
   readonly baseId: string
   readonly title: string
@@ -3183,11 +3196,11 @@ export class KnowledgeService extends Service {
           // On resume, skip a file whose bytes are already represented. Startup
           // document recovery may have finished it while this job waited, and a
           // second parse/ingest would duplicate work (or fail on the duplicate).
-          let prefetched: Uint8Array | undefined
+          let prefetched: Awaited<ReturnType<typeof readPathSnapshot>> | undefined
           if (options.resumed === true) {
             try {
-              prefetched = await readFile(file)
-              const existing = store.findDocumentBySourceHash(job.baseId, sha256Bytes(prefetched))
+              prefetched = await readPathSnapshot(file)
+              const existing = store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
               if (existing !== undefined) {
                 if (hasCompleteIndex(existing)) {
                   job.skipped += 1
@@ -3202,14 +3215,8 @@ export class KnowledgeService extends Service {
                   await this.processingGate.wait(job.baseId)
                   const repaired = await this.reindexDocument(existing.id, { mode: 'reparse' })
                   if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
-                  let fileSize: number | undefined
-                  let fileMtime: number | undefined
-                  try {
-                    const info = await stat(file)
-                    fileSize = info.size
-                    fileMtime = Math.floor(info.mtimeMs)
-                  } catch { /* stat backfill is best-effort */ }
-                  known.set(this.sourcePathKey(file), { id: repaired.id, chunkCount: repaired.chunkCount, fileSize, fileMtime })
+                  known.set(this.sourcePathKey(file), { id: repaired.id, chunkCount: repaired.chunkCount,
+                    fileSize: repaired.fileSize, fileMtime: repaired.fileMtime })
                   job.imported += 1
                   failedByIndex[index] = undefined
                 } catch (error) {
@@ -3224,6 +3231,7 @@ export class KnowledgeService extends Service {
             }
           }
           try {
+            prefetched ??= await readPathSnapshot(file)
             const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
             known.set(this.sourcePathKey(file), { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
             job.imported += 1
@@ -3240,19 +3248,16 @@ export class KnowledgeService extends Service {
               job.skipped += 1
               failedByIndex[index] = undefined
               const duplicate = known.get(this.sourcePathKey(file))
-              if (duplicate !== undefined) {
+              if (duplicate !== undefined && prefetched !== undefined) {
                 try {
-                  const info = await stat(file)
                   const current = store.getDocument(duplicate.id)
-                  if (current !== undefined) {
-                    const stamped = { ...current, fileSize: info.size, fileMtime: Math.floor(info.mtimeMs) }
-                    await store.putDocument(stamped)
+                  if (current !== undefined && current.sourceHash === prefetched.sourceHash) {
+                    const { fileSize, fileMtime } = prefetched
+                    await store.putDocument({ ...current, fileSize, fileMtime })
+                    duplicate.fileSize = fileSize
+                    duplicate.fileMtime = fileMtime
                   }
-                  duplicate.fileSize = info.size
-                  duplicate.fileMtime = Math.floor(info.mtimeMs)
-                } catch {
-                  // backfill is best-effort
-                }
+                } catch { /* stat backfill is best-effort */ }
               }
             } else {
               failedByIndex[index] = message
@@ -3547,14 +3552,13 @@ export class KnowledgeService extends Service {
     }
     // Read once: the source-hash idempotency check needs the bytes anyway, and
     // passing them to the ingest avoids reading a large file twice.
-    const bytes = await readFile(sourcePath)
-    const sourceHash = sha256Bytes(bytes)
-    const duplicate = store.findDocumentBySourceHash(baseId, sourceHash)
+    const snapshot = await readPathSnapshot(sourcePath)
+    const duplicate = store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
     if (duplicate !== undefined && hasCompleteIndex(duplicate)) {
       // Refresh the stat fast-path when the same source was touched without a
       // content change; a duplicate under another path stays untouched.
       if (existing !== undefined && existing.id === duplicate.id) {
-        await store.putDocument({ ...duplicate, fileSize, fileMtime, updatedAt: Date.now() })
+        await store.putDocument({ ...duplicate, fileSize: snapshot.fileSize, fileMtime: snapshot.fileMtime, updatedAt: Date.now() })
       }
       return { imported: false, title: name }
     }
@@ -3562,7 +3566,7 @@ export class KnowledgeService extends Service {
     // commit bytes are checked even when the HTTP pre-scan under-estimates a
     // compressed source.
     const quota = await this.beginStorageQuota(importedBy)
-    await this.ingestPathFile(baseId, sourcePath, name, undefined, bytes, importedBy, quota)
+    await this.ingestPathFile(baseId, sourcePath, name, undefined, snapshot, importedBy, quota)
     return { imported: true, title: name }
   }
 
@@ -4633,31 +4637,27 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Resolve a direct child by its physical source path. A legacy child can be
-   * adopted only when its name and kind are unique; two candidates are an
-   * explicit ambiguity, never a first-match guess. */
-  private resolveDirectoryChild(
-    children: readonly KnowledgeDocument[],
-    kind: 'file' | 'directory',
-    diskPath: string,
-    name: string,
-  ): { document?: KnowledgeDocument; ambiguous?: readonly KnowledgeDocument[] } {
-    const expectedType: DocumentSourceType = kind === 'directory' ? 'directory' : 'file'
-    const fullPath = join(diskPath, name)
-    const exact = children.filter(child =>
-      child.sourceType === expectedType
-      && child.sourcePath !== undefined
-      && this.sameSourcePath(child.sourcePath, fullPath),
-    )
-    if (exact.length > 1) return { ambiguous: exact }
-    if (exact.length === 1) return { document: exact[0] }
-    const legacy = children.filter(child =>
-      child.sourceType === expectedType
-      && child.sourcePath === undefined
-      && (kind === 'directory' ? child.title : (child.fileName ?? child.title)) === name,
-    )
-    if (legacy.length > 1) return { ambiguous: legacy }
-    return legacy.length === 1 ? { document: legacy[0] } : {}
+  /** Index each sibling once. A physical path wins over a legacy name,
+   * and collisions remain explicit instead of silently picking a document. */
+  private directoryChildLookup(children: readonly KnowledgeDocument[]) {
+    const index = new Map<string, KnowledgeDocument[]>()
+    for (const child of children) {
+      if (child.sourceType !== 'file' && child.sourceType !== 'directory') continue
+      const name = child.sourceType === 'directory' ? child.title : child.fileName ?? child.title
+      const key = child.sourcePath === undefined
+        ? `${child.sourceType}:name:${name}`
+        : `${child.sourceType}:path:${this.sourcePathKey(child.sourcePath)}`
+      const matches = index.get(key)
+      if (matches === undefined) index.set(key, [child])
+      else matches.push(child)
+    }
+    return (kind: 'directory' | 'file', fullPath: string, name: string): {
+      document?: KnowledgeDocument; ambiguous?: readonly KnowledgeDocument[]
+    } => {
+      const matches = index.get(`${kind}:path:${this.sourcePathKey(fullPath)}`) ?? index.get(`${kind}:name:${name}`)
+      if (matches === undefined) return {}
+      return matches.length === 1 ? { document: matches[0] } : { ambiguous: matches }
+    }
   }
 
   private async syncDirectoryNode(args: {
@@ -4702,23 +4702,23 @@ export class KnowledgeService extends Service {
       return
     }
     entries.sort((left, right) => left.name.localeCompare(right.name))
-    const entriesByName = new Map(entries.map(entry => [entry.name, entry]))
-    let children = [...(childrenByParent.get(directory.id) ?? [])]
+    const entriesByName = new Map(entries.map(entry => [this.sourcePathKey(join(diskPath, entry.name)), entry]))
+    const children = childrenByParent.get(directory.id) ?? []
+    const removed = new Set<string>()
 
     // Remove only direct, path-bound children whose source really disappeared
     // or changed kind. User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
-    for (const child of [...children]) {
+    for (const child of children) {
       await this.processingGate.wait(directory.baseId)
       if (child.sourcePath === undefined || this.sourcePathKey(dirname(child.sourcePath)) !== this.sourcePathKey(diskPath)) continue
-      const entry = entriesByName.get(basename(child.sourcePath))
+      const entry = entriesByName.get(this.sourcePathKey(child.sourcePath))
       const actualKind = entry?.isDirectory() === true ? 'directory' : entry?.isFile() === true ? 'file' : undefined
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
       if (expectedKind === undefined || (actualKind === expectedKind) || actualKind === undefined && entry !== undefined) continue
       try {
         await this.deleteTrackedSyncSubtree(child, rootPath, items)
-        children = children.filter(candidate => candidate.id !== child.id)
-        childrenByParent.set(directory.id, children)
+        removed.add(child.id)
       } catch (error) {
         items.push({
           relativePath: this.relativeSourcePath(rootPath, child.sourcePath),
@@ -4730,60 +4730,10 @@ export class KnowledgeService extends Service {
       }
     }
 
-    for (const entry of entries) {
-      await this.processingGate.wait(directory.baseId)
-      if (budget.capReached) return
-      if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
-      this.assertIndexTargetAlive(directory.id, directory.baseId)
-      const fullPath = join(diskPath, entry.name)
+    const lookup = this.directoryChildLookup(children.filter(child => !removed.has(child.id)))
+    const syncFile = async (name: string): Promise<DirectorySyncItem> => {
+      const fullPath = join(diskPath, name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
-      if (entry.isDirectory()) {
-        // The estimate does not count a row beyond the depth cap and the sync
-        // must not create one either; the container is reported as failed so
-        // the pass stays truthful about the skipped subtree.
-        if (depth + 1 > DIRECTORY_MAX_DEPTH) {
-          items.push({
-            relativePath,
-            kind: 'directory',
-            action: 'failed',
-            error: { code: 'max_depth', message: `directory depth exceeds the ${DIRECTORY_MAX_DEPTH} level limit` },
-          })
-          continue
-        }
-        const resolved = this.resolveDirectoryChild(children, 'directory', diskPath, entry.name)
-        if (resolved.ambiguous !== undefined) {
-          items.push({
-            relativePath,
-            kind: 'directory',
-            action: 'failed',
-            error: {
-              code: 'ambiguous_source',
-              message: `multiple stored directory items match ${relativePath}`,
-            },
-          })
-          continue
-        }
-        try {
-          let child = resolved.document
-          let action: DirectorySyncItem['action'] = 'unchanged'
-          if (child === undefined) {
-            child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota)
-            action = 'created'
-            children.push(child)
-            childrenByParent.set(directory.id, children)
-          }
-          const bound = await this.bindDocumentSourcePath(child, fullPath)
-          if (bound !== child && action === 'unchanged') action = 'updated'
-          const childIndex = children.findIndex(candidate => candidate.id === child!.id)
-          if (childIndex >= 0) children[childIndex] = bound
-          items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
-        } catch (error) {
-          items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
-        }
-        continue
-      }
-      if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
       // Same ceiling as scanDirectory/estimatePathImport. The budget counts
       // only rows this pass actually creates or updates: an unchanged file (the
       // common case for a scheduled resync) must not consume a slot, or a tree
@@ -4796,43 +4746,126 @@ export class KnowledgeService extends Service {
           throw new DirectoryFileLimitError(`directory scan exceeds the ${this.directoryMaxFiles} file limit`)
         }
       }
-      const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name)
+      const resolved = lookup('file', fullPath, name)
       if (resolved.ambiguous !== undefined) {
-        items.push({
+        return {
           relativePath,
           kind: 'file',
           action: 'failed',
           error: { code: 'ambiguous_source', message: `multiple stored file items match ${relativePath}` },
-        })
-        continue
+        }
       }
       try {
         let document = resolved.document
         let action: DirectorySyncItem['action']
         if (document === undefined) {
           reserveFileSlot()
-          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, importedBy, quota)
+          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, importedBy, quota)
           action = 'created'
           budget.files += 1
-          children.push(document)
-          childrenByParent.set(directory.id, children)
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot)
           if (action === 'updated') budget.files += 1
-          const refreshed = this.requireStore().getDocument(document.id)
-          if (refreshed !== undefined) {
-            const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
-            if (documentIndex >= 0) children[documentIndex] = refreshed
-            document = refreshed
-          }
+          document = this.requireStore().getDocument(document.id) ?? document
         }
-        items.push(document.embeddingError !== undefined
+        return document.embeddingError !== undefined
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
-          : { relativePath, kind: 'file', documentId: document.id, action })
+          : { relativePath, kind: 'file', documentId: document.id, action }
       } catch (error) {
-        items.push({ relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) })
+        return { relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) }
       }
     }
+
+    // Run siblings concurrently, draining before descending into a directory.
+    // Slots cover in-flight changes too. At the ceiling one reader may still
+    // verify unchanged files until it encounters the first real change.
+    const concurrency = clampInt(this.getConfigFor(directory.baseId).importConcurrency, 1, 8, 2)
+    const files: string[] = []
+    const flushFiles = async (): Promise<void> => {
+      if (files.length === 0) return
+      let cursor = 0
+      let active = 0
+      let next = 0
+      let stopped = false
+      const results: DirectorySyncItem[] = []
+      const worker = async (): Promise<void> => {
+        try {
+          while (cursor < files.length && !stopped && !budget.capReached) {
+            await this.processingGate.wait(directory.baseId)
+            if (stopped || budget.capReached || cursor >= files.length) return
+            if (active > 0 && budget.files + active >= this.directoryMaxFiles) return
+            if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+            this.assertIndexTargetAlive(directory.id, directory.baseId)
+            const index = cursor++
+            active++
+            try {
+              results[index] = await syncFile(files[index]!)
+              while (results[next] !== undefined) items.push(results[next++]!)
+            } finally { active-- }
+          }
+        } catch (error) { stopped = true; throw error }
+      }
+      const settled = await Promise.allSettled(Array.from({ length: Math.min(files.length, concurrency) }, worker))
+      const failure = settled.find(result => result.status === 'rejected')
+      if (failure !== undefined) throw failure.reason
+      files.length = 0
+    }
+
+    for (const entry of entries) {
+      await this.processingGate.wait(directory.baseId)
+      if (budget.capReached) return
+      if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+      if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+        files.push(entry.name)
+        continue
+      }
+      if (!entry.isDirectory()) continue
+      await flushFiles()
+      if (budget.capReached) return
+      this.assertIndexTargetAlive(directory.id, directory.baseId)
+      const fullPath = join(diskPath, entry.name)
+      const relativePath = this.relativeSourcePath(rootPath, fullPath)
+      // The estimate does not count a row beyond the depth cap and the sync
+      // must not create one either; the container is reported as failed so
+      // the pass stays truthful about the skipped subtree.
+      if (depth + 1 > DIRECTORY_MAX_DEPTH) {
+        items.push({
+          relativePath,
+          kind: 'directory',
+          action: 'failed',
+          error: { code: 'max_depth', message: `directory depth exceeds the ${DIRECTORY_MAX_DEPTH} level limit` },
+        })
+        continue
+      }
+      const resolved = lookup('directory', fullPath, entry.name)
+      if (resolved.ambiguous !== undefined) {
+        items.push({
+          relativePath,
+          kind: 'directory',
+          action: 'failed',
+          error: {
+            code: 'ambiguous_source',
+            message: `multiple stored directory items match ${relativePath}`,
+          },
+        })
+        continue
+      }
+      try {
+        let child = resolved.document
+        let action: DirectorySyncItem['action'] = 'unchanged'
+        if (child === undefined) {
+          child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota)
+          action = 'created'
+        }
+        const bound = await this.bindDocumentSourcePath(child, fullPath)
+        if (bound !== child && action === 'unchanged') action = 'updated'
+        items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
+        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+      } catch (error) {
+        items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
+      }
+    }
+    await flushFiles()
   }
 
   private async ingestDirectoryFile(
@@ -4853,7 +4886,7 @@ export class KnowledgeService extends Service {
     sourcePath: string,
     fileName: string,
     parentDirectoryId?: string,
-    prefetchedBytes?: Uint8Array,
+    prefetched?: Awaited<ReturnType<typeof readPathSnapshot>>,
     importedBy?: string,
     quota?: ImportQuota,
   ): Promise<KnowledgeDocument> {
@@ -4861,7 +4894,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
     // reuse them instead of reading a large file twice.
-    const buffer = prefetchedBytes ?? await readFile(sourcePath)
+    const { bytes: buffer, sourceHash, fileSize, fileMtime } = prefetched ?? await readPathSnapshot(sourcePath)
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
@@ -4870,12 +4903,12 @@ export class KnowledgeService extends Service {
       if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
       await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
         ...(mimeType !== undefined ? { mimeType } : {}),
-        sourcePath, rawFilePath, sourceHash: sha256Bytes(buffer), parentDirectoryId,
+        sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
         ...(importedBy !== undefined ? { importedBy } : {}),
         charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal: controller.signal })
-      const ingested = await this.ingestDocument({
+      return await this.ingestDocument({
         baseId,
         title: fileName,
         sourceType: 'file',
@@ -4885,20 +4918,12 @@ export class KnowledgeService extends Service {
         placeholderId: documentId,
         processed,
         rawFilePath,
-        sourceHash: sha256Bytes(buffer),
+        sourceHash, fileSize, fileMtime,
         sourcePath,
         ...(importedBy !== undefined ? { importedBy } : {}),
         text: processed.text,
         ...(quota !== undefined ? { quota } : {}),
       }, controller.signal)
-      try {
-        const info = await stat(sourcePath)
-        const withStat = { ...ingested, fileSize: info.size, fileMtime: Math.floor(info.mtimeMs) }
-        await store.putDocument(withStat)
-        return withStat
-      } catch {
-        return ingested
-      }
     } catch (error) {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
@@ -4923,6 +4948,7 @@ export class KnowledgeService extends Service {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const buffer = await readFile(sourcePath)
+    if (document.sourcePath !== sourcePath) beforeRebuild?.()
     const bound = await this.bindDocumentSourcePath(document, sourcePath)
     const stored = bound.rawFilePath !== undefined ? await store.raw?.read(bound.rawFilePath) : undefined
     const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && Buffer.from(stored).equals(buffer)
@@ -4933,7 +4959,7 @@ export class KnowledgeService extends Service {
     if (unchanged && hasCompleteIndex(bound)) return bound === document ? 'unchanged' : 'updated'
     // Only a changed row consumes a tree-sync file slot; the caller's check
     // throws `max_files` before the rebuild when the budget is exhausted.
-    beforeRebuild?.()
+    if (bound === document) beforeRebuild?.()
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
     await this.processingGate.wait(bound.baseId)
