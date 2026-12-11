@@ -240,6 +240,26 @@ describe('AuthService AD mode', () => {
     return { service, dir }
   }
 
+  it('joins an in-flight domain sign-in and releases the ticket when disposed', async () => {
+    const { service } = await adSetup()
+    let entered!: () => void, finish!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve }), gate = new Promise<void>(resolve => { finish = resolve })
+    const backend = service.backend!
+    vi.spyOn(backend, 'login').mockImplementationOnce(async () => { entered(); await gate; return { principal: 'alice', ticket: 'mock:late' } })
+    const retire = vi.spyOn(backend, 'dispose')
+    const signIn = service.login('alice', 'fixture')
+    const rejected = expect(signIn).rejects.toMatchObject({ code: 'auth_unavailable' })
+    await started
+    let closed = false
+    const close = service.dispose().then(() => { closed = true })
+    await Promise.resolve()
+    expect(closed).toBe(false)
+    finish(); await rejected; await close
+    expect(retire).toHaveBeenCalledWith('mock:late')
+    expect(service.activeUser('alice')).toBeUndefined()
+    await expect(service.login('alice', 'fixture')).rejects.toMatchObject({ code: 'auth_unavailable' })
+  })
+
   it('bounds concurrent domain helpers and throttles username rotation by peer', async () => {
     const { service } = await adSetup()
     const backend = service as unknown as { ad: MockAdBackend }
@@ -320,4 +340,17 @@ describe('AuthService AD mode', () => {
     expect(() => service.requirePermission({ headers: {} }, 'read')).toThrow(AuthError)
     expect(() => service.requirePermission({ headers: {} }, 'read')).toThrow(/Sign in/)
   })
+})
+
+it('selects the newest still-active session on an account sign-in', () => {
+  const sessions = new SessionRegistry()
+  const reader = { id: 'operator', name: 'Operator', kind: 'ad' as const, groups: [], permissions: ['read' as const] }
+  const operator = { ...reader, permissions: ['read', 'sync'] as Array<'read' | 'sync'> }
+  const first = sessions.create(reader, 10_000)
+  const latest = sessions.create(operator, 10_000)
+  try {
+    expect(sessions.currentUser(reader.id)).toBe(operator)
+    sessions.delete(latest.token)
+    expect(sessions.currentUser(reader.id)).toBe(reader)
+  } finally { sessions.delete(first.token); sessions.delete(latest.token) }
 })

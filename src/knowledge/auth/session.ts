@@ -97,8 +97,11 @@ export class SessionRegistry {
   }
 
   currentUser(id: string, now = Date.now()): SessionUser | undefined {
-    for (const record of this.sessions.values()) if (record.user.id === id && record.expiresAt > now) return record.user
-    return undefined
+    // Insertion order follows sign-ins. The most recent live identity carries
+    // the group membership that triggered deferred import recovery.
+    let latest: SessionUser | undefined
+    for (const record of this.sessions.values()) if (record.user.id === id && record.expiresAt > now) latest = record.user
+    return latest
   }
 
   userSignal(user: SessionUser, now = Date.now()): AbortSignal | undefined {

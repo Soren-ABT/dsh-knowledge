@@ -95,6 +95,8 @@ export class AuthService {
   private initError: string | undefined
   private setupToken: string | undefined
   private timer: NodeJS.Timeout | undefined
+  private closing = false
+  private readonly pendingLogins = new Set<Promise<LoginResult>>()
   private activeLogins = 0
   private readonly failures = new Map<string, { count: number; until: number }>()
 
@@ -125,7 +127,7 @@ export class AuthService {
   /** Load the AD backend and group policy. Failure leaves the service alive
    *  (so the panel can explain the problem) but every AD sign-in fails closed. */
   async initialize(): Promise<void> {
-    if (this.ready) return
+    if (this.ready || this.closing) return
     this.ready = true
     if (this.mode() !== 'none') {
       this.timer = setInterval(() => this.sweep(), 30_000)
@@ -257,6 +259,7 @@ export class AuthService {
 
   /** Sign a user in. Returns a cookie token; the caller sets the header. */
   async login(username: string, password: string, peer = ''): Promise<LoginResult> {
+    this.assertOpen()
     const mode = this.mode()
     if (mode === 'none') throw new AuthError(400, 'auth_disabled', 'Authentication is disabled on this reader')
     // Local mode has exactly one account and ignores the submitted username;
@@ -267,13 +270,17 @@ export class AuthService {
     // by one peer must consume the same finite budgets as serial attempts.
     this.reserveLogin(throttleUser, peer)
     this.activeLogins++
+    const pending = this.performLogin(username, password, mode, throttleUser)
+    this.pendingLogins.add(pending)
     try {
-      const result = await this.performLogin(username, password, mode, throttleUser)
+      const result = await pending
+      this.assertOpen()
       this.failures.delete('user:' + throttleUser)
       const source = this.failures.get('peer:' + peer)
       if (source && --source.count <= 0) this.failures.delete('peer:' + peer)
       return result
     } finally {
+      this.pendingLogins.delete(pending)
       this.activeLogins--
     }
   }
@@ -307,6 +314,13 @@ export class AuthService {
         throw new AuthError(401, 'invalid_credentials', 'Domain sign-in failed')
       }
       const ticket = result.ticket
+      const checkTicket = async () => {
+        if (this.closing) {
+          await this.ad!.dispose(ticket).catch(() => undefined)
+          this.assertOpen()
+        }
+      }
+      if (this.closing) await checkTicket()
       let groups: string[]
       let directory: SessionUser['directory']
       try {
@@ -326,6 +340,7 @@ export class AuthService {
         await this.ad.dispose(ticket).catch(() => undefined)
         throw new AuthError(503, 'auth_unavailable', 'AD group membership could not be resolved')
       }
+      if (this.closing) await checkTicket()
       const permissions = permissionsFor(groups, this.policy)
       if (permissions.length === 0) {
         await this.ad.dispose(ticket).catch(() => undefined)
@@ -438,14 +453,21 @@ export class AuthService {
 
   /** Start a session for a user after a successful non-login action. */
   createSession(user: SessionUser, maxAgeSeconds: number): LoginResult {
+    this.assertOpen()
     const record = this.sessions.create(user, maxAgeSeconds * 1_000)
     return { token: record.token, expiresAt: record.expiresAt, user, maxAgeSeconds }
   }
 
+  private assertOpen(): void {
+    if (this.closing) throw new AuthError(503, 'auth_unavailable', 'Knowledge authentication is shutting down')
+  }
+
   async dispose(): Promise<void> {
+    this.closing = true
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
     this.sessions.clear()
+    await Promise.allSettled(this.pendingLogins)
     await Promise.all(this.retiring)
   }
 
