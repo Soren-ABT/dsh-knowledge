@@ -705,6 +705,36 @@ describe('KnowledgeService', () => {
     expect(() => service.getDocumentContext(doc.id, { anchorChunkId: otherChunk.id })).toThrow(/does not belong/)
   })
 
+  it('scopes upload collisions and replacement to a single destination', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'siblings' })
+    const a = await service.createDirectory(baseId, 'A')
+    const b = await service.createDirectory(baseId, 'B')
+    const upload = (parentDirectoryId: string, value: string, conflict: 'rename' | 'replace' | 'keep') =>
+      service.addFileDocument({ baseId, fileName: 'readme.md', parentDirectoryId, conflict, contentBase64: Buffer.from(value).toString('base64') })
+    const first = await upload(a.id, 'first', 'rename')
+    const detect = (parentDirectoryId?: string) => service.addFiles({ baseId, parentDirectoryId, conflict: 'detect', files: [{ fileName: 'readme.md' }] })
+    expect((await detect(b.id)).status).toBe('clean')
+    expect((await detect()).status).toBe('clean')
+    const other = await service.createBase({ name: 'other' })
+    const wrong = await service.createDirectory(other.id, 'different base')
+    for (const id of ['missing', first.id, wrong.id]) {
+      await expect(upload(id, 'invalid', 'replace')).rejects.toThrow(/parentDirectoryId/)
+      await expect(detect(id)).rejects.toThrow(/parentDirectoryId/)
+      await expect(service.createDirectory(baseId, 'invalid', id)).rejects.toThrow(/parentDirectoryId/)
+    }
+    const second = await upload(b.id, 'second', 'keep')
+    expect(second.skipped).not.toBe(true)
+    expect((await detect(b.id)).status).toBe('conflicts')
+    expect((await upload(b.id, 'other', 'keep')).skipped).toBe(true)
+    const replacement = await upload(b.id, 'revised', 'replace')
+    expect(replacement.id).not.toBe(second.id)
+    expect(service.listDocuments(baseId).find(row => row.id === first.id)?.parentDirectoryId).toBe(a.id)
+    expect(service.listDocuments(baseId).find(row => row.id === replacement.id)?.parentDirectoryId).toBe(b.id)
+    expect((await upload(b.id, 'another', 'rename')).fileName).toBe('readme_1.md')
+    await service.waitForIdle()
+  })
+
   it('replaces a same-name file entry when conflict is replace', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'conflict' })

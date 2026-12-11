@@ -2768,6 +2768,14 @@ export class KnowledgeService extends Service {
     })
   }
 
+  private requireUploadParent(baseId: string, parentDirectoryId?: string): void {
+    if (parentDirectoryId === undefined) return
+    const parent = this.requireStore().getDocument(parentDirectoryId)
+    if (!parent || parent.baseId !== baseId || parent.sourceType !== 'directory') {
+      throw new NotFoundError('parentDirectoryId must identify a directory in the target knowledge base')
+    }
+  }
+
   async addFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota, actor?: SessionUser): Promise<KnowledgeDocument & { skipped?: boolean }> {
     this.assertProcessingActive()
     const store = this.requireStore()
@@ -2795,8 +2803,6 @@ export class KnowledgeService extends Service {
     // run under the per-base write lock: two concurrent imports of the same
     // file name must not both pass the "taken" check and end up with the same
     // fileName (the rename strategy would silently degrade to keep).
-    let fileName = request.fileName
-    let title = request.title?.trim() || request.fileName
     const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
       if (actor && !actor.permissions.includes('settings') && !this.baseOwnedBy(actor, request.baseId)) {
         throw new AuthError(403, 'forbidden', 'Uploads require a private base owned by this account')
@@ -2806,6 +2812,7 @@ export class KnowledgeService extends Service {
       if (store.getBase(request.baseId) === undefined) {
         throw new Error(`knowledge base not found: ${request.baseId}`)
       }
+      this.requireUploadParent(request.baseId, request.parentDirectoryId)
       // Content-hash idempotency first: re-dropping the same bytes must be a
       // no-op regardless of the conflict strategy or file name. This also
       // covers a placeholder whose parse is still running (its sourceHash is
@@ -2819,41 +2826,27 @@ export class KnowledgeService extends Service {
       // Re-run the conflict check against the freshest document list (a
       // concurrent add may have landed since the first pass above).
       const conflictStrategyNow = request.conflict ?? this.getConfigFor(request.baseId).conflictStrategy
-      if (conflictStrategyNow === 'keep') {
-        // Cherry's "keep both" auto-renames; dsh's keep keeps the EXISTING
-        // item and skips the incoming duplicate, reporting it via `skipped`
-        // so the UI can tell the user instead of silently dropping the file.
-        const existing = store.findDocumentByFileName(request.baseId, request.fileName)
-        if (existing !== undefined) {
-          if (actor && !await this.canAccessDocument(actor, existing.id)) throw new NotFoundError('document not found')
-          return { skippedDoc: existing }
-        }
-      } else {
-        const existing = store.findDocumentByFileName(request.baseId, request.fileName)
-        if (existing !== undefined) {
-          if (actor && !await this.canAccessDocument(actor, existing.id)) throw new NotFoundError('document not found')
-          if (conflictStrategyNow === 'replace') {
-            // Parse outside the lock. Keep the old document, ACL and raw
-            // bytes live until the entire candidate has passed validation.
-            return { replacement: existing }
-          } else if (conflictStrategyNow === 'detect') {
-            throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
-          }
+      const existing = store.findDocumentByFileName(request.baseId, request.fileName, request.parentDirectoryId)
+      if (existing) {
+        if (actor && !await this.canAccessDocument(actor, existing.id)) throw new NotFoundError('document not found')
+        if (conflictStrategyNow === 'keep') return { skippedDoc: existing }
+        if (conflictStrategyNow === 'replace') return { replacement: existing }
+        if (conflictStrategyNow === 'detect') {
+          throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
         }
       }
       let resolvedFileName = request.fileName
       let resolvedTitle = request.title?.trim() || request.fileName
-      if (conflictStrategyNow === 'rename') {
-        const taken = new Set(store.listDocumentFileNames(request.baseId))
+      if (existing && conflictStrategyNow === 'rename') {
         let candidate = resolvedFileName
         let counter = 1
-        while (taken.has(candidate)) {
+        do {
           const dot = resolvedFileName.lastIndexOf('.')
           const base = dot > 0 ? resolvedFileName.slice(0, dot) : resolvedFileName
           const ext = dot > 0 ? resolvedFileName.slice(dot) : ''
           candidate = `${base}_${counter}${ext}`
           counter += 1
-        }
+        } while (store.findDocumentByFileName(request.baseId, candidate, request.parentDirectoryId))
         if (candidate !== resolvedFileName) {
           resolvedFileName = candidate
           resolvedTitle = request.title !== undefined ? `${request.title.trim()}_${counter - 1}` : candidate
@@ -2883,7 +2876,7 @@ export class KnowledgeService extends Service {
         : undefined
       const storedDoc = { ...placeholder, ...(newRawFilePath !== undefined ? { rawFilePath: newRawFilePath } : {}) }
       await store.putDocument(storedDoc)
-      return { fileName: resolvedFileName, title: resolvedTitle, docId: newDocId, rawFilePath: newRawFilePath, stored: storedDoc }
+      return { stored: storedDoc }
     })
     if ('replacement' in lockResult && lockResult.replacement) {
       return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota)
@@ -2894,20 +2887,23 @@ export class KnowledgeService extends Service {
       const skipped = (lockResult as { skippedDoc: KnowledgeDocument }).skippedDoc
       return { ...skipped, skipped: true }
     }
-    const { fileName: resolvedFileName, title: resolvedTitle, docId, rawFilePath, stored } = lockResult as {
-      fileName: string
-      title: string
-      docId: string
-      rawFilePath?: string
-      stored: KnowledgeDocument
-    }
-    fileName = resolvedFileName
-    title = resolvedTitle
+    const { stored } = lockResult
+    if (!stored) throw new Error('missing upload placeholder')
+    this.queueUploadedDocument(stored, quota, stored.rawFilePath ? undefined : request.contentBase64)
+    return stored
+  }
+
+  /** Create a separate closure scope. The lock callback captures the decoded
+   * buffer and original request, neither belongs to a disk-backed queue. */
+  private queueUploadedDocument(stored: KnowledgeDocument, quota?: ImportQuota, fallbackPayload?: string): void {
+    const store = this.requireStore()
+    const { baseId, id: docId, title, parentDirectoryId, mimeType, rawFilePath, sourceHash } = stored
+    const fileName = stored.fileName ?? title
     // The task's abort controller: a delete of the row or base aborts the
     // in-flight MinerU batch and embedding requests (Cherry's job cancel).
     const taskController = new AbortController()
     this.indexingFailures.delete(docId)
-    this.indexing.set(docId, { baseId: request.baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController })
+    this.indexing.set(docId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController })
     // Queue the background parse+ingest. The task re-reads the persisted raw
     // copy instead of holding the payload in memory, so a large batch never
     // accumulates file contents in the queue; only a deployment without a raw
@@ -2915,10 +2911,9 @@ export class KnowledgeService extends Service {
     // failed import KEEPS its row (marked failed with the reason — Cherry
     // shows failed rows in the list, reindexable from the raw copy) instead of
     // vanishing from the list.
-    const fallbackPayload = rawFilePath !== undefined ? undefined : request.contentBase64
-    this.enqueueIngest(request.baseId, async () => {
+    this.enqueueIngest(baseId, async () => {
       try {
-        await this.processingGate.wait(request.baseId, taskController.signal)
+        await this.processingGate.wait(baseId, taskController.signal)
         // Prefer re-reading the persisted raw copy (the queue never holds file
         // contents in memory); fall back to the request payload only when the
         // deployment has no raw backend (e.g. in-memory test stores).
@@ -2932,7 +2927,7 @@ export class KnowledgeService extends Service {
         // row shows why the remote processor rejected the file (log-only
         // before) instead of just the local parser's complaint.
         const extracted = await this.extractDocumentText({
-          baseId: request.baseId,
+          baseId,
           documentId: docId,
           fileName,
           ...(mimeType !== undefined ? { mimeType } : {}),
@@ -2944,12 +2939,12 @@ export class KnowledgeService extends Service {
           throw new Error('parsed document is empty')
         }
         await this.ingestDocument({
-          baseId: request.baseId,
+          baseId,
           title,
           sourceType: 'file',
           fileName,
           ...(mimeType !== undefined ? { mimeType } : {}),
-          ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
+          ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
           placeholderId: docId,
           rawFilePath,
           sourceHash,
@@ -2970,9 +2965,9 @@ export class KnowledgeService extends Service {
         // The row may have been deleted (or its base removed) while the task
         // was queued or running — never resurrect it (Cherry's deleting-guard).
         const current = store.getDocument(docId)
-        if (current === undefined || store.getBase(request.baseId) === undefined) return
+        if (current === undefined || store.getBase(baseId) === undefined) return
         this.indexingFailures.set(docId, {
-          baseId: request.baseId,
+          baseId,
           title,
           phase: 'parsing',
           code: 'parse_failed',
@@ -2989,7 +2984,6 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     })
-    return stored
   }
 
   /** Replacement IDs remain distinct. Neither a bad upload nor a rejected
@@ -3021,8 +3015,9 @@ export class KnowledgeService extends Service {
       await this.processingGate.wait(baseId, signal)
       return await this.withBaseWriteLock(baseId, async () => {
         signal.throwIfAborted()
+        this.requireUploadParent(baseId, request.parentDirectoryId)
         const old = store.getDocument(previous.id)
-        if (!old || old.baseId !== baseId || old.createdAt !== previous.createdAt || old.fileName !== request.fileName
+        if (!old || old.baseId !== baseId || old.createdAt !== previous.createdAt || old.fileName !== request.fileName || old.parentDirectoryId !== request.parentDirectoryId
           || old.sourceHash !== previous.sourceHash || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
         const contentHash = sha256(file.text)
         this.assertUniqueContent(baseId, contentHash, old.id)
@@ -3075,10 +3070,10 @@ export class KnowledgeService extends Service {
 
   /** Preflight may credit a same-name row only once, and only to the
    * account whose existing marker will actually be released. */
-  replacementCredit(baseId: string, names: readonly string[], userId: string): number {
+  replacementCredit(baseId: string, names: readonly string[], userId: string, parentDirectoryId?: string): number {
     let bytes = 0
     for (const name of new Set(names)) {
-      const row = this.requireStore().findDocumentByFileName(baseId, name)
+      const row = this.requireStore().findDocumentByFileName(baseId, name, parentDirectoryId)
       const paid = row && this.quotaCreditOf(row)
       if (paid?.userId === userId) bytes += paid.bytes
     }
@@ -3097,27 +3092,22 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    this.requireUploadParent(request.baseId, request.parentDirectoryId)
     for (const file of request.files) {
       if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
         throw new Error(`Unsupported knowledge file type: ${file.fileName}`)
       }
     }
-    const existingNames = new Set(store.listDocumentFileNames(request.baseId))
-    const seen = new Set<string>()
-    const conflicts: string[] = []
-    for (const file of request.files) {
-      const name = file.fileName
-      if (existingNames.has(name) || seen.has(name)) conflicts.push(name)
-      seen.add(name)
-    }
-    const uniqueConflicts = [...new Set(conflicts)]
     if (request.conflict === 'detect') {
-      if (actor && this.authMode === 'ad') {
-        for (const name of uniqueConflicts) {
-          const doc = store.findDocumentByFileName(request.baseId, name)
-          if (doc && !await this.canAccessDocument(actor, doc.id)) throw new NotFoundError('document not found')
-        }
+      const seen = new Set<string>()
+      const conflicts = new Set<string>()
+      for (const { fileName } of request.files) {
+        const doc = store.findDocumentByFileName(request.baseId, fileName, request.parentDirectoryId)
+        if (doc && actor && this.authMode === 'ad' && !await this.canAccessDocument(actor, doc.id)) throw new NotFoundError('document not found')
+        if (doc || seen.has(fileName)) conflicts.add(fileName)
+        seen.add(fileName)
       }
+      const uniqueConflicts = [...conflicts]
       if (uniqueConflicts.length > 0) return { status: 'conflicts', conflicts: uniqueConflicts }
       // No contents in the detect round → nothing to add yet.
       if (request.files.some(file => file.contentBase64 === undefined)) return { status: 'clean' }
@@ -3654,7 +3644,6 @@ export class KnowledgeService extends Service {
     sourcePath?: string,
   ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
-    if (quota !== undefined) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
     const document: KnowledgeDocument = {
       id: crypto.randomUUID(),
       baseId,
@@ -3671,7 +3660,17 @@ export class KnowledgeService extends Service {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }
-    await store.putDocument(document)
+    await this.withBaseWriteLock(baseId, async () => {
+      if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
+      this.requireUploadParent(baseId, parentDirectoryId)
+      if (quota) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
+      try {
+        await store.putDocument(document)
+      } catch (error) {
+        if (quota && !store.getDocument(document.id)) await this.creditStorageQuota(quota, DOCUMENT_ROW_BYTES)
+        throw error
+      }
+    })
     await this.touchBase(baseId)
     return document
   }
@@ -3823,12 +3822,7 @@ export class KnowledgeService extends Service {
     const actor = this.sourceActor.getStore()
     if ((resumed || actor) && !this.sameSourcePath(path, sourcePath)) throw new Error('Directory source changed')
     if (actor) await this.authorizedImportPath(actor, baseId, sourcePath)
-    if (parentDirectoryId !== undefined) {
-      const parent = store.getDocument(parentDirectoryId)
-      if (parent === undefined || parent.baseId !== baseId || parent.sourceType !== 'directory') {
-        throw new Error('parentDirectoryId must identify a directory in the target knowledge base')
-      }
-    }
+    this.requireUploadParent(baseId, parentDirectoryId)
     const candidates = documentHeaders(store, baseId).filter(document =>
       document.sourceType === 'directory'
       && document.sourcePath !== undefined
@@ -7756,6 +7750,7 @@ export class KnowledgeService extends Service {
       if (store.getBase(input.baseId) === undefined) {
         throw new Error('knowledge base no longer exists (deleted while indexing)')
       }
+      this.requireUploadParent(input.baseId, input.parentDirectoryId)
       if (input.placeholderId !== undefined && store.getDocument(input.placeholderId) === undefined) {
         throw new Error('document no longer exists (deleted while indexing)')
       }

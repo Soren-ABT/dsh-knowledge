@@ -192,7 +192,7 @@ export interface Store {
   /** Indexed dedupe lookups: never scan every document payload per imported file. */
   findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined
   findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined
-  findDocumentByFileName(baseId: string, fileName: string): KnowledgeDocument | undefined
+  findDocumentByFileName(baseId: string, fileName: string, parentDirectoryId?: string): KnowledgeDocument | undefined
   listDocumentFileNames(baseId: string): string[]
   putDocument(doc: KnowledgeDocument): Promise<void>
   deleteDocument(id: string): Promise<void>
@@ -605,8 +605,8 @@ class DomainStore implements Store {
     return id === undefined ? undefined : this.getDocument(id)
   }
 
-  findDocumentByFileName(baseId: string, fileName: string): KnowledgeDocument | undefined {
-    const id = this.chunkDb.documentIdByFileName(baseId, fileName)
+  findDocumentByFileName(baseId: string, fileName: string, parentDirectoryId?: string): KnowledgeDocument | undefined {
+    const id = this.chunkDb.documentIdByFileName(baseId, fileName, parentDirectoryId)
     return id === undefined ? undefined : this.getDocument(id)
   }
 
@@ -1228,8 +1228,8 @@ class MemoryStore implements Store {
     return undefined
   }
 
-  findDocumentByFileName(baseId: string, fileName: string): KnowledgeDocument | undefined {
-    for (const doc of this.documents.values()) if (doc.baseId === baseId && doc.sourceType === 'file' && doc.fileName === fileName) return doc
+  findDocumentByFileName(baseId: string, fileName: string, parentDirectoryId?: string): KnowledgeDocument | undefined {
+    for (const doc of this.documents.values()) if (doc.baseId === baseId && doc.sourceType === 'file' && doc.fileName === fileName && doc.parentDirectoryId === parentDirectoryId) return doc
     return undefined
   }
 

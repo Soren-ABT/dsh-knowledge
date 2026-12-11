@@ -1184,7 +1184,8 @@ async function route(
                 return sum + estimateFileStorageBytes(Math.ceil(encoded * 0.75), chunkSize)
               }, 0)
               const replacing = (conflict ?? service.getConfigFor(baseId).conflictStrategy) === 'replace'
-              const credit = replacing ? service.replacementCredit(baseId, files.map(file => file.fileName), user.id) : 0
+              const credit = replacing ? service.replacementCredit(baseId, files.map(file => file.fileName), user.id,
+                typeof bodyRequest.parentDirectoryId === 'string' ? bodyRequest.parentDirectoryId : undefined) : 0
               // Extraction ratios vary. For a replacement, pre-reject only
               // when even the raw bytes and row overhead alone cannot fit.
               const minimum = credit > 0 ? files.reduce((sum, file) =>

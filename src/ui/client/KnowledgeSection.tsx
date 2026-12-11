@@ -1117,7 +1117,7 @@ function KnowledgeWorkspace(props: {
       const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : ''
       return SUPPORTED_IMPORT_EXTENSIONS.has(ext)
     })
-    const skippedCount = files.length - supported.length
+    let skippedCount = files.length - supported.length
     if (supported.length === 0) {
       notify('warning', t('noSupportedFiles'))
       return
@@ -1163,8 +1163,9 @@ function KnowledgeWorkspace(props: {
         const parentId = dirPath === rootName || dirPath === '' ? root.id : dirId.get(dirPath)
         try {
           const contentBase64 = await readFileAsBase64(file)
-          await api.addFileDocument(selectedBaseId, file.name, file.type || 'application/octet-stream', contentBase64, undefined, parentId)
-          submitted += 1
+          const result = await api.addFileDocument(selectedBaseId, file.name, file.type || 'application/octet-stream', contentBase64, undefined, parentId)
+          if (result.skipped) skippedCount += 1
+          else submitted += 1
         } catch (err) {
           // One bad file must not abort the whole directory import.
           failed += 1

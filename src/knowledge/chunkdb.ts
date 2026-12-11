@@ -413,8 +413,10 @@ export class ChunkDatabase implements RetrievalLane {
         ON document(base_id, json_extract(payload, '$.sourceHash'));
       CREATE INDEX IF NOT EXISTS document_content_hash_idx
         ON document(base_id, json_extract(payload, '$.contentHash'));
-      CREATE INDEX IF NOT EXISTS document_file_name_idx
-        ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'));
+      CREATE INDEX IF NOT EXISTS document_folder_file_idx
+        ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'),
+                    json_extract(payload, '$.parentDirectoryId'));
+      DROP INDEX IF EXISTS document_file_name_idx;
       -- The pipeline polls this projection. Keep full document text out of
       -- the aggregate even when the working set exceeds the payload cache.
       CREATE INDEX IF NOT EXISTS document_progress_idx
@@ -980,11 +982,12 @@ export class ChunkDatabase implements RetrievalLane {
     return row?.id
   }
 
-  documentIdByFileName(baseId: string, fileName: string): string | undefined {
+  documentIdByFileName(baseId: string, fileName: string, parentDirectoryId?: string): string | undefined {
     const row = this.db.prepare(
       `SELECT id FROM document WHERE base_id = ? AND json_extract(payload, '$.sourceType') = 'file'
-         AND json_extract(payload, '$.fileName') = ? LIMIT 1`,
-    ).get(baseId, fileName) as { id?: string } | undefined
+         AND json_extract(payload, '$.fileName') = ?
+         AND json_extract(payload, '$.parentDirectoryId') IS ? LIMIT 1`,
+    ).get(baseId, fileName, parentDirectoryId ?? null) as { id?: string } | undefined
     return row?.id
   }
 
