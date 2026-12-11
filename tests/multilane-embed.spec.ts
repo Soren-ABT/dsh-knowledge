@@ -817,20 +817,18 @@ describe('MultiLaneEmbedder', () => {
   })
 
   it('serves a query from a parked CPU lane instead of bulk work', async () => {
-    const { pool } = await poolFor('npu,cpu:1', {
+    const { pool, log } = await poolFor('npu,cpu:1', {
       env: { FAKE_EMBED_HOLD_DEVICE: 'npu' },
       timeoutMs: 10_000,
     })
     const bulk = pool.embed(['__hold__ 1', '2', '3', '4', '5', '6', '7', '8'])
-    await new Promise(resolve => setTimeout(resolve, 250))
+    await vi.waitFor(() => expect(batches(log).some(batch => batch.device === 'npu' && batch.texts.some(text => text.includes('__hold__')))).toBe(true), { timeout: 10_000 })
     pool.setSearchActive(true)
     const query = pool.embed(['query text'])
-    const fast = await Promise.race([
-      query.then(() => true),
-      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1200)),
-    ])
-    expect(fast).toBe(true)
-    pool.setSearchActive(false)
+    try {
+      await query
+      expect(batches(log).some(batch => batch.device === 'cpu' && batch.texts.includes('query text'))).toBe(true)
+    } finally { pool.setSearchActive(false) }
     await bulk
     expect(await query).toHaveLength(1)
   })
