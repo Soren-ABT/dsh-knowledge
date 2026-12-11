@@ -5578,11 +5578,16 @@ export class KnowledgeService extends Service {
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions
     }
     this.assertProcessingActive()
+    const endpoint = options.baseUrl ?? config.embeddingBaseUrl
+    // Only the exact configured provider and endpoint own this credential.
+    // A public probe target may be controlled by a models-only account.
+    const credential = options.apiKey ?? (provider === config.embeddingProvider && endpoint === config.embeddingBaseUrl
+      ? config.embeddingApiKey : '')
     const [vector] = await embedTexts(
       provider,
-      options.baseUrl ?? config.embeddingBaseUrl,
+      endpoint,
       model,
-      options.apiKey ?? config.embeddingApiKey,
+      credential,
       ['test'],
       this.processingGate.signal,
       options.redirect,

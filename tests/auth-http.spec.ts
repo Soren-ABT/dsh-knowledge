@@ -315,6 +315,29 @@ describe('HTTP authentication (local mode)', () => {
 })
 
 describe('HTTP authentication and ACLs (AD mock)', () => {
+  it('uses a saved embedding key only for its configured provider and endpoint', async () => {
+    const requests: Array<string | undefined> = []
+    const origin = async () => {
+      const server = createServer((req, res) => {
+        requests.push(req.headers.authorization)
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ data: [{ embedding: [0, 1] }] }))
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('missing address')
+      return `http://127.0.0.1:${address.port}/v1`
+    }
+    const [configured, other] = await Promise.all([origin(), origin()])
+    const service = await mountService({ embeddingProvider: 'openai', embeddingModel: 'fixture',
+      embeddingBaseUrl: configured, embeddingApiKey: 'fixture-saved' })
+    await service.probeEmbeddingDimensions()
+    await service.probeEmbeddingDimensions({ baseUrl: other })
+    await service.probeEmbeddingDimensions({ baseUrl: other, apiKey: 'fixture-explicit' })
+    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit'])
+  })
+
   it('keeps non-policy directory groups for SharePoint checks', async () => {
     const { root } = await adFixture()
     const res = await call(root, 'POST', '/auth/login', { body: { username: 'alice', password: 'alice-pw' } })
