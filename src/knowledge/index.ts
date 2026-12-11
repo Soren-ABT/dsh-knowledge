@@ -2735,7 +2735,13 @@ export class KnowledgeService extends Service {
         if (source.deltaLink) {
           try { new GraphClient(this.graphConfig()).validateCursor(source.deltaLink) } catch { unusableCursor = true }
         }
-        if (unusableCursor || (source.reconciliation && !source.continuation)
+        // A tokenless retry may no longer contain an item published before
+        // the first cursor was saved. Only a resumed slice of the same full
+        // enumeration can reuse its marker, including its identity policy.
+        const continuing = source.continuation?.directorySids === this.authService.usesDirectorySids
+        const initial = !source.deltaLink && !source.deltaToken
+        if (unusableCursor || (initial && (!source.reconciliation || !continuing))
+          || (source.reconciliation && !continuing)
           || (this.authService.usesDirectorySids && !source.directorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
           source = await resetEnumeration()
         }

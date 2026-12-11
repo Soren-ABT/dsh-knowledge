@@ -253,7 +253,7 @@ export class GraphClient {
         signal: combined,
       },
     )
-    if (!response.ok) {
+    if (response.status !== 200 || response.headers.has('content-range')) {
       await response.body?.cancel().catch(() => {})
       throw new Error(`SharePoint download failed (${response.status})`)
     }
@@ -603,6 +603,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           await options.checkpoint?.()
           body = await client.downloadItem(source.driveId, item.id, signal, maximum, true)
           if (body.byteLength > maximum) throw new Error('SharePoint download exceeded its reservation')
+          if (known !== undefined && body.byteLength !== known) throw new Error('SharePoint download length does not match the current file')
           const acl = await refreshGrant()
           result = await host.ingest({
             baseId, driveId: source.driveId,

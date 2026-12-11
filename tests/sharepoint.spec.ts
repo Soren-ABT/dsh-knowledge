@@ -290,6 +290,31 @@ describe('SharePoint Graph ingestion', () => {
     expect(impl.store.getBase(base.id).config?.sharepoint?.deltaToken).toBe('next')
   })
 
+  it('retires an item missing on retry of a failed first listing before committing the first cursor', async () => {
+    let retry = false
+    const { server } = startFakeGraph((_url, res) => {
+      const first = { id: 'item1', name: 'policy.md', file: {} }
+      const broken = { id: 'absent', name: 'broken.md', file: {} }
+      res.end(JSON.stringify({ value: retry ? [] : [first, broken],
+        deltaLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=authoritative` }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'First listing', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ failed: 1, created: 1, deltaCommitted: false })
+    const old = service.listDocuments(id)[0]!
+    expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
+    retry = true
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
+    expect(service.listDocuments(id)).toEqual([])
+  })
+
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
     let stage = 0
     let reached!: (send: () => void) => void
@@ -688,6 +713,25 @@ describe('SharePoint Graph vocabulary', () => {
     expect(oneDriveUpn('alice@contoso.com')).toBe('alice@contoso.com')
     expect(oneDriveUpn('https://contoso-my.sharepoint.com/personal/alice_research_contoso_com')).toBeUndefined()
     expect(oneDriveUpn('https://contoso.sharepoint.com/sites/HR')).toBeUndefined()
+  })
+
+  it.each([206, 200])('rejects a partial HTTP %i response even without a known drive size', async status => {
+    const client = new GraphClient({ tenantId: 'test', clientId: 'client', clientSecret: 'fixture' }, async url =>
+      String(url).includes('/oauth2/') ? Response.json({ access_token: 'fixture', expires_in: 3600 }) :
+        new Response('prefix', { status, headers: status === 200 ? { 'content-range': 'bytes 0-5/100' } : {} }))
+    await expect(client.downloadItem('drive', 'item')).rejects.toThrow(/download failed/)
+  })
+
+  it('withholds a truncated download and leaves its delta replayable', async () => {
+    const file = { id: 'item', name: 'sample.md', eTag: 'same', file: {}, size: 30 }
+    const client = { validateCursor, get: async (url: string) => url.includes('/items/') ? file :
+      { value: [file], deltaLink: 'https://graph.test/v1.0/delta?token=new' },
+      downloadItem: async () => Buffer.from('prefix'), permissions: async () => [] } as unknown as GraphClient
+    const host: SharePointSyncHost = { findDocument: async () => ({ id: 'old' }), remove: vi.fn(), restrict: vi.fn(), ingest: vi.fn() }
+    const result = await syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd' }, client, host })
+    expect(result).toMatchObject({ failed: 1, deltaCommitted: false })
+    expect(host.restrict).toHaveBeenCalledWith('d', 'item')
+    expect(host.ingest).not.toHaveBeenCalled()
   })
 
   it('rejects a download larger than the configured file cap', async () => {
