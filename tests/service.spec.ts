@@ -1478,6 +1478,22 @@ describe('KnowledgeService', () => {
     expect(service.listDocuments(base.id)).toHaveLength(0)
   })
 
+  it('advances a capped directory scan past a completed markup-only file', async () => {
+    const service = await mountService()
+    Object.assign(service, { directoryMaxFiles: 1 })
+    const base = await service.createBase({ name: 'empty markup' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-markup-only-'))
+    try {
+      await writeFile(join(root, 'a.md'), '---')
+      await writeFile(join(root, 'b.txt'), 'a real passage')
+      const initial = await service.importDirectoryTree(base.id, root)
+      expect(initial.sync.items.some(item => item.error?.code === 'max_files')).toBe(true)
+      const next = await service.importDirectoryTree(base.id, root)
+      expect(next.sync.items).toContainEqual(expect.objectContaining({ relativePath: 'a.md', action: 'unchanged' }))
+      expect(next.sync.items).toContainEqual(expect.objectContaining({ relativePath: 'b.txt', action: 'created' }))
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
   it('reports an overlapping nested import without creating a second container', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'overlap' })

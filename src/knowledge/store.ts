@@ -55,6 +55,7 @@ export function hasCompletedEmptyIndex(doc: KnowledgeDocument | DocumentHeader):
  * a row must be reindexed, not skipped, or the shortcut would preserve a
  * document the user can never retrieve from. */
 export function hasCompleteIndex(doc: KnowledgeDocument): boolean {
+  if (hasCompletedEmptyIndex(doc)) return true
   return doc.chunkCount > 0
     && doc.incomplete !== true
     && doc.embeddingError === undefined

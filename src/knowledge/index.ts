@@ -6278,7 +6278,8 @@ export class KnowledgeService extends Service {
     const [info, storedHash] = await Promise.all([
       prefetched ?? this.importDigest(document.baseId, sourcePath),
       this.processingGate.parse(document.baseId, undefined, async attempt => {
-        if (!document.rawFilePath || !store.raw) return null
+        if (!store.raw) return document.sourceHash ?? null
+        if (!document.rawFilePath) return null
         if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)
         const bytes = await store.raw.read(document.rawFilePath, attempt)
         return bytes ? createHash('sha256').update(bytes).digest('hex') : null
