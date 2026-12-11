@@ -1661,8 +1661,7 @@ export class KnowledgeService extends Service {
         const bytes = await store.raw?.read(doc.rawFilePath)
         if (!bytes?.byteLength) {
           this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
-          await store.deleteDocument(id)
-          await this.deleteOrphanArtifacts(doc.baseId, id)
+          await this.removePublishedDocument(doc, await this.captureQuotaCredits([doc]))
           return
         }
         processed = await this.extractDocumentText({
@@ -2841,11 +2840,7 @@ export class KnowledgeService extends Service {
       const doc = store.getDocument(documentId)
       if (doc === undefined || doc.baseId !== baseId) return
       const credits = await this.captureQuotaCredits([doc])
-      await store.deleteChunks(documentId, baseId)
-      if (doc.rawFilePath !== undefined) await store.raw?.delete(doc.rawFilePath).catch(() => {})
-      await store.deleteDocument(documentId)
-      await this.deleteOrphanArtifacts(baseId, documentId)
-      await this.applyQuotaCredits(credits)
+      await this.removePublishedDocument(doc, credits)
       await this.touchBase(baseId)
     })
   }
@@ -4576,11 +4571,19 @@ export class KnowledgeService extends Service {
         }
       }
     }
-    if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
-    await store.deleteChunks(id, existing.baseId)
-    await store.deleteDocument(id)
-    await this.artifacts.deleteDocument(existing.baseId, id)
+    await this.removePublishedDocument(existing, credits)
+  }
+
+  private async removePublishedDocument(doc: KnowledgeDocument, credits: readonly PendingQuotaCredit[]): Promise<void> {
+    const store = this.requireStore()
+    // The row, published passages and recovery journals disappear atomically.
+    // A crash can only leave an unreferenced source for startup to collect.
+    await store.deleteDocument(doc.id)
     await this.applyQuotaCredits(credits)
+    if (doc.rawFilePath) await store.raw?.delete(doc.rawFilePath).catch(() => {
+      this.ctx.logger.warn(`knowledge: raw-source cleanup deferred for ${doc.id}`)
+    })
+    await this.deleteOrphanArtifacts(doc.baseId, doc.id)
   }
 
   /**
@@ -8184,25 +8187,11 @@ export class KnowledgeService extends Service {
     const live = store.getDocument(document.id)
     if (!live || live.baseId !== document.baseId || live.createdAt !== document.createdAt) return
     const credits = await this.captureQuotaCredits([live])
-    const steps: Array<[string, () => Promise<unknown>]> = [
-      ['staged generation', () => store.discardStagedDocumentGeneration(document.id)],
-      ['chunks', () => store.deleteChunks(document.id, document.baseId)],
-      ['raw source', async () => {
-        if (document.rawFilePath !== undefined) await store.raw?.delete(document.rawFilePath)
-      }],
-      ['document row', async () => {
-        if (store.getDocument(document.id) !== undefined) await store.deleteDocument(document.id)
-      }],
-      ['parsed artifacts', () => this.deleteOrphanArtifacts(document.baseId, document.id)],
-    ]
-    for (const [label, step] of steps) {
-      try {
-        await step()
-      } catch (error) {
-        this.ctx.logger.warn(`knowledge: quota rejection could not remove ${label} for ${document.id}: ${error instanceof Error ? error.message : String(error)}`)
-      }
+    try {
+      await this.removePublishedDocument(live, credits)
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: quota rejection cleanup deferred for ${document.id}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (!store.getDocument(document.id)) await this.applyQuotaCredits(credits)
   }
 
   private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {

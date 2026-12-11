@@ -350,6 +350,31 @@ describe('document metadata in SQLite', () => {
     } finally { db.close() }
   })
 
+  it('rolls back a failed document deletion with its published passages and recovery checkpoint intact', async () => {
+    const path = await storagePath()
+    const store = await mount(path, fakeDomain().domain)
+    stores.push(store)
+    const doc = documentOf(1)
+    await store.putDocument(doc)
+    const chunk = { id: 'anchor', docId: doc.id, baseId: doc.baseId, index: 0, text: 'durable source' }
+    await store.putChunks([chunk])
+    const external = new DatabaseSync(path)
+    const durable = new ChunkDatabase(path)
+    try {
+      durable.stageDocumentGeneration(doc, [chunk])
+      external.exec("CREATE TRIGGER reject_one_removal BEFORE DELETE ON chunk BEGIN SELECT RAISE(ABORT,'fixture: storage unavailable'); END")
+      await expect(store.deleteDocument(doc.id)).rejects.toThrow()
+      expect(store.getDocument(doc.id)).toEqual(doc)
+      expect(store.getChunk(chunk.id)?.text).toBe(chunk.text)
+      expect(durable.getStagedDocumentGeneration(doc.id)?.chunks).toHaveLength(1)
+      external.exec('DROP TRIGGER reject_one_removal')
+      await store.deleteDocument(doc.id)
+      expect(store.getDocument(doc.id)).toBeUndefined()
+      expect(store.getChunk(chunk.id)).toBeUndefined()
+      expect(durable.getStagedDocumentGeneration(doc.id)).toBeUndefined()
+    } finally { external.close(); durable.close() }
+  })
+
   it('invalidates projected ACLs on another connection and respects published journal rows', async () => {
     const path = await storagePath()
     const { domain } = fakeDomain()

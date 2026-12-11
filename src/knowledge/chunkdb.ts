@@ -1070,9 +1070,27 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Delete one document row; true when the row existed. */
-  deleteDocumentRow(id: string): boolean {
+  deleteDocumentRow(id: string, includeIndex = false): boolean {
     this.syncDocumentCache()
-    const deleted = Number(this.db.prepare('DELETE FROM document WHERE id = ?').run(id).changes) > 0
+    let deleted = false
+    if (includeIndex) this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const base = includeIndex ? this.db.prepare('SELECT base_id FROM document WHERE id = ?').get(id)?.base_id : undefined
+      deleted = Number(this.db.prepare('DELETE FROM document WHERE id = ?').run(id).changes) > 0
+      if (includeIndex) {
+        if (typeof base === 'string') {
+          this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?').run(id, base)
+        }
+        for (const table of ['document_generation_commit', 'document_generation_stage', 'document_generation_chunk']) {
+          this.db.prepare(`DELETE FROM ${table} WHERE doc_id = ?`).run(id)
+        }
+        this.db.exec('COMMIT')
+        if (typeof base === 'string') this.replaceCachedVectors(base, id, [])
+      }
+    } catch (error) {
+      if (includeIndex && this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
     this.forgetCachedDocument(id)
     this.headerCache.delete(id)
     return deleted

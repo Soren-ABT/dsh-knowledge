@@ -698,7 +698,7 @@ class DomainStore implements Store {
 
   private async writeDocumentRowDeletion(id: string): Promise<void> {
     try {
-      await this.metadata.run(() => this.chunkDb.deleteDocumentRow(id))
+      await this.metadata.run(() => this.chunkDb.deleteDocumentRow(id, true))
     } catch (error) {
       if (isMetadataWriteFailure(error)) throw error
       throw new MetadataWriteError(error)
@@ -721,7 +721,6 @@ class DomainStore implements Store {
       // Delete the authoritative object first. A crash before journal cleanup
       // is safe: recovery never recreates a missing object.
       await this.writeDocumentRowDeletion(id)
-      this.chunkDb.discardDocumentGenerations(id)
     })
   }
 
@@ -1351,6 +1350,7 @@ class MemoryStore implements Store {
   }
 
   async deleteDocument(id: string): Promise<void> {
+    for (const [key, chunk] of this.chunks) if (chunk.docId === id) this.chunks.delete(key)
     this.documents.delete(id)
     this.staged.delete(id)
   }

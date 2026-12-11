@@ -1830,10 +1830,10 @@ describe('local-path import source tracking', () => {
         await service.addTextDocument({ baseId: base.id, title: 'keeper', content: 'keeper chunk body' })
         expect(store.listChunks(base.id).length).toBeGreaterThan(0)
 
-        // Simulate a delete that landed while a batch was still in flight: the
-        // document row goes away first, the chunk rows are still there. Without
-        // reconciliation they keep matching lexical and vector search forever.
-        await store.deleteDocument(document.id)
+        // A pre-upgrade snapshot could lose only its document row. The public
+        // deletion now removes passages and journals in the same transaction.
+        const { chunkDb } = store as unknown as { chunkDb: ChunkDatabase }
+        chunkDb.deleteDocumentRow(document.id)
         expect(store.listChunks(base.id).length).toBeGreaterThan(0)
 
         expect(await store.reconcileOrphanChunks()).toBe(1)
