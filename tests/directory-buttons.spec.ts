@@ -194,6 +194,7 @@ async function click(element: Element): Promise<void> {
 
 function apiFixture(cacheDir = 'C:\\old-cache') {
   return {
+    authStatus: vi.fn(async () => ({ canConfigure: true })),
     listLocalModels: vi.fn(async () => []),
     getOcrStatus: vi.fn(async () => ({ status: 'idle', progress: 0, message: '' })),
     getConfig: vi.fn(async () => ({ hfEndpoint: '', localModelCacheDir: cacheDir, localWorkerIdleTimeoutMs: 60_000, mineruPythonIndexUrl: 'https://pypi.org/simple' })),

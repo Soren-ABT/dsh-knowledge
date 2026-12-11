@@ -26,6 +26,17 @@ describe('Python interpreter eligibility (not inference readiness)', () => {
   it('parses launcher paths including spaces', () => {
     expect(parsePythonLauncherPaths(' -V:3.13 * C:\\Program Files\\Python313\\python.exe\r\ninvalid')).toEqual(['C:\\Program Files\\Python313\\python.exe'])
   })
+  it.runIf(process.platform !== 'win32')('never executes an arbitrary file named python', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mineru-untrusted-'))
+    const path = join(root, 'python')
+    const marker = join(root, 'executed')
+    try {
+      await writeFile(path, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o700 })
+      expect(await probePythonExecutable(path)).toMatchObject({ eligible: false, reason: 'probe_failed' })
+      await expect((await import('node:fs/promises')).stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
   it('uses isolated fixed arguments, fingerprints file changes, and handles failed or canceled probes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mineru-python-'))
     const path = join(root, 'python.exe')

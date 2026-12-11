@@ -844,10 +844,12 @@ The policy file maps permissions to AD group names or SIDs:
 | Permission | Grants |
 | --- | --- |
 | `read` | Retrieval, document lists, document details, chunk/evidence reads, raw citation downloads |
-| `settings` | Base and content administration, config, usage, user controls, directory schedules, OCR install, SharePoint connection settings |
+| `settings` | Base and content administration, config, usage, user controls, directory schedules, OCR install, managed MinerU, cache relocation, SharePoint connection settings |
 | `sync` | Directory imports and rescans, SharePoint sync |
-| `models` | Local model and processor management |
+| `models` | Model discovery, model downloads, model tests and processor checks |
 | `policy` | Read-only group policy snapshot |
+
+Managed MinerU accepts system CPython or the exact interpreter set by the host in `DSH_KNOWLEDGE_MINERU_PYTHON`. Use a locally installed interpreter under directories owned by the service account or root with no group or other write access on Unix. Windows accepts system Python under Program Files or an explicitly provisioned executable. Probes and preparation use the resolved executable. Set `ovPython` in the host profile. The web API cannot select arbitrary executables for the OpenVINO worker.
 
 At sign-in the worker checks the authenticated user SID and intersects the Kerberos PAC groups with current AD `tokenGroups` over sealed LDAP. It matches these effective groups, including nested membership, against the configured names or SIDs. A user with no matching group gets 403 `no_permissions` with `Your account is not in a Knowledge group`.
 

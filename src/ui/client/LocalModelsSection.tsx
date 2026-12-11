@@ -78,12 +78,17 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
 
   // Load the current mirror + cache-dir settings once.
   useEffect(() => {
-    void api.getConfig().then(config => {
+    let active = true
+    void api.authStatus().then(async auth => {
+      if (!auth.canConfigure || !active) return
+      const config = await api.getConfig()
+      if (!active) return
       setMirror(config.hfEndpoint)
       setCacheDir(config.localModelCacheDir)
       setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
       setMirrorLoaded(true)
-    }).catch(() => { setMirrorLoaded(true) })
+    }).catch(() => { if (active) setMirrorLoaded(false) })
+    return () => { active = false }
   }, [api])
 
   // Load the Ollama recommendations once.
@@ -368,7 +373,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     <div style={{ minWidth: 0 }}>
       <h2 style={{ fontSize: 17, fontWeight: 650, color: C.text, margin: '0 0 6px' }}>{t('localModelsTitle')}</h2>
       <p style={{ marginTop: 0, marginBottom: 16, fontSize: 13, color: C.muted, lineHeight: 1.65, maxWidth: 760 }}>{t('localModelsDesc')}</p>
-      <MineruDeploymentSection api={api} t={t} pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined} />
+      {mirrorLoaded && <MineruDeploymentSection api={api} t={t} pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined} />}
 
       {mirrorLoaded && (
         <div style={{ marginBottom: 14, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>

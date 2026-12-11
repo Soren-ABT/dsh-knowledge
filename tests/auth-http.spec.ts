@@ -1170,8 +1170,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   it('does not let a models operator switch the document processor', async () => {
     const { root } = await adFixture()
     const erin = await login(root, 'erin', 'erin-pw')
-    const used = await call(root, 'POST', '/processors/managed/use', { cookie: erin, body: {} })
-    expect(used.status).toBe(403)
+    for (const path of ['processors/managed/use', 'processors/managed/plan', 'processors/managed/python',
+      'processors/managed/prepare', 'processors/managed/start', 'local-models/migrate', 'local-models/cache-directory']) {
+      const used = await call(root, 'POST', '/' + path, { cookie: erin, body: {} })
+      expect(used.status, path).toBe(403)
+    }
   }, 30_000)
 
   it('lets a sync operator cancel a directory import', async () => {
