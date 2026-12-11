@@ -209,7 +209,7 @@ describe('directory import resume', () => {
     expect(documents.find(doc => doc.sourceType === 'directory')?.sourcePath).toBe(canonical)
   }, 30_000)
 
-  it('keeps the record when resume is disabled or the repair ceiling is exceeded', async () => {
+  it('keeps the record when resume is disabled and ignores the repair ceiling', async () => {
     const source = join(home, 'gated-source')
     await writeSourceFile(source, 'a.md', '# A')
     await writeSourceFile(source, 'b.md', '# B')
@@ -226,10 +226,11 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toContain(`${disabledJob}.json`)
     await disabled.fiber.dispose()
 
+    // autoRepairMaxDocuments bounds chunkless document repair, not the size of
+    // an interrupted import. Two files must still resume with a ceiling of one.
     const capped = await mountService({ autoRepairMaxDocuments: 1 })
-    await new Promise(resolve => setTimeout(resolve, 1_000))
-    expect(capped.service.listDocuments(base.id)).toHaveLength(0)
-    expect(await pendingRecords()).toContain(`${disabledJob}.json`)
+    await waitFor(async () => !(await pendingRecords()).includes(`${disabledJob}.json`))
+    expect(capped.service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
   })
 
   it('keeps and counts a record when the source path is temporarily unavailable', async () => {

@@ -360,8 +360,9 @@ Interrupted import resume (`import-resume.ts`):
   is permanent: its record is dropped with a warning. A base delete publishes a
   tombstone before waiting for the base lock, so a boot-resumed flat import
   cannot start (or queue) after the delete claims the base.
-- Directory resume reads the base's effective `resumeInterruptedOnStartup` and
-  `autoRepairMaxDocuments`; document recovery/repair reads the global values.
+- Directory resume reads the base's effective `resumeInterruptedOnStartup`.
+  It is not bounded by `autoRepairMaxDocuments`, which exists for chunkless
+  document repair and would otherwise block resumption of any large import.
   The skip is logged and the record is kept. Three failed attempts also stop
   automatic retries while keeping the record.
 - A relative path, an existing path that is not a directory, or a malformed
@@ -2252,7 +2253,7 @@ parentheses when different. "Base" means the field exists in
 |---|---|---|---|---|---|
 | `urlRefreshHours` | integer 0 to 8,760 | `0` | Yes | Yes | Refresh URL documents older than this. 0 disables. |
 | `resumeInterruptedOnStartup` | boolean | `true` | Yes | Yes | Resume interrupted imports on boot. Document recovery/repair read the global value; directory-import resume reads the base's effective value. |
-| `autoRepairMaxDocuments` | integer 0 or more | `2000` | Yes | Yes | Ceiling for startup repair and resume. 0 disables the ceiling. Document recovery/repair read the global value; directory-import resume reads the base's effective value and the planned file count. |
+| `autoRepairMaxDocuments` | integer 0 or more | `2000` | Yes | Yes | Ceiling for startup chunkless repair. 0 disables the ceiling. Document recovery/repair read the global value; directory-import resume is not bounded by it. |
 | `autoRetrieve` | boolean | `true` | Yes | Yes | Proactive retrieval. |
 | `autoRetrieveMode` | `every`, `first`, `manual` | `every` | Yes | Yes | When automatic retrieval runs. Runtime reads the global value. |
 | `acknowledgeFirst` | boolean | `true` | Yes | Yes | Adds the acknowledge sentence to the prompt. Panel exposes it in global scope only. |
@@ -2502,7 +2503,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Area | Observation |
 |---|---|
 | Per-base auto-retrieve mode | `BaseConfig.autoRetrieveMode` is stored and validated, but automatic retrieval reads the global value. The panel offers the field in both scopes. `acknowledgeFirst` is also accepted per base, but the prompt reads the global value and the panel now edits it in global scope only. |
-| Per-base startup options | `resumeInterruptedOnStartup` and `autoRepairMaxDocuments` exist per base. Startup document repair/resume read global config; directory-import resume reads the base's effective value. |
+| Per-base startup options | `resumeInterruptedOnStartup` and `autoRepairMaxDocuments` exist per base. Startup document repair reads global config; directory-import resume reads the base's effective `resumeInterruptedOnStartup` (not the repair ceiling). |
 | Rerank default | Schema and patch default `rerankCandidates: 0`, which reranks the whole candidate pool. `docs/performance.md` and `CHANGELOG` 0.7.4 say 12. |
 | Upload caps | Panel 22 MiB per file versus server 128 MiB. The comment in `dialogs.tsx` says the API limit is 32 MB. |
 | Collapse default | `collapseWorking` defaults to false and the test asserts false, while comments in `config.ts`, `types.ts`, and the locale hint imply true. |
@@ -2575,7 +2576,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | `docs/REVIEW.md` KB-01: mutating tools bypass permissions in AD. | Fixed in this revision: `knowledgeToolWriteBlocked` exposes only read-only tools in AD. |
 | `docs/REVIEW.md` KB-07: panel 22 MiB versus server 128 MiB. | Still true. |
 | `docs/REVIEW.md` KB-09: rerank default mismatch. | Still true. |
-| `docs/REVIEW.md` KB-10: per-base auto-retrieve mode, resume, acknowledge ignored. | `acknowledgeFirst` is global-only in the panel and `autoRetrieveMode` is still global-only, but the startup flags are split: interrupted-document recovery/repair read the global `resumeInterruptedOnStartup`/`autoRepairMaxDocuments`, while directory-import resume reads the base's effective value (and the planned file count). Per-base values are therefore effective, not ignored, for directory resume. |
+| `docs/REVIEW.md` KB-10: per-base auto-retrieve mode, resume, acknowledge ignored. | `acknowledgeFirst` is global-only in the panel and `autoRetrieveMode` is still global-only, but the startup flags are split: interrupted-document recovery/repair read the global `resumeInterruptedOnStartup`/`autoRepairMaxDocuments`, while directory-import resume reads the base's effective `resumeInterruptedOnStartup` and is not bounded by `autoRepairMaxDocuments`. Per-base values are therefore effective, not ignored, for directory resume. |
 
 ---
 

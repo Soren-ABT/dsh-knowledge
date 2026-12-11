@@ -1171,11 +1171,6 @@ export class KnowledgeService extends Service {
       await this.recordResumeFailure(record, error)
       return
     }
-    const limit = config.autoRepairMaxDocuments ?? 2000
-    if (!KnowledgeService.shouldAutoRepairChunkless(files.length, limit)) {
-      this.ctx.logger.warn(`knowledge: not resuming the interrupted import of ${canonical}: ${files.length} file(s) exceed autoRepairMaxDocuments=${limit} (record retained; raise the ceiling and restart or re-import manually)`)
-      return
-    }
     const next = await this.resumeStore.incrementAttempt(record)
     if (next === undefined) {
       this.ctx.logger.warn(`knowledge: could not claim the interrupted import record ${record.jobId}; leaving it for the next boot`)
