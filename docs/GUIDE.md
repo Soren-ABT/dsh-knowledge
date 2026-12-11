@@ -1378,26 +1378,23 @@ row has **Enable/Disable** and a **Limit** column.
 - Disabling an AD account makes every authenticated request fail and blocks the
   next sign-in (`403 account_disabled`). Existing sessions stop resolving
   immediately; the user must be enabled again by an admin.
-- `storageLimitBytes` is enforced when a reader uploads files into their own
-  private base and when a sync operator starts a server-side path import. The
-  pre-check uses the same estimate shown in the admin table (source bytes plus
-  extracted text + chunk text/vector allowance, with chunks converted from the
-  token budget at ~3.5 characters/token); path pre-scans charge only new or
-  changed files and add a row per new directory. Before each document commits,
-  the account's shared ledger is charged with the ACTUAL raw bytes + source
-  chars + chunk vectors + 512-byte row, so a compressed DOCX/PDF cannot
-  underpay; an over-limit import returns `413 storage_quota_exceeded` and
-  removes its staged raw copy, chunks and placeholder row. Path-imported
-  documents are attributed to the importing user even in an unowned base, so
-  repeated imports accumulate. Each successful charge records its exact
-  account and bytes on the document; deleting a document, batch or base (and
-  replacing a same-name document) credits only that marker before the next
-  import is checked. Rows that never charged (administrator/URL/legacy rows,
-  failed or incomplete placeholders) credit nothing, so deleting one cannot
-  create headroom. Uploads that would exceed the ceiling return
-  `413 storage_quota_exceeded`.
-- Admin-created catalogue bases and directory imports run by an admin are not
-  quota-gated; quotas protect per-user private storage.
+- `storageLimitBytes` limits the storage attributed to an account. For
+  private uploads and delegated path imports the service first estimates
+  the cost from the source size and expected text and chunks. A path
+  pre-check counts new or changed files and newly created folders. Settings
+  administrators skip this path pre-check. Their configured limits still
+  apply when the service saves an attributed import.
+- At commit, the service calculates the charge from the original bytes,
+  extracted text, chunks, vectors and a 512-byte row allowance. A compressed
+  file can cost more than the initial estimate. A synchronous refusal can
+  return `413 storage_quota_exceeded`. After a job is accepted, check its
+  progress and file errors for later refusals. A rejected new file loses
+  its temporary data. A rejected replacement keeps the prior publication.
+- Removing or replacing a saved file credits its recorded charge. Older
+  records that were counted when the account ledger was initialized can
+  also release that counted amount. Deleting an uncounted row grants no
+  additional space. Path imports keep the importing account on each file
+  even in a base without an owner.
 
 API (requires the `settings` permission):
 

@@ -1306,7 +1306,7 @@ async function route(
         // Path imports read server files directly, so the upload-payload quota
         // never sees their bytes. A non-settings sync operator must pre-scan the
         // source and stay within their ceiling before a job is registered.
-        // Settings administrators remain exempt (they administer the quota).
+        // Settings skips this estimate. Attributed rows still use the actual storage ledger.
         if (user.permissions.includes('settings')) return start()
         return service.withSourceAccess(user, () => withQuotaLock(user.id, async () => {
           await assertPathImportQuota(service, user, path, baseId, segments[2] !== 'import-directory', disconnect)
