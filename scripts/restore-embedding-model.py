@@ -13,11 +13,16 @@ args = parser.parse_args()
 manifest = json.loads(pathlib.Path(__file__).with_name('embedding-generation.json').read_text())
 if manifest['version'] != 1:
     raise SystemExit('Unsupported embedding manifest')
+names = {name for group in manifest['artifacts'] for name in group['files']}
+if args.action == 'verify':
+    if (args.directory.is_symlink() or not args.directory.is_dir()
+            or {item.name for item in args.directory.iterdir()} != names):
+        raise SystemExit('Model directory inventory does not match the release manifest')
 if args.action == 'restore':
     args.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
 
 def verify(path, entry):
-    if not path.is_file() or path.stat().st_size != entry['bytes']:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != entry['bytes']:
         raise SystemExit('Missing or incorrect artifact size for ' + path.name)
     checksum = hashlib.sha256()
     with path.open('rb') as source:

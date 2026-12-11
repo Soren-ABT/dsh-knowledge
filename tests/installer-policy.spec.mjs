@@ -67,3 +67,28 @@ describe.skipIf(process.platform === 'win32')('profile installer', () => {
     expect(evaluateBuildPolicy(text).ok).toBe(true)
   })
 })
+
+
+it.skipIf(process.platform === 'win32' || spawnSync('python3', ['-V']).status !== 0)('restores only the pinned tokenizer inventory after local additions and symlink changes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'kb-restore-model-'))
+  try {
+    const script = join(root, 'restore-embedding-model.py')
+    writeFileSync(script, readFileSync('scripts/restore-embedding-model.py'))
+    const entry = { bytes: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }
+    writeFileSync(join(root, 'embedding-generation.json'), JSON.stringify({ version: 1, artifacts: [{ files: { 'tokenizer.json': entry } }] }))
+    const src = join(root, 'source'), target = join(root, 'model')
+    mkdirSync(src)
+    writeFileSync(join(src, 'tokenizer.json'), 'abc')
+    const run = (...args) => spawnSync('python3', [script, ...args], { encoding: 'utf8' }).status
+    expect(run('restore', target, '--from-directory', src)).toBe(0)
+    expect(run('verify', target)).toBe(0)
+    writeFileSync(join(target, 'added_tokens.json'), '{}')
+    expect(run('verify', target)).not.toBe(0)
+    rmSync(join(target, 'added_tokens.json'))
+    rmSync(join(target, 'tokenizer.json'))
+    symlinkSync(join(src, 'tokenizer.json'), join(target, 'tokenizer.json'))
+    expect(run('verify', target)).not.toBe(0)
+    expect(run('restore', join(root, 'clean'), '--from-directory', src)).toBe(0)
+    expect(run('verify', join(root, 'clean'))).toBe(0)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

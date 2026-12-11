@@ -66,7 +66,7 @@ AutoTokenizer.from_pretrained(str(root), local_files_only=True, trust_remote_cod
 MODEL_CHECK
 }
 
-if ! validate_model "$model" || { [ -n "$artifact_dir" ] && ! "$venv/bin/python" "$root/scripts/restore-embedding-model.py" verify "$model"; }; then
+if { [ -n "$artifact_dir" ] && ! "$venv/bin/python" "$root/scripts/restore-embedding-model.py" verify "$model"; } || ! validate_model "$model"; then
   mkdir -p -- "$(dirname -- "$model")"
   stage="$(mktemp -d -- "$(dirname -- "$model")/.kb-model.XXXXXXXX")"
   trap 'rm -rf -- "$stage"' EXIT
