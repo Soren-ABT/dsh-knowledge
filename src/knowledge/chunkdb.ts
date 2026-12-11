@@ -419,6 +419,8 @@ export class ChunkDatabase implements RetrievalLane {
       -- Expression indexes keep a 50k-document import at O(log n).
       CREATE INDEX IF NOT EXISTS document_source_hash_idx
         ON document(base_id, json_extract(payload, '$.sourceHash'));
+      CREATE INDEX IF NOT EXISTS document_file_source_path_idx
+        ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.sourcePath'));
       CREATE INDEX IF NOT EXISTS document_content_hash_idx
         ON document(base_id, json_extract(payload, '$.contentHash'));
       CREATE INDEX IF NOT EXISTS document_folder_file_idx
@@ -1009,6 +1011,12 @@ export class ChunkDatabase implements RetrievalLane {
       `SELECT id FROM document WHERE base_id = ? AND json_extract(payload, '$.sourceHash') = ? LIMIT 1`,
     ).get(baseId, sourceHash) as { id?: string } | undefined
     return row?.id
+  }
+
+  documentIdsBySourcePath(baseId: string, path: string): string[] {
+    const rows = this.db.prepare(`SELECT id FROM document WHERE base_id = ?
+      AND json_extract(payload, '$.sourceType') = 'file' AND json_extract(payload, '$.sourcePath') = ? LIMIT 2`).all(baseId, path)
+    return rows.map(row => String(row.id))
   }
 
   documentIdByContentHash(baseId: string, contentHash: string): string | undefined {

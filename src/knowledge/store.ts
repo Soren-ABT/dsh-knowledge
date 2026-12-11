@@ -221,6 +221,7 @@ export interface Store {
   documentProgress?(baseId: string): { documents: number; chunks: number; chunkless: number }
   getDocument(id: string): KnowledgeDocument | undefined
   /** Indexed dedupe lookups: never scan every document payload per imported file. */
+  findDocumentBySourcePath(baseId: string, path: string): KnowledgeDocument | undefined
   findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined
   findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined
   findDocumentByFileName(baseId: string, fileName: string, parentDirectoryId?: string): KnowledgeDocument | undefined
@@ -642,6 +643,14 @@ class DomainStore implements Store {
     const pending = this.chunkDb.pendingDocumentGeneration(id)
     return pending !== undefined && pending.previousCreatedAt === current.createdAt && pending.document.baseId === current.baseId
       ? pending.document : current
+  }
+
+  findDocumentBySourcePath(baseId: string, path: string): KnowledgeDocument | undefined {
+    // Callers supply the canonical filesystem spelling, including on Windows.
+    const ids = this.chunkDb.documentIdsBySourcePath(baseId, path)
+    if (ids.length > 1) throw new Error('Multiple documents already track this source path. Resolve the duplicates before importing.')
+    if (ids[0]) return this.getDocument(ids[0])
+    return undefined
   }
 
   findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined {
@@ -1283,6 +1292,15 @@ class MemoryStore implements Store {
 
   getDocument(id: string): KnowledgeDocument | undefined {
     return this.documents.get(id)
+  }
+
+  findDocumentBySourcePath(baseId: string, path: string): KnowledgeDocument | undefined {
+    let found: KnowledgeDocument | undefined
+    for (const doc of this.documents.values()) if (doc.baseId === baseId && doc.sourceType === 'file' && doc.sourcePath === path) {
+      if (found) throw new Error('Multiple documents already track this source path. Resolve the duplicates before importing.')
+      found = doc
+    }
+    return found
   }
 
   findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined {

@@ -285,6 +285,7 @@ const DEFAULT_BASE_LOCK_KEY = '\u0000default-base'
  *  letting a huge library monopolize the disk while the app becomes usable. */
 const ARTIFACT_CLEANUP_CONCURRENCY = 4
 
+type PathIngest = { document: KnowledgeDocument; action: 'created' | 'updated' | 'unchanged' }
 type PathSnapshot = Awaited<ReturnType<typeof readPathSnapshot>>
 
 interface RebuiltSource {
@@ -3670,8 +3671,9 @@ export class KnowledgeService extends Service {
                 continue
               }
               const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
-              if (ingested.embeddingError !== undefined) throw new Error(ingested.embeddingError)
-              job.imported += 1
+              if (ingested.document.embeddingError !== undefined) throw new Error(ingested.document.embeddingError)
+              if (ingested.action === 'unchanged') job.skipped += 1
+              else job.imported += 1
               failedByIndex[index] = undefined
             } catch (error) {
               if (job.cancelled) {
@@ -4111,14 +4113,8 @@ export class KnowledgeService extends Service {
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
-    const tracked = documentHeaders(store, baseId).find(document =>
-      document.sourceType === 'file'
-      && document.sourcePath !== undefined
-      && this.sameSourcePath(document.sourcePath, sourcePath),
-    )
-    const existing = tracked && store.getDocument(tracked.id)
-    // Read once: the source-hash idempotency check needs the bytes anyway, and
-    // passing them to the ingest avoids reading a large file twice.
+    await this.pathAdmissions.get(this.fileAdmissionKey(baseId, sourcePath))
+    const existing = store.findDocumentBySourcePath(baseId, sourcePath)
     const quota = await this.beginStorageQuota(importedBy)
     if (existing) {
       const action = await this.syncDirectoryFile(existing, sourcePath, quota)
@@ -4129,8 +4125,8 @@ export class KnowledgeService extends Service {
       const duplicate = this.pathHasOwnAccess(baseId, sourcePath) ? undefined : store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
       if (duplicate && hasCompleteIndex(duplicate)) return { imported: false, title: name }
       const result = await this.ingestPathFile(baseId, sourcePath, name, undefined, snapshot, importedBy, quota)
-      if (result.embeddingError) throw new Error(result.embeddingError)
-      return { imported: true, title: name }
+      if (result.document.embeddingError) throw new Error(result.document.embeddingError)
+      return { imported: result.action !== 'unchanged', title: name }
     } finally { snapshot.release() }
   }
 
@@ -5434,9 +5430,10 @@ export class KnowledgeService extends Service {
         let action: DirectorySyncItem['action']
         if (document === undefined) {
           reserveFileSlot()
-          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, importedBy, quota)
-          action = 'created'
-          budget.files += 1
+          const entry = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, importedBy, quota)
+          document = entry.document
+          action = entry.action
+          if (action !== 'unchanged') budget.files += 1
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot, args.missingVectors?.has(document.id))
           if (action === 'updated') budget.files += 1
@@ -5567,6 +5564,9 @@ export class KnowledgeService extends Service {
     }
   }
 
+  private readonly pathAdmissions = new Map<string, Promise<void>>()
+  private fileAdmissionKey(baseId: string, path: string): string { return JSON.stringify([baseId, this.sourcePathKey(path)]) }
+
   private async ingestDirectoryFile(
     baseId: string,
     parentDirectoryId: string,
@@ -5574,7 +5574,7 @@ export class KnowledgeService extends Service {
     fileName: string,
     importedBy?: string,
     quota?: ImportQuota,
-  ): Promise<KnowledgeDocument> {
+  ): Promise<PathIngest> {
     return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, undefined, importedBy, quota)
   }
 
@@ -5588,15 +5588,52 @@ export class KnowledgeService extends Service {
     prefetched?: Awaited<ReturnType<typeof readPathSnapshot>>,
     importedBy?: string,
     quota?: ImportQuota,
-  ): Promise<KnowledgeDocument> {
+  ): Promise<PathIngest> {
     await this.processingGate.wait(baseId)
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
     // reuse them instead of reading a large file twice.
     const source = prefetched ?? await this.importSnapshot(baseId, sourcePath)
-    try {
-      return await this.ingestCapturedFile(store, source, baseId, sourcePath, fileName, parentDirectoryId, importedBy, quota)
-    } finally { if (!prefetched) source.release() }
+    const key = this.fileAdmissionKey(baseId, sourcePath)
+    const previous = this.pathAdmissions.get(key)
+    const admit = async (): Promise<PathIngest> => {
+      await this.processingGate.wait(baseId)
+      this.assertSourceSession()
+      const existing = store.findDocumentBySourcePath(baseId, sourcePath)
+      if (existing) {
+        if (previous && existing.sourceHash !== undefined && existing.sourceHash !== source.sourceHash) {
+          throw new ConflictError('Source changed during concurrent imports. Retry to index its current contents.')
+        }
+        if (parentDirectoryId && existing.parentDirectoryId && existing.parentDirectoryId !== parentDirectoryId) {
+          throw new ConflictError('This source file is already tracked in another folder of the base')
+        }
+        const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, false, source, true)
+        let current = store.getDocument(existing.id)
+        if (!current) throw new NotFoundError('document no longer exists')
+        if (parentDirectoryId && !current.parentDirectoryId) {
+          current = await this.withBaseWriteLock(baseId, async () => {
+            const live = store.getDocument(existing.id), parent = store.getDocument(parentDirectoryId)
+            if (!live || live.sourcePath !== sourcePath || live.parentDirectoryId || parent?.sourceType !== 'directory' || parent.baseId !== baseId) {
+              throw new ConflictError('The tracked source folder changed during import')
+            }
+            const adopted = { ...live, parentDirectoryId, updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) }
+            await store.putDocument(adopted)
+            return adopted
+          })
+          return { document: current, action: 'updated' }
+        }
+        return { document: current, action }
+      }
+      const document = await this.ingestCapturedFile(store, source, baseId, sourcePath, fileName, parentDirectoryId, importedBy, quota)
+      return { document, action: 'created' }
+    }
+    const task = (previous ?? Promise.resolve()).then(admit)
+    const done = task.then(() => {}, () => {})
+    this.pathAdmissions.set(key, done)
+    try { return await task } finally {
+      if (this.pathAdmissions.get(key) === done) this.pathAdmissions.delete(key)
+      if (!prefetched) source.release()
+    }
   }
 
   private async ingestCapturedFile(store: Store, source: PathSnapshot, baseId: string, sourcePath: string, fileName: string,
@@ -5653,7 +5690,15 @@ export class KnowledgeService extends Service {
     beforeRebuild?: () => void,
     missingVectors = false,
     prefetched?: PathSnapshot,
+    ownsAdmission = false,
   ): Promise<'updated' | 'unchanged'> {
+    const other = !ownsAdmission && this.pathAdmissions.get(this.fileAdmissionKey(document.baseId, sourcePath))
+    if (other) {
+      await other
+      const live = this.requireStore().getDocument(document.id)
+      if (!live) throw new ConflictError('Source file changed during import')
+      document = live
+    }
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const [info, storedHash] = await Promise.all([

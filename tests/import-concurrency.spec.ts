@@ -331,6 +331,24 @@ describe('directory import concurrency', () => {
     expect(service.listChunks(docs[0]!.id).length).toBeGreaterThan(0)
   })
 
+  it('publishes one row for concurrent imports of a mapped file and keeps separate path permissions', async () => {
+    const { service } = await mount(4)
+    await waitForBootResumePass(service)
+    const dir = await makeScanDir('mapped-files', { 'a.md': markdownFor(1), 'b.md': markdownFor(1) })
+    const base = await service.createBase({ name: 'mapped', config: { smb: { server: 'files.example', share: 'Docs', localRoot: dir } } })
+    const first = await Promise.all([0, 1].map(() => service.importFileFromPath(base.id, join(dir, 'a.md'))))
+    expect(first.map(row => row.imported).sort()).toEqual([false, true])
+    expect((await service.importFileFromPath(base.id, join(dir, 'b.md'))).imported).toBe(true)
+    const files = () => service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')
+    const ids = files().map(doc => doc.id).sort()
+    expect(new Set(ids).size).toBe(2)
+    const tree = await service.importDirectoryTree(base.id, dir)
+    expect(tree.sync?.failed).toBe(0)
+    expect(files().map(doc => doc.id).sort()).toEqual(ids)
+    expect(files().every(doc => doc.parentDirectoryId === tree.sourceId)).toBe(true)
+    expect((await service.importFileFromPath(base.id, join(dir, 'a.md'))).imported).toBe(false)
+  })
+
   it('reports partial flat imports at the file limit', async () => {
     const dir = await makeScanDir('cap', { 'one.md': 'one', 'two.md': 'two' })
     const { service } = await mount(1)
