@@ -185,6 +185,7 @@ export class AccessController {
       const id = doc.id
       const base = this.deps.store().getBase(doc.baseId)
       if (base === undefined) continue
+      if (base.config?.sharepoint?.reconciliation && doc.sharePointDriveId) continue
       if (base.config?.shared === true) {
         allowed.add(id)
         continue

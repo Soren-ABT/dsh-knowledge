@@ -96,6 +96,10 @@ export interface SharePointSource {
   readonly oneDrive?: boolean
   /** Opaque delta cursor from the last complete, failure-free sync. */
   readonly deltaToken?: string
+  /** Complete opaque delta URL from Graph. Keep alongside legacy token snapshots. */
+  readonly deltaLink?: string
+  /** Full-drive enumeration ID after an expired cursor. */
+  readonly reconciliation?: string
   /** Private paging checkpoint. The committed delta token stays unchanged. */
   readonly continuation?: {
     readonly path: string
@@ -405,6 +409,7 @@ export interface KnowledgeDocument {
   /** Microsoft Graph drive/item coordinates for a SharePoint/OneDrive document. */
   readonly sharePointDriveId?: string
   readonly sharePointItemId?: string
+  readonly sharePointReconciliation?: string
   /** Drive-relative path recorded at the last sync. */
   readonly sharePointPath?: string
   /** Per-item permission snapshot fetched from Graph. Absent on non-graph documents. */

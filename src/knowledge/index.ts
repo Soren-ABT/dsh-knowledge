@@ -94,7 +94,7 @@ import { disposeOvis, resetOvisInstallCache, setOcrActivityListener } from './ov
 import {
   GraphClient,
   sharePointItemDigest,
-  syncSharePoint,
+  syncSharePoint, GraphDeltaExpired,
   type GraphAuthConfig,
   type SharePointIngestInput,
   type SharePointSyncHost,
@@ -476,7 +476,7 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
   }
   let sharepoint: BaseConfig['sharepoint']
   if (config.sharepoint !== undefined) {
-    const { deltaToken: _deltaToken, continuation: _paging, ...rest } = config.sharepoint
+    const { deltaToken: _deltaToken, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = config.sharepoint
     sharepoint = rest
   }
   return {
@@ -2567,7 +2567,7 @@ export class KnowledgeService extends Service {
     const source = base.config?.sharepoint
     let sanitized: SharePointSource | undefined
     if (source !== undefined) {
-      const { deltaToken: _cursor, continuation: _paging, ...rest } = source
+      const { deltaToken: _cursor, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = source
       sanitized = rest
     }
     return {
@@ -2589,24 +2589,48 @@ export class KnowledgeService extends Service {
       const store = this.requireStore()
       const base = store.getBase(baseId)
       if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
-      const source = base.config?.sharepoint
-      if (source === undefined) {
-        throw new Error('this knowledge base is not backed by SharePoint or OneDrive')
-      }
+      let source = base.config?.sharepoint
+      if (!source) throw new Error('this knowledge base is not backed by SharePoint or OneDrive')
+      const driveId = source.driveId
       const startedAt = Date.now()
+      const resetEnumeration = async () => {
+        const epoch = crypto.randomUUID()
+        const updated = await store.patchBase(baseId, current => {
+          if (current.config?.sharepoint?.driveId !== driveId) throw new Error('Graph source changed during synchronization')
+          const next = { ...current.config.sharepoint, reconciliation: epoch, deltaToken: undefined, deltaLink: undefined, continuation: undefined }
+          return { ...current, config: { ...current.config, sharepoint: next }, updatedAt: Date.now() }
+        })
+        if (!updated?.config?.sharepoint) throw new NotFoundError('Graph base no longer exists')
+        return updated.config.sharepoint
+      }
+      const run = (current: SharePointSource) => syncSharePoint({
+        baseId, source: current, client: new GraphClient(this.graphConfig()), host: this.sharePointHost(baseId, driveId),
+        directorySids: this.authService.usesDirectorySids, checkpoint: () => this.processingGate.wait(baseId),
+        signal: this.shutdown.signal,
+      })
       let outcome
       try {
-        outcome = await syncSharePoint({
-          baseId,
-          // Re-read the drive once when migrating legacy name-based ACLs.
-          source: this.authService.usesDirectorySids && source.directorySids !== true
-            ? { ...source, deltaToken: undefined } : source,
-          client: new GraphClient(this.graphConfig()),
-          host: this.sharePointHost(baseId, source.driveId),
-          directorySids: this.authService.usesDirectorySids,
-          checkpoint: () => this.processingGate.wait(baseId),
-          signal: this.shutdown.signal,
-        })
+        // A new pass starts with a fresh marker. A failed or interrupted pass
+        // can never preserve an unseen item by using yesterday's marker.
+        if ((source.reconciliation && !source.continuation)
+          || (this.authService.usesDirectorySids && !source.directorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
+          source = await resetEnumeration()
+        }
+        try { outcome = await run(source) } catch (error) {
+          if (!(error instanceof GraphDeltaExpired) || !(source.deltaLink || source.deltaToken || source.continuation)) throw error
+          source = await resetEnumeration()
+          outcome = await run(source)
+        }
+        if (source.reconciliation && outcome.deltaCommitted) {
+          let removed = 0
+          for (const doc of documentHeaders(store, baseId)) {
+            if (doc.sharePointDriveId !== driveId || doc.sharePointReconciliation === source.reconciliation) continue
+            await this.processingGate.wait(baseId, this.shutdown.signal)
+            await this.removeSharePointDocument(baseId, doc.id)
+            removed++
+          }
+          if (removed) outcome = { ...outcome, deleted: outcome.deleted + removed, status: 'synced' as const }
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         // Keep the previous cursor: the next sync re-reads the same window.
@@ -2632,8 +2656,8 @@ export class KnowledgeService extends Service {
         unchanged: outcome.unchanged,
         deleted: outcome.deleted,
         failed: outcome.failed,
-      }, outcome.deltaCommitted ? outcome.deltaToken : undefined, outcome.continuation)
-      const { deltaToken: _cursor, continuation: _paging, ...result } = outcome
+      }, outcome.deltaCommitted ? outcome.deltaToken : undefined, outcome.continuation, outcome.deltaCommitted ? outcome.deltaLink : undefined)
+      const { deltaToken: _cursor, deltaLink: _link, continuation: _paging, ...result } = outcome
       return result
     })
   }
@@ -2654,6 +2678,7 @@ export class KnowledgeService extends Service {
     lastSync: NonNullable<SharePointSource['lastSync']>,
     deltaToken?: string,
     continuation?: SharePointSource['continuation'],
+    deltaLink?: string,
   ): Promise<void> {
     const store = this.requireStore()
     await store.patchBase(baseId, current => {
@@ -2661,7 +2686,7 @@ export class KnowledgeService extends Service {
       const nextSource: SharePointSource = {
         ...current.config.sharepoint,
         continuation,
-        ...(deltaToken !== undefined ? { deltaToken, directorySids: this.authService.usesDirectorySids } : {}),
+        ...(deltaLink !== undefined ? { deltaToken, deltaLink, reconciliation: undefined, directorySids: this.authService.usesDirectorySids } : {}),
         lastSync,
       }
       return { ...current, config: { ...current.config, sharepoint: nextSource }, updatedAt: Date.now() }
@@ -2735,8 +2760,8 @@ export class KnowledgeService extends Service {
           throw new Error('document_generation_target_missing')
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
-          if (!sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath) {
-            await store.putDocument({ ...current, acl: input.acl, sharePointPath: input.relPath, updatedAt: Date.now() })
+          if (!sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
+            await store.putDocument({ ...current, acl: input.acl, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation, updatedAt: Date.now() })
           }
           return undefined
         }
@@ -2776,7 +2801,7 @@ export class KnowledgeService extends Service {
           ...rest, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
-          ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant,
+          ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, sharePointReconciliation: input.reconciliation,
           updatedAt: Math.max(Date.now(), marker.updatedAt! + 1),
         }, chunks, { expectedUpdatedAt: marker.updatedAt })
       })
@@ -8631,7 +8656,7 @@ function sha256Bytes(bytes: Uint8Array): string {
 function accessPolicy(base: KnowledgeBase | undefined): string | undefined {
   if (!base) return undefined
   const config = base.config
-  return JSON.stringify([base.id, config?.ownerId, config?.shared, config?.smb, config?.sharepoint?.driveId, config?.sharepoint?.target])
+  return JSON.stringify([base.id, config?.ownerId, config?.shared, config?.smb, config?.sharepoint?.driveId, config?.sharepoint?.target, config?.sharepoint?.reconciliation])
 }
 
 /** ID reuse is intentional for a new revision of a Graph item. A prior

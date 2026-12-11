@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,7 +39,7 @@ const FILES = {
 } as const
 
 /** Local stand-in for the subset of Microsoft Graph this feature uses. */
-function startFakeGraph(): {
+function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean): {
   server: Server
   seen: { deltaTokens: Array<string | null>; downloads: string[]; permissions: string[]; tokenRequests: number }
 } {
@@ -81,6 +81,7 @@ function startFakeGraph(): {
     if (pathname === '/v1.0/drives/drive-hr/root/delta') {
       const token = url.searchParams.get('token')
       seen.deltaTokens.push(token)
+      if (deltaOverride?.(url, res)) return
       if (token === 'delta-1') {
         return json({ value: [], deltaLink: `${origin}/v1.0/drives/drive-hr/root/delta?token=delta-2` })
       }
@@ -243,6 +244,48 @@ describe('SharePoint Graph ingestion', () => {
     expect(await ingest('alice', 'Private retry')).toMatchObject({ documentId: id, action: 'updated' })
     expect(sharePointAllows(toUser('alice'), live())).toBe(true)
     expect(service.listChunks(id)[0]?.text).toContain('Private retry')
+  })
+
+  it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
+    let stage = 0
+    let reached!: (send: () => void) => void
+    const rebuilding = new Promise<() => void>(resolve => { reached = resolve })
+    const { server } = startFakeGraph((url, res) => {
+      if (!stage) return false
+      if (url.searchParams.get('token') === 'delta-1') { res.writeHead(410); res.end(); return true }
+      const link = `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?opaque=next`
+      if (stage === 1) {
+        reached(() => { res.end(JSON.stringify({ value: [{ id: 'item1', name: 'policy.md', file: {} }], '@odata.deltaLink': link })) })
+        return true
+      }
+      expect(url.searchParams.get('opaque')).toBe('next')
+      res.end(JSON.stringify({ value: [{ id: 'item1', name: 'renamed.bin', file: {} }], '@odata.deltaLink': link }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'Expired', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    await service.syncSharePointBase(id)
+    const original = service.listDocuments(id).find(doc => doc.title === 'policy.md')!
+    expect(await service.canAccessDocument(toUser('u-alice'), original.id)).toBe(true)
+    stage = 1
+    const syncing = service.syncSharePointBase(id)
+    const resume = await rebuilding
+    try {
+      expect(await service.canAccessDocument(toUser('u-alice'), original.id)).toBe(false)
+      expect(service.sharePointStatus(id).source).not.toHaveProperty('deltaLink')
+    } finally { resume() }
+    expect(await syncing).toMatchObject({ deleted: 2, deltaCommitted: true })
+    expect(service.listDocuments(id).map(doc => doc.id)).toEqual([original.id])
+    expect(await service.canAccessDocument(toUser('u-alice'), original.id)).toBe(true)
+    stage = 2
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
+    expect(service.listDocuments(id)).toEqual([])
   })
 
   it('resolves a site, syncs delta pages, persists ACLs and removes deleted items', async () => {

@@ -101,6 +101,7 @@ export interface SharePointIngestInput {
   readonly name: string
   readonly mimeType?: string
   readonly bytes: Uint8Array
+  readonly reconciliation?: string
   /** Renew the version-bound grant after potentially long parsing or a pause. */
   readonly refreshGrant?: () => Promise<readonly SharePointAclEntry[]>
   readonly acl: readonly SharePointAclEntry[]
@@ -127,6 +128,13 @@ export interface SharePointSyncHost {
 export interface SharePointSyncOutcome extends SharePointSyncResult {
   readonly continuation?: SharePointSource['continuation']
   readonly deltaToken?: string
+  readonly deltaLink?: string
+}
+
+/** A discarded cursor is only actionable when it came from a delta page. */
+export class GraphDeltaExpired extends Error {}
+class GraphHttpError extends Error {
+  constructor(readonly status: number) { super(`Graph request failed (${status})`) }
 }
 
 /** Microsoft Graph HTTP client with an injectable transport. */
@@ -217,7 +225,7 @@ export class GraphClient {
     })
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
-      throw new Error(`Graph request failed (${response.status})`)
+      throw new GraphHttpError(response.status)
     }
     return await readJsonResponse<T>(response, undefined, combined)
   }
@@ -451,9 +459,9 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   let itemsSeen = 0
   let truncated = false
   let deltaLink: string | undefined
-  let path: string | undefined = source.deltaToken !== undefined && source.deltaToken !== ''
+  let path: string | undefined = source.deltaLink ?? (source.deltaToken !== undefined && source.deltaToken !== ''
     ? `/drives/${encodeURIComponent(source.driveId)}/root/delta?token=${encodeURIComponent(source.deltaToken)}`
-    : `/drives/${encodeURIComponent(source.driveId)}/root/delta`
+    : `/drives/${encodeURIComponent(source.driveId)}/root/delta`)
 
   const directorySids = options.directorySids === true
   const resume = source.continuation?.directorySids === directorySids ? source.continuation : undefined
@@ -468,7 +476,11 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       break
     }
     await options.checkpoint?.()
-    const page: GraphDeltaPage = await client.get<GraphDeltaPage>(path, signal)
+    let page: GraphDeltaPage
+    try { page = await client.get<GraphDeltaPage>(path, signal) } catch (error) {
+      if (error instanceof GraphHttpError && error.status === 410) throw new GraphDeltaExpired('Graph requires a fresh drive enumeration')
+      throw error
+    }
     pages += 1
     if (!Array.isArray(page.value)) throw new Error('Graph returned no delta items')
     const items = page.value
@@ -504,7 +516,18 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       if (item.folder !== undefined) continue
       if (item.file === undefined || item.name === undefined || item.name === '') continue
       if (!isSupportedSharePointFile(item.name)) {
-        await host.restrict?.(source.driveId, item.id)
+        const existing = await host.findDocument(baseId, source.driveId, item.id, relPath ?? '')
+        if (existing) {
+          try {
+            await host.remove(baseId, existing.id)
+            deleted++
+            report.push({ path: relPath ?? item.name, action: 'deleted', documentId: existing.id })
+          } catch (error) {
+            await host.restrict?.(source.driveId, item.id)
+            failed++
+            report.push({ path: relPath ?? item.name, action: 'failed', error: errorMessage(error) })
+          }
+        }
         continue
       }
       const itemPath = relPath ?? item.name
@@ -549,6 +572,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
           itemId: item.id,
           relPath: sharePointRelPath(current) ?? current.name,
+          reconciliation: source.reconciliation,
           name: current.name,
           refreshGrant,
           ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
@@ -579,23 +603,27 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
 
   const retry = failed > 0 || resume?.retry === true
   const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids } : undefined
-  const deltaToken = deltaLink !== undefined ? deltaTokenOf(deltaLink) : undefined
+  // Delta URLs are opaque. Some valid Graph cursors use an OData expression
+  // without a token query parameter. Preserve the exact URL for the next run.
+  const validLink = typeof deltaLink === 'string' && /^https?:\/\//i.test(deltaLink) ? deltaLink : undefined
+  const deltaToken = validLink ? deltaTokenOf(validLink) : undefined
   const finishedAt = Date.now()
   return {
     baseId,
-    status: retry || truncated || deltaToken === undefined ? 'partial' : created + updated + deleted > 0 ? 'synced' : 'unchanged',
+    status: retry || truncated || validLink === undefined ? 'partial' : created + updated + deleted > 0 ? 'synced' : 'unchanged',
     created,
     updated,
     unchanged,
     deleted,
     failed,
-    deltaCommitted: !retry && !truncated && deltaToken !== undefined,
+    deltaCommitted: !retry && !truncated && validLink !== undefined,
     ...(continuation ? { continuation } : {}),
     truncated,
     startedAt,
     finishedAt,
     items: report,
     ...(deltaToken !== undefined ? { deltaToken } : {}),
+    ...(validLink ? { deltaLink: validLink } : {}),
   }
 }
 

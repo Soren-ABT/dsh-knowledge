@@ -136,3 +136,7 @@ allowed and denied reader before making a restricted drive available.
   evaluated. Only the item role assignments returned by `/permissions` are.
 - The reader accepts `token` and `$deltatoken` when extracting the cursor.
   Check compatibility with the drive’s delta API before scheduling sync.
+
+### When a saved delta cursor expires
+
+A 410 response on a delta page starts a fresh drive enumeration. The plugin withholds access to managed drive documents in AD mode while it rebuilds the snapshot. The new cursor is saved after all pages and permissions have been verified and formerly indexed items absent from the drive have been removed. A rename to an unsupported file type also removes the older searchable copy. Sync is read-only on the drive. Microsoft describes full enumeration after cursor expiration in its [drive delta documentation](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0).
