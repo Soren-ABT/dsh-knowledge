@@ -2449,80 +2449,78 @@ export class KnowledgeService extends Service {
       throw new Error('knowledge base no longer exists (deleted while syncing)')
     }
     const sourceHash = sharePointItemDigest(input.bytes)
-    if (existing !== undefined && existing.sourceHash === sourceHash && hasCompleteIndex(existing)) {
-      if (!sameAcl(existing.acl, input.acl) || existing.sharePointPath !== input.relPath) {
-        await store.putDocument({
-          ...existing,
-          acl: input.acl,
-          sharePointPath: input.relPath,
-          updatedAt: Date.now(),
-        })
-      }
-      return { documentId: existing.id, action: 'unchanged' }
-    }
     const documentId = existing?.id ?? crypto.randomUUID()
-    const mimeType = mimeTypeForFileName(input.name, input.mimeType)
-    const extension = safeRawExtension(input.name)
-    // Write the new bytes to a candidate path. The previous raw source must stay
-    // readable until the new generation commits; canonicalising after success
-    // keeps the old file intact when parsing or embedding fails.
-    const candidatePath = store.raw === undefined
-      ? undefined
-      : await store.raw.writeRel(input.baseId, `${documentId}.candidate-${crypto.randomUUID()}${extension}`, input.bytes)
-    const rawFilePath = candidatePath
+    if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
+    const title = existing?.title ?? input.name
+    this.indexing.set(documentId, { baseId: input.baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
+    let candidatePath: string | undefined
+    let placeholder = false
     try {
-      const extracted = await this.extractDocumentText({
-        baseId: input.baseId,
-        documentId,
-        fileName: input.name,
-        ...(mimeType !== undefined ? { mimeType } : {}),
-        bytes: input.bytes,
-        signal: this.shutdown.signal,
-      })
-      if (extracted.text.trim().length === 0) throw new Error('parsed document is empty')
-      const document = await this.ingestDocument({
-        baseId: input.baseId,
-        title: existing?.title ?? input.name,
-        sourceType: 'file',
-        fileName: input.name,
-        ...(mimeType !== undefined ? { mimeType } : {}),
-        ...(existing !== undefined ? { placeholderId: documentId } : { documentId }),
-        ...(rawFilePath !== undefined ? { rawFilePath } : {}),
-        sourceHash,
-        text: extracted.text,
-        processed: extracted,
-        sharePointDriveId: input.driveId,
-        sharePointItemId: input.itemId,
-        sharePointPath: input.relPath,
-        acl: input.acl,
-      }, this.shutdown.signal)
-      if (candidatePath !== undefined) {
-        try {
-          const canonical = await store.raw!.write(input.baseId, documentId, extension, input.bytes)
-          const committed = store.getDocument(document.id)
-          if (committed !== undefined && committed.rawFilePath !== canonical) {
-            await store.putDocument({ ...committed, rawFilePath: canonical, updatedAt: Date.now() })
-          }
-          await store.raw!.delete(candidatePath).catch(() => {})
-          if (existing?.rawFilePath !== undefined && existing.rawFilePath !== canonical) {
-            await store.raw!.delete(existing.rawFilePath).catch(() => {})
-          }
-        } catch (error) {
-          // The committed document already points at the candidate; keep it and
-          // let the next sync canonicalise rather than breaking the viewer.
-          this.ctx.logger.warn(`knowledge: could not canonicalise SharePoint raw source ${documentId}: ${error instanceof Error ? error.message : String(error)}`)
+      const marker = await this.withBaseWriteLock(input.baseId, async () => {
+        const current = store.getDocument(documentId)
+        if (!store.getBase(input.baseId) || (existing && (!current || current.baseId !== input.baseId
+          || current.sharePointDriveId !== input.driveId || current.sharePointItemId !== input.itemId))) {
+          throw new Error('document_generation_target_missing')
         }
-      } else if (existing?.rawFilePath !== undefined) {
-        await store.raw?.delete(existing.rawFilePath).catch(() => {})
-      }
-      return { documentId: document.id, action: existing === undefined ? 'created' : 'updated' }
+        if (current && current.sourceHash === sourceHash && hasCompleteIndex(current)) {
+          if (!sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath) {
+            await store.putDocument({ ...current, acl: input.acl, sharePointPath: input.relPath, updatedAt: Date.now() })
+          }
+          return undefined
+        }
+        // Revoke access before parsing changed bytes. Keep the old revision
+        // intact and inaccessible until its replacement is ready. Graph will
+        // replay an unfinished delta, so no private candidate needs recovery.
+        const now = Math.max(Date.now(), (current?.updatedAt ?? 0) + 1)
+        const guarded: KnowledgeDocument = {
+          ...(current ?? { id: documentId, baseId: input.baseId, title, sourceType: 'file', charCount: 0,
+            chunkCount: 0, createdAt: now, sharePointDriveId: input.driveId, sharePointItemId: input.itemId }),
+          acl: [], updatedAt: now,
+        }
+        await store.putDocument(guarded)
+        placeholder = current === undefined
+        return guarded
+      })
+      if (!marker) return { documentId, action: 'unchanged' }
+      signal.throwIfAborted()
+      const mimeType = mimeTypeForFileName(input.name, input.mimeType)
+      // A versioned path lets the database pointer change atomically with
+      // the ACL and chunks. Never overwrite a file held by an older reader.
+      candidatePath = await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
+      const extracted = await this.extractDocumentText({
+        baseId: input.baseId, documentId, fileName: input.name, mimeType, bytes: input.bytes, signal,
+      })
+      if (!extracted.text.trim()) throw new Error('parsed document is empty')
+      const config = this.getConfigFor(input.baseId)
+      const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, marker.title, extracted.text,
+        config, this.processingChunks(extracted, config), undefined, signal, extracted.processing.revision)
+      if (embeddingError !== undefined) throw new Error('SharePoint embedding failed')
+      await this.withBaseWriteLock(input.baseId, async () => {
+        signal.throwIfAborted()
+        const contentHash = sha256(extracted.text)
+        this.assertUniqueContent(input.baseId, contentHash, documentId)
+        const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
+        await store.commitDocumentGeneration({
+          ...rest, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
+          rawText: extracted.text, contentHash, processing: extracted.processing,
+          charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
+          ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: input.acl,
+          updatedAt: Math.max(Date.now(), marker.updatedAt! + 1),
+        }, chunks, { expectedUpdatedAt: marker.updatedAt })
+      })
+      if (marker.rawFilePath) await store.raw?.delete(marker.rawFilePath).catch(() => {})
+      await this.touchBase(input.baseId)
+      return { documentId, action: placeholder ? 'created' : 'updated' }
     } catch (error) {
-      // The document row still points at the previous generation; drop only the
-      // candidate written for this attempt.
-      if (candidatePath !== undefined && store.getDocument(documentId)?.rawFilePath !== candidatePath) {
-        await store.raw?.delete(candidatePath).catch(() => {})
-      }
+      const current = store.getDocument(documentId)
+      if (candidatePath && current?.rawFilePath !== candidatePath) await store.raw?.delete(candidatePath).catch(() => {})
+      if (placeholder && current && !current.sourceHash) await store.deleteDocument(documentId)
       throw error
+    } finally {
+      this.indexing.delete(documentId)
+      this.processingProgress.delete(documentId)
     }
   }
 

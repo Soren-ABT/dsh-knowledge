@@ -22,6 +22,7 @@ import {
   GraphClient,
   oneDriveUpn,
   type GraphPermission,
+  type SharePointSyncHost,
 } from '../src/knowledge/sharepoint.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
 
@@ -177,6 +178,44 @@ const toUser = (id: string, groups: string[] = []): SessionUser => ({
 })
 
 describe('SharePoint Graph ingestion', () => {
+  it('publishes new permissions, raw content and passages together for a changed Graph item', async () => {
+    const service = await mountService({ adMockFile: await adUserFile() })
+    const base = await service.createBase({ name: 'Changes' })
+    const impl = service as unknown as {
+      sharePointHost(baseId: string, driveId: string): SharePointSyncHost
+      store: { getDocument(id: string): KnowledgeDocument; commitDocumentGeneration(doc: KnowledgeDocument, chunks: unknown[], options?: unknown): Promise<void> }
+    }
+    const host = impl.sharePointHost(base.id, 'drive')
+    const ingest = (principal: string, text: string) => host.ingest({
+      baseId: base.id, driveId: 'drive', itemId: 'A', name: 'test.md', relPath: 'test.md',
+      bytes: Buffer.from(text), acl: [{ kind: 'user', principal, permission: 'read' }],
+    })
+    const { documentId: id } = await ingest('alice', 'Confidential old revision')
+    const live = () => impl.store.getDocument(id)
+    const commit = impl.store.commitDocumentGeneration.bind(impl.store)
+    const spy = vi.spyOn(impl.store, 'commitDocumentGeneration').mockImplementationOnce(async (...args) => {
+      expect(live().acl).toEqual([])
+      expect(sharePointAllows(toUser('bob'), live())).toBe(false)
+      expect(live().rawText).toContain('Confidential old revision')
+      expect(service.listChunks(id)[0]?.text).toContain('Confidential old revision')
+      await commit(...args)
+    })
+    expect(await ingest('bob', 'Public replacement')).toEqual({ documentId: id, action: 'updated' })
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(sharePointAllows(toUser('bob'), live())).toBe(true)
+    expect(sharePointAllows(toUser('alice'), live())).toBe(false)
+    expect(live().rawText).toContain('Public replacement')
+    expect(service.listChunks(id)[0]?.text).toContain('Public replacement')
+    spy.mockRejectedValueOnce(new Error('disk unavailable'))
+    await expect(ingest('alice', 'Private retry')).rejects.toThrow('disk unavailable')
+    expect(live().acl).toEqual([])
+    expect(live().rawText).toContain('Public replacement')
+    expect(service.listChunks(id)[0]?.text).toContain('Public replacement')
+    expect(await ingest('alice', 'Private retry')).toMatchObject({ documentId: id, action: 'updated' })
+    expect(sharePointAllows(toUser('alice'), live())).toBe(true)
+    expect(service.listChunks(id)[0]?.text).toContain('Private retry')
+  })
+
   it('resolves a site, syncs delta pages, persists ACLs and removes deleted items', async () => {
     const { server, seen } = startFakeGraph()
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
