@@ -150,6 +150,7 @@ describe('citation OCR boxes', () => {
     const page = parseOcrTsv(tsv, 1000, 500), ambiguous = vi.fn()
     expect(matchOcrCitation(page, 'Balance is owed', {}, ambiguous)).toEqual([])
     expect(ambiguous).toHaveBeenCalledOnce()
+    expect(matchOcrCitation(page, 'Balance is owed Tuesday', { explicit: true })).toEqual([])
     expect(matchOcrCitation(page, 'Balance is owed', { context: 'Lilac. Balance is owed' }).map(box => box.y)).toEqual([.6])
   })
 

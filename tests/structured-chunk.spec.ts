@@ -34,6 +34,14 @@ describe('structure-aware chunking', () => {
     expect(chunkParsedDocument(doc, 'rev-1', 64, 8)).toEqual(chunkText(doc.text, 64, 8))
   })
 
+  it('keeps a trailing heading separate from the following page while retaining its heading context', () => {
+    const doc = parsed([{ text: 'Schedule', type: 'heading', pageIndex: 3, heading: 'Schedule' }, { text: 'Payment is due on Friday.', pageIndex: 4 }])
+    const pieces = chunkParsedDocument(doc, 'rev-1', 128, 10)
+    expect(pieces.map(p => p.sourceSpans?.map(s => s.pageIndex))).toEqual([[3], [4]])
+    expect(pieces[1]!.heading).toBe('Schedule')
+    verifyExact(doc, pieces)
+  })
+
   it('keeps headings and formulas intact and distinguishes repeated text on separate pages', () => {
     const doc = parsed([
       { text: '# Energy', type: 'heading', pageIndex: 0, heading: 'Energy' },

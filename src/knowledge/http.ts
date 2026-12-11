@@ -1464,7 +1464,7 @@ async function route(
         }
         const page = strictIntQuery(query, 'page', 0, 100_000)
         const quote = query.get('quote') ?? undefined
-        return service.getCitationView(documentId, chunkId, page, quote, disconnect)
+        return service.getCitationView(documentId, chunkId, page, quote, disconnect, strictIntQuery(query, 'hint', 0, 100_000))
       }
       if (segments[2] === 'page-image' && method === 'GET') {
         const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0

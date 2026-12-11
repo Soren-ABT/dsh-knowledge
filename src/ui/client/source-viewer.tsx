@@ -341,7 +341,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (docId === undefined) { setError('The citation did not include a document.'); return }
     const request = new AbortController()
     const query = new URLSearchParams()
-    if (requestedPage !== undefined) query.set('page', String(requestedPage))
+    if (requestedPage !== undefined) query.set(chunkId || target?.quote ? 'hint' : 'page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.quote !== undefined) query.set('quote', target.quote)
     setView(undefined)

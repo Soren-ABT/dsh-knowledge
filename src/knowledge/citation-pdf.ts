@@ -249,7 +249,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
   const matches: Array<{ start: number; end: number }> = []
   for (let pos = pageText.indexOf(wanted); pos >= 0 && matches.length <= 128; pos = pageText.indexOf(wanted, pos + 1))
     matches.push({ start: pos, end: pos + wanted.length })
-  if (!matches.length) {
+  if (!matches.length && !evidence.explicit) {
     // Preserve line-level evidence when ingestion and PDF line wrapping differ.
     let length = 0
     for (let i = 0; i < lines.length; i++) {

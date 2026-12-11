@@ -352,6 +352,14 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     const pos = chooseOccurrence(pageText, context, candidates)
     return pos === undefined ? undefined : indices[pos]
   }
+  if (evidence.explicit) {
+    const wanted = characterMode ? normalizedCharacters(chunkText) : tokenize(chunkText)
+    if (!wanted.length) return []
+    const found = longestRun(wanted, boxes, select)
+    if (found.length !== wanted.length) return []
+    if (found.ambiguous) { onAmbiguous?.(); return [] }
+    return found.start >= 0 ? boxForRun(boxes, found.start, found.length) : []
+  }
   let uncertain = false
   const scored: Array<{ score: number; numeric: boolean; rects: CitationRect[] }> = []
   for (const segment of citationSegments(chunkText)) {

@@ -1,6 +1,6 @@
 import type { SourceBox } from './processing-types.js'
 
-export interface CitationEvidence { context?: string; regions?: readonly SourceBox[] }
+export interface CitationEvidence { explicit?: boolean; context?: string; regions?: readonly SourceBox[] }
 export interface Occurrence { start: number; end: number; inside?: boolean }
 
 /** Coordinates refer to the caller's normalized page and context. A repeated

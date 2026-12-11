@@ -13,6 +13,11 @@ describe('citation text offsets', () => {
       .toEqual({ start: repeated.lastIndexOf('repeat'), end: repeated.length })
     expect(locateCitationText('yes yes', 'yes', () => ['missing'])).toBeUndefined()
   })
+  it('does not highlight a whole chunk or guess within it when an explicit quote cannot be located uniquely', () => {
+    const chunk = 'Repeat this. Repeat this.'
+    expect(locateCitationText(chunk, chunk, () => [], 'Absent')).toBeUndefined()
+    expect(locateCitationText(chunk, chunk, () => [], 'Repeat this.')).toBeUndefined()
+  })
   it('preserves every character across both directions and long unbroken paragraphs', () => {
     const source = 'x' + '😀'.repeat(150_000) + '\r\ntext\n\n'
     const focus = { start: 137_001, end: 137_009 }

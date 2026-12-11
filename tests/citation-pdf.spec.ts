@@ -28,6 +28,12 @@ describe('citation PDF matching', () => {
     expect(matchCitation(page, quote, { context: page.text, regions: [{ coordinateSpace: 'normalized', x0: 0, x1: 1, y0: .55, y1: .75 }] }).boxes).toEqual(second.boxes)
   })
 
+  it('does not certify an explicit quote from a shared header alone', () => {
+    const text = 'General accounting policies'
+    const page = { width: 100, height: 100, text, lines: [{ text, x: 1, y: 1, w: 80, h: 8 }] }
+    expect(matchCitation(page, text + ' payment is due Friday', { explicit: true })).toMatchObject({ kind: 'no-match', boxes: [] })
+  })
+
   it('locates a cited phrase and returns normalized boxes', async () => {
     const page = await readPdfPageText(fixture, 0)
     const match = matchCitation(page, 'cited passage about black holes')

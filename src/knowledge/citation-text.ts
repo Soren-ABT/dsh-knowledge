@@ -44,6 +44,7 @@ export function locateCitationText(
   }
   const exact = folded(quote ?? '').trim()
   const sub = exact ? needle.indexOf(exact) : -1
+  if (exact && (sub < 0 || needle.indexOf(exact, sub + 1) !== -1)) return undefined
   const start = at + Math.max(0, sub)
   const end = start + (sub < 0 ? needle.length : exact.length)
   if (text.length === source.length) return { start, end }

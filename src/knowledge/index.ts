@@ -6955,7 +6955,7 @@ export class KnowledgeService extends Service {
     if (offset !== undefined && (offset > source.length || offset !== snapSliceEnd(source, offset))) {
       throw new ConflictError('This text window is no longer available. Reload the citation.')
     }
-    const chunk = !adjacent && chunkId ? store.getChunk(chunkId) : undefined
+    const chunk = !adjacent && chunkId ? store.getChunk(chunkId, false) : undefined
     const focus = chunk?.docId === doc.id
       ? locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
       : undefined
@@ -7008,7 +7008,7 @@ export class KnowledgeService extends Service {
    * for the client overlay, or an honest scan/no-match state. Text extraction
    * and matching happen only when a citation is opened.
    */
-  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, quote?: string, signal?: AbortSignal): Promise<{
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, quote?: string, signal?: AbortSignal, pageHint?: number): Promise<{
     kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
     page: number
     pageCount: number
@@ -7022,17 +7022,21 @@ export class KnowledgeService extends Service {
   }> {
     const document = documentHeaderById(this.requireStore(), documentId)
     if (document === undefined) throw new Error(`document not found: ${documentId}`)
-    const chunk = chunkId === undefined ? undefined : this.requireStore().getChunk(chunkId)
+    const chunk = chunkId === undefined ? undefined : this.requireStore().getChunk(chunkId, false)
     const chunkText = chunk !== undefined && chunk.docId === documentId ? chunk.text : undefined
     // The chat links carry the exact sentence that was quoted when the client
     // can recover it. Matching that sentence is far more precise than matching
     // the page-sized chunk that also contains unrelated table rows.
-    const wanted = quote !== undefined && quote.trim() !== '' ? quote.trim().slice(0, 2_000) : chunkText
-    const spanPage = chunk?.docId === documentId ? chunk.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex : undefined
+    const explicit = !!quote?.trim()
+    const wanted = explicit ? quote!.trim().slice(0, 2_000) : chunkText
+    const spans = chunk?.docId === documentId ? chunk.sourceSpans ?? [] : []
+    const range = explicit && wanted && chunkText ? locateCitationText(chunkText, chunkText, () => [], wanted) : undefined
+    const relevant = range ? spans.filter(span => span.chunkStart < range.end && span.chunkEnd > range.start) : []
+    const spanPage = (relevant.length ? relevant : spans).find(span => span.pageIndex !== undefined)?.pageIndex
     const evidence = (page: number): CitationEvidence => ({
-      context: chunkText, regions: chunk?.docId === documentId ? chunk.sourceSpans?.flatMap(span => span.pageIndex === page && span.bbox ? [span.bbox] : []) : undefined,
+      explicit, context: chunkText, regions: (relevant.length ? relevant : spans).flatMap(span => span.pageIndex === page && span.bbox ? [span.bbox] : []),
     })
-    const requested = pageIndex ?? spanPage ?? 0
+    const requested = pageIndex ?? spanPage ?? pageHint ?? 0
     const revision = this.citationHeaderRevision(document)
     return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
       if (!raw) {
@@ -7101,7 +7105,7 @@ export class KnowledgeService extends Service {
       let match: CitationMatch = matchCitation(first, wanted, evidence(page))
       // A scanned body can share a page with a native footer. Prefer a
       // verified OCR hit on the cited page to a repeated quote elsewhere.
-      const knownPage = pageIndex !== undefined || spanPage !== undefined || first.pageCount === 1
+      const knownPage = pageIndex !== undefined || spanPage !== undefined || pageHint !== undefined || first.pageCount === 1
       const tryKnown = knownPage && !match.ambiguous && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
       const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!, signal, evidence(page)) : undefined
       const onScan = !!located?.boxes.length

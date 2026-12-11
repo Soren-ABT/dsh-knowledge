@@ -30,7 +30,8 @@ export function chunkParsedDocument(
     if (piece.text.trim().length === 0) return
     if (pendingHeading !== undefined) {
       const combined = joinPieces(pendingHeading, piece)
-      if (estimateContextTokens(combined.text) <= budget) {
+      const pages = new Set(combined.sourceSpans?.map(span => span.pageIndex).filter(page => page !== undefined))
+      if (pages.size <= 1 && estimateContextTokens(combined.text) <= budget) {
         result.push(combined)
         pendingHeading = undefined
         return
