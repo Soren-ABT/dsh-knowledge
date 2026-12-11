@@ -585,6 +585,7 @@ export class KnowledgeService extends Service {
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
   private readonly omittedChunks = new Map<string, Set<string>>()
   /** View-time PDF page caches; ingestion never touches these. */
+  private readonly citationTextSources = new Map<string, { at: number; header: DocumentHeader; text: string; revision: string }>()
   private readonly citationLines = new Map<string, CitationLineIndex>()
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
@@ -4649,7 +4650,9 @@ export class KnowledgeService extends Service {
     try {
       const existing = await store.raw.read(document.rawFilePath)
       if (existing !== null) return document
-      const relativePath = await store.raw.write(document.baseId, document.id, extension, encodeUtf8(document.rawText))
+      const verified = this.verifiedOriginalText(document)
+      if (!verified) return document
+      const relativePath = await store.raw.write(document.baseId, document.id, extension, verified)
       const restored = { ...document, rawFilePath: relativePath }
       await store.putDocument(restored)
       return restored
@@ -6762,17 +6765,43 @@ export class KnowledgeService extends Service {
     }, use)
   }
 
+  /** The viewer walks neighboring windows of one immutable publication.
+   * Limit the combined source strings independently of the document-row LRU. */
+  private citationTextSource(header: DocumentHeader): { text: string; revision: string } {
+    const store = this.requireStore()
+    const prune = () => pruneBoundedCache(this.citationTextSources, entry => entry.text.length * 2 + 256,
+      { maxEntries: 8, maxBytes: 256 * 1024 * 1024, ttlMs: 120_000 })
+    prune()
+    const prior = this.citationTextSources.get(header.id)
+    if (prior && (prior.header === header || (header.contentHash && samePublication(prior.header, header)))) {
+      prior.at = Date.now()
+      return prior
+    }
+    const doc = store.getDocument(header.id)
+    if (!doc) throw new NotFoundError('document not found')
+    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id, undefined, 0, false))
+    const current = documentHeaderById(store, doc.id)
+    if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
+    const entry = { at: Date.now(), header: current, text, revision: citationRevision(doc) }
+    this.citationTextSources.set(doc.id, entry)
+    prune()
+    return entry
+  }
+
+  private citationHeaderRevision(header: DocumentHeader): string {
+    return !header.contentHash && header.hasRawText ? this.citationTextSource(header).revision : citationRevision(header)
+  }
+
   getCitationText(documentId: string, options: {
     chunkId?: string; quote?: string; before?: number; after?: number; revision?: string
   }): CitationTextWindow {
     const store = this.requireStore()
-    const doc = store.getDocument(documentId)
+    const doc = documentHeaderById(store, documentId)
     if (!doc) throw new NotFoundError('document not found')
-    const revision = citationRevision(doc)
+    const { text: source, revision } = this.citationTextSource(doc)
     const { before, after, chunkId, quote } = options
     const adjacent = before !== undefined || after !== undefined
     const offset = before ?? after
-    const source = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(documentId, undefined, 0, false))
     if ((adjacent || options.revision !== undefined) && options.revision !== revision) {
       throw new ConflictError('This source changed. Reload the citation.')
     }
@@ -6792,15 +6821,15 @@ export class KnowledgeService extends Service {
   }
 
   private assertCitationRevision(documentId: string, revision: string): void {
-    const current = this.requireStore().getDocument(documentId)
+    const current = documentHeaderById(this.requireStore(), documentId)
     if (current === undefined) throw new NotFoundError('document not found')
-    if (citationRevision(current) !== revision) throw new ConflictError('This source changed. Reload the citation.')
+    if (this.citationHeaderRevision(current) !== revision) throw new ConflictError('This source changed. Reload the citation.')
   }
 
   async getDocumentPageImage(documentId: string, pageIndex: number, expectedRevision?: string, signal?: AbortSignal): Promise<PdfPageImage | undefined> {
-    const document = this.requireStore().getDocument(documentId)
+    const document = documentHeaderById(this.requireStore(), documentId)
     if (document === undefined) return undefined
-    const revision = citationRevision(document)
+    const revision = this.citationHeaderRevision(document)
     if (expectedRevision !== undefined && expectedRevision !== revision) throw new ConflictError('This source changed. Reload the citation.')
     // Revisiting a page must not read or parse the PDF again. The requested
     // index is safe to use as a fast key; an out-of-range page simply misses.
@@ -6844,7 +6873,7 @@ export class KnowledgeService extends Service {
     revision?: string
     source?: 'text' | 'ocr'
   }> {
-    const document = this.requireStore().getDocument(documentId)
+    const document = documentHeaderById(this.requireStore(), documentId)
     if (document === undefined) throw new Error(`document not found: ${documentId}`)
     const chunk = chunkId === undefined ? undefined : this.requireStore().getChunk(chunkId)
     const chunkText = chunk !== undefined && chunk.docId === documentId ? chunk.text : undefined
@@ -6854,7 +6883,7 @@ export class KnowledgeService extends Service {
     const wanted = quote !== undefined && quote.trim() !== '' ? quote.trim().slice(0, 2_000) : chunkText
     const spanPage = chunk?.docId === documentId ? chunk.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex : undefined
     const requested = pageIndex ?? spanPage ?? 0
-    const revision = citationRevision(document)
+    const revision = this.citationHeaderRevision(document)
     return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
       if (!raw) {
         return {
@@ -7078,6 +7107,7 @@ export class KnowledgeService extends Service {
 
   /** Drop every cached view of a document (delete or a new revision). */
   private evictCitationCaches(documentId: string): void {
+    this.citationTextSources.delete(documentId)
     const prefix = `${documentId}:`
     for (const map of [this.recentCitationSources, this.citationLines, this.citationPageTexts, this.citationPageImages, this.citationOcr]) {
       for (const key of map.keys()) {
@@ -7086,10 +7116,16 @@ export class KnowledgeService extends Service {
     }
   }
 
+  private verifiedOriginalText(doc: KnowledgeDocument): Uint8Array | undefined {
+    if (!doc.sourceHash || doc.rawText === undefined) return undefined
+    const bytes = encodeUtf8(doc.rawText)
+    return sha256Bytes(bytes) === doc.sourceHash ? bytes : undefined
+  }
+
   /** Original source bytes of a file document (for the download route). */
   async getRawFile(id: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
     const store = this.requireStore()
-    const doc = store.getDocument(id)
+    const doc = documentHeaderById(store, id)
     if (doc === undefined || doc.rawFilePath === undefined) return undefined
     const fileName = doc.fileName ?? doc.title
     const bytes = await store.raw?.read(doc.rawFilePath, signal)
@@ -7097,13 +7133,11 @@ export class KnowledgeService extends Service {
     if (bytes !== null && bytes !== undefined) {
       return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
     }
-    // Text originals can be rebuilt from the extracted source stored with the
-    // document. Binary originals (PDF, Office) cannot, and keep returning
-    // "source unavailable" rather than serving a mislabelled text file.
-    if (doc.rawText !== undefined && /\.(?:md|markdown|txt|csv|json|html?)$/i.test(fileName)) {
-      return { bytes: encodeUtf8(doc.rawText), fileName, mimeType: 'text/markdown; charset=utf-8' }
-    }
-    return undefined
+    const live = store.getDocument(id)
+    if (!live || !samePublication(doc, live)) return undefined
+    const verified = this.verifiedOriginalText(live)
+    const mime = mimeTypeForFileName(fileName, doc.mimeType)
+    return verified ? { bytes: verified, fileName, mimeType: mime?.startsWith('text/') && !mime.includes(';') ? mime + '; charset=utf-8' : mime } : undefined
   }
 
   /**

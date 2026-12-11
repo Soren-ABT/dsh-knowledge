@@ -102,6 +102,25 @@ async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<vo
 }
 
 describe('bounded citation text', () => {
+  it('scrolls a twelve-million-character publication with a single full source read', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'large manual' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const source = 'Page of evidence. '.repeat(700_000)
+    await store.putDocument({ id: 'manual', baseId: base.id, title: 'Manual', sourceType: 'text', rawText: source,
+      charCount: source.length, chunkCount: 0, createdAt: 1 })
+    const reads = vi.spyOn(store, 'getDocument')
+    let window = service.getCitationText('manual', {})
+    let pages = 1
+    while (window.end < source.length) {
+      window = service.getCitationText('manual', { after: window.end, revision: window.revision })
+      expect(window.text).toBe(source.slice(window.start, window.end))
+      pages++
+    }
+    expect(pages).toBeGreaterThan(180)
+    expect(reads).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the second copy beyond five million characters without reading all sibling embeddings', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'text' })
@@ -181,6 +200,22 @@ describe('raw file MIME (issue #85)', () => {
     const raw = await service.getRawFile(id)
     expect(raw?.mimeType).toBe('text/markdown; charset=utf-8')
     expect(Buffer.from(raw!.bytes).toString()).toContain('Restored text.')
+  })
+
+  it('never serves extracted markup or a different text encoding as an original', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'original bytes' })
+    const html = '<!doctype html><html><body><p>Verified content.</p></body></html>'
+    const input = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Verified encoding.', 'utf16le')])
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    for (const [fileName, data] of [['page.html', Buffer.from(html)], ['note.txt', input]] as const) {
+      const { id } = await service.addFileDocument({ baseId: base.id, fileName, contentBase64: data.toString('base64') })
+      await service.waitForIdle()
+      await store.raw!.delete(store.getDocument(id)!.rawFilePath!)
+      expect(await service.getRawFile(id)).toBeUndefined()
+      expect(service.getCitationText(id, {}).text).toContain(fileName.endsWith('.html') ? 'Verified content.' : 'Verified encoding.')
+      expect(await service.getRawFile(id)).toBeUndefined()
+    }
   })
 
   it('recognizes PDFs uploaded with the generic MIME used by the panel', async () => {
