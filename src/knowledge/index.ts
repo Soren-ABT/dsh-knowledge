@@ -94,6 +94,7 @@ import type { UsageTimeseriesPoint } from './chunkdb.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure } from './metadata-write.js'
+import { storedDocumentBytes } from './storage-estimate.js'
 import {
   activeOllamaPulls as activeOllamaPullsHelper,
   cancelOllamaPull as cancelOllamaPullHelper,
@@ -6006,7 +6007,7 @@ export class KnowledgeService extends Service {
         const rawBytes = document.rawFilePath === undefined
           ? undefined
           : await store.raw?.size(document.rawFilePath).catch(() => null)
-        user.storageBytes += (rawBytes ?? document.charCount) + document.charCount + document.chunkCount * (1024 * 4 + 256) + 512
+        user.storageBytes += storedDocumentBytes(rawBytes ?? undefined, document.charCount, document.chunkCount)
       }
     }
     const managed = new Map(store.listManagedUsers().map(entry => [entry.userId, entry]))

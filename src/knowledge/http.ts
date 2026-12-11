@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type KnowledgeService } from './index.js'
+import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
@@ -374,16 +375,19 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
 
 /**
  * Pre-scan a server-side path import and reject it with 413 when the estimated
- * storage does not fit the owner's quota. The estimate mirrors `files-batch`:
- * twice the raw bytes (source plus extracted text/chunks) plus 8 KiB of row and
- * FTS overhead per file. Called under {@link withQuotaLock}, so two parallel
- * path imports cannot both pass the same read.
+ * storage does not fit the owner's quota. The estimate mirrors `files-batch`
+ * and the `usageOverview` formula: twice the raw bytes (source plus extracted
+ * text) plus 8 KiB of row/FTS overhead per file plus the per-chunk vector and
+ * row cost estimated from the base's configured chunk size. Called under
+ * {@link withQuotaLock}, so two parallel path imports cannot both pass the same
+ * read.
  */
-async function assertPathImportQuota(service: KnowledgeService, user: SessionUser, path: string): Promise<void> {
+async function assertPathImportQuota(service: KnowledgeService, user: SessionUser, path: string, baseId: string): Promise<void> {
   const limit = service.storageLimitFor(user.id)
   if (limit === undefined) return
   const estimate = await service.estimatePathImport(path)
-  const incoming = estimate.bytes * 2 + estimate.files * 8192
+  const chunkSize = service.getConfigFor(baseId).chunkSize
+  const incoming = estimatePathImportBytes(estimate.files, estimate.bytes, chunkSize)
   const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
   if (used + incoming > limit) {
     throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
@@ -999,11 +1003,14 @@ async function route(
               // at a time and synthesizing an `added` result hid `detect`'s
               // clean/conflicts outcome and let a conflict bypass the quota read.
               const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+              const chunkSize = service.getConfigFor(baseId).chunkSize
               const incoming = files.reduce((sum, file) => {
                 const encoded = file.contentBase64?.length ?? 0
-                // A file costs the raw upload plus extracted text, chunks and
-                // 1024-float vectors; 8 KiB per file covers row and FTS overhead.
-                return sum + Math.ceil(encoded * 0.75) * 2 + 8192
+                // A file costs the raw upload plus extracted text, its chunks
+                // and 1024-float vectors, plus 8 KiB of row/FTS overhead. The
+                // chunk term is estimated from the base's chunk target; leaving
+                // it out underestimated text-heavy imports by 3-4x.
+                return sum + estimateFileStorageBytes(Math.ceil(encoded * 0.75), chunkSize)
               }, 0)
               if (used + incoming > limit) {
                 throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
@@ -1041,7 +1048,7 @@ async function route(
         // Settings administrators remain exempt (they administer the quota).
         if (user.permissions.includes('settings')) return start()
         return withQuotaLock(user.id, async () => {
-          await assertPathImportQuota(service, user, path)
+          await assertPathImportQuota(service, user, path, baseId)
           return start()
         })
       }
