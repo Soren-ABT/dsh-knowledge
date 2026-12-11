@@ -49,7 +49,7 @@ import {
   setLocalEmbedOverride,
 } from './embed.js'
 import { IgpuEmbedder, defaultIgpuWorkerPath, resolveIgpuModelDir, resolveIgpuPython } from './igpu-embed.js'
-import { MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
+import { cudaRuntime, MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
 import type { LocalModelStatus } from './embed.js'
 import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
@@ -761,6 +761,7 @@ export class KnowledgeService extends Service {
           cpuThreads: config.localEmbeddingCpuThreads ?? 4,
           cpuReserve: config.localEmbeddingCpuReserve ?? 4,
           mainGpu: config.localEmbeddingMainGpu !== false,
+          cuda: cudaRuntime(workerPath),
           mainGpuMinFreeMiB: config.localEmbeddingMainGpuMinFreeMiB ?? 2048,
           device: 'auto',
           logger: this.ctx.logger,
@@ -7084,7 +7085,7 @@ export class KnowledgeService extends Service {
       if (config.embeddingProvider !== 'none') {
         try {
           const vectors: Array<number[] | undefined> = []
-          let batchSize = embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
+          let batchSize = this.embeddingDispatchSize(config)
           for (let i = 0; i < segments.length;) {
             const batch = segments.slice(i, i + batchSize)
             let embedded: number[][]
@@ -7199,7 +7200,7 @@ export class KnowledgeService extends Service {
         }
         const embeddingIndexes = order.map(position => need[position]!)
         const embeddingTexts = order.map(position => needTexts[position]!)
-        let batchSize = embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
+        let batchSize = this.embeddingDispatchSize(config)
         for (let i = 0; i < embeddingIndexes.length;) {
           const batch = embeddingIndexes.slice(i, i + batchSize)
           const batchTexts = embeddingTexts.slice(i, i + batchSize)
@@ -7286,6 +7287,16 @@ export class KnowledgeService extends Service {
     return reduced
   }
 
+  // The pool splits a dispatch across independent workers. A single-process
+  // forward-pass cap here would feed only one lane per document, even when
+  // five CPU workers and three accelerators are available. The workers still
+  // enforce their own inference limits. Keep the durable checkpoints bounded.
+  private embeddingDispatchSize(config: KnowledgeConfig): number {
+    return config.embeddingProvider === 'local' && this.localEmbedder instanceof MultiLaneEmbedder
+      ? Math.min(128, config.embeddingBatchSize)
+      : embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
+  }
+
   /** Embed one batch through the configured provider (empty input → empty output). */
   private async embedTextsOnce(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
     if (texts.length === 0) return []
@@ -7297,7 +7308,7 @@ export class KnowledgeService extends Service {
       batch,
       signal,
     )
-    if (config.embeddingProvider !== 'local') return embed(texts)
+    if (config.embeddingProvider !== 'local' || this.localEmbedder instanceof MultiLaneEmbedder) return embed(texts)
     const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
     const size = Math.min(embeddingBatchSize('local', config.embeddingBatchSize), this.localEmbeddingBatchLimits.get(model) ?? 8)
     return embedWithMemoryFallback(texts, size, embed, reduced => {

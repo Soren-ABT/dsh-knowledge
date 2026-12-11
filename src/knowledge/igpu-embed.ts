@@ -54,10 +54,23 @@ export class IgpuEmbedder {
       args = ['-c', this.options.affinity!, this.options.python, this.options.workerPath, this.options.modelDir, device]
     }
     const child = spawn(command, args, {
-      stdio: ['pipe', 'pipe', 'ignore'],
+      // Keep stderr: an OpenVINO worker that exits during compile reports the
+      // real cause there, and a bare "worker exited" hides an unsupported
+      // device/op from the lane status and the operator log.
+      stdio: ['pipe', 'pipe', 'pipe'],
       env: this.options.env ?? process.env,
     })
     if (child.stdout === null || child.stdin === null) throw new Error('iGPU worker stdio unavailable')
+    let stderr = ''
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4_000)
+    })
+    const exitError = (): Error => {
+      const detail = stderr.replace(/\s+/g, ' ').trim()
+      const summary = detail === '' ? '' : `: ${detail.slice(0, 2_000)}`
+      return new Error(`iGPU embedding worker exited${summary}`)
+    }
     this.buffer = ''
     child.stdout.setEncoding('utf8')
     // Bind every handler to this child. A superseded child can exit after a
@@ -76,7 +89,7 @@ export class IgpuEmbedder {
     child.on('exit', () => {
       if (this.child !== child) return
       this.child = undefined
-      this.failAll(new Error('iGPU embedding worker exited'))
+      this.failAll(exitError())
     })
     child.on('error', error => {
       if (this.child !== child) return

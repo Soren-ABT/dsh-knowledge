@@ -1,7 +1,7 @@
 /**
  * Multi-lane local embedding accelerator.
  *
- * One OpenVINO worker process per lane (Intel iGPU, discrete NVIDIA GPU,
+ * One worker process per lane (Intel iGPU, discrete NVIDIA GPU,
  * NPU, and N CPU instances), all fed from a single queue of individual texts.
  * An idle lane pulls the next batch (8 texts for the dynamic-shape iGPU/dGPU/
  * CPU graphs, 1 for the NPU's static graph), so the fastest device naturally
@@ -33,6 +33,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
+import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { IgpuEmbedder } from './igpu-embed.js'
 
@@ -86,6 +87,10 @@ export interface MultiLaneEmbedderOptions {
   readonly mainGpuMinFreeMiB?: number
   /** Test hook: query free GPU.1 memory in MiB (defaults to nvidia-smi). */
   readonly freeMainGpuMemory?: () => Promise<number>
+  /** Trusted host-only CUDA runtime. Never take an interpreter from API input. */
+  readonly cuda?: { python: string; modelDir: string; workerPath: string; batchSize?: number }
+  /** Explicit model directory for the discrete-GPU lane (default: `modelDir`). */
+  readonly mainGpuModelDir?: string
   /** Keep `localEmbeddingDevice` as a single-device override. */
   readonly device?: 'auto' | 'npu' | 'igpu' | 'cpu'
   /** Per-request budget; a timeout marks the lane dead like any other error. */
@@ -100,6 +105,7 @@ export interface MultiLaneEmbedderOptions {
 
 export interface MultiLaneLaneStatus {
   readonly device: string
+  readonly backend: 'cuda' | 'openvino'
   readonly enabled: boolean
   readonly qualified: boolean
   /** CPU lanes are the calibration reference and are always calibrated. */
@@ -108,6 +114,8 @@ export interface MultiLaneLaneStatus {
   readonly cosine?: number
   readonly pending: number
   readonly completed: number
+  /** Batches this lane has claimed from the shared queue. */
+  readonly batches?: number
   /** Texts completed by this lane (same value as completed). */
   readonly texts: number
   /** Lane-local texts/second over the same short window as the pool metric. */
@@ -118,6 +126,9 @@ export interface MultiLaneLaneStatus {
   readonly blockedReason?: string
   /** Last known free GPU.1 memory in MiB. */
   readonly freeMiB?: number
+  /** Per-lane model directory when it differs from the pool default (GPU.1
+   *  may fall back to a sibling int8 export the NVIDIA plugin can compile). */
+  readonly modelDir?: string
   readonly lastError?: string
 }
 
@@ -141,6 +152,16 @@ export interface MultiLaneStatus {
   readonly throughput: number
 }
 
+/** CUDA is enabled only by a trusted deployment environment at startup.
+ * No API-supplied paths can choose the executable. */
+export function cudaRuntime(workerPath: string, env = process.env): MultiLaneEmbedderOptions['cuda'] {
+  const python = env.DSH_KNOWLEDGE_CUDA_PYTHON?.trim()
+  const modelDir = env.DSH_KNOWLEDGE_CUDA_MODEL_DIR?.trim()
+  if (!python || !modelDir || !isAbsolute(python) || !isAbsolute(modelDir)) return undefined
+  return { python, modelDir, workerPath: join(dirname(workerPath), 'cuda_embed.py'),
+    batchSize: Number(env.DSH_KNOWLEDGE_CUDA_BATCH ?? 32) }
+}
+
 export const CPU_LANE_COUNT_MAX = 16
 export const CPU_LANE_BATCH = 8
 export const IGPU_LANE_BATCH = 8
@@ -156,6 +177,7 @@ export const CALIBRATION_MIN_COSINE = 0.99
 export const MAIN_GPU_MIN_FREE_DEFAULT = 2048
 export const MAIN_GPU_MIN_FREE_MAX = 65536
 export const MAIN_GPU_MEMORY_CACHE_MS = 5_000
+export const MAIN_GPU_PROBE_TIMEOUT_MS = 3_000
 export const THROUGHPUT_WINDOW_MS = 5_000
 
 const WARMUP_TEXT = 'A short embedding warmup sentence.'
@@ -189,7 +211,9 @@ interface Job {
 }
 
 interface Lane extends EmbeddingLaneDescriptor {
-  readonly worker: IgpuEmbedder
+  worker: IgpuEmbedder
+  cuda: boolean
+  modelDir: string
   enabled: boolean
   qualified: boolean
   calibrated: boolean
@@ -199,6 +223,7 @@ interface Lane extends EmbeddingLaneDescriptor {
   currentPriority?: 'query' | 'bulk'
   pending: number
   completed: number
+  batches: number
   readonly completionWindow: Array<{ at: number; count: number }>
   blockedReason?: string
   freeMiB?: number
@@ -212,11 +237,18 @@ interface MainGpuAdmissionResult {
   readonly blockedReason?: string
 }
 
+/** CUDA enumerates the first visible NVIDIA device as cuda:0. */
 async function queryMainGpuFreeMiB(): Promise<number> {
+  const visible = process.env.CUDA_VISIBLE_DEVICES ?? process.env.NVIDIA_VISIBLE_DEVICES
+  const firstDevice = visible?.split(',')[0]?.trim()
+  if (firstDevice === '' || firstDevice === '-1' || firstDevice === 'none' || firstDevice === 'void') {
+    throw new Error('no NVIDIA device is visible')
+  }
+  const id = firstDevice && firstDevice !== 'all' ? firstDevice : '0'
   const { stdout } = await execFileAsync(
     'nvidia-smi',
-    ['--query-gpu=memory.free', '--format=csv,noheader,nounits'],
-    { timeout: 2_000, windowsHide: true },
+    [`--id=${id}`, '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
+    { timeout: 2_000, killSignal: 'SIGKILL', windowsHide: true },
   )
   const first = stdout.split(/\r?\n/).map(line => line.trim()).find(line => line !== '')
   if (first === undefined) throw new Error('nvidia-smi returned no GPU memory value')
@@ -236,6 +268,10 @@ class MainGpuAdmission {
     this.minFreeMiB = Math.min(MAIN_GPU_MIN_FREE_MAX, Math.max(0, requested))
   }
 
+  invalidate(): void {
+    this.cached = undefined
+  }
+
   /** A still-fresh result, so a lane can decide synchronously without yielding. */
   peek(now = Date.now()): MainGpuAdmissionResult | undefined {
     if (this.minFreeMiB === 0) return { allowed: true }
@@ -248,19 +284,35 @@ class MainGpuAdmission {
     const now = Date.now()
     if (this.cached !== undefined && now - this.cachedAt < MAIN_GPU_MEMORY_CACHE_MS) return this.cached
     let result: MainGpuAdmissionResult
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const freeMiB = await this.query()
-      if (!Number.isFinite(freeMiB) || freeMiB < 0) throw new Error(`invalid free-memory value ${String(freeMiB)}`)
-      result = freeMiB >= this.minFreeMiB
-        ? { allowed: true, freeMiB }
-        : {
-            allowed: false,
-            freeMiB,
-            blockedReason: `main GPU has ${Math.round(freeMiB)} MiB free, below the ${this.minFreeMiB} MiB reserve`,
-          }
+      // Never let a wedged nvidia-smi own the main lane forever: a probe that
+      // does not answer blocks this decision for one cache window instead of
+      // parking GPU.1 indefinitely with no status. The lane loop is also woken
+      // periodically, so a blocked lane retries once the probe recovers.
+      const probe = Promise.resolve().then(() => this.query()).then((freeMiB): MainGpuAdmissionResult => {
+        if (!Number.isFinite(freeMiB) || freeMiB < 0) throw new Error(`invalid free-memory value ${String(freeMiB)}`)
+        return freeMiB >= this.minFreeMiB
+          ? { allowed: true, freeMiB }
+          : {
+              allowed: false,
+              freeMiB,
+              blockedReason: `main GPU has ${Math.round(freeMiB)} MiB free, below the ${this.minFreeMiB} MiB reserve`,
+            }
+      })
+      const timeout = new Promise<MainGpuAdmissionResult>(resolve => {
+        timer = setTimeout(() => resolve({
+          allowed: false,
+          blockedReason: `main GPU free memory probe did not answer within ${MAIN_GPU_PROBE_TIMEOUT_MS} ms`,
+        }), MAIN_GPU_PROBE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      result = await Promise.race([probe, timeout])
     } catch (error) {
       // A missing/broken nvidia-smi must block, never throw into the scheduler.
       result = { allowed: false, blockedReason: `main GPU free memory unavailable: ${errorMessage(error)}` }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
     this.cached = result
     this.cachedAt = now
@@ -479,7 +531,7 @@ export class MultiLaneEmbedder {
   private readonly lanes: Lane[]
   private readonly queryQueue: Job[] = []
   private readonly bulkQueue: Job[] = []
-  private readonly waiters: Array<() => void> = []
+  private readonly waiters: Array<{ wake: () => void; main: boolean }> = []
   private readonly activeCalls = new Set<CallState>()
   private readonly timeoutMs: number
   private readonly mainAdmission: MainGpuAdmission
@@ -494,6 +546,7 @@ export class MultiLaneEmbedder {
   private cpuPaused = false
   private searchPaused = false
   private searchHolders = 0
+  private cpuReference?: number[]
   private lastDevice: string | undefined
   private totalTexts = 0
   private readonly completionWindow: Array<{ at: number; count: number }> = []
@@ -515,25 +568,55 @@ export class MultiLaneEmbedder {
       npuAvailable: options.npuAvailable,
       cores: options.cores,
     })
-    this.lanes = descriptors.map(descriptor => ({
-      ...descriptor,
-      worker: new IgpuEmbedder({
-        python: options.python,
-        modelDir: options.modelDir,
-        workerPath: options.workerPath,
-        device: descriptor.workerDevice,
-        timeoutMs: this.timeoutMs,
-        env: laneEnvironment(options, descriptor),
-        affinity: descriptor.affinity,
-      }),
-      enabled: true,
-      qualified: false,
-      calibrated: descriptor.kind === 'cpu',
-      busy: false,
-      pending: 0,
-      completed: 0,
-      completionWindow: [],
-    }))
+    this.lanes = descriptors.map(descriptor => {
+      const cuda = descriptor.kind === 'main' && options.cuda !== undefined
+      const modelDir = cuda ? options.cuda!.modelDir
+        : descriptor.kind === 'main' ? options.mainGpuModelDir ?? options.modelDir : options.modelDir
+      return {
+        ...descriptor,
+        modelDir,
+        cuda,
+        worker: this.createWorker(descriptor, modelDir, cuda),
+        enabled: true,
+        qualified: false,
+        calibrated: descriptor.kind === 'cpu',
+        busy: false,
+        pending: 0,
+        completed: 0,
+        batches: 0,
+        completionWindow: [],
+      }
+    })
+  }
+
+  private createWorker(descriptor: EmbeddingLaneDescriptor, modelDir: string, cuda = false): IgpuEmbedder {
+    const runtime = cuda ? this.options.cuda! : this.options
+    return new IgpuEmbedder({
+      python: runtime.python,
+      modelDir,
+      workerPath: runtime.workerPath,
+      device: descriptor.workerDevice,
+      timeoutMs: this.timeoutMs,
+      env: laneEnvironment(this.options, descriptor),
+      affinity: descriptor.affinity,
+    })
+  }
+
+  /** Candidate order is explicit CUDA, the configured IR, then a calibrated
+   * sibling int8 IR. A pause during a failed compile must not spawn another child. */
+  private mainGpuFallbacks(lane: Lane): string[] {
+    if (lane.kind !== 'main') return []
+    const modelDir = this.options.mainGpuModelDir ?? this.options.modelDir
+    const candidates = new Set([`${modelDir}-int8`, join(dirname(modelDir), 'model-int8')])
+    candidates.delete(modelDir)
+    return [
+      ...(lane.cuda ? [modelDir] : []),
+      ...[...candidates].filter(path => existsSync(join(path, 'openvino_model.xml'))),
+    ]
+  }
+
+  private mainParked(): boolean {
+    return this.mainPaused || this.interactiveMainPaused || this.ocrPaused
   }
 
   /** Park (false) or resume (true) the GPU.1 lane; an in-flight batch finishes. */
@@ -558,14 +641,21 @@ export class MultiLaneEmbedder {
   setOcrActive(active: boolean): void {
     if (this.ocrPaused === active) return
     this.ocrPaused = active
-    if (active) {
-      for (const lane of this.lanes) {
-        if (lane.kind !== 'main' || !lane.busy || lane.preempted === true) continue
-        lane.preempted = true
-        lane.worker.interrupt('embedding lane preempted for OCR')
-      }
-    }
+    if (active) this.releaseMainGpu('embedding lane preempted for OCR')
     this.notify()
+  }
+
+  /** Even an idle or still compiling worker owns VRAM. Requalify on return. */
+  private releaseMainGpu(reason: string): void {
+    this.mainAdmission.invalidate()
+    for (const lane of this.lanes) {
+      if (lane.kind !== 'main' || !lane.enabled) continue
+      if (lane.busy) lane.preempted = true
+      lane.qualified = false
+      lane.calibrated = false
+      lane.cosine = undefined
+      lane.worker.interrupt(reason)
+    }
   }
 
   /** Frees the CPU lanes for a search rerank; iGPU, NPU and the main lane keep working. */
@@ -599,8 +689,9 @@ export class MultiLaneEmbedder {
   preemptForInteractive(): void {
     this.cpuPaused = true
     this.interactiveMainPaused = true
+    this.releaseMainGpu('embedding lane preempted for an interactive model')
     for (const lane of this.lanes) {
-      if ((lane.kind !== 'main' && lane.kind !== 'cpu') || !lane.busy || lane.preempted === true) continue
+      if (lane.kind !== 'cpu' || !lane.busy || lane.preempted === true) continue
       // A query already in flight keeps its lane: interactive work needs the
       // result, and dropping it would only delay the turn.
       if (lane.currentPriority === 'query') continue
@@ -631,20 +722,24 @@ export class MultiLaneEmbedder {
       lastDevice: this.lastDevice,
       lanes: this.lanes.map(lane => {
         const paused = lane.kind === 'main' && (this.mainPaused || this.interactiveMainPaused || this.ocrPaused)
-        const blockedReason = paused ? 'main GPU paused for interactive work' : lane.blockedReason
+        const blockedReason = paused ? (this.ocrPaused ? 'main GPU paused for OCR'
+          : this.mainPaused ? 'main GPU paused by operator' : 'main GPU paused for interactive work') : lane.blockedReason
         return {
           device: lane.device,
+          backend: lane.cuda ? 'cuda' : 'openvino',
           enabled: lane.enabled,
           qualified: lane.qualified,
           calibrated: lane.calibrated,
           ...(lane.cosine !== undefined ? { cosine: lane.cosine } : {}),
           pending: lane.pending,
           completed: lane.completed,
+          batches: lane.batches,
           texts: lane.completed,
           textsPerSecond: windowThroughput(lane.completionWindow),
           ...(lane.threads !== undefined ? { threads: lane.threads } : {}),
           ...(blockedReason !== undefined ? { blockedReason } : {}),
           ...(lane.freeMiB !== undefined ? { freeMiB: lane.freeMiB } : {}),
+          ...(lane.modelDir !== this.options.modelDir ? { modelDir: lane.modelDir } : {}),
           ...(lane.lastError !== undefined ? { lastError: lane.lastError } : {}),
         }
       }),
@@ -663,7 +758,7 @@ export class MultiLaneEmbedder {
     await this.ensureReady()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (this.liveFailure !== undefined) throw this.liveFailure
-    if (!this.lanes.some(lane => lane.enabled && lane.qualified)) {
+    if (!this.lanes.some(lane => lane.enabled)) {
       throw new Error('multi-lane embedding has no live lanes')
     }
     let resolveCall!: (vectors: number[][]) => void
@@ -737,13 +832,22 @@ export class MultiLaneEmbedder {
       throw new Error('multi-lane embedding is not configured with any lanes')
     }
     if (this.disposed) throw new Error('multi-lane embedder disposed')
-    await Promise.all(this.lanes.map(lane => this.qualify(lane)))
+    await Promise.all(this.lanes.map(async lane => {
+      if (lane.kind === 'main') {
+        if (this.mainParked()) return
+        const admission = await this.mainAdmission.check()
+        this.applyMainAdmission(lane, admission)
+        if (!admission.allowed || this.mainParked() || this.disposed) return
+      }
+      await this.qualify(lane)
+    }))
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     // Calibration runs once per pool, after every lane is warm and before any
     // lane starts pulling real work. Disabled lanes never serve.
     await this.calibrate()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
-    const live = this.lanes.filter(lane => lane.enabled && lane.qualified)
+    // A memory-blocked main lane stays cold until admission succeeds.
+    const live = this.lanes.filter(lane => lane.enabled && (lane.qualified || lane.kind === 'main'))
     if (live.length === 0) {
       const detail = this.lanes
         .map(lane => `${lane.device}: ${lane.lastError ?? 'unavailable'}`)
@@ -753,7 +857,7 @@ export class MultiLaneEmbedder {
     // Fill the admission cache before the first batch so the main lane can
     // compete for it instead of yielding to CPU/iGPU while nvidia-smi runs.
     const mainLane = live.find(lane => lane.kind === 'main')
-    if (mainLane !== undefined && !(this.mainPaused || this.interactiveMainPaused || this.ocrPaused)) {
+    if (mainLane?.qualified && !this.mainParked()) {
       this.applyMainAdmission(mainLane, await this.mainAdmission.check())
       if (this.disposed) throw new Error('multi-lane embedder disposed')
     }
@@ -771,16 +875,43 @@ export class MultiLaneEmbedder {
 
   /** Spawn one worker and prove it with a short text; never throws. */
   private async qualify(lane: Lane): Promise<void> {
+    let failure: unknown
     try {
-      const [vector] = await lane.worker.embed([WARMUP_TEXT])
-      if (!validVector(vector)) throw new Error('worker returned an invalid warmup vector')
-      lane.qualified = true
-      lane.lastError = undefined
-      this.lastDevice = lane.worker.status().lastDevice ?? lane.device
+      await this.warmLane(lane)
+      return
     } catch (error) {
-      this.disableLane(lane, errorMessage(error))
-      this.options.logger?.warn(`knowledge: embedding lane ${lane.device} disabled: ${lane.lastError}`)
+      failure = error
     }
+    // A failed CUDA runtime or an unsupported IR must not disable the
+    // remaining candidates. Each alternative must still pass calibration.
+    for (const fallback of this.mainGpuFallbacks(lane)) {
+      if (this.disposed || this.mainParked()) return
+      const reason = errorMessage(failure)
+      this.options.logger?.warn(`knowledge: embedding lane ${lane.device} failed to qualify with ${lane.modelDir}: ${reason}; retrying with ${fallback}`)
+      await lane.worker.dispose().catch(() => {})
+      if (this.disposed || this.mainParked()) return
+      lane.cuda = false
+      lane.worker = this.createWorker(lane, fallback)
+      lane.modelDir = fallback
+      try {
+        await this.warmLane(lane)
+        this.options.logger?.info?.(`knowledge: embedding lane ${lane.device} qualified on fallback model ${fallback}`)
+        return
+      } catch (error) {
+        failure = error
+      }
+    }
+    if (!this.disposed && !(lane.kind === 'main' && this.mainParked())) this.disableLane(lane, errorMessage(failure))
+  }
+
+  private async warmLane(lane: Lane): Promise<void> {
+    const [vector] = await lane.worker.embed([WARMUP_TEXT])
+    if (this.disposed || (lane.kind === 'main' && this.mainParked())) return
+    if (!validVector(vector)) throw new Error('worker returned an invalid warmup vector')
+    if (lane.worker.status().lastDevice !== lane.device) throw new Error('worker returned the wrong embedding device')
+    lane.qualified = true
+    lane.lastError = undefined
+    this.lastDevice = lane.worker.status().lastDevice ?? lane.device
   }
 
   /**
@@ -793,7 +924,7 @@ export class MultiLaneEmbedder {
   private async calibrate(): Promise<void> {
     const cpus = this.lanes.filter(lane => lane.kind === 'cpu' && lane.enabled && lane.qualified)
     if (cpus.length === 0) {
-      this.options.logger?.info?.('knowledge: no CPU embedding lane; skipping accelerator calibration')
+      this.disableUnverifiedAlternates()
       return
     }
     let reference: number[] | undefined
@@ -807,48 +938,64 @@ export class MultiLaneEmbedder {
         break
       } catch (error) {
         this.disableLane(lane, `calibration reference failed: ${errorMessage(error)}`)
-        this.options.logger?.warn(`knowledge: embedding CPU lane ${lane.device} disabled during calibration: ${errorMessage(error)}`)
       }
     }
     if (reference === undefined || referenceLane === undefined) {
-      this.options.logger?.warn('knowledge: no usable CPU embedding lane; skipping accelerator calibration')
+      this.disableUnverifiedAlternates()
       return
     }
+    this.cpuReference = reference
     for (const lane of cpus) {
       if (lane.enabled && lane.qualified) lane.calibrated = true
     }
-    const passed: string[] = []
-    const accelerators = this.lanes.filter(lane => lane.kind !== 'cpu' && lane.enabled && lane.qualified)
-    for (const lane of accelerators) {
-      try {
-        const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
-        if (!validVector(vector)) throw new Error('worker returned an invalid calibration vector')
-        const cosine = cosineSimilarity(reference, vector)
-        if (Number.isFinite(cosine)) lane.cosine = cosine
-        if (!Number.isFinite(cosine) || cosine < CALIBRATION_MIN_COSINE) {
-          const shown = Number.isFinite(cosine) ? cosine.toFixed(6) : 'invalid'
-          this.options.logger?.warn(`knowledge: embedding lane ${lane.device} disabled after calibration (cosine ${shown} < ${CALIBRATION_MIN_COSINE})`)
-          this.disableLane(lane, `calibration cosine ${shown} below ${CALIBRATION_MIN_COSINE}`)
-          continue
-        }
-        lane.calibrated = true
-        passed.push(`${lane.device} ${cosine.toFixed(6)}`)
-      } catch (error) {
-        this.disableLane(lane, `calibration failed: ${errorMessage(error)}`)
-        this.options.logger?.warn(`knowledge: embedding lane ${lane.device} disabled during calibration: ${errorMessage(error)}`)
+    await Promise.all(this.lanes.filter(lane => lane.kind !== 'cpu' && lane.enabled && lane.qualified)
+      .map(lane => this.calibrateLane(lane)))
+  }
+
+  private disableUnverifiedAlternates(): void {
+    for (const lane of this.lanes) {
+      if (lane.enabled && (lane.cuda || lane.modelDir !== this.options.modelDir)) {
+        this.disableLane(lane, 'a CPU reference is required for alternate embedding weights')
       }
-    }
-    if (passed.length > 0) {
-      this.options.logger?.info?.(`knowledge: accelerator calibration passed (${passed.join(', ')}; reference ${referenceLane.device})`)
     }
   }
 
-  /** Shut a lane down outside the scheduler (qualification/calibration). */
+  private async calibrateLane(lane: Lane): Promise<void> {
+    if (this.disposed || (lane.kind === 'main' && this.mainParked())) return
+    if (this.cpuReference === undefined) {
+      if (lane.cuda || lane.modelDir !== this.options.modelDir) {
+        this.disableLane(lane, 'a CPU reference is required for alternate embedding weights')
+      }
+      return
+    }
+    try {
+      const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
+      if (!validVector(vector)) throw new Error('worker returned an invalid calibration vector')
+      const cosine = cosineSimilarity(this.cpuReference, vector)
+      if (Number.isFinite(cosine)) lane.cosine = cosine
+      if (!Number.isFinite(cosine) || cosine < CALIBRATION_MIN_COSINE) {
+        const shown = Number.isFinite(cosine) ? cosine.toFixed(6) : 'invalid'
+        this.disableLane(lane, `calibration cosine ${shown} below ${CALIBRATION_MIN_COSINE}`)
+        return
+      }
+      lane.calibrated = true
+      this.options.logger?.info?.(`knowledge: accelerator calibration passed (${lane.device} ${cosine.toFixed(6)}; reference CPU)`)
+    } catch (error) {
+      if (!this.disposed && lane.qualified) this.disableLane(lane, `calibration failed: ${errorMessage(error)}`)
+    }
+  }
+
+  /**
+   * Shut a lane down outside the scheduler (qualification/calibration). Every
+   * configured lane that cannot serve is announced with its lastError; a
+   * silent disappearance used to make a missing GPU.1 look like a normal run.
+   */
   private disableLane(lane: Lane, reason: string): void {
     lane.enabled = false
     lane.qualified = false
     lane.calibrated = false
     lane.lastError = reason
+    this.options.logger?.warn(`knowledge: embedding lane ${lane.device} disabled: ${reason}`)
     void lane.worker.dispose().catch(() => {})
   }
 
@@ -867,12 +1014,12 @@ export class MultiLaneEmbedder {
         continue
       }
       if (!this.hasPendingWork()) {
-        await this.waitForWork()
+        await this.waitForWork(1_000, lane.kind === 'main')
         continue
       }
       if (lane.kind === 'main') {
         if (this.mainPaused || this.interactiveMainPaused || this.ocrPaused) {
-          await this.waitForWork()
+          await this.waitForWork(1_000)
           continue
         }
         // A fresh cached decision is applied synchronously so the dGPU can
@@ -881,17 +1028,35 @@ export class MultiLaneEmbedder {
         let admission = this.mainAdmission.peek()
         if (admission === undefined) admission = await this.mainAdmission.check()
         this.applyMainAdmission(lane, admission)
-        if (!admission.allowed) {
+        if (this.disposed) return
+        if (!admission.allowed || this.mainParked()) {
           // Re-check after the cache turns over; a new job also wakes us.
           await this.waitForWork(1_000)
+          continue
+        }
+        if (!lane.qualified) {
+          await this.qualify(lane)
+          if (this.disposed) return
+          if (lane.qualified) await this.calibrateLane(lane)
+          if (!lane.enabled && !this.lanes.some(other => other.enabled)) {
+            this.failQueued(new Error(lane.lastError ?? 'no live embedding lanes'))
+          }
+          if (!lane.qualified || !lane.enabled || this.disposed || this.mainParked()) continue
+          // Recheck the reserve after the model has allocated its weights.
           continue
         }
       }
       const batch = this.takeBatch(lane)
       if (batch.length === 0) {
-        await this.waitForWork()
+        // A bounded recheck closes the lost-wakeup window: work can be
+        // enqueued between the pending check and waiter registration, and
+        // notify() only wakes waiters that already registered. Without this a
+        // lane that keeps losing that race (GPU.1 is admitted last) can sit
+        // idle while the other lanes drain the queue.
+        await this.waitForWork(1_000, lane.kind === 'main')
         continue
       }
+      lane.batches += 1
       lane.busy = true
       lane.pending += batch.length
       lane.currentPriority = batch[0]?.priority
@@ -901,6 +1066,7 @@ export class MultiLaneEmbedder {
           for (const job of batch) this.fail(job.call, new Error('multi-lane embedder disposed'))
           continue
         }
+        lane.preempted = false
         this.completeBatch(lane, batch, vectors)
       } catch (error) {
         if (lane.preempted === true) {
@@ -926,7 +1092,7 @@ export class MultiLaneEmbedder {
   private takeBatch(lane: Lane): Job[] {
     // Queue dGPU work while the lane is parked for interactive models/OCR.
     // The lane keeps its compiled worker; only new batches are withheld.
-    if (lane.kind === 'main' && this.cpuPaused) return []
+    if (lane.kind === 'main' && (this.mainParked() || !lane.qualified)) return []
     if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) return []
     // While a search holds the CPU lanes, they still serve the query embedding
     // that search is waiting on; only bulk work waits for the rerank.
@@ -938,8 +1104,15 @@ export class MultiLaneEmbedder {
     const cpuParked = lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)
     const queues = cpuParked ? [this.queryQueue] : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
     const batch: Job[] = []
+    // CUDA can drain a document in less time than a CPU batch of eight.
+    // Bound slow-lane tail latency so every active document cannot get stuck
+    // waiting behind a single CPU forward pass while the dGPU sits idle.
+    const hasCuda = !this.mainParked() && this.lanes.some(other =>
+      other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
+    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 32), 1, 64)
+      : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
-      while (batch.length < lane.batchSize && queue.length > 0) {
+      while (batch.length < capacity && queue.length > 0) {
         const job = queue.shift()
         if (job === undefined) break
         if (!job.call.settled) batch.push(job)
@@ -970,28 +1143,42 @@ export class MultiLaneEmbedder {
     this.lastMainAdmissionAllowed = result.allowed
   }
 
-  private async waitForWork(timeoutMs?: number): Promise<void> {
+  private async waitForWork(timeoutMs?: number, main = false): Promise<void> {
     if (this.disposed) return
     await new Promise<void>(resolve => {
       let timer: NodeJS.Timeout | undefined
       let done = false
+      const entry = {
+        main,
+        wake: (): void => finish(),
+      }
       const finish = (): void => {
         if (done) return
         done = true
         if (timer !== undefined) clearTimeout(timer)
-        const index = this.waiters.indexOf(waiter)
+        const index = this.waiters.indexOf(entry)
         if (index >= 0) this.waiters.splice(index, 1)
         resolve()
       }
-      const waiter = (): void => finish()
-      this.waiters.push(waiter)
+      this.waiters.push(entry)
       if (timeoutMs !== undefined && timeoutMs > 0) timer = setTimeout(finish, timeoutMs)
     })
   }
 
+  /**
+   * Wake every waiting lane, GPU.1 first. Without the priority the lane that
+   * registered first (GPU.0) can take an entire 32-text producer batch on every
+   * wake-up, leaving the main lane with no batch to claim indefinitely; the
+   * main lane is a separate fast worker and must win some wakes.
+   */
   private notify(): void {
     const waiters = this.waiters.splice(0)
-    for (const wake of waiters) wake()
+    for (const entry of waiters) {
+      if (entry.main) entry.wake()
+    }
+    for (const entry of waiters) {
+      if (!entry.main) entry.wake()
+    }
   }
 
   private completeBatch(lane: Lane, batch: readonly Job[], vectors: number[][]): void {
@@ -999,6 +1186,9 @@ export class MultiLaneEmbedder {
       throw new Error(`embedding lane ${lane.device} returned ${Array.isArray(vectors) ? vectors.length : 'invalid'} vectors for ${batch.length} texts`)
     }
     const dimension = vectors[0]?.length
+    if (this.cpuReference !== undefined && dimension !== this.cpuReference.length) {
+      throw new Error(`embedding lane ${lane.device} returned a different width from the CPU reference`)
+    }
     if (vectors.some(vector => !validVector(vector) || vector.length !== dimension)) {
       throw new Error(`embedding lane ${lane.device} returned invalid vectors for ${batch.length} texts`)
     }
@@ -1042,7 +1232,7 @@ export class MultiLaneEmbedder {
     lane.lastError = message
     this.options.logger?.warn(`knowledge: embedding lane ${lane.device} failed and was disabled: ${message}`)
     void lane.worker.dispose().catch(() => {})
-    const live = this.lanes.filter(candidate => candidate !== lane && candidate.enabled && candidate.qualified)
+    const live = this.lanes.filter(candidate => candidate !== lane && candidate.enabled)
     for (const job of batch) {
       if (job.call.settled) continue
       if (live.length > 0 && job.attempts < 1) {

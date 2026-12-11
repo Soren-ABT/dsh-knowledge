@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
-import { MultiLaneEmbedder, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cudaRuntime, MultiLaneEmbedder, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
 
 const workerPath = fileURLToPath(new URL('./fixtures/fake-embed-worker.mjs', import.meta.url))
 
@@ -12,6 +12,7 @@ const roots: string[] = []
 const pools: MultiLaneEmbedder[] = []
 
 async function poolFor(lanes: string, options: {
+  modelDir?: string
   timeoutMs?: number
   python?: string
   env?: NodeJS.ProcessEnv
@@ -23,6 +24,7 @@ async function poolFor(lanes: string, options: {
   mainGpu?: boolean
   mainGpuMinFreeMiB?: number
   freeMainGpuMemory?: () => Promise<number>
+  cuda?: { python: string; workerPath: string; modelDir: string; batchSize?: number }
   warnings?: string[]
   npuAvailable?: boolean
 } = {}) {
@@ -32,7 +34,8 @@ async function poolFor(lanes: string, options: {
   const pids = join(root, 'pids.log')
   const pool = new MultiLaneEmbedder({
     python: options.python ?? process.execPath,
-    modelDir: root,
+    cuda: options.cuda,
+    modelDir: options.modelDir ?? root,
     workerPath,
     lanes,
     cores: options.cores,
@@ -61,6 +64,7 @@ async function poolFor(lanes: string, options: {
 
 interface RecordedBatch {
   device: string
+  modelDir: string | null
   texts: string[]
   allowMainGpu: string | null
   threads: string | null
@@ -253,6 +257,83 @@ describe('MultiLaneEmbedder', () => {
     await expect(pool.embed(['text-3'])).rejects.toThrow('disposed')
   }, 15_000)
 
+  it('does not starve the main lane when other lanes drain the queue', async () => {
+    const { pool } = await poolFor('main,cpu:2')
+    const texts = Array.from({ length: 80 }, (_, index) => `text-${index}`)
+    const vectors = await pool.embed(texts)
+    expect(vectors).toHaveLength(80)
+    const main = pool.status().lanes.find(lane => lane.device === 'GPU.1')
+    expect(main?.enabled).toBe(true)
+    expect(main?.qualified).toBe(true)
+    expect(main?.batches ?? 0).toBeGreaterThan(0)
+    expect(main?.completed ?? 0).toBeGreaterThan(0)
+  }, 20_000)
+
+  it('keeps the main lane fed across sequential producer batches', async () => {
+    const { pool } = await poolFor('main,cpu:2')
+    for (let callIndex = 0; callIndex < 20; callIndex += 1) {
+      const texts = Array.from({ length: 32 }, (_, index) => `text-${callIndex * 32 + index}`)
+      await pool.embed(texts)
+    }
+    const main = pool.status().lanes.find(lane => lane.device === 'GPU.1')
+    expect(main?.enabled).toBe(true)
+    expect(main?.batches ?? 0).toBeGreaterThan(0)
+    expect(main?.completed ?? 0).toBeGreaterThan(0)
+  }, 30_000)
+
+  it('bounds a wedged free-memory probe instead of parking the main lane forever', async () => {
+    const { pool } = await poolFor('main,cpu:1', {
+      mainGpuMinFreeMiB: 2048,
+      freeMainGpuMemory: () => new Promise<number>(() => {}),
+    })
+    const [vector] = await pool.embed(['text-1'])
+    expect(vector?.[0]).toBe(2)
+    const status = pool.status()
+    const main = status.lanes.find(lane => lane.device === 'GPU.1')
+    expect(main?.enabled).toBe(true)
+    expect(main?.blockedReason).toContain('did not answer')
+    expect(status.lanes.find(lane => lane.device === 'CPU')?.completed).toBe(1)
+  }, 20_000)
+
+  it('retries the main GPU lane with a sibling int8 model when the configured IR cannot compile', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-multilane-fallback-'))
+    roots.push(root)
+    const configured = join(root, 'model')
+    const int8 = join(root, 'model-int8')
+    await mkdir(configured, { recursive: true })
+    await mkdir(int8, { recursive: true })
+    await writeFile(join(int8, 'openvino_model.xml'), '<net/>')
+    const warnings: string[] = []
+    const { pool, log } = await poolFor('main,cpu:1', {
+      modelDir: configured,
+      warnings,
+      env: { FAKE_EMBED_FAIL_MODEL_BASENAME: 'model' },
+    })
+    const [vector] = await pool.embed(['text-1'])
+    expect(vector?.[0]).toBe(2)
+    const status = pool.status()
+    const main = status.lanes.find(lane => lane.device === 'GPU.1')
+    expect(main?.enabled).toBe(true)
+    expect(main?.qualified).toBe(true)
+    expect(main?.modelDir).toBe(int8)
+    expect(warnings.some(message => message.includes('failed to qualify') && message.includes('retrying with'))).toBe(true)
+    expect(batches(log).some(batch => batch.device === 'main' && batch.modelDir === int8)).toBe(true)
+  }, 15_000)
+
+  it('reports the worker stderr in a disabled lane and its warning log', async () => {
+    const warnings: string[] = []
+    const { pool } = await poolFor('main,cpu:1', {
+      warnings,
+      env: { FAKE_EMBED_DISABLE_DEVICE: 'main', FAKE_EMBED_STDERR: '[GPU] Failed to select implementation for Convert_55219' },
+    })
+    const [vector] = await pool.embed(['text-1'])
+    expect(vector?.[0]).toBe(2)
+    const main = pool.status().lanes.find(lane => lane.device === 'GPU.1')
+    expect(main?.enabled).toBe(false)
+    expect(main?.lastError).toContain('Convert_55219')
+    expect(warnings.some(message => message.includes('embedding lane GPU.1 disabled:') && message.includes('Convert_55219'))).toBe(true)
+  }, 15_000)
+
   it('runs the main GPU lane in its own worker with the opt-in env', async () => {
     const { pool, log, pids } = await poolFor('main')
     const [vector] = await pool.embed(['text-9'])
@@ -291,19 +372,64 @@ describe('MultiLaneEmbedder', () => {
 
   it('parks the main lane while paused and resumes it', async () => {
     const { pool } = await poolFor('main,cpu:1', { cores: 8, cpuReserve: 4, cpuThreads: 4 })
+    await pool.embed(Array.from({ length: 16 }, (_, index) => `text-${index}`))
+    const before = pool.status().lanes.find(lane => lane.device === 'GPU.1')!.completed
+    const cpuBefore = pool.status().lanes.find(lane => lane.device === 'CPU')!.completed
     pool.pauseMainGpu()
     await pool.embed(['text-1'])
     let status = pool.status()
     expect(status.mainGpuAllowed).toBe(false)
-    expect(status.lanes.find(lane => lane.device === 'GPU.1')?.completed).toBe(0)
-    expect(status.lanes.find(lane => lane.device === 'CPU')?.completed).toBe(1)
+    expect(status.lanes.find(lane => lane.device === 'GPU.1')?.completed).toBe(before)
+    expect(status.lanes.find(lane => lane.device === 'CPU')?.completed).toBe(cpuBefore + 1)
 
     pool.resumeMainGpu()
     status = pool.status()
     expect(status.mainGpuAllowed).toBe(true)
     await pool.embed(Array.from({ length: 16 }, (_, index) => `text-${index}`))
-    expect(pool.status().lanes.find(lane => lane.device === 'GPU.1')?.completed).toBeGreaterThan(0)
+    expect(pool.status().lanes.find(lane => lane.device === 'GPU.1')?.completed).toBeGreaterThan(before)
   }, 15_000)
+
+  it('admits a cold GPU only after the reserve recovers and checks it against CPU', async () => {
+    let free = 1
+    const { pool, log } = await poolFor('main,cpu:1', { mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => free })
+    await pool.embed(['text-1'])
+    expect(batches(log).some(row => row.device === 'main')).toBe(false)
+    free = 8192
+    pool.setOcrActive(true)
+    pool.setOcrActive(false)
+    await pool.embed(['text-2', 'text-3'])
+    await vi.waitFor(() => expect(pool.status().lanes[0]?.calibrated).toBe(true), { timeout: 4000 })
+    await pool.embed(['text-4', 'text-5'])
+    expect(pool.status().lanes[0]?.completed).toBeGreaterThan(0)
+  }, 15_000)
+
+  it('uses an explicitly configured CUDA worker and rejects untrusted relative paths', async () => {
+    expect(cudaRuntime(workerPath, { DSH_KNOWLEDGE_CUDA_PYTHON: 'python', DSH_KNOWLEDGE_CUDA_MODEL_DIR: '/m' })).toBeUndefined()
+    const { pool, log } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },
+    })
+    const vectors = await pool.embed(Array.from({ length: 64 }, (_, index) => `text-${index}`))
+    expect(vectors.map(v => v[0])).toEqual(Array.from({ length: 64 }, (_, i) => i + 1))
+    expect(pool.status().lanes[0]).toMatchObject({ backend: 'cuda', calibrated: true })
+    expect(recordedTexts(log).some(row => row.device === 'main' && row.texts.length === 32)).toBe(true)
+  })
+
+  it('never serves alternate weights without a qualified reference', async () => {
+    const { pool, log } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      env: { FAKE_EMBED_DISABLE_DEVICE: 'cpu' },
+    })
+    await expect(pool.embed(['text-1'])).rejects.toThrow('CPU reference')
+    expect(recordedTexts(log)).toHaveLength(0)
+  })
+
+  it('falls back from a missing CUDA runtime to OpenVINO with calibration', async () => {
+    const { pool } = await poolFor('main,cpu:1', {
+      cuda: { python: join(tmpdir(), 'missing-cuda-python'), workerPath, modelDir: '/models/native' },
+    })
+    await pool.embed(['text-1', 'text-2'])
+    expect(pool.status().lanes[0]).toMatchObject({ backend: 'openvino', calibrated: true, completed: 2 })
+  })
 
   it('calibrates a matching accelerator lane against the CPU reference', async () => {
     const { pool } = await poolFor('igpu,cpu:1')

@@ -11,12 +11,16 @@ const device = process.argv[3] ?? 'cpu'
 const logFile = process.env.FAKE_EMBED_LOG
 const pidFile = process.env.FAKE_EMBED_PID_FILE
 if (pidFile !== undefined) appendFileSync(pidFile, `${process.pid}\n`)
+if (process.env.FAKE_EMBED_STDERR !== undefined) process.stderr.write(process.env.FAKE_EMBED_STDERR + '\n')
 if (process.env.FAKE_EMBED_DISABLE_DEVICE === device) process.exit(2)
+if (device === 'main' && process.env.FAKE_EMBED_FAIL_MODEL_BASENAME !== undefined
+  && process.argv[2]?.split('/').at(-1) === process.env.FAKE_EMBED_FAIL_MODEL_BASENAME) process.exit(2)
 
 function record(texts) {
   if (logFile === undefined) return
   appendFileSync(logFile, JSON.stringify({
     device,
+    modelDir: process.argv[2] ?? null,
     texts,
     allowMainGpu: process.env.DSH_KNOWLEDGE_ALLOW_MAIN_GPU ?? null,
     threads: process.env.INFERENCE_NUM_THREADS ?? null,
