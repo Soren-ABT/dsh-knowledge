@@ -70,10 +70,10 @@ it('accepts a final record without a newline and verifies an unconfirmed cached 
 })
 
 it('isolates two active pulls of one model by endpoint and cancels only the selected job', async () => {
-  const model = 'two-locations', bases = ['https://first.test', 'https://second.test']
+  const model = 'two-locations', bases = ['https://fixture.test/first', 'https://fixture.test/second']
   let second!: () => void
   const send = vi.fn(async (input: string, init: RequestInit) => {
-    if (input.includes('first.test')) return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }))
+    if (input.includes('/first/')) return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }))
     await new Promise<void>(done => { second = done })
     return new Response('{"status":"success"}')
   })
@@ -82,7 +82,10 @@ it('isolates two active pulls of one model by endpoint and cancels only the sele
     const first = startOllamaPull(model, bases[0]!), same = startOllamaPull(model + ':latest', bases[0]! + '/')
     expect(first.jobId).toBe(same.jobId)
     const other = startOllamaPull(model, bases[1]!)
-    expect(activeOllamaPulls().filter(job => job.model === model)).toHaveLength(2)
+    const restored = activeOllamaPulls().filter(job => job.model === model)
+    expect(restored.map(job => job.endpoint)).toEqual([first.endpoint, other.endpoint])
+    expect(new Set(restored.map(job => job.endpoint)).size).toBe(2)
+    expect(JSON.stringify(restored)).not.toMatch(/\/first|\/second/)
     expect(send).toHaveBeenCalledTimes(2)
     cancelOllamaPull(model, first.jobId)
     await Promise.all([first.task, same.task])

@@ -6936,13 +6936,14 @@ export class KnowledgeService extends Service {
 
   private readonly pullTasks = new Set<Promise<void>>()
 
-  startOllamaPull(model: string, baseUrl: string): { jobId: string; task: Promise<void> } {
+  startOllamaPull(model: string, baseUrl: string): ReturnType<typeof startOllamaPullHelper> {
     this.assertProcessingActive()
-    const { task, jobId } = startOllamaPullHelper(model, baseUrl)
+    const result = startOllamaPullHelper(model, baseUrl)
+    const { task } = result
     this.pullTasks.add(task)
     const clear = () => { this.pullTasks.delete(task) }
     void task.then(clear, clear)
-    return { jobId, task }
+    return result
   }
 
   async pullOllamaModel(model: string, baseUrl: string): Promise<void> {

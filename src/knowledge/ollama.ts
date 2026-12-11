@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ollamaBase } from '../ollama-endpoint.js'
 import { nativeState } from './native-scope.js'
 import { errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
@@ -41,6 +41,10 @@ class OllamaPulls {
 }
 const idleStatus = (): OllamaPullStatus => ({ status: 'idle', progress: 0, message: '' })
 
+function displayServer(endpoint: string): string {
+  const { origin, pathname } = new URL(endpoint)
+  return pathname === '/' ? origin : origin + ' · ' + createHash('sha256').update(endpoint).digest('hex').slice(0, 12)
+}
 function modelTag(model: string): string {
   const name = model.trim()
   return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : name + ':latest'
@@ -97,12 +101,12 @@ export async function deleteOllamaModel(model: string, baseUrl: string): Promise
  * swallowed) and rethrow. {@link cancelOllamaPull} aborts the stream; the
  * partial download stays in Ollama's store (it resumes on the next pull).
  */
-export function startOllamaPull(model: string, baseUrl: string): { jobId: string; task: Promise<void> } {
+export function startOllamaPull(model: string, baseUrl: string): { jobId: string; endpoint: string; task: Promise<void> } {
   const { jobs, latest } = nativeState(OllamaPulls)
   const endpoint = ollamaBase(baseUrl)
   const key = JSON.stringify([endpoint, modelTag(model)])
   const prior = latest.get(key)
-  if (prior?.task && !prior.controller?.signal.aborted) return { jobId: prior.jobId, task: prior.task }
+  if (prior?.task && !prior.controller?.signal.aborted) return { jobId: prior.jobId, endpoint: displayServer(endpoint), task: prior.task }
   const jobId = randomUUID()
   const controller = new AbortController()
   const job: PullJob = { jobId, model, endpoint, controller, status: { status: 'pulling', progress: 0, message: '' } }
@@ -174,7 +178,7 @@ export function startOllamaPull(model: string, baseUrl: string): { jobId: string
       if (jobs.size <= 256) break
     }
   })
-  return { jobId, task: job.task }
+  return { jobId, endpoint: displayServer(endpoint), task: job.task }
 }
 
 export async function pullOllamaModel(model: string, baseUrl: string): Promise<void> {
@@ -188,5 +192,5 @@ export function cancelOllamaPull(model: string, jobId?: string): void {
 
 export function activeOllamaPulls(): Array<{ jobId: string; model: string; endpoint: string } & OllamaPullStatus> {
   return [...nativeState(OllamaPulls).jobs.values()].filter(job => job.controller && !job.controller.signal.aborted)
-    .map(({ jobId, model, endpoint, status }) => ({ jobId, model, endpoint: new URL(endpoint).origin, ...status }))
+    .map(({ jobId, model, endpoint, status }) => ({ jobId, model, endpoint: displayServer(endpoint), ...status }))
 }

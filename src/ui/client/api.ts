@@ -772,7 +772,7 @@ export class KnowledgeApi {
     return this.call('GET', `/local-ollama/tags?baseUrl=${encodeURIComponent(baseUrl)}`)
   }
 
-  pullOllamaModel(model: string, baseUrl: string): Promise<{ started: boolean; jobId: string }> {
+  pullOllamaModel(model: string, baseUrl: string): Promise<{ started: boolean; jobId: string; endpoint: string }> {
     return this.call('POST', '/local-ollama/pull', { model, baseUrl })
   }
 

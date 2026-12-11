@@ -930,9 +930,9 @@ async function route(
       // Fire-and-forget with status polling (same posture as local models).
       return withModelEndpoint(body.baseUrl, user, url => {
         try { ollamaBase(url) } catch { throw new InvalidRequestError('Invalid Ollama endpoint') }
-        const { jobId, task } = service.startOllamaPull(model, url)
+        const { jobId, endpoint, task } = service.startOllamaPull(model, url)
         void task.catch(() => {})
-        return { started: true, jobId }
+        return { started: true, jobId, endpoint }
       })
     }
     if (segments[1] === 'pull' && method === 'DELETE') {

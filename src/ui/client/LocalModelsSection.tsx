@@ -301,10 +301,10 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setOllamaBusy(true)
     setError(null)
     try {
-      const { jobId } = await api.pullOllamaModel(model, endpoint)
+      const { jobId, endpoint: label } = await api.pullOllamaModel(model, endpoint)
       setPullingModels(prev => prev.some(p => p.jobId === jobId)
         ? prev
-        : [...prev, { model, jobId, endpoint, status: 'pulling', progress: 0, message: '' }])
+        : [...prev, { model, jobId, endpoint: label, status: 'pulling', progress: 0, message: '' }])
     } catch (err) {
       if (owner.current === target) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
     } finally {
