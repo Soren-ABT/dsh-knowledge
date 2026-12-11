@@ -47,22 +47,80 @@ def packed_attention(module, query, key, value, attention_mask, scaling, offsets
     return output.unsqueeze(0), None
 
 
+def forward_packed(ids, positions, offsets, longest, dummy=False):
+    hidden = model(
+        input_ids=ids, position_ids=positions, attention_mask={"full_attention": None},
+        offsets=offsets, longest=longest, use_cache=False,
+    ).last_hidden_state
+    ends = offsets[1:-1] if dummy else offsets[1:]
+    rows = hidden[0, ends - 1]
+    return torch.nn.functional.normalize(rows.float(), dim=-1)
+
+
+class GraphCache:
+    """Bounded CUDA replay for one serial worker, with shared scratch storage."""
+
+    def __init__(self):
+        self.graphs = {}
+        self.stream = torch.cuda.Stream()
+        self.pool = torch.cuda.graph_pool_handle()
+        self.stream.wait_stream(torch.cuda.current_stream())
+
+    def run(self, items, lengths, size):
+        # One independent dummy passage rounds the token count up to the
+        # next bucket. Its rows are never returned or attended to by real text.
+        padding = size - sum(lengths)
+        spans = [*lengths, padding]
+        values = [
+            torch.tensor([list(chain.from_iterable(items)) + [0] * padding]),
+            torch.tensor([list(chain.from_iterable(map(range, spans)))]),
+            torch.tensor(list(accumulate(spans, initial=0)), dtype=torch.int32),
+        ]
+        with torch.cuda.stream(self.stream):
+            if size not in self.graphs:
+                static = [value.to("cuda:0") for value in values]
+                reference = forward_packed(*static, 512, True).cpu()
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, pool=self.pool, stream=self.stream):
+                    output = forward_packed(*static, 512, True)
+                graph.replay()
+                if not torch.allclose(output.cpu(), reference, rtol=1e-3, atol=1e-4):
+                    raise ValueError("CUDA graph capture changed output")
+                self.graphs[size] = graph, static, output
+            graph, static, output = self.graphs[size]
+            for target, source in zip(static, values):
+                target.copy_(source)
+            graph.replay()
+            # Finish the copy before any graph reuses the shared memory pool.
+            return output.cpu().numpy()
+
+
+graph_cache = None
+graph_enabled = os.environ.get("DSH_KNOWLEDGE_CUDA_GRAPHS", "1") == "1"
+
+
 @torch.inference_mode()
 def packed(texts):
+    global graph_cache, graph_enabled
     items = tokenizer(texts, truncation=True, max_length=512, return_attention_mask=False)["input_ids"]
     lengths = [len(item) for item in items]
     if not all(lengths):
         raise ValueError("Empty token sequence")
+    # Limit replay to the common batch and at most sixteen graph shapes.
+    if graph_enabled and len(items) == 16 and sum(lengths) < 4096:
+        try:
+            if graph_cache is None:
+                graph_cache = GraphCache()
+            return graph_cache.run(items, lengths, (sum(lengths) // 256 + 1) * 256)
+        except Exception as error:
+            graph_enabled = False
+            graph_cache = None
+            print(f"CUDA replay unavailable ({type(error).__name__})", file=sys.stderr, flush=True)
     # Restart RoPE at zero for every passage and pool its last real token.
     offsets = torch.tensor(list(accumulate(lengths, initial=0)), dtype=torch.int32, device="cuda:0")
     ids = torch.tensor([list(chain.from_iterable(items))], device="cuda:0")
     positions = torch.tensor([list(chain.from_iterable(map(range, lengths)))], device="cuda:0")
-    hidden = model(
-        input_ids=ids, position_ids=positions, attention_mask={"full_attention": None},
-        offsets=offsets, longest=max(lengths), use_cache=False,
-    ).last_hidden_state
-    rows = hidden[0, offsets[1:] - 1]
-    return torch.nn.functional.normalize(rows.float(), dim=-1).cpu().numpy()
+    return forward_packed(ids, positions, offsets, max(lengths)).cpu().numpy()
 
 
 # Keep older PyTorch/Transformers installations on SDPA. A CPU calibration
