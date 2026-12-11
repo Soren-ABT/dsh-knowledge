@@ -432,6 +432,14 @@ function requireTrustedKnowledgeMutation(req: IncomingMessage): void {
   }
 }
 
+function requireExistingGroup(service: KnowledgeService, user: SessionUser, group: unknown): void {
+  if (user.permissions.includes('settings') || group == null) return
+  if (typeof group !== 'string') throw new InvalidRequestError('group must be a string')
+  if (group.trim() && !service.listGroups().includes(group.trim())) {
+    throw new AuthError(403, 'forbidden', 'Only an administrator can create a group')
+  }
+}
+
 async function canAccessDocument(service: KnowledgeService, user: SessionUser, documentId: string): Promise<boolean> {
   if (typeof service.canAccessDocument !== 'function') return true
   return service.canAccessDocument(user, documentId)
@@ -988,7 +996,7 @@ async function route(
         ? { conflict: bodyRequest.conflict }
         : {}),
       ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
-    })
+    }, undefined, user)
   }
 
   // /bases
@@ -1035,6 +1043,7 @@ async function route(
         const request: CreateBaseRequest = user.permissions.includes('settings')
           ? raw
           : { ...raw, config: { shared: false, ownerId: user.id } }
+        requireExistingGroup(service, user, request.group)
         return service.createBaseFor(user, request)
       }
       return undefined
@@ -1065,6 +1074,7 @@ async function route(
         if (typeof config === 'object' && config !== null && (config as { ownerId?: unknown }).ownerId !== undefined) {
           throw new InvalidRequestError('base ownership cannot be changed through an update')
         }
+        requireExistingGroup(service, user, body.group)
         const updated = await service.renameBase(baseId, body as unknown as UpdateBaseRequest)
         // Rename is available to a base owner without `settings`, but the raw
         // base record carries server credentials and source coordinates. Return
@@ -1116,6 +1126,7 @@ async function route(
         if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, baseId)) {
           throw new AuthError(403, 'forbidden', 'You can only add files to your own private base')
         }
+        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
         const bodyRequest = body as Partial<AddFilesRequest>
         // A malformed body is a client mistake, not a missing endpoint: returning
         // `undefined` here fell through to the "no route" 404, which sends the
@@ -1147,7 +1158,7 @@ async function route(
           files,
           ...(conflict !== undefined ? { conflict } : {}),
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
-        }, quota)
+        }, quota, user)
         if (conflict === 'detect' && files.some(file => file.contentBase64 === undefined)) return add()
         if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
           const limit = service.storageLimitFor(user.id)
@@ -1248,6 +1259,7 @@ async function route(
             ? { ...doc, childCount: counts.get(doc.id) ?? 0 } : doc, user))
         }
         if (method === 'POST') {
+          if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
           if (typeof body.url === 'string') {
             return service.addUrlDocument({
               baseId,
@@ -1273,7 +1285,7 @@ async function route(
                 : {}),
               ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
               contentBase64: request.contentBase64,
-            }, quotaApplies ? await service.beginStorageQuota(user.id) : undefined)
+            }, quotaApplies ? await service.beginStorageQuota(user.id) : undefined, user)
           }
           const textRequest = {
             baseId,
@@ -1301,12 +1313,14 @@ async function route(
       return undefined
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
-      return service.reindexDocuments(readIds(body))
+      const ids = readIds(body)
+      for (const id of ids) if (!(await canAccessDocument(service, user, id))) throw new NotFoundError('document not found')
+      return service.reindexDocuments(ids)
     }
     const documentId = segments[1]
     // Citations, chunk previews, evidence and the original file all flow
     // through here: a document the user may not read does not exist for them.
-    if (method === 'GET' && !(await canAccessDocument(service, user, documentId))) {
+    if (method !== 'DELETE' && !(await canAccessDocument(service, user, documentId))) {
       throw new NotFoundError('document not found')
     }
     if (segments.length === 4 && segments[2] === 'artifacts' && method === 'GET') {
@@ -1331,12 +1345,6 @@ async function route(
       return undefined
     }
     if (segments.length === 3) {
-      // Sync routes act on one document and must respect the same read access
-      // as the document routes; otherwise a sync operator can rescan or retune
-      // a document their account cannot read.
-      if ((segments[2] === 'rescan' || segments[2] === 'sync-settings') && !(await canAccessDocument(service, user, documentId))) {
-        throw new NotFoundError('document not found')
-      }
       if (segments[2] === 'cancel' && method === 'POST') return service.cancelProcessing(documentId)
       if (segments[2] === 'evidence' && method === 'GET') {
         const pageIndex = strictIntQuery(query, 'pageIndex', 0, 100_000)

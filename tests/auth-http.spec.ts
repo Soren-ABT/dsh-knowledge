@@ -696,6 +696,18 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(value.acl?.hidden).toBeGreaterThanOrEqual(1)
   }, 30_000)
 
+  it('requires the base directory grant even for internal notes in a restricted share', async () => {
+    const { service, root, engineeringBaseId, noteId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const user = service.auth.userForToken(tokenFromCookie(alice)!)!
+    expect((await service.search({ query: 'needle', baseId: engineeringBaseId })).hits).toHaveLength(0)
+    expect(await service.canAccessDocument(undefined, noteId)).toBe(false)
+    await service.renameBase(engineeringBaseId, { config: { smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'HR', localRoot: '/srv/hr' } } })
+    expect((await service.filterDocumentIds(user, [noteId])).size).toBe(0)
+    expect((await call(root, 'GET', `/documents/${noteId}`, { cookie: alice })).status).toBe(404)
+    expect((await service.searchAuthorized(user, { query: 'needle', baseId: engineeringBaseId })).hits).toHaveLength(0)
+  })
+
   it('keeps private-base progress, restore and ownership scoped to the owner', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
@@ -734,6 +746,23 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const carolUser = service.auth.userForToken(tokenFromCookie(carol)!)!
     const aliceUser = service.auth.userForToken(tokenFromCookie(alice)!)!
     const privateDocumentId = (ownedDocs.body.value as Array<{ id: string }>)[0]!.id
+    const nameCollision = { fileName: 'diary.md', contentBase64: Buffer.from('irrelevant').toString('base64'), conflict: 'keep' }
+    const probes = [
+      call(root, 'PATCH', `/documents/${privateDocumentId}`, { cookie: bob, body: {} }),
+      call(root, 'POST', `/documents/${privateDocumentId}/reindex`, { cookie: bob, body: {} }),
+      call(root, 'POST', `/bases/${privateBaseId}/documents`, { cookie: bob, body: nameCollision }),
+      call(root, 'POST', `/bases/${privateBaseId}/files-batch`, { cookie: bob, body: { files: [nameCollision], conflict: 'detect' } }),
+      call(root, 'POST', '/import', { cookie: bob, body: { baseId: privateBaseId, files: [nameCollision] } }),
+    ]
+    for (const response of await Promise.all(probes)) {
+      expect(response.status).toBe(404)
+      expect(JSON.stringify(response.body)).not.toContain('needle private')
+    }
+    expect((await call(root, 'POST', '/bases', { cookie: alice, body: { name: 'another', group: 'injected' } })).status).toBe(403)
+    expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { group: 'injected' } })).status).toBe(403)
+    expect(service.listGroups()).not.toContain('injected')
+    await service.createGroup('existing')
+    expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { group: 'existing' } })).status).toBe(200)
     expect((await service.filterDocumentIds(carolUser, [privateDocumentId])).size).toBe(0)
     expect((await service.filterDocumentIds(aliceUser, [privateDocumentId])).has(privateDocumentId)).toBe(true)
 

@@ -715,6 +715,8 @@ export class KnowledgeService extends Service {
 
   /** Operator-visible state for the global processing pause. Reads/searches
    *  stay available while paused; this describes what is stopped. */
+  get processingSignal(): AbortSignal { return this.processingGate.signal }
+
   processingStatus(): {
     paused: boolean
     pausedAt?: number
@@ -2649,7 +2651,7 @@ export class KnowledgeService extends Service {
     })
   }
 
-  async addFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument & { skipped?: boolean }> {
+  async addFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota, actor?: SessionUser): Promise<KnowledgeDocument & { skipped?: boolean }> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
@@ -2690,7 +2692,10 @@ export class KnowledgeService extends Service {
       // already persisted) and a failed parse (the raw source remains for an
       // explicit reindex).
       const duplicate = store.findDocumentBySourceHash(request.baseId, sourceHash)
-      if (duplicate !== undefined) return { skippedDoc: duplicate }
+      if (duplicate !== undefined) {
+        if (actor && !await this.canAccessDocument(actor, duplicate.id)) throw new NotFoundError('document not found')
+        return { skippedDoc: duplicate }
+      }
       // Re-run the conflict check against the freshest document list (a
       // concurrent add may have landed since the first pass above).
       const conflictStrategyNow = request.conflict ?? this.getConfigFor(request.baseId).conflictStrategy
@@ -2700,11 +2705,13 @@ export class KnowledgeService extends Service {
         // so the UI can tell the user instead of silently dropping the file.
         const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
+          if (actor && !await this.canAccessDocument(actor, existing.id)) throw new NotFoundError('document not found')
           return { skippedDoc: existing }
         }
       } else {
         const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
+          if (actor && !await this.canAccessDocument(actor, existing.id)) throw new NotFoundError('document not found')
           if (conflictStrategyNow === 'replace') {
             // Parse outside the lock. Keep the old document, ACL and raw
             // bytes live until the entire candidate has passed validation.
@@ -2966,7 +2973,7 @@ export class KnowledgeService extends Service {
    * contents (names alone suffice); a clean detect returns `clean` so the
    * caller re-submits with contents under the rename strategy.
    */
-  async addFiles(request: AddFilesRequest, quota?: ImportQuota): Promise<AddFilesResult> {
+  async addFiles(request: AddFilesRequest, quota?: ImportQuota, actor?: SessionUser): Promise<AddFilesResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
@@ -2985,6 +2992,12 @@ export class KnowledgeService extends Service {
     }
     const uniqueConflicts = [...new Set(conflicts)]
     if (request.conflict === 'detect') {
+      if (actor && this.authMode === 'ad') {
+        for (const name of uniqueConflicts) {
+          const doc = store.findDocumentByFileName(request.baseId, name)
+          if (doc && !await this.canAccessDocument(actor, doc.id)) throw new NotFoundError('document not found')
+        }
+      }
       if (uniqueConflicts.length > 0) return { status: 'conflicts', conflicts: uniqueConflicts }
       // No contents in the detect round → nothing to add yet.
       if (request.files.some(file => file.contentBase64 === undefined)) return { status: 'clean' }
@@ -3000,7 +3013,7 @@ export class KnowledgeService extends Service {
         ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
         contentBase64: file.contentBase64 ?? '',
         ...(strategy !== undefined ? { conflict: strategy } : {}),
-      }, quota)
+      }, quota, actor)
       accepted.push({
         id: doc.id,
         title: doc.title,
@@ -3017,7 +3030,7 @@ export class KnowledgeService extends Service {
    * default exists yet, one is created (named after the first file) and saved
    * as the default so every later bare import reuses it.
    */
-  async addFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota): Promise<DefaultImportResult> {
+  async addFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota, actor?: SessionUser): Promise<DefaultImportResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (request.files.length === 0) throw new Error('import requires at least one file')
@@ -3032,13 +3045,14 @@ export class KnowledgeService extends Service {
       if (existing === undefined) throw new NotFoundError(`knowledge base not found: ${request.baseId}`)
       base = existing
     }
+    if (actor && !await this.canAccessBase(actor, base.id)) throw new NotFoundError('knowledge base not found')
     await this.processingGate.wait(base.id)
     const result = await this.addFiles({
       baseId: base.id,
       files: request.files,
       ...(request.conflict !== undefined ? { conflict: request.conflict } : {}),
       ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
-    }, quota)
+    }, quota, actor)
     return { ...result, baseId: base.id, baseName: base.name, baseCreated }
   }
 
@@ -6793,6 +6807,12 @@ export class KnowledgeService extends Service {
   ): Promise<SearchResult> {
     request = this.scopedToVisibleBases(user, request)
     if (this.authMode !== 'ad') return this.searchEngine.search(request, execution)
+    // Remove unreachable bases before selecting endpoints or invoking inference.
+    const scope = request.baseId !== undefined ? [request.baseId] : request.baseIds ?? this.requireStore().listBases().map(base => base.id)
+    const visible = await this.accessibleBases(user, scope)
+    if (request.baseId === undefined || !visible.has(request.baseId)) {
+      request = { ...request, baseId: undefined, baseIds: scope.filter(id => visible.has(id)) }
+    }
     const startedAt = Date.now()
     // Security wins over latency: resolve every candidate before retrieval so
     // a denied passage can never reach the reranker. The old postfilter ranked
@@ -6843,7 +6863,16 @@ export class KnowledgeService extends Service {
     // Ownership is a separate boundary from folder and item ACLs.
     const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
     if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
-    return this.access.allowedRows(user, candidates)
+    const visible = await this.accessibleBases(user, candidates.map(doc => doc.baseId))
+    return this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)))
+  }
+
+  private async accessibleBases(user: SessionUser | undefined, ids: readonly string[]): Promise<Set<string>> {
+    const visible = new Set<string>()
+    await Promise.all([...new Set(ids)].map(async id => {
+      if (user ? await this.canAccessBase(user, id) : this.baseVisibleToService(id)) visible.add(id)
+    }))
+    return visible
   }
 
   /** Private-base ownership: unowned bases and shared catalog entries are open. */
@@ -6858,7 +6887,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const document = store.getDocument(documentId)
     if (document === undefined) return false
-    if (!this.ownerAllows(user, store.getBase(document.baseId))) return false
+    if (!(user ? await this.canAccessBase(user, document.baseId) : this.baseVisibleToService(document.baseId))) return false
     if (this.authMode !== 'ad') return true
     return (await this.access.allowed(user, [documentId])).has(documentId)
   }

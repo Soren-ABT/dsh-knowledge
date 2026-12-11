@@ -199,7 +199,7 @@ export async function buildAutoRetrieveMessage(
     // opted-out base must fail closed instead of searching other bases.
     const scope = knowledge.resolveInvocationScope()
     const namedBase = findNamedBase(scope.all, text)
-    const scopedBases = scope.enabled
+    const scopedBases = scope.enabled.filter(base => knowledge.baseVisibleToService?.(base.id) !== false)
     if (scopedBases.length === 0) return undefined
     // A profile can turn off automatic retrieval for the whole session.
     // A base may narrow that permission without widening the global scope.
@@ -300,9 +300,12 @@ export async function buildAutoRetrieveMessage(
       : knowledge.rerankSettings(bases)
     let ranked = scored
     let scoreKind: 'lexical' | 'rerank' = 'lexical'
-    if (rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1) {
+    const epoch = knowledge.processingSignal
+    if (!epoch?.aborted && rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1) {
+      const rerankSignal = epoch ? AbortSignal.any([executionSignal, epoch]) : executionSignal
       try {
         const { rerankCandidates } = await import('../knowledge/rerank.js')
+        rerankSignal.throwIfAborted()
         const remainingMs = Math.ceil(deadlineAt - Date.now())
         if (remainingMs <= 0) throw new DOMException('auto-retrieve rerank deadline expired', 'TimeoutError')
         const rerankQuery = fitHeadTailToTokens(relevanceQuery, 128)
@@ -318,9 +321,9 @@ export async function buildAutoRetrieveMessage(
             timeoutMs: remainingMs,
             deadlineAt,
             retries: 0,
-            signal: executionSignal,
+            signal: rerankSignal,
           },
-        ), executionSignal)
+        ), rerankSignal)
         if (signal?.aborted) return undefined
         if (budgetSignal.aborted) throw abortReason(budgetSignal)
         const reranked = scored
