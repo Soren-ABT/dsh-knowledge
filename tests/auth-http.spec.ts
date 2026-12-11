@@ -10,7 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
@@ -113,6 +113,27 @@ function cookieOf(headers: Headers): string {
   const set = headers.getSetCookie()[0]
   if (set === undefined) throw new Error('missing Set-Cookie')
   return set.split(';')[0]!
+}
+
+/** Raw HTTP call so a test can forge the Host header (fetch always rewrites it). */
+function rawCall(root: string, path: string, headers: Record<string, string>): Promise<{ status: number; body: string }> {
+  const url = new URL(root)
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({
+      host: url.hostname,
+      port: url.port,
+      path: `${url.pathname}${path}`,
+      method: 'GET',
+      headers,
+    }, res => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { body += chunk })
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
 }
 
 async function login(root: string, username: string, password: string): Promise<string> {
@@ -459,6 +480,37 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.importJobs().some(job => job.baseId === engineeringBaseId)).toBe(false)
   }, 30_000)
 
+  it('accumulates repeated path imports into an unowned base against the importer', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-quota-cumulative-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'small.md'), `# small\n\n${'quota body '.repeat(20)}`)
+    // One import fits; a second import of the same small tree does not, because
+    // the documents created by the first import count against Dave's row.
+    service.setUserControls('dave', { storageLimitBytes: 8_000 })
+    const dave = await login(root, 'dave', 'dave-pw')
+    const importPath = () => call(root, 'POST', `/bases/${engineeringBaseId}/import-path`, {
+      cookie: dave,
+      body: { path: dir },
+    })
+
+    const before = await service.usageOverview()
+    const daveBefore = before.users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    const publicBefore = before.users.find(user => user.userId === 'public')?.storageBytes ?? 0
+
+    const first = await importPath()
+    expect(first.status, JSON.stringify(first.body)).toBe(200)
+    const usage = await service.usageOverview()
+    expect(usage.users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBeGreaterThan(daveBefore)
+    // Attribution moved off the unowned base's public row: the fixture's own
+    // public documents are unchanged while Dave's row grew.
+    expect(usage.users.find(user => user.userId === 'public')?.storageBytes ?? 0).toBe(publicBefore)
+
+    const second = await importPath()
+    expect(second.status, JSON.stringify(second.body)).toBe(413)
+    expect(second.body.error?.code).toBe('storage_quota_exceeded')
+  }, 30_000)
+
   it('never sends ACL-denied passages to the reranker', async () => {
     const { service, root, secretId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
@@ -759,6 +811,33 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
 })
 
 describe('trusted-local mutation CSRF boundary', () => {
+  it('rejects a rebinding Host with a matching Origin on reads, while loopback works', async () => {
+    const service = await mountService({ authMode: 'none' })
+    const root = await startServer(service)
+
+    // DNS rebinding: the attacker's name resolves to 127.0.0.1, so the browser
+    // sends a matching Origin but Host is not loopback. Origin == Host must not
+    // be enough, and reads must be guarded too.
+    const rebinding = await rawCall(root, '/bases', {
+      host: 'attacker.example',
+      origin: 'http://attacker.example',
+    })
+    expect(rebinding.status).toBe(403)
+    expect(JSON.parse(rebinding.body)).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+
+    // The normal loopback page keeps working, including a mutation with the
+    // panel header and a matching loopback Origin.
+    const read = await call(root, 'GET', '/bases')
+    expect(read.status).toBe(200)
+    const origin = new URL(root).origin
+    const mutation = await fetch(`${root}/bases`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1', origin },
+      body: JSON.stringify({ name: 'loopback' }),
+    })
+    expect(mutation.status, JSON.stringify(await mutation.clone().json())).toBe(200)
+  }, 30_000)
+
   it('rejects cross-origin state changes and accepts the same-origin panel header', async () => {
     const service = await mountService({ authMode: 'none' })
     const root = await startServer(service)

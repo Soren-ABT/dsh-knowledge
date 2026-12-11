@@ -76,6 +76,11 @@ export interface OcrPage {
   readonly width: number
   readonly height: number
   readonly words: readonly OcrWord[]
+  /** Installed traineddata set actually passed to tesseract. `ocrPageWords`
+   *  stamps the selection it used so callers can key a cache on what ran, not
+   *  on what the quote requested (a host with only `eng` installed recognizes
+   *  CJK with `eng` too). */
+  readonly languages?: readonly string[]
 }
 
 /** Parse tesseract's TSV word output and normalize every box to 0..1. */
@@ -151,14 +156,34 @@ export function selectTesseractLanguages(text: string, available: readonly strin
 }
 
 /**
- * Cache discriminator for OCR results. The recognition is script-dependent, so
- * a page recognized with `eng` alone cannot serve a later CJK quote: the CJK
- * glyphs were never in the selected language set. Include the requested script
- * set in the key so the second quote runs its own recognition (the installed
- * language subset is resolved inside `ocrPageWords`).
+ * The installed traineddata set tesseract will actually use for this quote.
+ * A CJK quote on a host without CJK traineddata resolves to `eng`; keying the
+ * cache on this selection (not the requested script) lets that recognition
+ * serve both scripts instead of re-running the page for a key that can never
+ * occur.
  */
-export function ocrLanguageKey(text: string): string {
-  return requestedTesseractLanguages(text).join('+')
+export async function selectedTesseractLanguages(text: string): Promise<string[]> {
+  // Reuse the cached binary probe: a host without tesseract must not spawn a
+  // `--list-langs` process on every citation click just to build a cache key.
+  if (!(await tesseractAvailable())) return selectTesseractLanguages(text, [])
+  return selectTesseractLanguages(text, await tesseractLanguages())
+}
+
+/** Pure form of {@link selectedTesseractLanguages}, for callers/tests that
+ *  already know the installed language list. */
+export function ocrLanguageKeyFrom(text: string, available: readonly string[]): string {
+  return selectTesseractLanguages(text, available).join('+')
+}
+
+/**
+ * Cache discriminator for OCR results, from the selected installed language
+ * set. Recognition is script-dependent when the needed traineddata exists: a
+ * page recognized with `eng` alone cannot serve a later CJK quote when
+ * `chi_sim` is installed, so that quote gets its own key. When the traineddata
+ * is absent the selection is just `eng` and the page result is reused.
+ */
+export async function ocrLanguageKey(text: string): Promise<string> {
+  return (await selectedTesseractLanguages(text)).join('+')
 }
 
 function normalizedCharacters(text: string): string[] {
@@ -341,8 +366,14 @@ async function tesseractLanguages(): Promise<string[]> {
 /** Test hook: forget the language probe. */
 export function resetTesseractLanguageCache(): void { tesseractLanguageProbe = undefined }
 
-/** Run the system tesseract binary on a rendered page image. */
-export async function ocrPageWords(png: Uint8Array, quotedText = ''): Promise<OcrPage | undefined> {
+/** Run the system tesseract binary on a rendered page image. `languages` is
+ *  the installed selection the caller already resolved (cache key); when
+ *  omitted it is resolved here. The returned page records the set that ran. */
+export async function ocrPageWords(
+  png: Uint8Array,
+  quotedText = '',
+  languages?: readonly string[],
+): Promise<OcrPage | undefined> {
   if (!(await tesseractAvailable())) return undefined
   await acquireTesseractSlot()
   let directory: string | undefined
@@ -350,15 +381,17 @@ export async function ocrPageWords(png: Uint8Array, quotedText = ''): Promise<Oc
     directory = await mkdtemp(join(tmpdir(), 'kb-citation-ocr-'))
     const imagePath = join(directory, 'page.png')
     await writeFile(imagePath, png)
-    const languages = selectTesseractLanguages(quotedText, await tesseractLanguages())
+    const selected = languages !== undefined && languages.length > 0
+      ? [...languages]
+      : await selectedTesseractLanguages(quotedText)
     const { stdout } = await run(
       'tesseract',
-      [imagePath, 'stdout', '--psm', '6', '-l', languages.join('+'), 'tsv'],
+      [imagePath, 'stdout', '--psm', '6', '-l', selected.join('+'), 'tsv'],
       { timeout: TESSERACT_TIMEOUT_MS, maxBuffer: MAX_TSV_BYTES, encoding: 'utf8' },
     )
     const size = readPngSize(png)
     if (size === undefined) return undefined
-    return parseOcrTsv(stdout, size.width, size.height)
+    return { ...parseOcrTsv(stdout, size.width, size.height), languages: selected }
   } catch (error) {
     return undefined
   } finally {

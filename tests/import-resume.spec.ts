@@ -166,7 +166,9 @@ describe('directory import resume', () => {
       kind: 'flat',
       baseId: base.id,
       path: await realpath(source),
+      importedBy: 'dave',
     })
+    expect((await records().list()).find(record => record.jobId === jobId)?.importedBy).toBe('dave')
     if (process.platform !== 'win32') {
       const info = await stat(join(recordsDirectory(), `${jobId}.json`))
       expect(info.mode & 0o777).toBe(0o600)
@@ -178,6 +180,11 @@ describe('directory import resume', () => {
     await waitFor(() => second.service.listDocuments(base.id).some(doc => doc.title === 'a.md'))
     await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`))
     expect(second.service.listDocuments(base.id).map(doc => doc.title).sort()).toEqual(['a.md'])
+    // The persisted importer survives the restart and lands on the stored row
+    // (the panel summary/detail shapes omit this internal attribution field).
+    const resumed = second.service.listDocuments(base.id)[0]!
+    const stored = (second.service as unknown as { store: { getDocument(id: string): KnowledgeDocument | undefined } }).store.getDocument(resumed.id)
+    expect(stored?.importedBy).toBe('dave')
   }, 30_000)
 
   it('resumes a tree import through a fresh service mount using the persisted source id', async () => {

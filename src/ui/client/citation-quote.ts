@@ -52,9 +52,16 @@ export function quoteFromBlockquote(blockquote: Element): string | undefined {
   const clone = withoutLinks(blockquote)
   const children = Array.from(clone.children)
   // Normal tool layout: quote paragraph(s) followed by one source paragraph.
+  // Scan backward and stop at the first source-like child (the LAST one in
+  // document order). Continuing to the earliest match let source-like text
+  // inside an earlier quoted paragraph truncate the quote before the real
+  // source line.
   let sourceIndex = children.length
   for (let index = children.length - 1; index >= 0; index -= 1) {
-    if (looksLikeSourceLine(children[index]!)) sourceIndex = index
+    if (looksLikeSourceLine(children[index]!)) {
+      sourceIndex = index
+      break
+    }
   }
   if (sourceIndex > 0) {
     const quote = quoteText(children.slice(0, sourceIndex).map(child => child.textContent ?? '').join(' '))

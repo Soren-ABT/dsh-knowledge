@@ -65,7 +65,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { matchOcrCitation, OcrCapacityError, ocrLanguageKey, ocrPageWords, type OcrPage } from './citation-ocr.js'
+import { matchOcrCitation, OcrCapacityError, ocrPageWords, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
   matchCitation,
@@ -295,6 +295,8 @@ interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
   kind: 'directory' | 'reindex'
+  /** Signed-in importer for a directory job; stamped on created documents. */
+  readonly importedBy?: string
   cancelled: boolean
   imported: number
   skipped: number
@@ -1186,7 +1188,7 @@ export class KnowledgeService extends Service {
         // sync, a delete, or a source repoint on the same base.
         await this.withDirectorySyncLock(record.baseId, async () => {
           const started = await this.startFlatDirectoryImport(
-            { baseId: record.baseId, path: canonical },
+            { baseId: record.baseId, path: canonical, ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}) },
             { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt, files },
           )
           try {
@@ -1212,6 +1214,7 @@ export class KnowledgeService extends Service {
         canonical,
         record.parentDirectoryId,
         { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
+        record.importedBy,
       ))
     } catch (error) {
       if (this.store?.getBase(record.baseId) === undefined) {
@@ -2676,12 +2679,14 @@ export class KnowledgeService extends Service {
       errors: [],
       done: false,
       startedAt: resume?.startedAt ?? Date.now(),
+      ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
     })
     await this.rememberResumeJob({
       jobId,
       kind: 'flat',
       baseId: request.baseId,
       path,
+      ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
       attempts: resume?.attempts ?? 0,
       ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
     })
@@ -2961,7 +2966,7 @@ export class KnowledgeService extends Service {
             }
           }
           try {
-            const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched)
+            const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy)
             known.set(this.sourcePathKey(file), { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
             job.imported += 1
             failedByIndex[index] = undefined
@@ -3030,8 +3035,15 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Create a directory container item (no chunks) under an optional parent. */
-  async createDirectory(baseId: string, title: string, parentDirectoryId?: string): Promise<KnowledgeDocument> {
+  /** Create a directory container item (no chunks) under an optional parent.
+   *  `importedBy` is set only by directory/path imports so usage attribution
+   *  follows the sync operator rather than the (possibly absent) base owner. */
+  async createDirectory(
+    baseId: string,
+    title: string,
+    parentDirectoryId?: string,
+    importedBy?: string,
+  ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const document: KnowledgeDocument = {
       id: crypto.randomUUID(),
@@ -3039,6 +3051,7 @@ export class KnowledgeService extends Service {
       title: title.trim() || 'directory',
       sourceType: 'directory',
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
+      ...(importedBy !== undefined ? { importedBy } : {}),
       charCount: 0,
       chunkCount: 0,
       createdAt: Date.now(),
@@ -3054,8 +3067,9 @@ export class KnowledgeService extends Service {
     baseId: string,
     path: string,
     parentDirectoryId?: string,
+    importedBy?: string,
   ): Promise<DirectoryImportResult> {
-    return this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId))
+    return this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId, undefined, importedBy))
   }
 
   private async importDirectoryTreeUnlocked(
@@ -3063,8 +3077,9 @@ export class KnowledgeService extends Service {
     path: string,
     parentDirectoryId?: string,
     resume?: { jobId: string; attempts: number; startedAt: number },
+    importedBy?: string,
   ): Promise<DirectoryImportResult> {
-    const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId)
+    const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy)
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // Persist the canonical source identity (prepareDirectoryImport resolved
     // it) before the first file is read. The record carries the tree root id
@@ -3076,11 +3091,12 @@ export class KnowledgeService extends Service {
       path: prepared.sourcePath,
       sourceId: prepared.root.id,
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
+      ...(importedBy !== undefined ? { importedBy } : {}),
       attempts: resume?.attempts ?? 0,
       ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
     })
     try {
-      const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode)
+      const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy)
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
@@ -3176,6 +3192,7 @@ export class KnowledgeService extends Service {
     baseId: string,
     path: string,
     parentDirectoryId?: string,
+    importedBy?: string,
   ): Promise<{ root: KnowledgeDocument; sourcePath: string; mode: 'created' | 'synced' }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
@@ -3209,12 +3226,12 @@ export class KnowledgeService extends Service {
       }
       return { root: existing, sourcePath, mode: 'synced' }
     }
-    const root = await this.createDirectory(baseId, basename(sourcePath), parentDirectoryId)
+    const root = await this.createDirectory(baseId, basename(sourcePath), parentDirectoryId, importedBy)
     return { root, sourcePath, mode: 'created' }
   }
 
   /** Import a single local file by its absolute path (server-side). */
-  async importFileFromPath(baseId: string, filePath: string): Promise<{ imported: boolean; title: string }> {
+  async importFileFromPath(baseId: string, filePath: string, importedBy?: string): Promise<{ imported: boolean; title: string }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     // The user-facing name keeps the spelling they chose; the stored source
@@ -3225,7 +3242,7 @@ export class KnowledgeService extends Service {
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
-    await this.ingestPathFile(baseId, sourcePath, name)
+    await this.ingestPathFile(baseId, sourcePath, name, undefined, undefined, importedBy)
     return { imported: true, title: name }
   }
 
@@ -3234,7 +3251,7 @@ export class KnowledgeService extends Service {
    * validating that it exists first. Directories reuse the tree import, which
    * records `sourcePath` on every container so reindex rescans the disk.
    */
-  async importFromPath(baseId: string, path: string): Promise<PathImportResult> {
+  async importFromPath(baseId: string, path: string, importedBy?: string): Promise<PathImportResult> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const trimmed = path.trim()
@@ -3247,7 +3264,7 @@ export class KnowledgeService extends Service {
       throw new Error(`path not found: ${trimmed}`)
     }
     if (st.isDirectory()) {
-      const result = await this.importDirectoryTree(baseId, trimmed)
+      const result = await this.importDirectoryTree(baseId, trimmed, undefined, importedBy)
       return {
         kind: 'directory',
         imported: result.imported,
@@ -3259,7 +3276,7 @@ export class KnowledgeService extends Service {
       }
     }
     if (st.isFile()) {
-      await this.importFileFromPath(baseId, trimmed)
+      await this.importFileFromPath(baseId, trimmed, importedBy)
       return { kind: 'file', imported: 1, errors: [] }
     }
     throw new Error(`not a file or directory: ${trimmed}`)
@@ -3974,7 +3991,9 @@ export class KnowledgeService extends Service {
     const result = this.withDirectorySyncLock(document.baseId, async () => {
       const source = this.requireStore().getDocument(document.id)
       if (source === undefined) throw new NotFoundError('directory source no longer exists')
-      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId)
+      // New files discovered by a rescan keep the source root's importer so a
+      // scheduled tree sync cannot move their storage back to the owner row.
+      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId, source.importedBy)
       const current = this.requireStore().getDocument(source.id) ?? source
       return { ...current, sync }
     })
@@ -4048,6 +4067,7 @@ export class KnowledgeService extends Service {
     mode: 'created' | 'synced',
     items: DirectorySyncItem[] = [],
     runId?: string,
+    importedBy?: string,
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
     const record = async (run: DirectorySyncRun): Promise<void> => {
@@ -4055,7 +4075,7 @@ export class KnowledgeService extends Service {
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
     }
     try {
-      const result = await this.performDirectorySync(root, sourcePath, mode, items)
+      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy)
       const { items: _items, sourceId: _sourceId, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
@@ -4070,7 +4090,13 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async performDirectorySync(root: KnowledgeDocument, sourcePath: string, mode: 'created' | 'synced', items: DirectorySyncItem[]): Promise<DirectorySyncResult> {
+  private async performDirectorySync(
+    root: KnowledgeDocument,
+    sourcePath: string,
+    mode: 'created' | 'synced',
+    items: DirectorySyncItem[],
+    importedBy?: string,
+  ): Promise<DirectorySyncResult> {
     const store = this.requireStore()
     if (root.sourceType !== 'directory') throw new Error('directory sync requires a directory source')
     const canonicalSource = await this.canonicalDirectoryPath(sourcePath)
@@ -4104,6 +4130,7 @@ export class KnowledgeService extends Service {
         depth: 0,
         childrenByParent,
         items,
+        ...(importedBy !== undefined ? { importedBy } : {}),
       })
       const current = store.getDocument(root.id)
       if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
@@ -4175,8 +4202,10 @@ export class KnowledgeService extends Service {
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
     items: DirectorySyncItem[]
+    /** Signed-in importer for this pass; absent when a rescan runs. */
+    importedBy?: string
   }): Promise<void> {
-    const { rootPath, diskPath, directory, depth, childrenByParent, items } = args
+    const { rootPath, diskPath, directory, depth, childrenByParent, items, importedBy } = args
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
@@ -4253,7 +4282,7 @@ export class KnowledgeService extends Service {
           let child = resolved.document
           let action: DirectorySyncItem['action'] = 'unchanged'
           if (child === undefined) {
-            child = await this.createDirectory(directory.baseId, entry.name, directory.id)
+            child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy)
             action = 'created'
             children.push(child)
             childrenByParent.set(directory.id, children)
@@ -4263,7 +4292,7 @@ export class KnowledgeService extends Service {
           const childIndex = children.findIndex(candidate => candidate.id === child!.id)
           if (childIndex >= 0) children[childIndex] = bound
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
+          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, ...(importedBy !== undefined ? { importedBy } : {}) })
         } catch (error) {
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
@@ -4284,7 +4313,7 @@ export class KnowledgeService extends Service {
         let document = resolved.document
         let action: DirectorySyncItem['action']
         if (document === undefined) {
-          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name)
+          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, importedBy)
           action = 'created'
           children.push(document)
           childrenByParent.set(directory.id, children)
@@ -4306,8 +4335,14 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async ingestDirectoryFile(baseId: string, parentDirectoryId: string, sourcePath: string, fileName: string): Promise<KnowledgeDocument> {
-    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId)
+  private async ingestDirectoryFile(
+    baseId: string,
+    parentDirectoryId: string,
+    sourcePath: string,
+    fileName: string,
+    importedBy?: string,
+  ): Promise<KnowledgeDocument> {
+    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, undefined, importedBy)
   }
 
   /** Persist source/placeholder before parsing, so path imports recover just
@@ -4318,6 +4353,7 @@ export class KnowledgeService extends Service {
     fileName: string,
     parentDirectoryId?: string,
     prefetchedBytes?: Uint8Array,
+    importedBy?: string,
   ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
@@ -4331,7 +4367,9 @@ export class KnowledgeService extends Service {
       if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
       await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
         ...(mimeType !== undefined ? { mimeType } : {}),
-        sourcePath, rawFilePath, sourceHash: sha256Bytes(buffer), parentDirectoryId, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+        sourcePath, rawFilePath, sourceHash: sha256Bytes(buffer), parentDirectoryId,
+        ...(importedBy !== undefined ? { importedBy } : {}),
+        charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal: controller.signal })
       const ingested = await this.ingestDocument({
@@ -4346,6 +4384,7 @@ export class KnowledgeService extends Service {
         rawFilePath,
         sourceHash: sha256Bytes(buffer),
         sourcePath,
+        ...(importedBy !== undefined ? { importedBy } : {}),
         text: processed.text,
       }, controller.signal)
       try {
@@ -5502,10 +5541,13 @@ export class KnowledgeService extends Service {
     revision: string,
     chunkText: string,
   ): Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined> {
-    // The selected tesseract language set depends on the quoted script. A page
-    // cached from an English quote is unusable for a later CJK quote on the
-    // same page, so the script set is part of the cache identity.
-    const key = `${documentId}:${revision}:${page}:${ocrLanguageKey(chunkText)}`
+    // Key on the installed selection tesseract will actually run, not on the
+    // requested script: a host with only `eng` recognizes both an English and
+    // a CJK quote with `eng`, so those requests share one page result. When CJK
+    // traineddata is installed the selection differs and the CJK quote gets its
+    // own recognition (the selection is included in the returned OcrPage too).
+    const languages = await selectedTesseractLanguages(chunkText)
+    const key = `${documentId}:${revision}:${page}:${languages.join('+')}`
     const cached = this.citationOcr.get(key)
     if (cached !== undefined) {
       cached.at = Date.now()
@@ -5522,7 +5564,7 @@ export class KnowledgeService extends Service {
       try {
         const image = await this.getDocumentPageImage(documentId, page)
         if (image === undefined) return undefined
-        const ocr = await ocrPageWords(image.png, chunkText)
+        const ocr = await ocrPageWords(image.png, chunkText, languages)
         if (ocr === undefined) return undefined
         this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()
@@ -5975,8 +6017,12 @@ export class KnowledgeService extends Service {
 
   /**
    * Admin overview: search metering merged with storage held by each owner.
-   * Storage is an estimate (source chars + chunk text + 1024-dim float vectors);
-   * it never exposes document contents.
+   * A document imported through a server-side directory/path import is charged
+   * to its `importedBy` user instead of the base owner (both absent/empty means
+   * the historical owner/public attribution), so repeated sync imports into an
+   * unowned base accumulate against the importer's quota. Storage is an
+   * estimate (source chars + chunk text + 1024-dim float vectors); the
+   * overview never exposes document contents.
    */
   async usageOverview(): Promise<{
     users: Array<{ userId: string; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
@@ -6002,9 +6048,13 @@ export class KnowledgeService extends Service {
     }
     for (const base of store.listBases()) {
       const owner = base.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public'
-      const user = entry(owner)
-      user.bases += 1
+      entry(owner).bases += 1
       for (const document of store.listDocuments(base.id)) {
+        // Directory/path imports record the signed-in importer. Existing rows
+        // (and uploads, URL documents, and SharePoint syncs) have no marker and
+        // keep the historical owner/public attribution.
+        const holder = document.importedBy !== undefined && document.importedBy !== '' ? document.importedBy : owner
+        const user = entry(holder)
         user.documents += 1
         user.chunks += document.chunkCount
         const rawBytes = document.rawFilePath === undefined
@@ -6282,6 +6332,8 @@ export class KnowledgeService extends Service {
     sourceHash?: string
     /** Absolute source path the item was imported from (file/path imports). */
     sourcePath?: string
+    /** Signed-in importer for a directory/path import; carried onto the row. */
+    importedBy?: string
     /** Source stat used by the directory rescan fast path. */
     fileSize?: number
     fileMtime?: number
@@ -6338,6 +6390,7 @@ export class KnowledgeService extends Service {
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
         ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
+        ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : {}),
         ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : {}),
         ...(input.fileMtime !== undefined ? { fileMtime: input.fileMtime } : {}),
         ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),

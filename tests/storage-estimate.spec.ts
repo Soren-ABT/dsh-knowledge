@@ -22,6 +22,32 @@ import {
 } from '../src/knowledge/storage-estimate.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
+/** Build a minimal, structurally valid single-page PDF with one text line. */
+function makePdf(text: string): Buffer {
+  const objects: string[] = []
+  const add = (body: string): number => {
+    objects.push(body)
+    return objects.length
+  }
+  add('<< /Type /Catalog /Pages 2 0 R >>')
+  add('<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+  const stream = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
+  add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>')
+  add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
+  add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n')]
+  const offsets: number[] = []
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.concat(chunks).length)
+    chunks.push(Buffer.from(`${index + 1} 0 obj\n${body}\nendobj\n`))
+  })
+  const xrefPos = Buffer.concat(chunks).length
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) xref += `${String(offset).padStart(10, '0')} 00000 n \n`
+  chunks.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`))
+  return Buffer.concat(chunks)
+}
+
 function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
   const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
   let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
@@ -77,30 +103,59 @@ describe('storage estimate', () => {
     expect(storedDocumentBytes(undefined, 3900, 0)).toBe(3900 + 3900 + DOCUMENT_ROW_BYTES)
   })
 
-  it('adds the chunk/vector term to upload and path estimates', () => {
-    expect(estimateFileChunkCount(4000, 800)).toBe(5)
+  it('converts the token budget to characters before estimating chunks', () => {
+    // `chunkSize` is a token budget: 800 tokens × 3.5 chars/token = 2,800
+    // characters per chunk, so 4,000 bytes need two chunks, not five.
+    expect(estimateFileChunkCount(4000, 800)).toBe(2)
     expect(estimateFileStorageBytes(4000, 800))
-      .toBe(8000 + 5 * CHUNK_STORAGE_BYTES + 8192)
-    // Ten 1,000-byte files: each may add a chunk plus the aggregate text term.
+      .toBe(8000 + 2 * CHUNK_STORAGE_BYTES + 512)
+    // Ten 1,000-byte files: the per-file chunk floor is not added on top of
+    // the aggregate count (that double-counted every document).
     expect(estimatePathImportBytes(10, 10_000, 1000))
-      .toBe(20_000 + 10 * 8192 + 20 * CHUNK_STORAGE_BYTES)
+      .toBe(20_000 + 10 * 512 + 10 * CHUNK_STORAGE_BYTES)
     // Empty content stores no chunks but keeps the per-file row overhead.
-    expect(estimateFileStorageBytes(0, 800)).toBe(8192)
+    expect(estimateFileStorageBytes(0, 800)).toBe(512)
   })
 
-  it('never estimates less than usageOverview reports for a real upload', async () => {
+  it('keeps the owner/public fallback for documents without importedBy', async () => {
     const service = await mount()
-    const base = await service.createBase({ name: 'estimate' })
-    const content = 'quota estimate text '.repeat(400) // 8,000 chars, ASCII bytes == chars
-    await service.addTextDocument({ baseId: base.id, title: 'estimate.md', content })
+    const base = await service.createBase({ name: 'owned', config: { ownerId: 'alice' } })
+    await service.addTextDocument({ baseId: base.id, title: 'legacy.md', content: 'owner attribution text' })
     await service.waitForIdle()
-
-    const document = service.listDocuments(base.id)[0]!
     const usage = await service.usageOverview()
-    const reported = usage.users.find(user => user.userId === 'public')?.storageBytes
-    expect(reported).toBe(storedDocumentBytes(undefined, document.charCount, document.chunkCount))
+    // No importedBy: the per-document estimate still lands on the base owner.
+    const owner = usage.users.find(user => user.userId === 'alice')
+    expect(owner?.storageBytes ?? 0).toBeGreaterThan(0)
+    expect(owner?.documents).toBe(1)
+    expect(usage.users.find(user => user.userId === 'public')?.storageBytes ?? 0).toBe(0)
+  }, 30_000)
 
-    const estimate = estimateFileStorageBytes(Buffer.byteLength(content, 'utf8'), service.getConfigFor(base.id).chunkSize)
-    expect(estimate).toBeGreaterThanOrEqual(reported!)
-  })
+  it('stays within 0.5x-1.7x of usageOverview for 8 KiB of text and a 1 MiB binary', async () => {
+    const service = await mount()
+    const chunkSize = service.getConfigFor('unused').chunkSize
+
+    // 8 KiB text: usageOverview charges source + extracted text + chunks + row.
+    const textBase = await service.createBase({ name: 'estimate-text' })
+    const textContent = 'quota estimate text '.repeat(400) // 8,000 chars, ASCII bytes == chars
+    await service.addTextDocument({ baseId: textBase.id, title: 'estimate.md', content: textContent })
+    await service.waitForIdle()
+    const textReported = (await service.usageOverview()).users.find(user => user.userId === 'public')?.storageBytes ?? 0
+    const textEstimate = estimateFileStorageBytes(Buffer.byteLength(textContent, 'utf8'), chunkSize)
+    expect(textEstimate).toBeGreaterThanOrEqual(textReported * 0.5)
+    expect(textEstimate).toBeLessThanOrEqual(textReported * 1.7)
+
+    // A real binary (single-page PDF ≈1 MiB) goes through the normal parse and
+    // chunk path; its extracted text is of the same order as its byte size. The
+    // estimate must stay in the same band, not merely be conservative.
+    const binaryBase = await service.createBase({ name: 'estimate-binary' })
+    const binaryText = 'binary quota text '.repeat(58_255) // ≈1.05 M chars
+    const binary = makePdf(binaryText)
+    await service.addFileDocument({ baseId: binaryBase.id, fileName: 'large.pdf', contentBase64: binary.toString('base64') })
+    await service.waitForIdle()
+    const binaryReported = ((await service.usageOverview()).users.find(user => user.userId === 'public')?.storageBytes ?? 0) - textReported
+    expect(binaryReported).toBeGreaterThan(1024 * 1024)
+    const binaryEstimate = estimateFileStorageBytes(binary.length, chunkSize)
+    expect(binaryEstimate).toBeGreaterThanOrEqual(binaryReported * 0.5)
+    expect(binaryEstimate).toBeLessThanOrEqual(binaryReported * 1.7)
+  }, 120_000)
 })

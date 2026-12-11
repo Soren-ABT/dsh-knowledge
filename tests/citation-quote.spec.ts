@@ -66,6 +66,19 @@ describe('citation quote extraction', () => {
     expect(quoteFromBlockquote(blockquote)).toBe('The policy covers travel.')
   })
 
+  it('does not truncate at source-like text in an earlier quoted paragraph', () => {
+    const anchor = anchorIn(`
+      <blockquote>
+        <p>The ticket mentioned chunkId=stale in an earlier paragraph.</p>
+        <p>Employees are reimbursed within 14 days of the expense.</p>
+        <p>— Travel policy（baseId=kb; docId=doc; chunkId=chunk-1）
+          <a href="/knowledge/documents/doc/raw?chunk=chunk-1">[source]</a></p>
+      </blockquote>`)
+    expect(quoteBefore(anchor)).toBe(
+      'The ticket mentioned chunkId=stale in an earlier paragraph. Employees are reimbursed within 14 days of the expense.',
+    )
+  })
+
   it('returns undefined when no quote precedes the link', () => {
     const anchor = anchorIn('<div><p><a href="/knowledge/documents/doc/raw?chunk=chunk-1">[source]</a></p></div>')
     expect(quoteBefore(anchor)).toBeUndefined()

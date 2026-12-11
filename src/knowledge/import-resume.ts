@@ -44,6 +44,8 @@ export interface ResumeRecord {
   readonly sourceId?: string
   /** Parent directory supplied to the original tree import, when any. */
   readonly parentDirectoryId?: string
+  /** Signed-in importer, kept so resumed rows carry the same usage attribution. */
+  readonly importedBy?: string
   readonly attempts: number
   readonly startedAt: number
   readonly updatedAt: number
@@ -59,6 +61,7 @@ export interface ResumeRecordInput {
   readonly path: string
   readonly sourceId?: string
   readonly parentDirectoryId?: string
+  readonly importedBy?: string
   readonly attempts?: number
   readonly startedAt?: number
 }
@@ -134,6 +137,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   if (!isFiniteNumber(startedAt) || !isFiniteNumber(updatedAt)) return undefined
   if (record.sourceId !== undefined && typeof record.sourceId !== 'string') return undefined
   if (record.parentDirectoryId !== undefined && typeof record.parentDirectoryId !== 'string') return undefined
+  if (record.importedBy !== undefined && (typeof record.importedBy !== 'string' || record.importedBy === '')) return undefined
   if (record.lastAttemptAt !== undefined && !isFiniteNumber(record.lastAttemptAt)) return undefined
   if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
   return {
@@ -144,6 +148,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     path: record.path,
     ...(record.sourceId !== undefined ? { sourceId: record.sourceId } : {}),
     ...(record.parentDirectoryId !== undefined ? { parentDirectoryId: record.parentDirectoryId } : {}),
+    ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}),
     attempts,
     startedAt,
     updatedAt,
@@ -208,6 +213,7 @@ export class DirectoryImportResumeStore {
       path: input.path,
       ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
       ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
+      ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : {}),
       attempts,
       startedAt: input.startedAt ?? now,
       updatedAt: now,

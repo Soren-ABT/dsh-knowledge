@@ -98,6 +98,13 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     })
     const method = (req.method ?? 'GET').toUpperCase()
 
+    // `authMode: none` has no credential to distinguish a trusted-local panel
+    // from a hostile page. Origin==Host is not enough: a rebinding hostname
+    // (attacker.example → 127.0.0.1) gives the browser a matching pair. Require
+    // a loopback peer and a loopback Host on every request, reads included, so
+    // a foreign name can reach the socket but not the API.
+    if (authModeOf(service) === 'none') requireLoopbackKnowledgeRequest(req)
+
     if (segments[0] === 'processors' && segments[1] === 'managed') requireLocalManagement(req, service.managementBindHost)
 
     // `authMode: none` is a full-admin surface with no session cookie, so the
@@ -333,11 +340,37 @@ function authModeOf(service: KnowledgeService): string {
 }
 
 /**
+ * Loopback Host accepted by the trusted-local guard: `localhost`, `127.0.0.1`
+ * or `::1` (`[::1]` in an HTTP Host header), with an optional port. Keep this
+ * in step with `requireLocalManagement` in mineru-management-security.ts.
+ */
+const LOOPBACK_KNOWLEDGE_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i
+
+/**
+ * DNS-rebinding boundary for trusted-local (`authMode: none`) requests. With no
+ * credential, network position is the whole authentication, so the peer must
+ * be loopback and the Host header must name a loopback host. A rebinding page
+ * reaches 127.0.0.1 but sends its own Host (and typically a matching Origin),
+ * which this rejects on reads as well as mutations.
+ */
+function requireLoopbackKnowledgeRequest(req: IncomingMessage): void {
+  if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests must come from this machine')
+  }
+  const host = req.headers.host
+  if (host === undefined || !LOOPBACK_KNOWLEDGE_HOST.test(host)) {
+    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests require a loopback Host header')
+  }
+}
+
+/**
  * CSRF boundary for trusted-local (`authMode: none`) mutations. The browser
  * client always sends the header; a cross-origin page cannot add it without a
  * preflight, and otherwise same-origin form/fetch requests never carry it.
  * `Sec-Fetch-Site` and `Origin` are checked as defense in depth for clients
- * that do send browser metadata.
+ * that do send browser metadata. The loopback Host/peer check above runs for
+ * every trusted-local request, so `Origin == Host` cannot be satisfied by a
+ * rebinding hostname.
  */
 function requireTrustedKnowledgeMutation(req: IncomingMessage): void {
   if (req.headers['x-dsh-knowledge-management'] !== '1') {
@@ -408,10 +441,10 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
  * Pre-scan a server-side path import and reject it with 413 when the estimated
  * storage does not fit the owner's quota. The estimate mirrors `files-batch`
  * and the `usageOverview` formula: twice the raw bytes (source plus extracted
- * text) plus 8 KiB of row/FTS overhead per file plus the per-chunk vector and
- * row cost estimated from the base's configured chunk size. Called under
- * {@link withQuotaLock}, so two parallel path imports cannot both pass the same
- * read.
+ * text) plus a 512-byte document row per file plus the per-chunk vector and
+ * row cost; chunks are estimated from characters (`3.5 * chunkSize` per chunk)
+ * because `chunkSize` is a token budget. Called under {@link withQuotaLock}, so
+ * two parallel path imports cannot both pass the same read.
  */
 async function assertPathImportQuota(service: KnowledgeService, user: SessionUser, path: string, baseId: string): Promise<void> {
   const limit = service.storageLimitFor(user.id)
@@ -1038,9 +1071,9 @@ async function route(
               const incoming = files.reduce((sum, file) => {
                 const encoded = file.contentBase64?.length ?? 0
                 // A file costs the raw upload plus extracted text, its chunks
-                // and 1024-float vectors, plus 8 KiB of row/FTS overhead. The
-                // chunk term is estimated from the base's chunk target; leaving
-                // it out underestimated text-heavy imports by 3-4x.
+                // and 1024-float vectors, plus the 512-byte document row. The
+                // chunk count is estimated from the token budget converted to
+                // characters; treating `chunkSize` as bytes overcharged ~2x.
                 return sum + estimateFileStorageBytes(Math.ceil(encoded * 0.75), chunkSize)
               }, 0)
               if (used + incoming > limit) {
@@ -1069,9 +1102,13 @@ async function route(
         if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
         const path = typeof body.path === 'string' ? body.path : ''
         const start = (): unknown => {
-          if (segments[2] === 'import-directory') return service.importDirectory({ baseId, path })
-          if (segments[2] === 'import-directory-tree') return service.importDirectoryTree(baseId, path)
-          return service.importFromPath(baseId, path)
+          // Persist the importer on every created document. usageOverview
+          // charges their storage to this user, so repeated sync imports into
+          // an unowned base accumulate against the caller's quota instead of
+          // disappearing into the owner/public row.
+          if (segments[2] === 'import-directory') return service.importDirectory({ baseId, path, importedBy: user.id })
+          if (segments[2] === 'import-directory-tree') return service.importDirectoryTree(baseId, path, undefined, user.id)
+          return service.importFromPath(baseId, path, user.id)
         }
         // Path imports read server files directly, so the upload-payload quota
         // never sees their bytes. A non-settings sync operator must pre-scan the

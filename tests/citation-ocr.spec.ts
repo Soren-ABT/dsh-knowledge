@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { matchOcrCitation, ocrLanguageKey, ocrPageWords, parseOcrTsv, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
+import { matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
   return ['5', '1', '1', String(line), '1', '95', String(left), String(top), String(width), String(height), '90', text].join('\t')
@@ -22,6 +22,7 @@ const tempDirs: string[] = []
 afterEach(async () => {
   vi.unstubAllEnvs()
   resetTesseractProbeCache()
+  resetTesseractLanguageCache()
   await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
 })
 
@@ -37,13 +38,32 @@ async function fakeTesseract(body: string): Promise<{ dir: string; bin: string }
 }
 
 describe('OCR cache language key', () => {
-  it('separates English from CJK script sets so a cached page is not reused across scripts', () => {
-    expect(ocrLanguageKey('plain english quote')).toBe('eng')
-    expect(ocrLanguageKey('中文测试')).toBe('eng+chi_sim')
-    expect(ocrLanguageKey('日本語のテスト')).toBe('eng+chi_sim+jpn')
-    expect(ocrLanguageKey('한국어 테스트')).toBe('eng+kor')
-    // A bilingual quote requests the union, which is a third cache entry.
-    expect(ocrLanguageKey('English 中文')).toBe('eng+chi_sim')
+  it('keys on the installed selection, not the requested script', () => {
+    expect(ocrLanguageKeyFrom('plain english quote', ['eng'])).toBe('eng')
+    // A CJK quote on a host without CJK traineddata is recognized with `eng`;
+    // keying on the requested script would create an entry tesseract never runs.
+    expect(ocrLanguageKeyFrom('中文测试', ['eng'])).toBe('eng')
+    expect(ocrLanguageKeyFrom('中文测试', ['eng', 'chi_sim'])).toBe('eng+chi_sim')
+    expect(ocrLanguageKeyFrom('日本語のテスト', ['eng', 'chi_sim', 'jpn'])).toBe('eng+chi_sim+jpn')
+    expect(ocrLanguageKeyFrom('한국어 테스트', ['eng', 'kor'])).toBe('eng+kor')
+    // A bilingual quote requests the union of the installed sets.
+    expect(ocrLanguageKeyFrom('English 中文', ['eng', 'chi_sim'])).toBe('eng+chi_sim')
+  })
+
+  it('resolves the key from the installed probe and records the selection used', async () => {
+    const { bin } = await fakeTesseract(`if [ "$1" = "--version" ]; then echo 'tesseract 5'; exit 0; fi
+if [ "$1" = "--list-langs" ]; then printf 'List of available languages (2):\\neng\\nchi_sim\\n'; exit 0; fi
+printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n5\\t1\\t1\\t1\\t1\\t1\\t95\\t10\\t10\\t20\\t20\\t90\\tword\\n'`)
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
+    resetTesseractProbeCache()
+    resetTesseractLanguageCache()
+
+    expect(await ocrLanguageKey('中文测试')).toBe('eng+chi_sim')
+    expect(await ocrLanguageKey('plain latin')).toBe('eng')
+    const page = await ocrPageWords(pngHeader(), '中文测试')
+    expect(page?.languages).toEqual(['eng', 'chi_sim'])
+    // The cache key can be rebuilt from the returned page's selection.
+    expect(page?.languages?.join('+')).toBe(await ocrLanguageKey('中文测试'))
   })
 })
 

@@ -181,6 +181,9 @@ const documentSchema = z.object({
   }).optional(),
   contentHash: z.string().optional(),
   sourceHash: z.string().optional(),
+  /** Importing user for directory/path imports; usageOverview uses it to
+   *  attribute storage when the base itself has no owner. */
+  importedBy: z.string().optional(),
   rawFilePath: z.string().optional(),
   rawText: z.string().optional(),
   processing: documentProcessingInfoSchema.optional(),

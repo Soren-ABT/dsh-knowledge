@@ -406,6 +406,13 @@ export interface KnowledgeDocument {
    *  can recognize the same bytes). */
   readonly sourceHash?: string
   /**
+   * User who imported this document through a server-side directory/path
+   * import. Present only on documents created by those imports; usageOverview
+   * charges their storage to this user (falling back to the base owner) so a
+   * sync operator importing into an unowned base accumulates quota usage.
+   */
+  readonly importedBy?: string
+  /**
    * Base-relative path of the document's original source bytes in the raw
    * store (`<baseId>/<docId><ext>`, under `<chunkStoreDir>/knowledge-raw`).
    * Present for file documents whose bytes were persisted at import; reindex
@@ -844,6 +851,9 @@ export interface AddFileDocumentRequest {
 export interface ImportDirectoryRequest {
   readonly baseId: string
   readonly path: string
+  /** Signed-in importer, persisted on every file the job creates so
+   *  usageOverview can charge the storage to them (see `KnowledgeDocument.importedBy`). */
+  readonly importedBy?: string
 }
 
 /** Payload for importing a document from a URL. */
