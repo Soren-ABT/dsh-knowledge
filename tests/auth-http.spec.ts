@@ -773,23 +773,33 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(invalid.status).toBe(400)
   }, 30_000)
 
-  it('runs detect without file contents and keeps the clean/conflicts result', async () => {
-    const { root } = await adFixture()
+  it('runs detect and a same-size replacement at the existing quota ceiling', async () => {
+    const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
     const created = await call(root, 'POST', '/bases', { cookie: alice, body: { name: 'detect-private' } })
     const baseId = (created.body.value as { id: string }).id
     const payload = Buffer.from('detect me').toString('base64')
+    service.setUserControls('alice', { storageLimitBytes: 100_000 })
     const first = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
       cookie: alice,
       body: { files: [{ fileName: 'same.txt', contentBase64: payload }] },
     })
     expect(first.status, JSON.stringify(first.body)).toBe(200)
+    await service.waitForIdle()
+    const used = (await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes
+    service.setUserControls('alice', { storageLimitBytes: used })
     const detect = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
       cookie: alice,
       body: { conflict: 'detect', files: [{ fileName: 'same.txt' }] },
     })
     expect(detect.status, JSON.stringify(detect.body)).toBe(200)
-    expect((detect.body.value as { status: string }).status === 'clean' || (detect.body.value as { status: string }).status === 'conflicts').toBe(true)
+    expect(detect.body.value).toMatchObject({ status: 'conflicts' })
+    const replace = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice, body: { conflict: 'replace', files: [{ fileName: 'same.txt', contentBase64: Buffer.from('replace 1').toString('base64') }] },
+    })
+    expect(replace.status, JSON.stringify(replace.body)).toBe(200)
+    await service.waitForIdle()
+    expect(service.getDocument(service.listDocuments(baseId)[0]!.id).rawText).toContain('replace 1')
   }, 30_000)
 
   it('rejects a batch atomically when the whole batch exceeds the quota', async () => {

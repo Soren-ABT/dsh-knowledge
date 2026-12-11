@@ -2696,17 +2696,9 @@ export class KnowledgeService extends Service {
         const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
           if (conflictStrategyNow === 'replace') {
-            // The old row's exact marker must be returned before the new
-            // generation is charged, otherwise a replacement whose final size
-            // fits the ceiling is rejected for double-counting the old row.
-            // Capture is keyed on what the old row actually paid, so a
-            // quota-less admin replace still credits a previously charged row
-            // while an uncharged one contributes zero (no invented headroom).
-            const credits = await this.captureQuotaCredits([existing])
-            await store.deleteChunks(existing.id, request.baseId)
-            if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
-            await store.deleteDocument(existing.id)
-            await this.applyQuotaCredits(credits)
+            // Parse outside the lock. Keep the old document, ACL and raw
+            // bytes live until the entire candidate has passed validation.
+            return { replacement: existing }
           } else if (conflictStrategyNow === 'detect') {
             throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
           }
@@ -2756,6 +2748,9 @@ export class KnowledgeService extends Service {
       await store.putDocument(storedDoc)
       return { fileName: resolvedFileName, title: resolvedTitle, docId: newDocId, rawFilePath: newRawFilePath, stored: storedDoc }
     })
+    if ('replacement' in lockResult && lockResult.replacement) {
+      return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota)
+    }
     // keep-strategy skip: the duplicate already exists — report it instead of
     // creating a row (the caller surfaces it as "skipped", not as a failure).
     if ('skippedDoc' in (lockResult as { skippedDoc?: KnowledgeDocument })) {
@@ -2858,6 +2853,99 @@ export class KnowledgeService extends Service {
       }
     })
     return stored
+  }
+
+  /** Replacement IDs remain distinct. Neither a bad upload nor a rejected
+   * charge can destroy the previously published document. */
+  private async replaceUpload(previous: KnowledgeDocument, request: AddFileDocumentRequest, bytes: Uint8Array,
+    sourceHash: string, mimeType?: string, quota?: ImportQuota): Promise<KnowledgeDocument> {
+    const store = this.requireStore()
+    const baseId = previous.baseId
+    const id = crypto.randomUUID()
+    const title = request.title?.trim() || request.fileName
+    const controller = new AbortController()
+    const signal = AbortSignal.any([this.shutdown.signal, controller.signal])
+    this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
+    let rawFilePath: string | undefined
+    try {
+      rawFilePath = await store.raw?.write(baseId, id, safeRawExtension(request.fileName), bytes)
+      const file = await this.extractDocumentText({ baseId, documentId: id, bytes, fileName: request.fileName, mimeType, signal })
+      if (!file.text.trim()) throw new Error('parsed document is empty')
+      const config = this.getConfigFor(baseId)
+      const { chunks, embeddingError } = await this.buildChunks(baseId, id, title, file.text, config,
+        this.processingChunks(file, config), undefined, signal, file.processing.revision)
+      if (embeddingError !== undefined) throw new Error('replacement embedding failed')
+      // An immediate second upload can arrive while the original is parsing.
+      // Let the first writer release its reservation before computing credit.
+      while (this.indexing.has(previous.id)) {
+        await this.processingGate.wait(baseId, signal)
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      await this.processingGate.wait(baseId, signal)
+      return await this.withBaseWriteLock(baseId, async () => {
+        signal.throwIfAborted()
+        const old = store.getDocument(previous.id)
+        if (!old || old.baseId !== baseId || old.createdAt !== previous.createdAt || old.fileName !== request.fileName
+          || old.sourceHash !== previous.sourceHash || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
+        const contentHash = sha256(file.text)
+        this.assertUniqueContent(baseId, contentHash, old.id)
+        const credits = await this.captureQuotaCredits([old])
+        const actual = storedDocumentBytes(rawFilePath ? bytes.byteLength : undefined, file.text.length, chunks.length)
+        const paid = credits.find(credit => credit.userId === quota?.userId)?.bytes ?? 0
+        const delta = Math.max(0, actual - paid)
+        const now = Date.now()
+        const next: KnowledgeDocument = {
+          id, baseId, title, sourceType: 'file', fileName: request.fileName, mimeType, rawFilePath,
+          parentDirectoryId: request.parentDirectoryId, contentHash, sourceHash, rawText: file.text, processing: file.processing,
+          charCount: file.text.length, tokenCount: estimateTokens(file.text), ...completedChunkState(chunks.length),
+          createdAt: now, updatedAt: now,
+          ...(quota ? { quotaUserId: quota.userId, quotaChargedBytes: actual } : {}),
+        }
+        if (quota) await this.chargeStorageQuota(quota, delta)
+        try {
+          signal.throwIfAborted()
+          await store.commitDocumentGeneration(next, chunks, {
+            replace: { id: old.id, createdAt: old.createdAt }, expectedUpdatedAt: old.updatedAt,
+          })
+        } catch (error) {
+          if (!store.getDocument(id)) {
+            if (quota) await this.creditStorageQuota(quota, delta)
+            throw error
+          }
+          // A journal acknowledgement may fail after the atomic commit.
+          this.ctx.logger.warn('knowledge: replacement published, journal acknowledgement deferred')
+        }
+        for (const credit of credits) {
+          await this.creditRemovedStorage(credit.quota, credit.userId === quota?.userId ? Math.max(0, credit.bytes - actual) : credit.bytes, credit.userId)
+        }
+        this.evictCitationCaches(old.id)
+        if (old.rawFilePath) await store.raw?.delete(old.rawFilePath).catch(() => {})
+        await this.artifacts.deleteDocument(baseId, old.id).catch(() => {})
+        await this.touchBase(baseId)
+        return next
+      })
+    } catch (error) {
+      if (!store.getDocument(id)) {
+        if (rawFilePath) await store.raw?.delete(rawFilePath).catch(() => {})
+        await this.artifacts.deleteDocument(baseId, id).catch(() => {})
+      }
+      throw error
+    } finally {
+      this.indexing.delete(id)
+      this.processingProgress.delete(id)
+    }
+  }
+
+  /** Preflight may credit a same-name row only once, and only to the
+   * account whose existing marker will actually be released. */
+  replacementCredit(baseId: string, names: readonly string[], userId: string): number {
+    let bytes = 0
+    for (const name of new Set(names)) {
+      const row = this.requireStore().findDocumentByFileName(baseId, name)
+      const paid = row && this.quotaCreditOf(row)
+      if (paid?.userId === userId) bytes += paid.bytes
+    }
+    return bytes
   }
 
   /**

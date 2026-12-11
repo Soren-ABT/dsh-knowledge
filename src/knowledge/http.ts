@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
-import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
+import { DOCUMENT_ROW_BYTES, estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
@@ -1148,6 +1148,7 @@ async function route(
           ...(conflict !== undefined ? { conflict } : {}),
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
         }, quota)
+        if (conflict === 'detect' && files.some(file => file.contentBase64 === undefined)) return add()
         if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
           const limit = service.storageLimitFor(user.id)
           if (limit !== undefined) {
@@ -1165,8 +1166,15 @@ async function route(
                 // characters; treating `chunkSize` as bytes overcharged ~2x.
                 return sum + estimateFileStorageBytes(Math.ceil(encoded * 0.75), chunkSize)
               }, 0)
-              if (used + incoming > limit) {
-                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
+              const replacing = (conflict ?? service.getConfigFor(baseId).conflictStrategy) === 'replace'
+              const credit = replacing ? service.replacementCredit(baseId, files.map(file => file.fileName), user.id) : 0
+              // Extraction ratios vary. For a replacement, pre-reject only
+              // when even the raw bytes and row overhead alone cannot fit.
+              const minimum = credit > 0 ? files.reduce((sum, file) =>
+                sum + Buffer.byteLength(file.contentBase64 ?? '', 'base64') + DOCUMENT_ROW_BYTES, 0) : incoming
+              const net = Math.max(0, minimum - credit)
+              if (used + net > limit) {
+                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${net} more bytes`)
               }
               // The pre-check is only a fast reject. Queue each document with a
               // running actual-bytes reservation; the background commit rejects

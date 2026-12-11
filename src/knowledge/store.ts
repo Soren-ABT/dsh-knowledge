@@ -201,7 +201,7 @@ export interface Store {
   discardStagedDocumentGeneration(docId: string): Promise<void>
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined
   /** Publish complete chunks + recovery metadata, then persist the document row. */
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number }): Promise<void>
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void>
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
@@ -689,21 +689,21 @@ class DomainStore implements Store {
     return this.writeDocuments(async () => { this.chunkDb.discardStagedDocumentGeneration(docId) })
   }
 
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number }): Promise<void> {
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
     return this.writeDocuments(async () => {
-      const current = this.chunkDb.getDocumentRow(doc.id)
-      if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
+      const current = this.chunkDb.getDocumentRow(options?.replace?.id ?? doc.id)
+      if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== (options?.replace?.createdAt ?? doc.createdAt) || this.getBase(doc.baseId) === undefined) {
         throw new Error('document_generation_target_missing')
       }
       if (options?.expectedUpdatedAt !== undefined && current.updatedAt !== options.expectedUpdatedAt) {
         throw new Error('document_changed_during_generation')
       }
-      this.chunkDb.stageDocumentGeneration(doc, chunks)
+      if (!options?.replace) this.chunkDb.stageDocumentGeneration(doc, chunks)
       // Chunks, the recovery journal and the document row publish in one
       // SQLite transaction: a document can never be marked ready without its
       // passages. Only the journal acknowledgement can fail afterwards, and
       // that case is replayed idempotently by openStore before imports resume.
-      this.chunkDb.publishDocumentGeneration(doc, chunks, current.createdAt, doc)
+      this.chunkDb.publishDocumentGeneration(doc, chunks, doc.createdAt, doc, options?.replace?.id)
       try {
         this.chunkDb.acknowledgeDocumentGeneration(doc.id)
       } catch (error) { throw new DocumentGenerationCommitError({ cause: error }) }
@@ -1246,15 +1246,21 @@ class MemoryStore implements Store {
     return doc !== undefined && this.bases.has(doc.baseId) ? this.staged.get(docId) : undefined
   }
 
-  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number }): Promise<void> {
-    this.assertGenerationTarget(doc)
-    if (options?.expectedUpdatedAt !== undefined && this.documents.get(doc.id)?.updatedAt !== options.expectedUpdatedAt) {
+  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
+    const replaced = options?.replace
+    if (replaced && (this.documents.has(doc.id) || replaced.id === doc.id)) throw new Error('document_changed_during_replacement')
+    this.assertGenerationTarget(replaced ? { ...doc, ...replaced } : doc)
+    if (options?.expectedUpdatedAt !== undefined && this.documents.get(replaced?.id ?? doc.id)?.updatedAt !== options.expectedUpdatedAt) {
       throw new Error('document_changed_during_generation')
     }
     validateDocumentGeneration(doc, chunks)
     if (doc.chunkCount !== chunks.length) throw new Error('document generation chunk count mismatch')
     // No await between replacing rows and the document: one observable write.
-    for (const [id, chunk] of this.chunks) if (chunk.docId === doc.id && chunk.baseId === doc.baseId) this.chunks.delete(id)
+    if (replaced) {
+      this.documents.delete(replaced.id)
+      this.staged.delete(replaced.id)
+    }
+    for (const [id, chunk] of this.chunks) if (chunk.docId === (replaced?.id ?? doc.id) && chunk.baseId === doc.baseId) this.chunks.delete(id)
     for (const chunk of chunks) this.chunks.set(chunk.id, chunk)
     this.documents.set(doc.id, doc)
     this.staged.delete(doc.id)

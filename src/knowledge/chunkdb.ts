@@ -1207,12 +1207,23 @@ export class ChunkDatabase implements RetrievalLane {
     chunks: KnowledgeChunk[],
     previousCreatedAt: number,
     document?: KnowledgeDocument,
+    replaceId?: string,
   ): void {
     validateDocumentGeneration(doc, chunks)
     if (doc.chunkCount !== chunks.length) throw new Error('document generation chunk count mismatch')
     if (document !== undefined) this.syncDocumentCache()
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      if (replaceId !== undefined) {
+        if (replaceId === doc.id || !document || this.db.prepare('SELECT 1 FROM document WHERE id = ?').get(doc.id)
+          || !this.db.prepare('DELETE FROM document WHERE id = ? AND base_id = ?').run(replaceId, doc.baseId).changes) {
+          throw new Error('document_changed_during_replacement')
+        }
+        this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?').run(replaceId, doc.baseId)
+        this.db.prepare('DELETE FROM document_generation_commit WHERE doc_id = ?').run(replaceId)
+        this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(replaceId)
+        this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(replaceId)
+      }
       this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?').run(doc.id, doc.baseId)
       const insert = this.db.prepare(`INSERT INTO chunk
         (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision)
@@ -1233,6 +1244,11 @@ export class ChunkDatabase implements RetrievalLane {
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
     // Cache only after COMMIT. A failed transaction must keep the old row.
     if (document !== undefined) this.cacheDocument(document)
+    if (replaceId !== undefined) {
+      this.headerCache.delete(replaceId)
+      this.documentCache.delete(replaceId)
+      this.dropVectorCacheByDoc(replaceId)
+    }
     this.dropVectorCacheByDoc(doc.id)
     for (const chunk of chunks) this.upsertVectorCache(chunk)
   }

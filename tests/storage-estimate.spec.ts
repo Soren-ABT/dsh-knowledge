@@ -466,6 +466,25 @@ describe('storage estimate', () => {
       .toBeLessThanOrEqual(100_000)
   }, 30_000)
 
+  it('preserves the prior upload and its exact charge after failed replacements', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 50_000 })
+    const base = await service.createBase({ name: 'atomic', config: { ownerId: 'dave' } })
+    const quota = await service.beginStorageQuota('dave')
+    const upload = (text: string) => service.addFileDocument({
+      baseId: base.id, fileName: 'source.md', contentBase64: Buffer.from(text).toString('base64'), conflict: 'replace',
+    }, quota)
+    const old = await upload('previously published text')
+    await service.waitForIdle()
+    const charged = quota!.usedBytes
+    await expect(upload('   ')).rejects.toThrow()
+    await expect(upload('excess text '.repeat(4000))).rejects.toMatchObject({ status: 413 })
+    expect(service.listDocuments(base.id).map(d => d.id)).toEqual([old.id])
+    expect(service.getDocument(old.id).rawText).toContain('previously published text')
+    expect(service.listChunks(old.id)[0]?.text).toContain('previously published text')
+    expect(quota!.usedBytes).toBe(charged)
+  })
+
   it('credits the replaced document before charging the replacement', async () => {
     const service = await mount()
     service.setUserControls('dave', { storageLimitBytes: 100_000 })

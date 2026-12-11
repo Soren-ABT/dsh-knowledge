@@ -1591,8 +1591,8 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
   batch, or a whole base credits only that recorded marker before a later
   import is checked; rows that never charged (administrator/URL/legacy rows,
   failed placeholders) and incomplete placeholders credit nothing. Replacing a
-  same-name document under `conflict: "replace"` credits the old row's marker
-  before the new generation is charged, and a SharePoint delta removal credits
+  same-name document under `conflict: "replace"` uses the old marker to reserve
+  only additional bytes and keeps the old row until the atomic swap, and a SharePoint delta removal credits
   the same marker. Marker capture and credit share the per-base write lock, so
   a delete racing a replace or base delete cannot credit twice.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
