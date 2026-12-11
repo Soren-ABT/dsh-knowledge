@@ -28,6 +28,7 @@ import {
 import { loadLocalReranker, rerankInLocalProcess } from './local-rerank.js'
 import { ensureWellFormed } from './text-safety.js'
 import { isEmbeddingOutOfMemory } from './embedding-batch.js'
+import type { EmbeddingRuntime } from './embedding-runtime.js'
 import type { EmbeddingProvider } from './types.js'
 
 // Route every global fetch (including transformers.js model downloads) through
@@ -83,13 +84,6 @@ export function localModelCacheDir(): string {
   return join(home, 'cache', 'dsh-knowledge', 'local-models')
 }
 
-let localEmbedOverride: ((texts: readonly string[]) => Promise<number[][]>) | null = null
-
-/** Route local embeddings through an external accelerator (iGPU worker). */
-export function setLocalEmbedOverride(run: ((texts: readonly string[]) => Promise<number[][]>) | null): void {
-  localEmbedOverride = run
-}
-
 /** Embed many texts into normalized vectors. Throws when the provider is `none` or the call fails. */
 export async function embedTexts(
   provider: EmbeddingProvider,
@@ -99,13 +93,18 @@ export async function embedTexts(
   texts: readonly string[],
   signal?: AbortSignal,
   redirect?: 'follow' | 'manual',
+  runtime?: EmbeddingRuntime,
+  priority: 'query' | 'bulk' = 'bulk',
 ): Promise<number[][]> {
   throwIfAborted(signal)
   if (texts.length === 0) return []
   if (provider === 'none') throw new Error('embedding provider is "none" — configure an endpoint or a local model, or keep lexical search')
   const safeTexts = texts.map(ensureWellFormed)
   if (provider === 'local') {
-    if (localEmbedOverride !== null) return await withAbortSignal(localEmbedOverride(safeTexts), signal)
+    if (runtime && (model.trim() || DEFAULT_LOCAL_MODEL) === DEFAULT_LOCAL_MODEL) {
+      if (!runtime.unchanged()) throw new Error('Embedding files changed. Reopen the local runtime and rebuild the affected base.')
+      return await withAbortSignal(runtime.embed(safeTexts, priority, signal), signal)
+    }
     // The owning search can stop waiting immediately while the isolated child
     // finishes its current job; only a hard fault terminates that child.
     return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts, signal), signal)
@@ -561,7 +560,6 @@ function callQueryWorker(operation: 'load' | 'embed', payload: { modelId: string
 
 /** Embed a search query on a dedicated worker (never queued behind indexing). */
 export async function embedQueryTexts(modelId: string, texts: readonly string[]): Promise<number[][]> {
-  if (localEmbedOverride !== null) return await localEmbedOverride(texts)
   if (queryWorkerModel !== modelId) {
     await callQueryWorker('load', { modelId })
     queryWorkerModel = modelId

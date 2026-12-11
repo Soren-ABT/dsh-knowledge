@@ -589,7 +589,7 @@ function laneEnvironment(options: MultiLaneEmbedderOptions, descriptor: Embeddin
 /**
  * A pool of OpenVINO workers sharing one work queue. The public shape matches
  * `IgpuEmbedder` (`embed`, `status`, `dispose`) so it can replace it behind
- * `setLocalEmbedOverride` without touching retrieval or chunking.
+ * a service-owned binding shared by search and indexing.
  */
 export class MultiLaneEmbedder {
   private readonly lanes: Lane[]

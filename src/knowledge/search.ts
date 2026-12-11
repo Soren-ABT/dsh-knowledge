@@ -1,3 +1,4 @@
+import type { EmbeddingRuntime } from './embedding-runtime.js'
 import { documentHeaders } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
@@ -47,6 +48,7 @@ export class KnowledgeSearch {
     private readonly getStore: () => Store,
     private readonly getConfigFor: (baseId?: string) => KnowledgeConfig,
     private readonly warn: (message: string) => void,
+    private readonly runtimeFor?: (config: KnowledgeConfig) => EmbeddingRuntime | undefined,
   ) {
     this.reranker = new SearchReranker(warn)
   }
@@ -384,12 +386,14 @@ export class KnowledgeSearch {
   }
 
   private async embedQuery(config: KnowledgeConfig, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
-    const cacheKey = `${config.embeddingProvider}\u0000${config.embeddingBaseUrl}\u0000${config.embeddingModel}\u0000${query}`
+    const runtime = this.runtimeFor?.(config)
+    if (runtime && !runtime.unchanged()) throw new Error('Local embedding files changed. Reopen the runtime before searching.')
+    const cacheKey = `${runtime?.identity ?? ''}\u0000${config.embeddingProvider}\u0000${config.embeddingBaseUrl}\u0000${config.embeddingModel}\u0000${query}`
     const cached = queryVectorCache.get(cacheKey)
     if (cached !== undefined) return [...cached]
     try {
       const [vector] = await embedTexts(
-        config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal,
+        config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal, undefined, runtime, 'query',
       )
       throwIfAborted(signal)
       cacheQueryVector(cacheKey, vector)

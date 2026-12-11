@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge
  */
 
+import { fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
@@ -48,7 +49,6 @@ import {
   setHfEndpoint,
   setLocalModelCacheDir,
   setLocalWorkerIdleTimeoutMs,
-  setLocalEmbedOverride,
 } from './embed.js'
 import { IgpuEmbedder, defaultIgpuWorkerPath, resolveIgpuModelDir, resolveIgpuPython } from './igpu-embed.js'
 import { cudaRuntime, MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
@@ -592,6 +592,7 @@ export class KnowledgeService extends Service {
     () => this.requireStore(),
     baseId => this.getConfigFor(baseId),
     message => this.warn(message),
+    config => this.runtimeFor(config),
   )
   private artifacts = new ArtifactRepository()
   private processingQueue = new ProcessingQueue()
@@ -697,6 +698,14 @@ export class KnowledgeService extends Service {
   /** Route local embeddings through the Intel iGPU (or the multi-lane pool). */
   private localEmbedder: IgpuEmbedder | MultiLaneEmbedder | undefined
   private activeOcrRequests = 0
+  private binding?: EmbeddingRuntime
+
+  private runtimeFor(config: KnowledgeConfig): EmbeddingRuntime | undefined {
+    if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL) return undefined
+    const binding = this.binding
+    if (!binding || binding.settings !== runtimeSettings(config)) return undefined
+    return binding
+  }
 
   embeddingStatus(): {
     configured: string
@@ -769,7 +778,7 @@ export class KnowledgeService extends Service {
         this.shutdown.signal.throwIfAborted()
         await this.mineruDeployment.resume()
         this.shutdown.signal.throwIfAborted()
-        this.configureLocalEmbedding()
+        await this.configureLocalEmbedding()
         this.processingGate.resume()
         this.ctx.logger.info('knowledge: processing resumed')
       }
@@ -830,7 +839,6 @@ export class KnowledgeService extends Service {
   private async disposeLocalEmbeddingWorkers(): Promise<boolean> {
     const embedder = this.localEmbedder
     this.localEmbedder = undefined
-    setLocalEmbedOverride(null)
     if (embedder === undefined) return false
     try {
       await embedder.dispose()
@@ -840,27 +848,36 @@ export class KnowledgeService extends Service {
     return true
   }
 
-  private configureLocalEmbedding(): void {
+  private async configureLocalEmbedding(): Promise<void> {
     const config = this.getConfig()
-    if (config.embeddingProvider !== 'local' || config.localEmbeddingDevice === 'cpu' || config.localEmbeddingDevice === undefined) {
-      void this.disposeLocalEmbeddingWorkers()
+    this.binding = undefined
+    if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL || config.localEmbeddingDevice === 'cpu' || config.localEmbeddingDevice === undefined) {
+      await this.disposeLocalEmbeddingWorkers()
       return
     }
     const modelDir = resolveIgpuModelDir(config.ovModelDir ?? '')
     if (modelDir === undefined) {
-      void this.disposeLocalEmbeddingWorkers()
+      await this.disposeLocalEmbeddingWorkers()
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no model was found (set ovModelDir or place one under <DSH_HOME>/storages/knowledge-igpu/model); using CPU')
       return
     }
     const python = resolveIgpuPython(config.ovPython ?? '')
     if (python === '') {
-      void this.disposeLocalEmbeddingWorkers()
+      await this.disposeLocalEmbeddingWorkers()
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no trusted Python interpreter was found (set ovPython or run scripts/setup-local-embeddings.sh); using CPU')
       return
     }
     const workerPath = defaultIgpuWorkerPath()
     const lanes = (config.localEmbeddingLanes ?? 'auto').trim()
     const multi = config.localEmbeddingDevice === 'auto' && lanes !== ''
+    const cuda = multi && config.localEmbeddingMainGpu !== false ? cudaRuntime(workerPath) : undefined
+    const roots = [modelDir]
+    if (multi && config.localEmbeddingMainGpu !== false) {
+      roots.push(modelDir + '-int8', join(dirname(modelDir), 'model-int8'))
+      if (cuda) roots.push(cuda.modelDir)
+    }
+    const identity = await fingerprintRuntime(config, [...new Set(roots)])
+    this.shutdown.signal.throwIfAborted()
     const embedder = multi
       ? new MultiLaneEmbedder({
           python,
@@ -871,7 +888,7 @@ export class KnowledgeService extends Service {
           cpuThreads: config.localEmbeddingCpuThreads ?? 4,
           cpuReserve: config.localEmbeddingCpuReserve ?? 4,
           mainGpu: config.localEmbeddingMainGpu !== false,
-          cuda: cudaRuntime(workerPath),
+          cuda,
           mainGpuMinFreeMiB: config.localEmbeddingMainGpuMinFreeMiB ?? 2048,
           device: 'auto',
           logger: this.ctx.logger,
@@ -891,14 +908,18 @@ export class KnowledgeService extends Service {
       if (this.activeOcrRequests > 0) embedder.setOcrActive(true)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }
-    setLocalEmbedOverride(texts => embedder.embed(texts))
-    if (previous !== undefined && previous !== embedder) void previous.dispose()
+    this.binding = {
+      ...identity,
+      embed: (texts, priority, signal) => embedder instanceof MultiLaneEmbedder
+        ? embedder.embed(texts, priority, signal) : embedder.embed(texts, signal),
+    }
+    if (previous !== undefined && previous !== embedder) await previous.dispose()
     if (!this.localEmbeddingEffectRegistered) {
       this.localEmbeddingEffectRegistered = true
-      this.ctx.effect(() => () => {
+      this.ctx.effect(() => async () => {
         // Dispose whatever pool is current at teardown, not the instance
         // captured here: a paused/resumed service can have replaced it.
-        void this.disposeLocalEmbeddingWorkers()
+        await this.disposeLocalEmbeddingWorkers()
       }, 'knowledge: local embedding workers')
     }
     this.ctx.logger.info(multi
@@ -1044,7 +1065,7 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
     this.processingQueue = new ProcessingQueue(Math.min(8, this.getConfig().importConcurrency ?? 2))
     void this.autoProvisionLocalModels()
-    this.configureLocalEmbedding()
+    await this.configureLocalEmbedding()
     const stopOcrListener = setOcrActivityListener((active, resident) => {
       this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
       this.setEmbeddingOcrActive(this.activeOcrRequests > 0, resident)
@@ -1769,8 +1790,14 @@ export class KnowledgeService extends Service {
       const after = resolveConfigFor(this.baseConfig, next, base.config)
       if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
     }
+    const previous = this.getConfig()
+    const changing = runtimeSettings(previous) !== runtimeSettings(resolveConfig(this.baseConfig, next))
+    if (changing && this.indexing.size) throw new ConflictError('Wait until active indexing finishes before changing embedding workers')
     await store.setConfigOverrides(overrides)
     const resolved = this.getConfig()
+    if (changing) await this.processingGate.change(async () => {
+      if (!this.processingGate.paused) await this.configureLocalEmbedding()
+    })
     // Reapply the mirror switch, model cache dir, and worker idle timeout
     // live, so the panel can change them without a restart.
     setConfiguredOcr3Root(resolved.ocrInstallDir)
@@ -1785,10 +1812,11 @@ export class KnowledgeService extends Service {
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
     if (before.embeddingProvider === 'none' && after.embeddingProvider === 'none') return false
-    if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel) return false
+    if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel
+      && (before.embeddingProvider !== 'local' || before.ovModelDir === after.ovModelDir)) return false
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
-    if (before.embeddingProvider !== 'none' && before.embeddingModel.trim() !== '') {
+    if (before.embeddingProvider !== 'none' && (before.embeddingProvider === 'local' || before.embeddingModel.trim() !== '')) {
       throw new Error(`知识库「${base.name}」切换嵌入模型会使已有向量全部失效——请使用「重建知识库」以新模型重建（Cherry Studio 语义）`)
     }
     this.assertProcessingActive()
@@ -5811,7 +5839,7 @@ export class KnowledgeService extends Service {
       credential,
       ['test'],
       this.processingGate.signal,
-      options.redirect,
+      options.redirect, this.runtimeFor(config), 'query',
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
     return vector.length
@@ -6696,7 +6724,8 @@ export class KnowledgeService extends Service {
     let staleChunkCount = 0
     let hasCurrentKey = false
     for (const base of bases) {
-      const key = embeddingKey(this.getConfigFor(base.id))
+      const effective = this.getConfigFor(base.id)
+      const key = embeddingKey(effective, this.runtimeFor(effective))
       if (key === undefined) continue
       hasCurrentKey = true
       for (const entry of chunkStats.embeddingModelCounts) {
@@ -7738,7 +7767,7 @@ export class KnowledgeService extends Service {
     let embeddingError: string | undefined
     let embeddingErrorCode: 'dimension_mismatch' | 'embedding_provider' | undefined
     if (config.embeddingProvider !== 'none' && chunks.length > 0) {
-      const key = embeddingKey(config)
+      const key = embeddingKey(config, this.runtimeFor(config))
       const taskController = this.indexing.get(docId)?.controller
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
       try {
@@ -7807,7 +7836,7 @@ export class KnowledgeService extends Service {
         const batchSize = this.embeddingDispatchSize(config)
         // Four 32-text calls keep a deep queue even when a slow CPU worker
         // owns the last item in a call. Remote providers remain sequential.
-        const pooled = config.embeddingProvider === 'local' && this.localEmbedder instanceof MultiLaneEmbedder
+        const pooled = this.runtimeFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
         const window = pooled ? Math.max(1, Math.min(4, Math.floor(128 / batchSize))) : 1
         let completed = 0
         await runEmbeddingWindow(need.length, batchSize, window, async (start, end) => {
@@ -7908,7 +7937,7 @@ export class KnowledgeService extends Service {
   // five CPU workers and three accelerators are available. The workers still
   // enforce their own inference limits. Keep the durable checkpoints bounded.
   private embeddingDispatchSize(config: KnowledgeConfig): number {
-    return config.embeddingProvider === 'local' && this.localEmbedder instanceof MultiLaneEmbedder
+    return this.runtimeFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
       ? Math.min(128, config.embeddingBatchSize)
       : embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
   }
@@ -7922,9 +7951,9 @@ export class KnowledgeService extends Service {
       config.embeddingModel,
       config.embeddingApiKey,
       batch,
-      signal,
+      signal, undefined, this.runtimeFor(config), 'bulk',
     )
-    if (config.embeddingProvider !== 'local' || this.localEmbedder instanceof MultiLaneEmbedder) return embed(texts)
+    if (config.embeddingProvider !== 'local' || (this.runtimeFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder)) return embed(texts)
     const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
     const size = Math.min(embeddingBatchSize('local', config.embeddingBatchSize), this.localEmbeddingBatchLimits.get(model) ?? 8)
     return embedWithMemoryFallback(texts, size, embed, reduced => {
@@ -7988,7 +8017,7 @@ export class KnowledgeService extends Service {
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 /** Stable identifier for the embedding source, used to detect model changes. */
-function embeddingKey(config: KnowledgeConfig): string | undefined {
+function embeddingKey(config: KnowledgeConfig, runtime?: EmbeddingRuntime): string | undefined {
   if (config.embeddingProvider === 'none') return undefined
   // `embedTexts` falls back to the default local model when the field is empty;
   // mirror that so the key matches what actually produced the vectors.
@@ -7996,6 +8025,10 @@ function embeddingKey(config: KnowledgeConfig): string | undefined {
     ? DEFAULT_LOCAL_MODEL
     : config.embeddingModel.trim()
   if (model === '') return undefined
+  if (runtime) {
+    if (!runtime.unchanged()) throw new Error('Embedding files changed. Restart the runtime before reusing vectors.')
+    return `local:${model}@${runtime.identity}`
+  }
   return `${config.embeddingProvider}:${model}`
 }
 

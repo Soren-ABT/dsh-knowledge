@@ -352,6 +352,36 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
+  it('binds accelerators to their model and worker settings and reopens the pool on a configuration change', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-binding-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    await writeFile(join(dir, 'openvino_model.bin'), 'a')
+    const service = await mountService({
+      embeddingProvider: 'local', localEmbeddingDevice: 'auto', localEmbeddingLanes: 'cpu:1',
+      ovModelDir: dir, ovPython: process.execPath,
+    })
+    const owner = service as unknown as { runtimeFor(config: ReturnType<KnowledgeService['getConfig']>): import('../src/knowledge/embedding-runtime.js').EmbeddingRuntime | undefined }
+    const config = service.getConfig()
+    const binding = owner.runtimeFor(config)!
+    expect(binding.unchanged()).toBe(true)
+    expect(owner.runtimeFor({ ...config, embeddingModel: 'another/model' })).toBeUndefined()
+    expect(owner.runtimeFor({ ...config, localEmbeddingDevice: 'cpu' })).toBeUndefined()
+    await writeFile(join(dir, 'openvino_model.bin'), 'b')
+    expect(binding.unchanged()).toBe(false)
+    await service.pauseAllProcessing()
+    await service.resumeAllProcessing()
+    const weights = owner.runtimeFor(config)!
+    expect(weights.identity).not.toEqual(binding.identity)
+    await writeFile(join(dir, 'tokenizer.json'), '{}')
+    expect(weights.unchanged()).toBe(false)
+    await service.setConfig({ localEmbeddingLanes: 'cpu:2' })
+    expect(service.embeddingStatus().lanes).toHaveLength(2)
+    expect(owner.runtimeFor(service.getConfig())?.identity).not.toEqual(weights.identity)
+    await service.setConfig({ localEmbeddingDevice: 'cpu' })
+    expect(service.processingStatus().embedding.workers).toBe(false)
+  })
+
   it('disposes the embedding pool on pause and rebuilds it on resume', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-pause-model-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
