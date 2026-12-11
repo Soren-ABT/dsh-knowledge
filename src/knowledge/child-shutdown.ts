@@ -55,4 +55,3 @@ export class ChildShutdown {
     for (const result of results) if (result.status === 'rejected') throw result.reason
   }
 }
-
