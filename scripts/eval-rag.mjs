@@ -34,6 +34,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const BASE_URL = process.env.DSH_URL ?? 'http://127.0.0.1:3080'
 
@@ -54,11 +55,9 @@ async function search(query, baseId, topK) {
 }
 
 /** Sentence-level splitting for CJK + latin text. */
+const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' })
 function sentences(text) {
-  return text
-    .split(/[。！？!?\n]+/)
-    .map(s => s.trim())
-    .filter(s => s.length > 0)
+  return text.split(/\r?\n/).flatMap(line => Array.from(segmenter.segment(line), part => part.segment.trim()).filter(Boolean))
 }
 
 /** Strip whitespace + punctuation + symbols for lenient matching. */
@@ -67,7 +66,7 @@ function normalize(text) {
 }
 
 /** Fraction of golden sentences covered by the retrieved context. */
-function contextRecall(groundTruth, hits) {
+export function contextRecall(groundTruth, hits) {
   const context = normalize(hits.map(hit => `${hit.text ?? ''} ${hit.siblingContext ?? ''}`).join(' '))
   const total = sentences(groundTruth)
   if (total.length === 0) return 0
@@ -139,7 +138,7 @@ async function main() {
   console.log(`  MRR (expect): ${mrr.toFixed(3)}`)
 }
 
-main().catch(error => {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch(error => {
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)
 })
