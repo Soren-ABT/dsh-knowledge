@@ -852,11 +852,14 @@ export class KnowledgeService extends Service {
   private async releaseProcessing(): Promise<boolean> {
     this.released = false
     for (const { model, jobId } of this.activeOllamaPulls()) this.cancelOllamaPull(model, jobId)
+    // Admission is already closed. A transaction validating its stored vectors
+    // must finish before its encoder is retired.
+    await Promise.allSettled([...this.activePublications])
     const results = await Promise.allSettled([
       this.disposeLocalEmbeddingWorkers(),
       disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
       disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
-      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), Promise.allSettled([...this.graphPublications]),
+      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(),
     ] as const)
     for (const result of results) if (result.status === 'rejected') throw result.reason
     this.released = true
@@ -1859,7 +1862,8 @@ export class KnowledgeService extends Service {
     }
     try {
       controller.signal.throwIfAborted()
-      await this.publishGeneration(store, next, result.chunks, { expectedUpdatedAt: current.updatedAt })
+      await this.withProcessingPublication(baseId, controller.signal, () => undefined, () =>
+        this.publishGeneration(store, next, result.chunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() }))
     } catch (error) {
       if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
       throw error
@@ -2263,6 +2267,15 @@ export class KnowledgeService extends Service {
     const policy = accessPolicy(source)
     const stop = new AbortController()
     const signal = AbortSignal.any([this.shutdown.signal, stop.signal, ...(request ? [request] : [])])
+    const validate = (headers: readonly DocumentHeader[]) => {
+      signal.throwIfAborted()
+      if (policy !== accessPolicy(store.getBase(source.id))
+        || headers.some(header => !samePublication(header, documentHeaderById(store, header.id)))) {
+        const error = new ConflictError('Source changed during restore. Retry the restore.')
+        stop.abort(error)
+        throw error
+      }
+    }
     const authorize = async (headers: readonly DocumentHeader[]) => {
       signal.throwIfAborted()
       if ((this.authMode === 'ad' && (!actor || !await this.canAccessBase(actor, source.id, signal, true)))
@@ -2271,13 +2284,7 @@ export class KnowledgeService extends Service {
         stop.abort(error)
         throw error
       }
-      signal.throwIfAborted()
-      if (policy !== accessPolicy(store.getBase(source.id))
-        || headers.some(header => !samePublication(header, documentHeaderById(store, header.id)))) {
-        const error = new ConflictError('Source changed during restore. Retry the restore.')
-        stop.abort(error)
-        throw error
-      }
+      validate(headers)
     }
     await authorize(sourceHeaders)
     const mergedConfig = mergeRestoreConfig(source.config, config)
@@ -2350,7 +2357,7 @@ export class KnowledgeService extends Service {
               source.id, doc.id, doc.processing, base.id, documentId) : undefined
             await authorize([header])
             const next = await this.ingestDocument({
-              documentId, processed, authorize: () => authorize([header]),
+              documentId, processed, authorize: () => authorize([header]), validate: () => validate([header]),
               baseId: base.id,
               title: doc.title,
               sourceType: doc.sourceType,
@@ -2392,7 +2399,8 @@ export class KnowledgeService extends Service {
         if (failures.length > 0) {
           throw new Error(`restore failed for ${failures.length} of ${restored + failures.length} documents. ${failures.slice(0, 5).join(', ')}`)
         }
-        await this.publishGroupedBase(store, base, () => authorize(sourceHeaders))
+        await this.withProcessingPublication(base.id, signal, () => authorize(sourceHeaders),
+          () => this.publishGroupedBase(store, base, () => validate(sourceHeaders)))
       } catch (error) {
         // A fatal failure (storage, raw copy) must not leave a half-restored base
         // visible. Remove it before surfacing the error.
@@ -2692,7 +2700,7 @@ export class KnowledgeService extends Service {
       const startedAt = Date.now()
       const resetEnumeration = async () => {
         const epoch = crypto.randomUUID()
-        const updated = await this.withGraphPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
+        const updated = await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
           if (current.config?.sharepoint?.driveId !== driveId) throw new Error('Graph source changed during synchronization')
           const next = { ...current.config.sharepoint, reconciliation: epoch, deltaToken: undefined, deltaLink: undefined, continuation: undefined }
           return { ...current, config: { ...current.config, sharepoint: next }, updatedAt: Date.now() }
@@ -2792,12 +2800,12 @@ export class KnowledgeService extends Service {
     return run
   }
 
-  private readonly graphPublications = new Set<Promise<unknown>>()
+  private readonly activePublications = new Set<Promise<unknown>>()
 
   /** Renew remote evidence outside the write lock. Only the short local
    * transaction may finish while pause is draining, before pause returns. */
-  private async withGraphPublication<P, T>(baseId: string, signal: AbortSignal, prepare: () => P | Promise<P>,
-    write: (prepared: P) => Promise<T>): Promise<T> {
+  private async withProcessingPublication<P, T>(baseId: string, signal: AbortSignal, prepare: () => P | Promise<P>,
+    write: (prepared: P) => Promise<T>, current?: (prepared: P) => boolean): Promise<T> {
     for (;;) {
       await this.processingGate.wait(baseId, signal)
       const epoch = this.processingGate.signal
@@ -2805,10 +2813,10 @@ export class KnowledgeService extends Service {
       const prepared = await prepare()
       const result = await this.withBaseWriteLock(baseId, async () => {
         signal.throwIfAborted()
-        if (epoch.aborted) return undefined
-        const task = write(prepared)
-        this.graphPublications.add(task)
-        try { return { value: await task } } finally { this.graphPublications.delete(task) }
+        if (epoch.aborted || (current && !current(prepared))) return undefined
+        const task = Promise.resolve().then(() => write(prepared))
+        this.activePublications.add(task)
+        try { return { value: await task } } finally { this.activePublications.delete(task) }
       })
       if (result) return result.value
     }
@@ -2823,7 +2831,7 @@ export class KnowledgeService extends Service {
     deltaLink?: string,
   ): Promise<void> {
     const store = this.requireStore()
-    const updated = await this.withGraphPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
+    const updated = await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
       if (current.config?.sharepoint?.driveId !== driveId) throw new ConflictError('Graph source changed during synchronization')
       const nextSource: SharePointSource = {
         ...current.config.sharepoint,
@@ -2899,7 +2907,7 @@ export class KnowledgeService extends Service {
     let candidatePath: string | undefined
     let placeholder = false
     try {
-      const marker = await this.withGraphPublication(input.baseId, signal,
+      const marker = await this.withProcessingPublication(input.baseId, signal,
         () => input.grantEpoch?.aborted && input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
         this.requireCurrentDrive(input.baseId, input.driveId)
         const current = store.getDocument(documentId)
@@ -2940,7 +2948,7 @@ export class KnowledgeService extends Service {
       const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, title, extracted.text,
         config, this.processingChunks(extracted, config), undefined, signal, extracted.processing.revision)
       if (embeddingError !== undefined) throw new Error('SharePoint embedding failed')
-      await this.withGraphPublication(input.baseId, signal, () => input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
+      await this.withProcessingPublication(input.baseId, signal, () => input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
         signal.throwIfAborted()
         this.requireCurrentDrive(input.baseId, input.driveId)
         const contentHash = sha256(extracted.text)
@@ -2986,7 +2994,7 @@ export class KnowledgeService extends Service {
     // marker under the base write lock (serializing it with a manual delete or
     // `conflict: 'replace'`), then credit it after the row is gone. A row that
     // never charged has no marker and credits nothing.
-    await this.withGraphPublication(baseId, this.shutdown.signal, () => undefined, async () => {
+    await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, async () => {
       const doc = store.getDocument(documentId)
       if (doc === undefined || doc.baseId !== baseId) return
       this.requireCurrentDrive(baseId, driveId)
@@ -3029,10 +3037,10 @@ export class KnowledgeService extends Service {
     return work
   }
 
-  private publishGroupedBase(store: Store, base: KnowledgeBase, authorize?: () => Promise<void>): Promise<void> {
+  private publishGroupedBase(store: Store, base: KnowledgeBase, validate?: () => void): Promise<void> {
     const publish = async () => {
       if (base.group && !store.getGroups().includes(base.group)) await store.setGroups([...store.getGroups(), base.group])
-      if (authorize) await authorize()
+      validate?.()
       await store.putBase(base)
     }
     return base.group ? this.withGroupWrite(publish) : publish()
@@ -3138,7 +3146,17 @@ export class KnowledgeService extends Service {
     // run under the per-base write lock: two concurrent imports of the same
     // file name must not both pass the "taken" check and end up with the same
     // fileName (the rename strategy would silently degrade to keep).
-    const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
+    const lifetime = actor && this.authMode !== 'none' ? AbortSignal.any([this.shutdown.signal, this.authService.sessionSignal(actor)]) : this.shutdown.signal
+    const candidate = () => store.findDocumentBySourceHash(request.baseId, sourceHash)
+      ?? store.findDocumentByFileName(request.baseId, request.fileName, request.parentDirectoryId)
+    const lockResult = await this.withProcessingPublication(request.baseId, lifetime, async () => {
+      if (!actor) return undefined
+      const match = candidate()
+      if (!match) return () => candidate() === undefined
+      const guard = this.documentReadGuard(match.id)
+      if (!await this.canAccessDocument(actor, match.id, lifetime)) throw new NotFoundError('document not found')
+      return () => guard() && candidate()?.id === match.id
+    }, async () => {
       if (actor && !actor.permissions.includes('settings') && !this.baseOwnedBy(actor, request.baseId)) {
         throw new AuthError(403, 'forbidden', 'Uploads require a private base owned by this account')
       }
@@ -3155,7 +3173,6 @@ export class KnowledgeService extends Service {
       // explicit reindex).
       const duplicate = store.findDocumentBySourceHash(request.baseId, sourceHash)
       if (duplicate !== undefined) {
-        if (actor && !await this.canAccessDocument(actor, duplicate.id)) throw new NotFoundError('document not found')
         return { skippedDoc: duplicate }
       }
       // Re-run the conflict check against the freshest document list (a
@@ -3163,7 +3180,6 @@ export class KnowledgeService extends Service {
       const conflictStrategyNow = request.conflict ?? this.getConfigFor(request.baseId).conflictStrategy
       const existing = store.findDocumentByFileName(request.baseId, request.fileName, request.parentDirectoryId)
       if (existing) {
-        if (actor && !await this.canAccessDocument(actor, existing.id)) throw new NotFoundError('document not found')
         if (conflictStrategyNow === 'keep') return { skippedDoc: existing }
         if (conflictStrategyNow === 'replace') return { replacement: existing }
         if (conflictStrategyNow === 'detect') {
@@ -3213,6 +3229,7 @@ export class KnowledgeService extends Service {
         newRawFilePath = await store.raw?.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), sourceBytes)
         const storedDoc: KnowledgeDocument = { ...placeholder, rawFilePath: newRawFilePath,
           ...(quota ? { importedBy: quota.userId, quotaUserId: quota.userId, quotaChargedBytes: initialBytes } : {}) }
+        lifetime.throwIfAborted()
         await store.putDocument(storedDoc)
         return { stored: storedDoc }
       } catch (error) {
@@ -3222,7 +3239,7 @@ export class KnowledgeService extends Service {
         }
         throw error
       }
-    })
+    }, guard => guard?.() ?? true)
     if ('replacement' in lockResult && lockResult.replacement) {
       return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota, actor)
     }
@@ -3361,10 +3378,10 @@ export class KnowledgeService extends Service {
         await this.processingGate.wait(baseId, signal)
         await new Promise(resolve => setTimeout(resolve, 20))
       }
-      await this.processingGate.wait(baseId, signal)
-      return await this.withBaseWriteLock(baseId, async () => {
+      const bypassCeiling = quota === undefined
+      const contentHash = sha256(file.text)
+      return await this.withProcessingPublication(baseId, signal, async () => {
         signal.throwIfAborted()
-        this.requireUploadParent(baseId, request.parentDirectoryId)
         const old = store.getDocument(previous.id)
         if (!old || old.baseId !== baseId || old.createdAt !== previous.createdAt || old.fileName !== request.fileName || old.parentDirectoryId !== request.parentDirectoryId
           || old.sourceHash !== previous.sourceHash || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
@@ -3377,11 +3394,14 @@ export class KnowledgeService extends Service {
         }
         if (actor && !await this.canAccessDocument(actor, old.id, signal)) throw new NotFoundError('document not found')
         validate()
-        const contentHash = sha256(file.text)
-        this.assertUniqueContent(baseId, contentHash, old.id)
-        const bypassCeiling = quota === undefined
-        quota ??= await this.beginStorageQuota(old.quotaUserId || old.importedBy || store.getBase(baseId)?.config?.ownerId || 'public')
+        const account = quota ?? await this.beginStorageQuota(old.quotaUserId || old.importedBy || store.getBase(baseId)?.config?.ownerId || 'public')
         const credits = await this.captureQuotaCredits([old])
+        return { old, validate, account, credits }
+      }, async ({ old, validate, account: quota, credits }) => {
+        validate()
+        this.requireUploadParent(baseId, request.parentDirectoryId)
+        if (!samePublication(old, store.getDocument(previous.id)) || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
+        this.assertUniqueContent(baseId, contentHash, old.id)
         const actual = storedDocumentBytes(rawFilePath ? bytes.byteLength : undefined, file.text.length, chunks.length)
         const paid = credits.find(credit => credit.userId === quota?.userId)?.bytes ?? 0
         const delta = Math.max(0, actual - paid)
@@ -5016,7 +5036,7 @@ export class KnowledgeService extends Service {
       }
       // Refresh the container row's timestamp too (Cherry's updatedAt moves
       // with every status flip of the item).
-      return this.withBaseWriteLock(document.baseId, async () => {
+      return this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
         const live = store.getDocument(id)
         if (!live || live.baseId !== document.baseId || live.createdAt !== document.createdAt || live.sourceType !== 'directory') {
           throw new NotFoundError('directory no longer exists')
@@ -5189,15 +5209,11 @@ export class KnowledgeService extends Service {
         }
       }
       if (quotaMarker !== undefined) Object.assign(next, quotaMarker)
-      if (rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined) {
-        await this.withBaseWriteLock(document.baseId, async () => {
-          signal.throwIfAborted()
-          if (!this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
-          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => signal.throwIfAborted() })
-        })
-      } else {
+      await this.withProcessingPublication(document.baseId, signal, () => undefined, async () => {
+        if ((rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined)
+          && !this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => signal.throwIfAborted() })
-      }
+      })
       candidateCommitted = true
       if (quota && quotaMarker) this.quotaLedgerOf(quota).baseline.delete(id)
       if (quota !== undefined && quotaCredit > 0) {
@@ -8592,6 +8608,7 @@ export class KnowledgeService extends Service {
     parentDirectoryId?: string
     text: string
     authorize?: () => Promise<void>
+    validate?: () => void
     documentId?: string
     processed?: ProcessedFile
     /** Base-relative path of the persisted original source bytes (file docs). */
@@ -8618,14 +8635,14 @@ export class KnowledgeService extends Service {
     quota?: ImportQuota
   }, signal?: AbortSignal): Promise<KnowledgeDocument> {
     await this.processingGate.wait(input.baseId, signal)
-    if (input.authorize) await input.authorize()
     const store = this.requireStore()
     const config = this.getConfigFor(input.baseId)
     const contentHash = sha256(input.text)
     // Dedup check + first persist run under the per-base write lock: concurrent
     // imports of identical content must not both pass the check (Cherry guards
     // the same read-then-write with its per-base mutation lock).
-    const half = await this.withBaseWriteLock(input.baseId, async () => {
+    const half = await this.withProcessingPublication(input.baseId, signal ?? this.shutdown.signal, () => input.authorize?.(), async () => {
+      input.validate?.()
       signal?.throwIfAborted()
       // Cherry's deleting-guard: a base deleted while a queued import waited
       // must not accept new rows; a placeholder row deleted by the user before
@@ -8776,8 +8793,8 @@ export class KnowledgeService extends Service {
       // publishing on top of a different source generation.
       let document: KnowledgeDocument
       try {
-        document = await this.withBaseWriteLock(half.baseId, async () => {
-          if (input.authorize) await input.authorize()
+        document = await this.withProcessingPublication(half.baseId, signal, () => input.authorize?.(), async () => {
+          input.validate?.()
           signal.throwIfAborted()
           const current = store.getDocument(half.id)
           if (!current || current.baseId !== half.baseId || current.createdAt !== half.createdAt
@@ -8793,7 +8810,7 @@ export class KnowledgeService extends Service {
               : {}),
             updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
           }
-          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt, validate: () => signal?.throwIfAborted() })
+          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
           return next
         })
       } catch (error) {

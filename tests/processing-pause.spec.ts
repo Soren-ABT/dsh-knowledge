@@ -186,6 +186,43 @@ describe('processing pause (service)', () => {
     expect((await service.search({ baseId: base.id, query: 'identifiable', mode: 'lexical' })).hits[0]?.docId).toBe(doc.id)
   })
 
+  it('renews authorization after a pause and drains an admitted ordinary publication', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'publication' })
+    const target = service as unknown as {
+      store: import('../src/knowledge/store.js').Store
+      ingestDocument(input: { baseId: string; title: string; text: string; sourceType: string; authorize(): Promise<void> }): Promise<{ id: string }>
+    }
+    const checked = latch(), grant = latch(), writing = latch(), write = latch()
+    let calls = 0
+    const original = target.store.commitDocumentGeneration.bind(target.store)
+    vi.spyOn(target.store, 'commitDocumentGeneration').mockImplementation(async (...args) => {
+      writing.resolve()
+      await write.promise
+      return original(...args)
+    })
+    const added = target.ingestDocument({ baseId: base.id, title: 'hold', text: 'deferred publication', sourceType: 'text',
+      authorize: async () => { if (++calls === 2) { checked.resolve(); await grant.promise } } })
+    await checked.promise
+    await service.pauseAllProcessing()
+    grant.resolve()
+    await new Promise<void>(done => setImmediate(done))
+    expect(target.store.commitDocumentGeneration).not.toHaveBeenCalled()
+    expect(service.stats(base.id).chunkCount).toBe(0)
+    await service.resumeAllProcessing()
+    await writing.promise
+    let paused = false
+    const pause = service.pauseAllProcessing().then(() => { paused = true })
+    await new Promise<void>(done => setImmediate(done))
+    expect(paused).toBe(false)
+    write.resolve()
+    await Promise.all([pause, added])
+    expect(calls).toBe(3)
+    expect(target.store.commitDocumentGeneration).toHaveBeenCalledTimes(1)
+    expect(service.stats(base.id).chunkCount).toBe(1)
+    await service.resumeAllProcessing()
+  })
+
   it('deletes a parked direct text import without a resume or an orphaned batch', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'delete', config: { embeddingProvider: 'local', embeddingModel: 'fixture' } })
