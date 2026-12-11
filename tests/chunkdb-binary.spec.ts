@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const original = process.env.KB_VECTOR_CACHE_LIMIT
@@ -25,5 +28,49 @@ describe('ChunkDatabase binary coarse lane', () => {
     const filtered = await db.vector([1, 0, 0, 0], ['b1'], 3, { excludeDocIds: ['d1'] })
     expect(filtered.hits.map(hit => hit.id)).toEqual(['c'])
     db.close()
+  })
+
+  it.each(['1', '500'])('reflects publication, deletion and access filtering immediately at cache limit %s', async limit => {
+    process.env.KB_VECTOR_CACHE_LIMIT = limit
+    vi.resetModules()
+    const { ChunkDatabase } = await import('../src/knowledge/chunkdb.js')
+    const db = new ChunkDatabase(':memory:')
+    const row = (id: string, docId: string, embedding: number[]) => ({ id, docId, baseId: 'b', index: 0, text: id, embedding })
+    try {
+      db.putChunkBatch([row('a', 'old', [-1, 0]), row('b', 'other', [0.5, 1])])
+      expect((await db.vector([1, 0], ['b'], 1)).hits[0]?.id).toBe('b')
+      db.putChunks([row('new', 'added', [1, 0])])
+      expect((await db.vector([1, 0], ['b'], 1)).hits[0]?.id).toBe('new')
+      expect(await db.vector([1, 0], ['b'], 1, { docIds: ['old'] })).toMatchObject({ total: 1, hits: [{ id: 'a' }] })
+      const doc = { id: 'added', title: 'new', baseId: 'b', sourceType: 'text' as const, charCount: 10, chunkCount: 1, createdAt: 1 }
+      db.publishDocumentGeneration(doc, [row('replacement', 'added', [1, 0, 0])], 1, doc)
+      expect((await db.vector([1, 0, 0], ['b'], 1)).hits[0]?.id).toBe('replacement')
+      expect((await db.vector([1, 0], ['b'], 3)).hits.map(hit => hit.id)).toEqual(['b', 'a'])
+      await db.deleteChunks('added', 'b')
+      expect(await db.vector([1, 0, 0], ['b'], 3)).toMatchObject({ total: 2, hits: [] })
+      await db.deleteChunksByBase('b')
+      expect(await db.vector([1, 0], ['b'], 3)).toEqual({ total: 0, hits: [] })
+    } finally { db.close() }
+  })
+
+  it('sees a second writer immediately and resumes a time-limited cold scan without duplicate vectors', async () => {
+    process.env.KB_VECTOR_CACHE_LIMIT = '1'
+    vi.resetModules()
+    const { ChunkDatabase } = await import('../src/knowledge/chunkdb.js')
+    const dir = await mkdtemp(join(tmpdir(), 'kb-writers-'))
+    const path = join(dir, 'chunks.sqlite')
+    const first = new ChunkDatabase(path)
+    const second = new ChunkDatabase(path)
+    try {
+      first.putChunks(Array.from({ length: 300 }, (_, index) => ({
+        id: String(index), docId: 'original', baseId: 'b', index, text: 'original', embedding: [-1, 0],
+      })))
+      const now = vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(1_000)
+      try { await expect(first.vector([1, 0], ['b'], 1, undefined, 30)).rejects.toMatchObject({ name: 'TimeoutError' }) }
+      finally { now.mockRestore() }
+      expect((await first.vector([1, 0], ['b'], 1)).total).toBe(300)
+      second.putChunks([{ id: 'wanted', docId: 'new', baseId: 'b', index: 0, text: 'new', embedding: [1, 0] }])
+      expect(await first.vector([1, 0], ['b'], 1)).toMatchObject({ total: 301, hits: [{ id: 'wanted' }] })
+    } finally { second.close(); first.close(); await rm(dir, { recursive: true, force: true }) }
   })
 })

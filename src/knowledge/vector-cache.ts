@@ -1,0 +1,122 @@
+/** Per-document segments keep publication and removal independent of the
+ * size of the rest of a base. During reindex, old and new widths may coexist. */
+interface Segment {
+  ids: string[]
+  vectors?: Float32Array[]
+  norms?: number[]
+  signs?: Uint8Array
+}
+interface CachedDocument {
+  count: number
+  widths: Map<number, Segment>
+}
+
+export function magnitude(vector: Float32Array): number {
+  let squares = 0
+  for (let i = 0; i < vector.length; i++) squares += vector[i]! * vector[i]!
+  return Math.sqrt(squares)
+}
+
+function encodeSigns(vector: Float32Array, bytes: Uint8Array, offset: number): void {
+  let i = 0
+  // Most dimensions are multiples of eight. Pack a full byte at a time
+  // without a branch or a read-modify-write for each component.
+  for (; i + 7 < vector.length; i += 8) {
+    bytes[offset++] = Number(vector[i]! > 0) | Number(vector[i + 1]! > 0) << 1 |
+      Number(vector[i + 2]! > 0) << 2 | Number(vector[i + 3]! > 0) << 3 |
+      Number(vector[i + 4]! > 0) << 4 | Number(vector[i + 5]! > 0) << 5 |
+      Number(vector[i + 6]! > 0) << 6 | Number(vector[i + 7]! > 0) << 7
+  }
+  for (; i < vector.length; i++) if (vector[i]! > 0) bytes[offset]! |= 1 << (i & 7)
+}
+
+export function signBits(vector: Float32Array): Uint8Array {
+  const signs = new Uint8Array(Math.ceil(vector.length / 8))
+  encodeSigns(vector, signs, 0)
+  return signs
+}
+
+const popcount = new Uint8Array(256)
+for (let n = 1; n < 256; n++) popcount[n] = popcount[n >> 1]! + (n & 1)
+
+export function hamming(query: Uint8Array, rows: Uint8Array, index: number): number {
+  const offset = query.length * index
+  let distance = 0
+  for (let i = 0; i < query.length; i++) distance += popcount[rows[offset + i]! ^ query[i]!]!
+  return distance
+}
+
+export class VectorCache {
+  readonly documents = new Map<string, CachedDocument>()
+  count = 0
+  complete = false
+  lastRow?: number
+
+  constructor(readonly version: number, readonly compact: boolean) {}
+
+  append(docId: string, id: string, vector: Float32Array): void {
+    if (!vector.length) return
+    let doc = this.documents.get(docId)
+    if (!doc) this.documents.set(docId, doc = { count: 0, widths: new Map() })
+    let segment = doc.widths.get(vector.length)
+    if (!segment) {
+      segment = this.compact ? { ids: [], signs: new Uint8Array(Math.ceil(vector.length / 8)) } : { ids: [], vectors: [], norms: [] }
+      doc.widths.set(vector.length, segment)
+    }
+    if (segment.signs) {
+      const stride = Math.ceil(vector.length / 8)
+      const offset = segment.ids.length * stride
+      if (offset + stride > segment.signs.length) {
+        const grown = new Uint8Array(segment.signs.length * 2)
+        grown.set(segment.signs)
+        segment.signs = grown
+      }
+      encodeSigns(vector, segment.signs, offset)
+    } else {
+      segment.vectors!.push(vector)
+      segment.norms!.push(magnitude(vector))
+    }
+    segment.ids.push(id)
+    doc.count++
+    this.count++
+  }
+
+  remove(docId: string): void {
+    this.count -= this.documents.get(docId)?.count ?? 0
+    this.documents.delete(docId)
+  }
+}
+
+interface Score { id: string; score: number }
+
+/** Stable top-k across exact searches and coarse candidate selection.
+ * Discarding the lower half periodically bounds allocations on large bases. */
+export class BestScores {
+  private readonly rows: Score[] = []
+  private threshold = -Infinity
+
+  private readonly limit: number
+
+  constructor(limit: number) {
+    this.limit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : Number.MAX_SAFE_INTEGER
+  }
+
+  offer(id: string, score: number): void {
+    if (score <= this.threshold || this.limit <= 0) return
+    this.rows.push({ id, score })
+    if (this.rows.length >= Math.max(128, this.limit * 2)) this.trim()
+  }
+
+  private trim(): void {
+    this.rows.sort((a, b) => b.score - a.score)
+    if (this.rows.length > this.limit) {
+      this.rows.length = this.limit
+      this.threshold = this.rows.at(-1)!.score
+    }
+  }
+
+  winners(): Score[] {
+    this.trim()
+    return this.rows
+  }
+}
