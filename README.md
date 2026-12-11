@@ -50,9 +50,10 @@
 ```yaml
 allowBuilds:
   esbuild: true
-  onnxruntime-node: false
-  protobufjs: false
+  onnxruntime-node: true
+  protobufjs: true
   sharp: true
+  tesseract.js: false
 ```
 
 安装 npm 稳定版，也可在当前源码版本已发布到 npm 时指定该版本。把 `<profile>` 换成实际名称，选择一条命令即可。

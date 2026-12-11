@@ -48,9 +48,10 @@ Start DSH `0.2.2-rc.5` with Node.js 24.9.0 or newer and choose a profile. Merge 
 ```yaml
 allowBuilds:
   esbuild: true
-  onnxruntime-node: false
-  protobufjs: false
+  onnxruntime-node: true
+  protobufjs: true
   sharp: true
+  tesseract.js: false
 ```
 
 Choose one command and replace `<profile>` with your profile name. The first installs the npm stable release. The second pins the version in this checkout. Use it only if that version has been published.
