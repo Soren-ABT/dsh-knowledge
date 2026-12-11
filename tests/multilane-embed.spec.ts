@@ -821,17 +821,18 @@ describe('MultiLaneEmbedder', () => {
       env: { FAKE_EMBED_HOLD_DEVICE: 'npu' },
       timeoutMs: 10_000,
     })
-    const bulk = pool.embed(['__hold__ 1', '2', '3', '4', '5', '6', '7', '8'])
+    const bulk = pool.embed(Array.from({ length: 64 }, (_, i) => '__hold__ ' + i))
+    void bulk.catch(() => {})
     await vi.waitFor(() => expect(batches(log).some(batch => batch.device === 'npu' && batch.texts.some(text => text.includes('__hold__')))).toBe(true), { timeout: 10_000 })
     pool.setSearchActive(true)
-    const query = pool.embed(['query text'])
+    const query = pool.embed(['query text'], 'query')
     try {
       await query
       expect(batches(log).some(batch => batch.device === 'cpu' && batch.texts.includes('query text'))).toBe(true)
     } finally { pool.setSearchActive(false) }
     await bulk
     expect(await query).toHaveLength(1)
-  })
+  }, 15_000)
 
   it('parks CPU lanes for a search rerank', async () => {
     const { pool } = await poolFor('cpu:1', { env: { FAKE_EMBED_HOLD_DEVICE: 'cpu' }, timeoutMs: 10_000 })
