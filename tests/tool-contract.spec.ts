@@ -183,6 +183,17 @@ describe('model-facing knowledge tool contracts', () => {
     expect(text).not.toContain('proactively')
   })
 
+  it('never borrows one base’s remote reranker for an unrelated base', async () => {
+    const { ctx, knowledge, primaryBase, foreignBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const settings = { autoRetrieve: true, rerankBaseUrl: 'https://one.invalid', rerankModel: 'ranker' }
+    await knowledge.renameBase(primaryBase.id, { config: settings })
+    expect(knowledge.rerankSettings([primaryBase])?.baseUrl).toBe(settings.rerankBaseUrl)
+    expect(knowledge.rerankSettings([primaryBase, foreignBase])).toBeUndefined()
+    await knowledge.renameBase(foreignBase.id, { config: settings })
+    expect(knowledge.rerankSettings([primaryBase, foreignBase])?.baseUrl).toBe(settings.rerankBaseUrl)
+  })
+
   it('omits the acknowledgement instruction when the operator turns it off', async () => {
     await harness.knowledge.setConfig({ acknowledgeFirst: false })
     const text = (await harness.ctx.systemPrompt.assemble()).sections

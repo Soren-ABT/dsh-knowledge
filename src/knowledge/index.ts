@@ -1784,22 +1784,24 @@ export class KnowledgeService extends Service {
 
   /**
    * Rerank settings for proactive (cross-base) retrieval, which has no single
-   * base config: the global rerank model wins; otherwise the first enabled
-   * base that configured one. Returns undefined when none is set.
+   * base config. A per-base endpoint can only receive a mixed batch if
+   * every participating base explicitly resolves to the same endpoint.
    */
   rerankSettings(bases?: ReadonlyArray<Pick<KnowledgeBase, 'id'>>): { model: string; baseUrl: string; apiKey: string } | undefined {
     const global = this.getConfig()
     if (global.rerankModel.trim() !== '') {
       return { model: global.rerankModel, baseUrl: global.rerankBaseUrl, apiKey: global.rerankApiKey }
     }
+    let selected: { model: string; baseUrl: string; apiKey: string } | undefined
     for (const base of bases ?? this.resolveInvocationScope().enabled) {
       const config = this.getConfigFor(base.id)
       if (!config.autoRetrieve || config.autoRetrieveWeight === 0) continue
-      if (config.rerankModel.trim() !== '') {
-        return { model: config.rerankModel, baseUrl: config.rerankBaseUrl, apiKey: config.rerankApiKey }
-      }
+      if (!config.rerankModel.trim()) return undefined
+      if (selected && (selected.model !== config.rerankModel || selected.baseUrl !== config.rerankBaseUrl
+        || selected.apiKey !== config.rerankApiKey)) return undefined
+      selected = { model: config.rerankModel, baseUrl: config.rerankBaseUrl, apiKey: config.rerankApiKey }
     }
-    return undefined
+    return selected
   }
 
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
@@ -2323,7 +2325,7 @@ export class KnowledgeService extends Service {
   /** Whether this user owns the private base (readers may only write there). */
   baseOwnedBy(user: SessionUser, baseId: string): boolean {
     const base = this.requireStore().getBase(baseId)
-    return base?.config?.ownerId !== undefined && base.config.ownerId === user.id
+    return base?.config?.ownerId !== undefined && base.config.ownerId === user.id && !base.config.shared
   }
 
   async createBaseFor(user: SessionUser | undefined, request: CreateBaseRequest): Promise<KnowledgeBase> {
@@ -2763,6 +2765,9 @@ export class KnowledgeService extends Service {
     let fileName = request.fileName
     let title = request.title?.trim() || request.fileName
     const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
+      if (actor && !actor.permissions.includes('settings') && !this.baseOwnedBy(actor, request.baseId)) {
+        throw new AuthError(403, 'forbidden', 'Uploads require a private base owned by this account')
+      }
       // A base delete that waited behind this lock must not let the import
       // create a placeholder under a base that no longer exists.
       if (store.getBase(request.baseId) === undefined) {

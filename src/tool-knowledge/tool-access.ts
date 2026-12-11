@@ -47,6 +47,7 @@ export function requireBaseEnabled(knowledge: KnowledgeService, baseId: string):
 
 export function requireDocumentEnabled(knowledge: KnowledgeService, documentId: string) {
   const document = knowledge.getDocument(documentId, { includeChunks: false })
+  if (!knowledge.baseVisibleToService(document.baseId)) throw new Error(`document not found: ${documentId}`)
   requireBaseEnabled(knowledge, document.baseId)
   return document
 }
@@ -69,7 +70,11 @@ export function registerToolAccess(ctx: Context): void {
       const mixed = acknowledgeIds.size > 0 && acknowledgeIds.size < visible.length
       const names = visible.map(base => {
         const marker = mixed && acknowledgeIds.has(base.id) ? ' [acknowledge first]' : ''
-        return `${base.name} (${base.id})${marker}`
+        // AD titles can originate with a different reader. Keep user-authored
+        // strings in tool results, outside the system instructions.
+        if (knowledge.authMode === 'ad') return `${base.id}${marker}`
+        const name = base.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 100)
+        return `${name} (${base.id})${marker}`
       }).join(', ')
       const acknowledge = mixed
         ? 'Before searching a base marked [acknowledge first], briefly tell the user what you understood and that you are going to look into it. '

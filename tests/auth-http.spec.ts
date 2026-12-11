@@ -474,6 +474,18 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await call(root, 'GET', '/auth/status', { cookie: alice })).body.value).toMatchObject({ signedIn: false })
   }, 30_000)
 
+  it('ends owner-only editing when an administrator publishes a private base', async () => {
+    const { service, root } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const privateBase = await service.createBase({ name: 'submitted', config: { ownerId: 'alice' } })
+    await service.renameBase(privateBase.id, { config: { shared: true } })
+    const path = '/bases/' + privateBase.id
+    expect((await call(root, 'PATCH', path, { cookie, body: { name: 'change' } })).status).toBe(404)
+    expect((await call(root, 'POST', path + '/files-batch', { cookie, body: { files: [] } })).status).toBe(403)
+    expect((await call(root, 'DELETE', path, { cookie })).status).toBe(404)
+    expect(service.listBases().find(base => base.id === privateBase.id)?.name).toBe('submitted')
+  })
+
   it('counts visible children and hides live scan paths and signed URLs from readers', async () => {
     const { root, service, engineeringBaseId: baseId, secretId, noteId } = await adFixture()
     const directory = await service.createDirectory(baseId, 'Public')
@@ -826,9 +838,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((carolSearch.body.value as { hits: unknown[] }).hits.length).toBeGreaterThan(0)
     await service.waitForIdle()
 
-    // The owner may rename and delete the private base they created; another
-    // reader cannot manage it even when it is shared.
+    // Only private ownership confers editing rights. Publishing the base
+    // suspended those rights until the administrator makes it private again.
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: carol, body: { name: 'not-mine' } })).status).toBe(404)
+    expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: bob, body: { config: { shared: false } } })).status).toBe(200)
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { config: { shared: true } } })).status).toBe(403)
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { name: 'alice-renamed' } })).status).toBe(200)
     expect((await call(root, 'DELETE', `/bases/${privateBaseId}`, { cookie: alice })).status).toBe(200)
@@ -1220,7 +1233,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       name: 'alice-secret-config',
       config: {
         ownerId: 'alice',
-        shared: true,
+        shared: false,
         embeddingApiKey: 'sk-embed-secret',
         rerankApiKey: 'sk-rerank-secret',
         notificationWebhookUrl: 'https://hooks.example/secret',

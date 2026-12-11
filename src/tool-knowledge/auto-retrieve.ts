@@ -291,8 +291,7 @@ export async function buildAutoRetrieveMessage(
       .filter(candidate => identifiers.every(identifier => containsStrictIdentifier(candidate.evidence, identifier)))
       .sort((a, b) => b.score - a.score)
 
-    // Rerank participation: when a rerank model is configured (global or any
-    // enabled base) and it is a remote API, re-score the candidates with it —
+    // Use a remote model only when authorized for all participating bases.
     // relevance scores replace BM25 for the injection order. The local
     // cross-encoder is skipped (loading ~280MB per user message is too heavy).
     const rerank = namedBase !== undefined
