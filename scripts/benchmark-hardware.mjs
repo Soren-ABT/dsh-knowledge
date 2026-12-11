@@ -2,6 +2,7 @@
 /** Run against an empty scratch profile, one arm at a time. No server lifecycle or configuration changes. */
 import { createHash, randomUUID } from 'node:crypto'
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
@@ -65,6 +66,24 @@ const create = async suffix => {
   return encodeURIComponent(id)
 }
 const status = () => rpc('/embeddings/status')
+// Bind this run to the installed plugin and to the actual effective configuration.
+async function provenance() {
+  const plugin = await realpath(fileURLToPath(new URL('../', import.meta.url)))
+  const profiles = join(home, 'profiles')
+  const installed = await Promise.all((await readdir(profiles)).map(name =>
+    realpath(join(profiles, name, 'node_modules', 'dsh-knowledge')).catch(() => null)))
+  assert.deepEqual(installed.filter(Boolean), [plugin], 'Use the benchmark script of the only installed knowledge plugin')
+  const files = ['knowledge/index.js', 'knowledge/embed-process.mjs', 'runtime/embed/ov_embed.py',
+    'runtime/embed/cuda_embed.py', 'runtime/embed/cuda_qwen.py']
+  const hashes = await Promise.all(files.map(async file => sha(await readFile(join(plugin, 'lib', file)))))
+  const config = await rpc('/config')
+  assert.equal(config.localEmbeddingMainGpu, arm === 'A')
+  assert.equal(config.embeddingProvider, 'local')
+  // Hash only. Never echo credentials, user paths or other configuration values.
+  const settings = Object.keys(config).sort().filter(key => key !== 'localEmbeddingMainGpu')
+    .map(key => [key, config[key]])
+  return { buildDigest: sha(JSON.stringify(hashes)), settingsDigest: sha(JSON.stringify(settings)) }
+}
 const elapsed = start => (performance.now() - start) / 1000
 function topology({ lanes, modelDir: defaultDir }) {
   assert(defaultDir && lanes, 'No primary OpenVINO model identity')
@@ -86,8 +105,10 @@ async function labeledSearch() {
   const { questions } = JSON.parse(await read('questions.json'))
   assert.equal(documents.length, 24)
   assert.equal(questions.length, 40)
-  for (const { title, file } of documents) {
-    const doc = await rpc('/bases/' + base + '/documents', 'POST', { title, content: await read('corpus/' + file) })
+  const fixtures = await Promise.all(documents.map(async ({ title, file }) => ({ title, content: await read('corpus/' + file) })))
+  const labelsDigest = sha(JSON.stringify([fixtures, questions]))
+  for (const { title, content } of fixtures) {
+    const doc = await rpc('/bases/' + base + '/documents', 'POST', { title, content })
     assert(doc.chunkCount > 0 && !doc.embeddingError, 'Label fixture ingest failed')
   }
   const rows = []
@@ -98,7 +119,7 @@ async function labeledSearch() {
     rows.push({ id, rank: titles.findIndex(title => expected.includes(title)) + 1,
       relevant: expected.filter(title => titles.includes(title)).length, expected: expected.length })
   }
-  return { questions: rows.length, hitAt3: rows.filter(row => row.rank).length,
+  return { labelsDigest, questions: rows.length, hitAt3: rows.filter(row => row.rank).length,
     recallAt3: rows.reduce((sum, r) => sum + r.relevant, 0) / rows.reduce((sum, r) => sum + r.expected, 0),
     mrr: rows.reduce((sum, row) => sum + (row.rank ? 1 / row.rank : 0), 0) / rows.length, rows }
 }
@@ -107,6 +128,7 @@ try {
   assert.equal((await rpc('/auth/status')).mode, 'none', 'This benchmark requires an isolated trusted-local profile')
   assert.equal((await rpc('/bases')).length, 0, 'Use a fresh empty scratch profile')
   assert.equal(db.prepare('SELECT count(*) AS n FROM document').get().n, 0)
+  const identity = await provenance()
   const warm = await create('warm')
   const text = Array.from({ length: 96 }, (_, i) =>
     '\n\n## Topic ' + i + '\n\n' + 'A lighthouse helped sailors avoid shoals and reefs during this expedition to the coast. '.repeat(8) + i).join('')
@@ -167,6 +189,7 @@ try {
     FROM chunk WHERE base_id = ?`).get(decodeURIComponent(base))
   assert(counts.documents === manifest.files && counts.chunks === counts.embedded && counts.smallest === 4096 && counts.largest === 4096)
   assert.deepEqual(await inventory(), manifest, 'Corpus changed during the run')
+  assert.deepEqual(await provenance(), identity, 'Build or configuration changed')
   assert.deepEqual(topology(final), signature)
   assert.equal(model(base), embeddingModel, 'Embedding identity changed after warm-up')
   assert(final.lanes.every((lane, i) => lane.completed >= previous[i]), 'A worker counter reset')
@@ -181,7 +204,7 @@ try {
   })
   const total = Object.values(byDevice).reduce((sum, n) => sum + n, 0)
   if (snapshot) await backup(db, snapshot)
-  console.log(JSON.stringify({ arm, baseId: decodeURIComponent(base), quality, ...manifest, ...counts, seconds, documentsPerMinute: counts.documents * 60 / seconds,
+  console.log(JSON.stringify({ arm, baseId: decodeURIComponent(base), quality, ...identity, ...manifest, ...counts, seconds, documentsPerMinute: counts.documents * 60 / seconds,
     chunksPerMinute: counts.chunks * 60 / seconds, gpu1Percent: (byDevice['GPU.1'] ?? 0) * 100 / total,
     embeddingModel, texts: total, samples, allProgressed, byDevice, workers }, null, 2))
 } finally {

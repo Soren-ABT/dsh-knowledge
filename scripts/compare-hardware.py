@@ -52,7 +52,7 @@ def vectors(arm, report, snapshot):
         db.close()
     require(len(models) == 1, "Mixed embedding model generations")
     model = models.pop()
-    require(model == report.get("embeddingModel", model) and re.fullmatch(r"local:.+@[0-9a-f]{64}", model or ""),
+    require(model == report.get("embeddingModel") and re.fullmatch(r"local:.+@[0-9a-f]{64}", model or ""),
             "Missing or wrong local model identity")
     require(len(keys) == total == report["chunks"] == report["embedded"], "Incomplete vector coverage")
     norms = np.linalg.norm(matrix, axis=1)
@@ -63,6 +63,8 @@ def vectors(arm, report, snapshot):
 def compare(args):
     a, b = [json.loads(path.read_text(encoding="utf8")) for path in [args.report_a, args.report_b]]
     require(a["manifest"] == b["manifest"] and a["bytes"] == b["bytes"], "Corpora differ")
+    for x, y, field in [(a, b, "buildDigest"), (a, b, "settingsDigest"), (a["quality"], b["quality"], "labelsDigest")]:
+        require(re.fullmatch(r"[0-9a-f]{64}", x.get(field) or "") and x[field] == y.get(field), "Missing or unequal " + field)
     left, keys, model_a = vectors("A", a, args.snapshot_a)
     right, other, model_b = vectors("B", b, args.snapshot_b)
     require(model_a.rsplit("@", 1)[0] == model_b.rsplit("@", 1)[0], "Logical embedding models differ")
