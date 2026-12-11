@@ -1,3 +1,4 @@
+import { registerVectorScore } from './vector-sql.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 
@@ -16,6 +17,7 @@ parentPort.on('message', ({ id, flag, plan }) => {
   cancellation = flag
   try {
     check(plan.deadline)
+    if (plan.vector) registerVectorScore(db, plan.vector)
     db.exec('BEGIN')
     let total
     let rows = []

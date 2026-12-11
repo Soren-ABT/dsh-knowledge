@@ -230,6 +230,23 @@ describe('ChunkDatabase lexical lane', () => {
 })
 
 describe('ChunkDatabase vector lane', () => {
+  it.each(['memory', 'disk'])('keeps totals and top hits on one publication during a warm %s scan', async kind => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-vector-snapshot-'))
+    const db = new ChunkDatabase(kind === 'memory' ? ':memory:' : join(dir, 'index.sqlite'))
+    const chunk = (id: string, index: number, score: number) => ({ id, baseId: 'b', docId: 'd', index, text: id,
+      embeddingModel: 'model', embedding: [score, 1 - score] })
+    try {
+      db.putChunks(Array.from({ length: 2500 }, (_, i) => chunk('old-' + i, i, 1)))
+      await db.vector([1, 0], ['b'], 2)
+      const reading = db.vector([1, 0], ['b'], 2, { encoder: 'model' })
+      await new Promise(resolve => setImmediate(resolve))
+      db.putChunks([chunk('current', 0, 1)])
+      const result = await reading
+      expect(result.total).toBe(1)
+      expect(result.hits.map(hit => hit.id)).toEqual(['current'])
+    } finally { db.close(); await rm(dir, { recursive: true, force: true, maxRetries: 8 }) }
+  })
+
   it('returns cosine-ranked hits only for chunks with vectors', async () => {
     const db = openSeeded()
     const result = await db.vector([1, 0, 0], ['b1'], 20)

@@ -1,8 +1,9 @@
+import { registerVectorScore } from './vector-sql.mjs'
 import { Worker } from 'node:worker_threads'
 import type { DatabaseSync } from 'node:sqlite'
 
 interface Statement { sql: string; params: Array<string | number> }
-interface Plan { count: Statement; main?: Statement; relaxed?: Statement; deadline?: number }
+interface Plan { vector?: Float32Array; count: Statement; main?: Statement; relaxed?: Statement; deadline?: number }
 interface Reply { id: number; total: number; rows: unknown[]; error?: string }
 
 /** Run the count, FTS or substring query and its optional relaxation on one
@@ -38,6 +39,7 @@ export class LexicalReader {
     if (this.closed) throw new Error('SQLite reader closed')
     // A private in-memory SQLite handle is not shareable between threads.
     if (this.path === ':memory:' || !this.path) {
+      if (plan.vector) registerVectorScore(db, plan.vector)
       const total = Number(db.prepare(plan.count.sql).get(...plan.count.params)?.c ?? 0)
       let rows = total && plan.main ? db.prepare(plan.main.sql).all(...plan.main.params) : []
       if (total && !rows.length && plan.relaxed) rows = db.prepare(plan.relaxed.sql).all(...plan.relaxed.params)

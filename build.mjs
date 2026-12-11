@@ -84,6 +84,7 @@ const hostEntries = [
   // reloading onnxruntime in a replacement worker thread on Linux.
   ['src/knowledge/rerank-process.ts', 'lib/knowledge/rerank-process.mjs'],
   ['src/knowledge/grep-worker.mjs', 'lib/knowledge/grep-worker.mjs'],
+  ['src/knowledge/vector-sql.mjs', 'lib/knowledge/vector-sql.mjs'],
   ['src/knowledge/lexical-worker.mjs', 'lib/knowledge/lexical-worker.mjs'],
   // pdf-parse worker: pdf-parse v1 leaks an unhandled rejection when a document
   // fails to load (its unawaited doc.destroy() never runs), which Node 22
