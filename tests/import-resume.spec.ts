@@ -5,7 +5,7 @@
  * a real SQLite store. Boot-resume cases dispose the first service and mount a
  * second one, so they exercise `Service.init` rather than a private helper.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,7 @@ import { basename, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MetadataWriteError } from '../src/knowledge/metadata-write.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
@@ -225,6 +226,63 @@ describe('directory import resume', () => {
       expect(current?.quotaChargedBytes).toBeGreaterThan(bytes.length)
       expect(current?.quotaChargedBytes).toBe(quota?.usedBytes)
     }
+  })
+
+  it.each(['flat', 'single'])('reuses a changed %s source ID and refuses a zero-byte replacement', async kind => {
+    const { service } = await mountService()
+    const base = await service.createBase({ name: 'live files' })
+    const path = join(home, 'sources')
+    const file = await writeSourceFile(path, 'source.md', 'first version')
+    await service.importFileFromPath(base.id, file)
+    const id = service.listDocuments(base.id)[0]!.id
+    const update = async (fails: boolean) => {
+      if (kind === 'single') {
+        const job = service.importFileFromPath(base.id, file)
+        if (fails) await expect(job).rejects.toThrow(/empty/)
+        else await expect(job).resolves.toMatchObject({ imported: true })
+      } else {
+        const { jobId } = await service.importDirectory({ baseId: base.id, path })
+        const job = () => service.importJobs().find(job => job.jobId === jobId)!
+        await waitFor(() => job().done)
+        expect(job().imported).toBe(fails ? 0 : 1)
+        expect(job().errors).toBe(fails ? 1 : 0)
+      }
+    }
+    await writeFile(file, 'a newer and longer version')
+    await update(false)
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+    expect(service.getDocument(id).rawText).toContain('newer')
+    await writeFile(file, '')
+    await update(true)
+    expect(service.getDocument(id).rawText).toContain('newer')
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+  })
+
+  it('recovers the staged raw file, hash, size and storage charge together after a failed publication', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'staged source' })
+    const store = (first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    first.service.setUserControls('importer', { storageLimitBytes: 80_000 })
+    const file = await writeSourceFile(join(home, 'change'), 'source.md', 'first version')
+    await first.service.importFileFromPath(base.id, file, 'importer')
+    const id = first.service.listDocuments(base.id)[0]!.id
+    const bytes = Buffer.from('the replacement has different bytes')
+    await writeFile(file, bytes)
+    const mtime = Math.floor((await stat(file)).mtimeMs)
+    vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new MetadataWriteError(new Error('disk busy')))
+    await expect(first.service.importFileFromPath(base.id, file, 'importer')).rejects.toThrow(/disk busy/)
+    expect(store.getDocument(id)?.rawText).toContain('first version')
+    await first.fiber.dispose()
+    const second = await mountService()
+    const recovered = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => !recovered.getDocument(id)?.incomplete)
+    const row = recovered.getDocument(id)!
+    expect(row).toMatchObject({ importedBy: 'importer', quotaUserId: 'importer', fileSize: bytes.length, fileMtime: mtime,
+      sourceHash: createHash('sha256').update(bytes).digest('hex') })
+    expect(row.rawText).toContain('replacement')
+    expect(await recovered.raw!.read(row.rawFilePath!)).toEqual(bytes)
+    expect(row.quotaChargedBytes).toBe((await second.service.beginStorageQuota('importer'))?.usedBytes)
   })
 
   it('resumes a flat import through a fresh service mount and removes its record', async () => {
