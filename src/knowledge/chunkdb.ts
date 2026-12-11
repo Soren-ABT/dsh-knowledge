@@ -406,7 +406,10 @@ export class ChunkDatabase implements RetrievalLane {
         embedding_text_hash TEXT,
         fts_rowid INTEGER
       );
-      CREATE INDEX IF NOT EXISTS chunk_doc_idx ON chunk(doc_id);
+      -- SQLite otherwise favors the equally selective-looking base key.
+      -- That scans the whole base for every missing document at publication.
+      CREATE INDEX IF NOT EXISTS chunk_doc_scope_idx ON chunk(doc_id, base_id);
+      DROP INDEX IF EXISTS chunk_doc_idx;
       CREATE INDEX IF NOT EXISTS chunk_base_idx ON chunk(base_id);
       -- A fully embedded corpus has no rows here. Polling must not read the
       -- vector BLOBs or rescan the text of every passage.
@@ -956,7 +959,8 @@ export class ChunkDatabase implements RetrievalLane {
     const count = (ids?: readonly string[]) => {
       const where = ' WHERE base_id = ?' + (ids ? ` AND doc_id IN (${ids.map(() => '?').join(',')})` : '')
       const args = [baseId, ...(ids ?? [])]
-      chunks += (this.db.prepare('SELECT count(*) AS n FROM chunk' + where).get(...args) as { n: number }).n
+      const index = ids ? 'chunk_doc_scope_idx' : 'chunk_base_idx'
+      chunks += (this.db.prepare('SELECT count(*) AS n FROM chunk INDEXED BY ' + index + where).get(...args) as { n: number }).n
       absent += (this.db.prepare('SELECT count(*) AS n FROM chunk INDEXED BY chunk_unembedded_idx' + where + ' AND embedding IS NULL').get(...args) as { n: number }).n
     }
     if (documentIds === undefined) count()
@@ -1078,7 +1082,7 @@ export class ChunkDatabase implements RetrievalLane {
     // Scoped to the doc's own base: doc ids are UUIDs (globally unique in
     // practice), but an un-scoped delete would silently wipe another base's
     // rows if that invariant ever broke.
-    const deleteOld = this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?')
+    const deleteOld = this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?')
     const insert = this.db.prepare(
       'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
@@ -1247,12 +1251,12 @@ export class ChunkDatabase implements RetrievalLane {
           || !this.db.prepare('DELETE FROM document WHERE id = ? AND base_id = ?').run(replaceId, doc.baseId).changes) {
           throw new Error('document_changed_during_replacement')
         }
-        this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?').run(replaceId, doc.baseId)
+        this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?').run(replaceId, doc.baseId)
         this.db.prepare('DELETE FROM document_generation_commit WHERE doc_id = ?').run(replaceId)
         this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(replaceId)
         this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(replaceId)
       }
-      this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?').run(doc.id, doc.baseId)
+      this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?').run(doc.id, doc.baseId)
       const insert = this.db.prepare(`INSERT INTO chunk
         (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -1294,7 +1298,7 @@ export class ChunkDatabase implements RetrievalLane {
   discardPublishedGeneration(doc: KnowledgeDocument): void {
     // Reused IDs must not let an old journal delete a newer incarnation's rows.
     if (doc.processing?.revision !== undefined) {
-      this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ? AND processing_revision = ?')
+      this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ? AND processing_revision = ?')
         .run(doc.id, doc.baseId, doc.processing.revision)
       this.dropVectorCacheByDoc(doc.id)
       this.vectorCache.delete(doc.baseId)
@@ -1339,7 +1343,7 @@ export class ChunkDatabase implements RetrievalLane {
     // DELETE_YIELD_BUDGET_MS in deleteMaterials). `ORDER BY rowid` keeps each
     // batch deterministically anchored so the loop always makes progress.
     const stmt = this.db.prepare(
-      `DELETE FROM chunk WHERE rowid IN (SELECT rowid FROM chunk WHERE ${where} ORDER BY rowid LIMIT ?)`,
+      `DELETE FROM chunk WHERE rowid IN (SELECT rowid FROM chunk INDEXED BY chunk_doc_scope_idx WHERE ${where} ORDER BY rowid LIMIT ?)`,
     )
     let started = Date.now()
     for (;;) {
@@ -1484,7 +1488,8 @@ export class ChunkDatabase implements RetrievalLane {
   /** A pipeline poll needs just one width. SQLite can read a BLOB length
    * without decoding its contents. An empty allowlist never means all rows. */
   firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined {
-    const select = 'SELECT length(embedding) / 4 AS width FROM chunk WHERE base_id = ? AND embedding IS NOT NULL'
+    const index = documentIds ? 'chunk_doc_scope_idx' : 'chunk_base_idx'
+    const select = `SELECT length(embedding) / 4 AS width FROM chunk INDEXED BY ${index} WHERE base_id = ? AND embedding IS NOT NULL`
     if (documentIds === undefined) {
       return (this.db.prepare(select + ' LIMIT 1').get(baseId) as { width: number } | undefined)?.width
     }

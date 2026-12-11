@@ -213,6 +213,34 @@ describe('ChunkDatabase vector lane', () => {
   })
 })
 
+describe('ChunkDatabase document scope', () => {
+  it('upgrades a previous index without losing passages and covers ACL-filtered counts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-scope-'))
+    try {
+      const path = join(dir, 'chunks.sqlite')
+      const initial = new ChunkDatabase(path)
+      initial.putChunks([{ id: 'a', docId: 'article', baseId: 'base', text: 'passage', index: 0, embedding: [1, 0] }])
+      initial.close()
+      const raw = new DatabaseSync(path)
+      raw.exec('DROP INDEX chunk_doc_scope_idx; CREATE INDEX chunk_doc_idx ON chunk(doc_id)')
+      raw.close()
+      const migrated = new ChunkDatabase(path)
+      try {
+        expect(migrated.vectorProgress('base', ['article'])).toEqual({ chunks: 1, vectors: 1 })
+        expect(migrated.vectorProgress('base', ['private'])).toEqual({ chunks: 0, vectors: 0 })
+        expect(migrated.vectorProgress('foreign', ['article'])).toEqual({ chunks: 0, vectors: 0 })
+        const sql = (migrated as unknown as { db: DatabaseSync }).db
+        const plan = sql.prepare('EXPLAIN QUERY PLAN SELECT count(*) FROM chunk WHERE base_id=? AND doc_id=?').get('base', 'article')
+        expect(plan?.detail).toContain('COVERING INDEX chunk_doc_scope_idx')
+        await migrated.deleteChunks('article', 'foreign')
+        expect(migrated.getChunk('a')?.text).toBe('passage')
+        await migrated.deleteChunks('article', 'base')
+        expect(migrated.getChunk('a')).toBeUndefined()
+      } finally { migrated.close() }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+})
+
 describe('ChunkDatabase FTS migration recovery', () => {
   it('rebuilds the trigram index when a previous migration was interrupted', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-fts-'))

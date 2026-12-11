@@ -3185,8 +3185,8 @@ export class KnowledgeService extends Service {
     }
     const documentCount = totals?.documents ?? docs.length
     const visibleIds = this.authMode === 'ad' ? [...byId.keys()] : undefined
-    const dimensions = store.firstEmbeddingDimension(baseId, visibleIds)
     const { chunks, vectors } = store.vectorProgress(baseId, visibleIds)
+    const dimensions = vectors ? store.firstEmbeddingDimension(baseId, visibleIds) : undefined
     const repairable = totals === undefined ? docs.filter(doc => !this.indexing.has(doc.id) && isDamageCandidate(doc)).length
       : (store.chunklessFileIds?.(baseId) ?? []).filter(id => {
         if (this.indexing.has(id)) return false
@@ -3729,7 +3729,7 @@ export class KnowledgeService extends Service {
         throw new Error('parentDirectoryId must identify a directory in the target knowledge base')
       }
     }
-    const candidates = store.listDocuments(baseId).filter(document =>
+    const candidates = documentHeaders(store, baseId).filter(document =>
       document.sourceType === 'directory'
       && document.sourcePath !== undefined
       && this.sameSourcePath(document.sourcePath, sourcePath),
@@ -3741,7 +3741,7 @@ export class KnowledgeService extends Service {
         { sourcePath, candidateIds: candidates.map(candidate => candidate.id) },
       )
     }
-    const existing = candidates[0]
+    const existing = candidates[0] && store.getDocument(candidates[0].id)
     if (existing !== undefined) {
       if (existing.parentDirectoryId !== parentDirectoryId) {
         throw new DirectorySourceError(
@@ -3801,11 +3801,12 @@ export class KnowledgeService extends Service {
     const info = await stat(sourcePath)
     const fileSize = info.size
     const fileMtime = Math.floor(info.mtimeMs)
-    const existing = store.listDocuments(baseId).find(document =>
+    const tracked = documentHeaders(store, baseId).find(document =>
       document.sourceType === 'file'
       && document.sourcePath !== undefined
       && this.sameSourcePath(document.sourcePath, sourcePath),
     )
+    const existing = tracked && store.getDocument(tracked.id)
     // Re-importing an unchanged tracked file is a successful no-op. Without
     // this check the ingest dedup throws a plain duplicate error, which the
     // HTTP layer reports as a 500 for a perfectly idempotent request.
