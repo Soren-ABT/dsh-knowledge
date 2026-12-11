@@ -332,10 +332,7 @@ Flat directory job (`importDirectory` via `POST /bases/:id/import-directory`):
 - Processes files with `importConcurrency` workers (default 2, clamp 1 to 8).
 - Cancellation is checked before claiming the next file; files already in
   flight finish and commit.
-- Skips a file when an existing document with the same `sourcePath` has the
-  same size and floor(mtime) AND a complete index (`chunkCount > 0`,
-  `incomplete` unset, no `embeddingError`/`errorCode`). A changed stat or an
-  incomplete/error row falls through to normal import/reindex.
+- Skips a complete tracked file after verifying its source digest against the stored original. A changed or incomplete document goes through indexing again.
 - Counts a duplicate-content error as skipped rather than failed.
 - Records per-file errors in file order, up to the 50 shown in the pipeline
   snapshot.
@@ -586,10 +583,7 @@ restart releases any workers it already opened.
 Ingestion uses OvisOCR3. View-time bounding boxes can use Tesseract.
 The old download and removal endpoints return `409 ocr_managed`.
 
-The PDF worker uses `pdf-parse` and recovers page boundaries with MuPDF
-if the legacy reader fails. It checks for failed pages and looks for painted
-images on pages with less than 128 characters of native text. It also checks
-for drawings on pages without native text. An affected page triggers OCR
+The PDF worker inspects page text and painted content with MuPDF. The legacy PDF.js reader is a fallback for damaged files. The worker considers the union of visible image footprints, sparse native lines and significant vector drawings. Small logos and blank separators can remain native. An affected page triggers OCR
 before any whole-document text or glyph reconstruction can be accepted.
 
 For fragmented text, the parser tries layout reconstruction with pdfjs glyph
@@ -1631,13 +1625,8 @@ Consequences worth noting:
 - `POST /bases/:id/documents` (single text, file, or URL add) requires
   `settings`, while `files-batch` on the same base is allowed for a reader who
   owns it.
-- `GET /config` is readable by any authenticated user, but provider keys and
-  the SharePoint secret are blanked for non-settings users in `local` and `ad`
-  modes. Filesystem paths such as `localModelCacheDir` and `chunkStorePath`
-  are not redacted.
-- `GET /stats` in AD mode requires `settings` for the global aggregate; a
-  per-base `GET /bases/:id/stats` only requires base access, and its counts are
-  not document-filtered.
+- An authenticated reader can use `GET /config`. In local and AD mode the reader response omits private server paths and clears provider credentials.
+- Global `GET /stats` in AD mode requires settings access. Per-base statistics for readers count only accessible documents and chunks.
 
 ### 6.10 Model tools have no browser session
 
@@ -2460,8 +2449,7 @@ checkpoints using per-item savepoints and stores vectors once as FP32 blobs.
 
 Idle lanes pull the next batch from the shared queue, so the fastest device
 completes the most work and slower lanes only add capacity. Results resolve in
-caller order. A single-text call is treated as a query and prefers an idle NPU;
-bulk indexing lets every lane compete. Each worker compiles the model once and
+caller order. Interactive requests explicitly select query priority and prefer an idle NPU. Bulk is the default, including when a batch contains one passage. Each worker compiles the model once and
 stays hot. Tokenization truncates at 512 tokens; pooling is last-token; vectors
 are L2 normalized.
 
@@ -2624,7 +2612,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 
 | Document claim | Code reality |
 |---|---|
-| `CHANGELOG` 0.9.4: directory rescans skip unchanged files by size and mtime. | The flat directory import job uses size and mtime. Tree sync and rescans read the file bytes and compare them to the stored raw copy. |
+| `CHANGELOG` 0.9.4: directory rescans skip unchanged files by size and mtime. | Size and modification time help estimate pending work. Flat import and tree sync verify source digests before skipping complete tracked files. |
 | `docs/STATUS.md`: `knowledge.json` is config-only. | It still holds the `bases` table and the global slot; only the document table was moved. |
 | `src/knowledge/config.ts` comment: local worker releases models after idle. | True for the indexing worker and the rerank worker. The separate query worker is not governed by the idle timeout, though it is disposed on teardown. |
 | `docs/REVIEW.md` KB-01: mutating tools bypass permissions in AD. | Fixed in this revision: `knowledgeToolWriteBlocked` exposes only read-only tools in AD. |
