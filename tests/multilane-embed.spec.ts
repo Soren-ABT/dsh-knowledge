@@ -473,6 +473,23 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes[0]?.qualified).toBe(false)
   })
 
+  it('defers an OpenVINO fallback until the warm OCR request ends', async () => {
+    const { pool, log } = await poolFor('main,cpu:1', {
+      cuda: { python: join(tmpdir(), 'missing-cuda-python'), workerPath, modelDir: '/models/native' },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 12000,
+    })
+    pool.setOcrActive(true, true)
+    await pool.embed(['text-1', 'text-2'])
+    expect(batches(log).some(row => row.device === 'main')).toBe(false)
+    expect(pool.status().lanes[0]).toMatchObject({ backend: 'openvino', qualified: false })
+    pool.setOcrActive(false)
+    for (let i = 0; i < 30 && !pool.status().lanes[0]?.calibrated; i++) {
+      await pool.embed(['text-3', 'text-4'])
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect(pool.status().lanes[0]).toMatchObject({ qualified: true, calibrated: true })
+  })
+
   it('honors the reserve even if only a reduced batch would be launched', async () => {
     const { pool, log } = await poolFor('main,cpu:1', {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },

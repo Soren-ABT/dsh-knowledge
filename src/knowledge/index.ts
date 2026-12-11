@@ -1001,10 +1001,11 @@ export class KnowledgeService extends Service {
     this.processingQueue = new ProcessingQueue(Math.min(8, this.getConfig().importConcurrency ?? 2))
     void this.autoProvisionLocalModels()
     this.configureLocalEmbedding()
-    setOcrActivityListener((active, resident) => {
+    const stopOcrListener = setOcrActivityListener((active, resident) => {
       this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
       this.setEmbeddingOcrActive(this.activeOcrRequests > 0, resident)
     })
+    this.ctx.effect(() => stopOcrListener, 'knowledge: detach OCR activity listener')
     // A model request needs the discrete GPU and CPU cores immediately. Park
     // bulk lanes for the request and resume when the turn goes idle.
     const events = this.ctx as unknown as { on(name: string, listener: (...args: never[]) => unknown): unknown }

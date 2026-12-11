@@ -966,6 +966,12 @@ export class MultiLaneEmbedder {
       lane.cuda = false
       lane.worker = this.createWorker(lane, fallback)
       lane.modelDir = fallback
+      // Only native CUDA qualifies for co-residency. A failed native load
+      // must not start an OpenVINO compiler beside a running OCR engine.
+      if (this.ocrRunning) {
+        this.setOcrActive(true)
+        return
+      }
       try {
         await this.warmLane(lane)
         this.options.logger?.info?.(`knowledge: embedding lane ${lane.device} qualified on fallback model ${fallback}`)
