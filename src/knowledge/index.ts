@@ -6898,7 +6898,7 @@ export class KnowledgeService extends Service {
       const sourceInfo = baseSourceLines(stored, docs).map(line => ({
         ...line,
         text: basename(line.text),
-        ...(line.sourcePath === undefined ? {} : { sourcePath: undefined }),
+        ...(line.sourcePath === undefined ? {} : { sourcePath: undefined, sourceBound: true }),
       }))
       if (docs.length === allDocs.length) {
         visible.push({ ...base, sourceInfo: sourceInfo.length > 0 ? sourceInfo : undefined })

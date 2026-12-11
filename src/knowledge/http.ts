@@ -1679,6 +1679,7 @@ function redactDocumentForReader<T extends { sourcePath?: string; importedBy?: s
   const run = lastDirectorySync === undefined ? undefined : redactDirectorySyncRun(lastDirectorySync)
   return {
     ...rest,
+    ...(_sourcePath !== undefined ? { sourceBound: true } : {}),
     ...(run !== undefined ? { lastDirectorySync: run } : {}),
   } as T
 }

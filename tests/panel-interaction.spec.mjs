@@ -55,6 +55,31 @@ beforeAll(async () => {
 })
 
 describe.skipIf(!hasJsdom)('bound directory rescan (#84)', () => {
+  it.each([false, true])('hides administrative controls and honors sync permission with a redacted path (sync=%s)', async sync => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const source = {sourceId: 'root', kind: 'directory', text: 'Manuals', sourceBound: true}
+    const totals = {documentCount: 1, charCount: 16, chunkCount: 1}
+    Object.assign(page.window.panelApi, {
+      authStatus: async () => ({mode: 'ad', signedIn: true, canConfigure: false, bootstrap: false,
+        user: {id: 'sam', name: 'Sam', permissions: sync ? ['sync'] : []}}),
+      listBases: async () => [{id: 'b', name: 'Shared', sourceInfo: [source], ...totals}],
+      listDocuments: async () => [{id: 'root', baseId: 'b', title: 'Manuals', sourceType: 'directory', sourceBound: true,
+        status: 'completed', createdAt: 1, updatedAt: 1, ...totals}],
+      stats: async () => totals, getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    expect(doc.querySelector('.kb-card .kb-iconbtn')).toBeNull()
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Manuals'))
+    expect(doc.querySelector('[aria-label="selectAll"]')).toBeNull()
+    expect(doc.body.textContent).not.toMatch(/newGroup|sourcePathEdit|directoryBind|bulkReindex/)
+    const scan = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
+    expect(scan?.disabled).toBe(sync ? false : undefined)
+    expect(!!doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBe(sync)
+  })
+
   it('reconnects after a lost acknowledgement and reattaches after the panel is closed', async () => {
     const source = { sourceId: 'root-doc', kind: 'directory', text: 'Manuals', sourcePath: '/manuals' }
     const totals = {documentCount: 1, storedDocCount: 1, charCount: 42, tokenCount: 10, chunkCount: 1}

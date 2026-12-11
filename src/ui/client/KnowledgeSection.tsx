@@ -1294,7 +1294,7 @@ function KnowledgeWorkspace(props: {
   }, [t])
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
-    if (doc.sourceType === 'directory' && doc.sourcePath !== undefined && mode === undefined) {
+    if (doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true) && mode === undefined) {
       await run(() => requestDirectoryRescan(doc))
       return
     }
@@ -1374,7 +1374,7 @@ function KnowledgeWorkspace(props: {
     }
     const rootIds = new Set(outermostSelectedIds(reindexable.map(doc => doc.id)))
     const roots = reindexable.filter(doc => rootIds.has(doc.id))
-    const bound = roots.filter(doc => doc.sourceType === 'directory' && doc.sourcePath !== undefined)
+    const bound = roots.filter(doc => doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true))
     const queuedIds = new Set(bound.map(doc => doc.id))
     const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
     const optimisticIds = ordinary.flatMap(doc => collectSubtreeIds(doc.id))
@@ -1507,6 +1507,9 @@ function KnowledgeWorkspace(props: {
   }, [])
 
   const selectedBase = bases.find(b => b.id === selectedBaseId) ?? null
+  const canManage = auth.canConfigure
+  const ownsBase = (base: BaseSummary): boolean => !!auth.user && base.config?.ownerId === auth.user.id
+  const canUpload = canManage || (selectedBase !== null && ownsBase(selectedBase))
   const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
   const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
   useEffect(() => {
@@ -1613,7 +1616,7 @@ function KnowledgeWorkspace(props: {
     setCollapsedGroups(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])
   }
 
-  const baseRowMenu = (base: BaseSummary): MenuEntry[] => [
+  const baseRowMenu = (base: BaseSummary): MenuEntry[] => ([
     ...(base.isDefault === true
       ? []
       : [{ key: 'set-default', label: t('setDefaultBase'), onSelect: () => void makeDefaultBase(base) }] as MenuEntry[]),
@@ -1629,7 +1632,7 @@ function KnowledgeWorkspace(props: {
     { key: 'create-group', label: t('newGroup'), onSelect: () => setDialog({ kind: 'createGroup', forBaseId: base.id }) },
     { key: 'sep' },
     { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteBase', base }) },
-  ]
+  ] satisfies MenuEntry[]).filter(entry => canManage || (ownsBase(base) && (entry.key === 'rename' || entry.key === 'delete')))
 
   const groupRowMenu = (group: string): MenuEntry[] => [
     { key: 'rename', label: t('rename'), onSelect: () => setDialog({ kind: 'renameGroup', group }) },
@@ -1667,11 +1670,11 @@ function KnowledgeWorkspace(props: {
           {base.documentCount}{t('docCount')} · {formatSize(base.charCount)}
         </span>
       </span>
-      <PopoverMenu
+      {(canManage || ownsBase(base)) && <PopoverMenu
         align="end"
         trigger={<span className="kb-iconbtn" style={style.iconOnlyButton}><IconMore /></span>}
         entries={baseRowMenu(base)}
-      />
+      />}
     </div>
   )
 
@@ -1681,27 +1684,33 @@ function KnowledgeWorkspace(props: {
     { key: 'path', label: t('tabPath'), onSelect: () => promptForPath() },
     { key: 'url', label: t('tabUrl'), onSelect: () => promptForUrl() },
     { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
-  ]
+  ].filter(item => item.key === 'path' ? canSync : item.key === 'file' ? canUpload : canManage)
 
   const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
     if (doc.sourceType === 'directory') {
       // Cherry's directory row menu: drill into it, reindex its subtree,
       // delete it (Cherry also shows view-chunks on a completed directory;
       // dsh directories carry no chunks of their own, so that entry is N/A).
-      return [
+      const entries: MenuEntry[] = [
         { key: 'open', label: t('openFolder'), icon: <IconFolderOpen size={14} />, onSelect: () => drillIntoDirectory(doc.id) },
-        { key: 'reindex', label: t(doc.sourcePath === undefined ? 'reindexButton' : 'directoryRescan'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
+        { key: 'reindex', label: t(doc.sourcePath === undefined && !doc.sourceBound ? 'reindexButton' : 'directoryRescan'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
         ...(doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(doc.sourcePath === undefined ? 'directoryBind' : 'sourcePathEdit'),
           onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath }) }] : []),
-        ...(doc.parentDirectoryId === undefined && doc.sourcePath !== undefined ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
+        ...(doc.parentDirectoryId === undefined && (doc.sourcePath !== undefined || doc.sourceBound) ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
           key: `sync-${minutes}`, label: `${minutes === 0 ? t('directorySyncManual') : `${minutes} ${t('directorySyncMinutes')}`}${(doc.syncIntervalMinutes ?? 0) === minutes ? ' ✓' : ''}`,
           onSelect: () => setSyncInterval(doc.id, minutes),
         })) }] : []),
         { key: 'sep' },
         { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
       ]
+      const bound = doc.sourcePath !== undefined || doc.sourceBound === true
+      return entries.filter(entry => {
+        if (entry.key === 'open') return true
+        if (entry.key === 'sync-interval' || (entry.key === 'reindex' && bound)) return canSync
+        return canManage
+      })
     }
-    return [
+    const entries: MenuEntry[] = [
       { key: 'preview', label: t('viewSource'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'preview') },
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
       ...(doc.status === 'processing' || doc.status === 'pending' || optimisticProcessing.has(doc.id)
@@ -1715,6 +1724,7 @@ function KnowledgeWorkspace(props: {
       { key: 'sep' },
       { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
     ]
+    return entries.filter(entry => canManage || entry.key === 'preview' || entry.key === 'chunks')
   }
 
   return (
@@ -1746,7 +1756,7 @@ function KnowledgeWorkspace(props: {
               </button>
             </span>
           )}
-          {toggle !== null && (
+          {canManage && toggle !== null && (
             <KnowledgeToggle
               enabled={toggle.enabled}
               enabledBaseIds={toggle.enabledBaseIds}
@@ -1772,9 +1782,9 @@ function KnowledgeWorkspace(props: {
           <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createBase' })} disabled={busy}>
             <IconPlus />{t('newBase')}
           </button>
-          <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
+          {canManage && <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
             <IconPlus />{t('newGroup')}
-          </button>
+          </button>}
           {filteredBases.length === 0
             ? <div style={style.empty}>{t('noBases')}</div>
             : !hasGroups && filterText === ''
@@ -1802,7 +1812,7 @@ function KnowledgeWorkspace(props: {
                           </span>
                           <span style={{ fontSize: 10, fontWeight: 600, opacity: 0.75 }}>{items.length}</span>
                         </button>
-                        {isGroup && (
+                        {isGroup && canManage && (
                           <PopoverMenu
                             align="end"
                             trigger={<span className="kb-iconbtn" style={{ ...style.iconOnlyButton, width: 22, height: 22 }}><IconMore /></span>}
@@ -1870,7 +1880,7 @@ function KnowledgeWorkspace(props: {
                   )}
                 </span>
                 <span style={style.actionsRow}>
-                  {stats?.staleEmbeddings === true ? (
+                  {canManage && stats?.staleEmbeddings === true ? (
                     <button
                       className="kb-row"
                       style={{
@@ -1904,7 +1914,7 @@ function KnowledgeWorkspace(props: {
                       >
                         <IconFlask size={14} />{t('recallTest')}
                       </button>
-                      <button
+                      {canManage && <button
                         className="kb-iconbtn"
                         style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
                         title={t('settings')}
@@ -1912,7 +1922,7 @@ function KnowledgeWorkspace(props: {
                         onClick={() => setRagOpen(v => !v)}
                       >
                         <IconSliders size={14} />
-                      </button>
+                      </button>}
                     </>
                   )}
                 </span>
@@ -1960,10 +1970,10 @@ function KnowledgeWorkspace(props: {
                       <span style={style.baseSourceGlyph}>{baseSourceGlyph(source.kind)}</span>
                       <span style={style.baseSourceText} title={source.text}>{source.text}</span>
                       {source.kind === 'directory' && (
-                        <DirectorySyncControls source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
+                        <DirectorySyncControls canBind={canManage} canSync={canSync} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
                           onBind={() => promptForSourcePath(source)} onInterval={minutes => setSyncInterval(source.sourceId, minutes)} />
                       )}
-                      {source.kind !== 'directory' && source.sourcePath !== undefined && (
+                      {canManage && source.kind !== 'directory' && source.sourcePath !== undefined && (
                         <button
                           className="kb-iconbtn"
                           style={{ ...style.baseSourceEdit, ...style.iconOnlyButton }}
@@ -2018,7 +2028,7 @@ function KnowledgeWorkspace(props: {
 
                   <BasePipelinePanel key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
 
-                  {stats !== null && stats.documentCount > 0 && !stats.embedded
+                  {canManage && stats !== null && stats.documentCount > 0 && !stats.embedded
                     && globalConfig !== null
                     && (selectedBase.config?.embeddingProvider ?? globalConfig.embeddingProvider) === 'none' && (
                       <div style={{ ...style.warningHint, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -2031,10 +2041,10 @@ function KnowledgeWorkspace(props: {
 
                   <div
                     style={{ ...style.card, ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
-                    onDragEnter={handleDragEnter}
+                    onDragEnter={canUpload ? handleDragEnter : undefined}
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
-                    onDrop={handleDrop}
+                    onDrop={canUpload ? handleDrop : event => event.preventDefault()}
                   >
                     {dragOver && (
                       <div style={{
@@ -2053,7 +2063,7 @@ function KnowledgeWorkspace(props: {
                         <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentDirectoryTitle}</span>
                       </div>
                     )}
-                    {someChecked || allChecked ? (
+                    {canManage && (someChecked || allChecked) ? (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <span style={{ fontSize: 13, fontWeight: 600 }}>{t('selected')} {checkedDocs.length}</span>
                         <span style={style.actionsRow}>
@@ -2075,7 +2085,7 @@ function KnowledgeWorkspace(props: {
                           <span style={{ fontSize: 11, color: C.muted }}>
                             {t('updatedAtText')} {formatRelativeTime(selectedBase.updatedAt, t)}
                           </span>
-                          {selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
+                          {canManage && selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
                             <span
                               style={{
                                 display: 'inline-flex', alignItems: 'center', gap: 4,
@@ -2100,11 +2110,11 @@ function KnowledgeWorkspace(props: {
                             </span>
                           )}
                         </span>
-                        <PopoverMenu
+                        {addSourceMenu.length > 0 && <PopoverMenu
                           align="end"
                           trigger={<button className="kb-primary" style={style.primary} disabled={busy}><IconPlus />{t('addSource')}</button>}
                           entries={addSourceMenu}
-                        />
+                        />}
                       </div>
                     )}
                     {visibleDocuments.length === 0
@@ -2118,17 +2128,17 @@ function KnowledgeWorkspace(props: {
                             </div>
                           ) : documents.length === 0 ? (
                             <div style={{ ...style.empty, padding: '28px 12px' }}>
-                              <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 14 }}>{t('firstUploadTitle')}</div>
+                              <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 14 }}>{t(addSourceMenu.length ? 'firstUploadTitle' : 'noDocuments')}</div>
                               {/* Same add-source dropdown as the table header, so
                                   the entry point is identical everywhere. */}
                               <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                <PopoverMenu
+                                {addSourceMenu.length > 0 && <PopoverMenu
                                   align="start"
                                   trigger={<button className="kb-primary" style={style.primary} disabled={busy}><IconPlus />{t('addSource')}</button>}
                                   entries={addSourceMenu}
-                                />
+                                />}
                               </div>
-                              {selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
+                              {canManage && selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
                                 <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                                   {localModelStatus.status === 'downloading' ? (
                                     <>
@@ -2182,7 +2192,7 @@ function KnowledgeWorkspace(props: {
                       : (
                           <div style={{ marginTop: 8 }}>
                             <div style={style.tableHeadRow}>
-                              <Checkbox checked={allChecked} indeterminate={someChecked} onChange={() => toggleAll()} ariaLabel={t('selectAll')} />
+                              {canManage ? <Checkbox checked={allChecked} indeterminate={someChecked} onChange={() => toggleAll()} ariaLabel={t('selectAll')} /> : <span />}
                               <span>{t('baseName')}</span>
                               <span>{t('type')}</span>
                               <span>{t('status')}</span>
@@ -2197,11 +2207,11 @@ function KnowledgeWorkspace(props: {
                                 onClick={() => doc.sourceType === 'directory' ? drillIntoDirectory(doc.id) : void openDocument(doc.id, 'preview')}
                                 onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, doc }) }}
                               >
-                                <Checkbox
+                                {canManage ? <Checkbox
                                   checked={checkedDocIds.has(doc.id)}
                                   onChange={(next) => toggleDoc(doc.id, next)}
                                   ariaLabel={doc.title}
-                                />
+                                /> : <span />}
                                 <span style={{ minWidth: 0 }}>
                                   <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                                     {doc.sourceType === 'directory'
@@ -2336,7 +2346,7 @@ function KnowledgeWorkspace(props: {
           )}
         </main>
 
-        {ragOpen && globalConfig !== null && selectedBase !== null && (
+        {canManage && ragOpen && globalConfig !== null && selectedBase !== null && (
           <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
             <RagConfigPanel
               base={selectedBase}

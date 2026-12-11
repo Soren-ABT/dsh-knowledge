@@ -3,17 +3,18 @@ import type { BaseSourceInfo, DirectoryScanProgress, DirectoryScanSnapshot, Know
 import type { Translate } from './locales.js'
 import { C, style } from './theme.js'
 
-export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval }: {
+export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval, canBind = true, canSync = true }: {
+  canBind?: boolean; canSync?: boolean
   source: BaseSourceInfo; busy: boolean; scanning: boolean; t: Translate
   onScan: () => void; onBind: () => void; onInterval: (minutes: number) => void
 }): JSX.Element {
-  const bound = source.sourcePath !== undefined
+  const bound = source.sourcePath !== undefined || source.sourceBound === true
   const last = source.lastDirectorySync
   return (
     <span style={{ display: 'inline-flex', flex: '1 1 100%', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-      <button type="button" style={style.button} disabled={busy || scanning || !bound} onClick={onScan}>{t('directoryRescan')}</button>
-      <button type="button" style={style.button} disabled={busy} onClick={onBind}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>
-      {bound ? (
+      {canSync && <button type="button" style={style.button} disabled={busy || scanning || !bound} onClick={onScan}>{t('directoryRescan')}</button>}
+      {canBind && <button type="button" style={style.button} disabled={busy} onClick={onBind}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>}
+      {canSync && (bound ? (
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           {t('directorySyncInterval')}
           <select style={{ ...style.input, width: 'auto' }} aria-label={`${t('directorySyncInterval')}: ${source.text}`}
@@ -22,7 +23,7 @@ export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBin
             {[5, 15, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} {t('directorySyncMinutes')}</option>)}
           </select>
         </label>
-      ) : <span style={{ fontSize: 12, color: C.muted }}>{t('directoryUnboundHint')}</span>}
+      ) : <span style={{ fontSize: 12, color: C.muted }}>{t('directoryUnboundHint')}</span>)}
       {last !== undefined && (
         <span role="status" style={{ flexBasis: '100%', fontSize: 12, overflowWrap: 'anywhere', color: last.failed > 0 ? C.danger : C.muted }} title={last.error}>
           {t('directoryLastSync')} {new Date(last.finishedAt).toLocaleString()} · {t('syncCreated')} {last.created} · {t('syncUpdated')} {last.updated} · {t('syncDeleted')} {last.deleted} · {t('syncUnchanged')} {last.unchanged} · {t('syncFailed')} {last.failed}

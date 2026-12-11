@@ -103,6 +103,7 @@ export interface SharePointStatus {
 }
 
 export interface BaseConfig {
+  ownerId?: string
   embeddingProvider?: EmbeddingProvider
   embeddingBaseUrl?: string
   embeddingModel?: string
@@ -178,6 +179,8 @@ export interface BaseSourceInfo {
   text: string
   /** Absolute tracked path when this source can be repointed. */
   sourcePath?: string
+  /** Presence of a tracked source when its absolute path is redacted. */
+  sourceBound?: boolean
 }
 
 export interface BaseSummary {
@@ -261,6 +264,8 @@ export interface DocumentSummary {
   parentDirectoryId?: string
   /** Absolute tracked path for a local-path source (administrative view only). */
   sourcePath?: string
+  /** Presence of a tracked source when its absolute path is redacted. */
+  sourceBound?: boolean
   charCount: number
   tokenCount?: number
   chunkCount: number
