@@ -130,6 +130,8 @@ export class Ocr3Installer {
     this.deps = { ...defaults, ...options.deps }
   }
 
+  get supported(): boolean { return this.deps.platformSupported() }
+
   /** True while a background install owns the lock/staging directory. */
   get running(): boolean {
     return this.controller !== undefined

@@ -2083,6 +2083,7 @@ describe('KnowledgeService', () => {
 
   it('reports setup incomplete when the Ovis OCR pipeline is missing', async () => {
     const service = await mountService()
+    vi.spyOn((service as unknown as { ocr3Installer: { supported: boolean } }).ocr3Installer, 'supported', 'get').mockReturnValue(true)
     vi.spyOn(service, 'getOcrStatus').mockReturnValue({ status: 'idle', progress: 0, message: 'not installed' })
     const setup = await service.setupStatus()
     expect(setup.ready).toBe(false)
@@ -2090,6 +2091,18 @@ describe('KnowledgeService', () => {
     expect(ocr?.optional).toBeUndefined()
     expect(ocr?.state).toBe('pending')
     expect(setup.steps.every(step => step.state === 'ready')).toBe(false)
+  })
+
+  it('does not start managed OCR on unsupported hosts and redirects obsolete mutations', async () => {
+    const service = await mountService()
+    const installer = (service as unknown as { ocr3Installer: { supported: boolean } }).ocr3Installer
+    vi.spyOn(installer, 'supported', 'get').mockReturnValue(false)
+    const install = vi.spyOn(service, 'startOcrInstall')
+    expect((await service.setupStatus()).steps.find(step => step.id === 'ocr')?.optional).toBe(true)
+    await service.ensureSetup()
+    expect(install).not.toHaveBeenCalled()
+    await expect(service.downloadOcr()).rejects.toMatchObject({ status: 409, code: 'ocr_managed' })
+    await expect(service.deleteOcr()).rejects.toMatchObject({ status: 409, code: 'ocr_managed' })
   })
 
   it('keeps setup not-ready while a configured local embedding model is not downloaded', async () => {

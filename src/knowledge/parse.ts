@@ -415,7 +415,7 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
   throw new Error(
     ocrReady
       ? 'PDF contains no extractable text (it may be scanned)'
-      : 'PDF contains no extractable text (it may be scanned) — download the local OCR models in Settings → Local Models to auto-recognize scans',
+      : 'PDF contains no extractable text (it may be scanned) — install OvisOCR3 in the Knowledge settings to recognize scans',
   )
 }
 

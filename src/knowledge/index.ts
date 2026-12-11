@@ -58,7 +58,7 @@ import type { LocalModelStatus } from './embed.js'
 import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, loadLocalReranker, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
-import { downloadOcrModels, disposeOcrWorker, removeOcrModels, type OcrModelStatus } from './ocr.js'
+import { disposeOcrWorker, type OcrModelStatus } from './ocr.js'
 import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
@@ -6070,13 +6070,14 @@ export class KnowledgeService extends Service {
     steps.push({
       id: 'ocr',
       label: 'OCR pipeline (OvisOCR3)',
+      ...(!this.ocr3Installer.supported ? { optional: true } : {}),
       state: ocr.status === 'ready' ? 'ready' : ocr.status === 'error' ? 'error' : ocr.status === 'downloading' ? 'downloading' : 'pending',
       progress: ocr.status === 'ready' ? 100 : ocr.progress,
       detail: ocr.status === 'ready'
         ? (install.managed ? 'detected (managed install)' : 'detected (legacy install)')
         : (ocr.message || 'install the managed OvisOCR3 pipeline'),
     })
-    return { ready: steps.every(step => step.state === 'ready'), steps }
+    return { ready: steps.every(step => step.optional || step.state === 'ready'), steps }
   }
 
   /**
@@ -6106,7 +6107,7 @@ export class KnowledgeService extends Service {
     }
     const install = this.ocr3Installer.status()
     const active = install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing' || install.state === 'ready'
-    if (this.getOcrStatus().status !== 'ready' && !active) {
+    if (this.ocr3Installer.supported && this.getOcrStatus().status !== 'ready' && !active) {
       try {
         await this.startOcrInstall()
         started.push('ocr')
@@ -6181,16 +6182,13 @@ export class KnowledgeService extends Service {
     return this.ocr3Installer.remove()
   }
 
-  downloadOcr(): Promise<OcrModelStatus> {
+  async downloadOcr(): Promise<OcrModelStatus> {
     this.assertProcessingActive()
-    // The OCR models come from a Hugging Face endpoint; honor the configured
-    // hfEndpoint mirror (default hf-mirror.com) so overseas users can point
-    // the download at huggingface.co.
-    return downloadOcrModels()
+    throw new OcrInstallError('ocr_managed', 'Use the managed OvisOCR3 installer in the Knowledge settings.')
   }
 
-  deleteOcr(): Promise<{ deleted: true }> {
-    return removeOcrModels().then(() => ({ deleted: true }))
+  async deleteOcr(): Promise<{ deleted: true }> {
+    throw new OcrInstallError('ocr_managed', 'Use the managed OvisOCR3 installer to remove its own release.')
   }
 
   // ── Ollama model management (pull + installed list for the settings page) ──
