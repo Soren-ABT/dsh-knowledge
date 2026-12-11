@@ -1654,7 +1654,7 @@ export class KnowledgeService extends Service {
       reserved = true
       const staged = store.getStagedDocumentGeneration(id)
       const candidate = staged?.document ?? doc
-      const quota = await this.beginStorageQuota(doc.importedBy ?? doc.quotaUserId ?? store.getBase(doc.baseId)?.config?.ownerId)
+      const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? store.getBase(doc.baseId)?.config?.ownerId)
       if (!staged?.document.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
         // Text-only rows have no staged parser output. Keep the normal
         // compare-and-swap marker and reconstruction path for these rows.
@@ -1782,7 +1782,7 @@ export class KnowledgeService extends Service {
       const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), next.charCount, next.chunkCount)
       delta = actual - oldBytes
       if (delta > 0) await this.chargeStorageQuota(quota, delta)
-      else if (quota.usedBytes + delta > quota.limit) throw new AuthError(413, 'storage_quota_exceeded', 'Recovered content exceeds the storage limit')
+      // A replacement that holds or reduces storage remains admissible after a ceiling reduction.
       Object.assign(next, { quotaUserId: quota.userId, quotaChargedBytes: actual })
     }
     try {

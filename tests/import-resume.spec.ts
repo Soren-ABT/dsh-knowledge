@@ -237,6 +237,38 @@ describe('directory import resume', () => {
     }
   })
 
+  it('publishes a staged shrinking replacement after restart while the account remains over its new ceiling', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'shrinking recovery', config: { ownerId: 'importer' } })
+    first.service.setUserControls('importer', { storageLimitBytes: 10_000_000 })
+    const path = await writeSourceFile(join(home, 'sources'), 'old.md', 'Previous substantial evidence. '.repeat(700))
+    await first.service.importFileFromPath(base.id, path, 'importer')
+    const impl = first.service as unknown as {
+      store: import('../src/knowledge/store.js').Store
+      extractDocumentText(input: { baseId: string; documentId: string; bytes: Uint8Array; fileName: string; mimeType: string; signal: AbortSignal }): Promise<import('../src/knowledge/document-processing.js').ProcessedFile>
+    }
+    const id = first.service.listDocuments(base.id)[0]!.id
+    const old = impl.store.getDocument(id)!
+    const bytes = Buffer.from('Short recovered evidence.')
+    const rawFilePath = await impl.store.raw!.write(base.id, randomUUID(), '.md', bytes)
+    const next = await impl.extractDocumentText({ baseId: base.id, documentId: id, bytes, fileName: 'old.md', mimeType: 'text/markdown', signal: new AbortController().signal })
+    await impl.store.putDocument({ ...old, incomplete: true })
+    await impl.store.stageDocumentGeneration({ ...old, processing: next.processing, rawText: next.text, rawFilePath, sourceHash: next.processing.sourceHash }, [])
+    first.service.setUserControls('importer', { storageLimitBytes: 1024 })
+    await first.fiber.dispose()
+    const second = await mountService()
+    const recovered = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => recovered.getDocument(id)?.rawFilePath === rawFilePath)
+    const live = recovered.getDocument(id)!
+    expect(live.rawText).toBe(next.text)
+    expect(live.quotaChargedBytes).toBeGreaterThan(1024)
+    expect(live.quotaChargedBytes!).toBeLessThan(old.quotaChargedBytes!)
+    const ledger = await second.service.beginStorageQuota('importer')
+    await waitFor(() => ledger?.usedBytes === live.quotaChargedBytes)
+    expect(recovered.getStagedDocumentGeneration(id)).toBeUndefined()
+  }, 30_000)
+
   it.each(['flat', 'single'])('reuses a changed %s source ID and refuses a zero-byte replacement', async kind => {
     const { service } = await mountService()
     const base = await service.createBase({ name: 'live files' })
