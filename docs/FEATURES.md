@@ -452,7 +452,11 @@ their existing children.
 
 `POST /bases/:id/source-path` repoints one top-level file or directory source.
 The target must exist, be of the same kind, have a supported extension for a
-file, and not already be bound to another directory source in the same base.
+file, and be free of source conflicts. A file changes its source identity only
+when the replacement raw copy, text and index are ready to publish together.
+Moving a tracked directory runs a rescan. It reconciles descendants by relative
+path and keeps an interrupted move retryable. Binding a previously untracked
+folder records its root for the next rescan. Graph items use Graph sync.
 
 ### 2.6 Idempotency, duplicates, and conflict strategy
 
@@ -515,6 +519,12 @@ Embedding:
 
 ### 2.8 Atomic commit and staged generations
 
+A vector is usable only with its encoder identity. Remote identities include a
+SHA-256 digest of the normalized server endpoint. Managed local workers pin the
+model fingerprint across batches, pause, resume and publication. Search groups
+bases by compatible identity, embeds the query for each group and merges ranks.
+Equal vector widths alone cannot establish compatibility.
+
 The generation path exists to make a document and its chunks appear together,
 and to survive a crash mid-import.
 
@@ -535,6 +545,12 @@ and to survive a crash mid-import.
   and a chunk-count assertion.
 
 ### 2.9 Retries
+
+When a local queue fills or OCR lacks its GPU reserve, the document waits
+with bounded backoff under its processing time budget. Deletion interrupts
+the wait. The pause gate freezes the budget, drains parser attempts and
+requires a successful worker shutdown before another resume. A failed
+restart releases any workers it already opened.
 
 | Stage | Attempts | Delay | Notes |
 |---|---|---|---|
@@ -563,19 +579,19 @@ and to survive a crash mid-import.
 
 ### 2.11 OCR and scanned PDFs
 
-OCR is OvisOCR3 only. The legacy Paddle recognition path and its child
-process have been removed; `POST /knowledge/local-ocr/download` still
-serves the old model files but recognition never uses them (section 12.4).
+Ingestion uses OvisOCR3. View-time bounding boxes can use Tesseract.
+The old download and removal endpoints return `409 ocr_managed`.
 
-PDF parsing order (`parsePdf`, `src/knowledge/parse.ts:307`):
+The PDF worker uses `pdf-parse` and recovers page boundaries with MuPDF
+if the legacy reader fails. It checks for failed pages and looks for painted
+images on pages with less than 128 characters of native text. It also checks
+for drawings on pages without native text. An affected page triggers OCR
+before any whole-document text or glyph reconstruction can be accepted.
 
-1. `pdf-parse` in a Worker thread.
-2. If the text layer exists but average non-empty line length is below 5, try
-   layout reassembly from pdfjs glyph transforms. Reassembled text with average
-   line length at least 12 is accepted.
-3. OCR the document if Ovis is ready.
-4. `@firecrawl/anydoc` as a fallback extractor.
-5. If no text was produced at all: anydoc, then OCR, then a clear error.
+For fragmented text, the parser tries layout reconstruction with pdfjs glyph
+positions. It can use OCR or `@firecrawl/anydoc` when a text layer is unusable.
+If both page readers fail on a multi-page PDF, the parser requires OCR coverage
+of the entire source.
 
 OCR readiness (`isOcrReady`) is filesystem discovery with a 30-second cache. It
 prefers a managed install under the configured root and falls back to the
@@ -608,32 +624,21 @@ Managed install:
   root, too close to it, DSH home, the storages directory, the legacy install,
   or overlaps those paths through symlinks.
 
-The Ovis request sends the whole PDF to the managed pipeline. A child error,
-timeout, or nonzero exit throws `ocr_failed`; the plugin then joins whatever
-page results a successful response contains. It does not independently verify
-that every page produced text, and it does not enforce a page or image count on
-this path. The explicit page, image, and raster budgets described above belong
-to the legacy embedded-raster helpers, which recognition no longer uses. The Ovis
-path has only the 15-minute request timer. Page-level progress counters do not
-exist; progress is reported per document stage.
+Ovis receives the whole PDF with `ocr_only: false`. The request has a
+15-minute worker deadline and a 64 MiB reply limit. Ovis can keep its own
+native pages. On a mixed document the plugin also retains the original text
+on native pages and appends any missing short footer to a recognized scan.
 
-Mixed text and scan PDFs: the worker returns the trimmed character count of every
-page it extracted. If any page yields fewer than 20 characters, the plugin sends
-the whole PDF to Ovis with `ocr_only: false`. Ovis keeps the native text layer on
-text pages and recognizes only raster or blank pages, so the extra call costs one
-OCR pass over the scanned pages instead of the whole document. The result replaces
-the extracted text only when it retains at least 80% of the original text length,
-which prevents a weak OCR response from discarding a good text layer. Pure text
-PDFs never call OCR. The 80% comparison strips page markers before measuring, so
-the metadata cannot inflate a weak recognition result.
+The adapter checks the result status, page count, unique one-based page
+numbers, completion flags and text. Empty results need a confirmed native
+blank page. A missing scan or an inconsistent report fails with `ocr_incomplete`.
+A failed import never publishes a native-only subset as a complete generation.
+A worker that times out or sends a malformed report is retired.
 
-Ovis returns page results as `{page, text}`. `ocrPdfText` serializes each page
-with a `<!-- page: N -->` boundary, `parsedTextDocument` turns those boundaries
-into per-page `ParsedBlock`s with a zero-based `pageIndex`, and page-mapped
-blocks from a non-MinerU provider now use the structured chunker. Every chunk
-gets a `sourceSpans.pageIndex`, so a citation from page 2 opens page index 1
-directly. Markers are stripped before `ParsedDocument.text`, chunk text, and
-`rawText` are stored.
+The parser marks page boundaries with a temporary random token. It converts
+those boundaries to zero-based `pageIndex` values in parsed blocks and chunk
+source spans. The token is removed from stored and displayed text. Literal
+page comments in source files remain ordinary content.
 
 ### 2.12 Progress, pipeline, and ETA
 
@@ -1840,8 +1845,8 @@ Permission quirks that follow from the map, not from intent:
 | `POST /knowledge/ocr/install/cancel` | `settings` | none | Status after requesting cancellation. |
 | `DELETE /knowledge/ocr/remove` | `settings` | none | `{removed, root}`. Refuses while running; never touches a legacy install. |
 | `GET /knowledge/local-ocr` | `models` | none | Legacy `OcrModelStatus` derived from the managed installer state. |
-| `POST /knowledge/local-ocr/download` | `models` | none | Downloads the legacy PaddleOCR model files; recognition no longer has a Paddle path. |
-| `DELETE /knowledge/local-ocr/remove` | `models` | none | `{deleted: true}`; removes the legacy model files. |
+| `POST /knowledge/local-ocr/download` | `models` | none | `409 ocr_managed`. Use the managed installer. |
+| `DELETE /knowledge/local-ocr/remove` | `models` | none | `409 ocr_managed`. The legacy release is never removed. |
 | `GET /knowledge/local-ollama/tags` | `models` | query `baseUrl` | `{models: [{name, size?}]}`. |
 | `POST /knowledge/local-ollama/pull` | `models` | `{model, baseUrl?}` | `{started: true}`. Fire-and-forget. |
 | `DELETE /knowledge/local-ollama/pull` | `models` | query `model` | `{cancelled: true}`. |
@@ -2200,10 +2205,9 @@ and shows a fixed bottom-right banner while required steps are not ready.
 - Polling stops on a 401/403 response; it keeps the existing cadence on a
   network error.
 
-The server marks the OCR step as required (it never sets `optional`), so a
-deployment without a ready OCR install reports `ready: false` and keeps the
-banner. The module comment that says optional steps never keep the banner
-alive is stale with respect to the server response.
+On Linux x86-64 the OCR step remains required for a complete installation.
+On other platforms onboarding shows the available text features without
+waiting for a managed OCR installation that cannot run on that host.
 
 ### 9.11 Chat toggles and working collapse
 
@@ -2595,19 +2599,17 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 
 | Area | Observation |
 |---|---|
-| OCR required for setup | `setupStatus` marks the OCR step required; the source-viewer comment says optional steps never keep the banner. On a platform where the managed installer is unsupported, `ready` cannot become true through a managed install; it would need a discovered legacy install. |
 | Managed OCR platform | The installer is Linux x86-64 only. Legacy discovery expects `venv/bin/python`, so it is Unix-shaped. |
-| Legacy OCR download | `POST /local-ocr/download` still downloads PaddleOCR files that no recognition path uses; `parse.ts` still points users at OCR model downloads in Settings. |
 | Tool source path | Trusted local use can include tracked paths. AD tool output omits them. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes, SharePoint removals and `conflict: replace` credit only the `quotaUserId`/`quotaChargedBytes` marker recorded by a successful charge, so uncharged or incomplete rows never manufacture headroom; marker capture/credit is serialized per base. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
-| OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |
+| OCR page limits | Ovis receives the whole PDF. The adapter checks the page count and completion and caps each response at 64 MiB with a 15-minute worker deadline. Legacy raster extraction limits apply only to those helpers. |
 | `getDocument` payload | With no `rawTextLimit`, the full `rawText` is returned; the 5M cap applies only when a limit is passed. |
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
 | Multi-query cap | HTTP accepts 16 variants; the engine keeps 4 and silently drops the rest. |
 | Orphan raw cleanup | Guarded like the chunk pass: it refuses when document metadata is empty (or base metadata is empty while chunk rows exist) and caps one pass at `max(50, 10% of documents)`. A restore that fails after copying raw bytes removes the copied file. |
 | Accelerator scope | The service owns its pool. Only matching settings and model fingerprints are eligible. See [local embeddings](local-embeddings.md). |
-| Structured chunking | Only applies to `mineru-local` results with parsed blocks. Cloud MinerU output is chunked by the regular chunker. |
+| Structured chunking | Page-aware OCR and structured local MinerU results can use parsed blocks. Cloud MinerU text uses the regular chunker. |
 | Legacy raster helpers | Retained for tests. Current scan recognition uses OvisOCR3. |
 
 ### 12.3 Unverified or environment-dependent
@@ -2631,7 +2633,6 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 |---|---|
 | `CHANGELOG` 0.9.4: directory rescans skip unchanged files by size and mtime. | The flat directory import job uses size and mtime. Tree sync and rescans read the file bytes and compare them to the stored raw copy. |
 | `docs/STATUS.md`: `knowledge.json` is config-only. | It still holds the `bases` table and the global slot; only the document table was moved. |
-| `src/ui/client/source-viewer.tsx`: optional steps never keep the banner. | `setupStatus()` marks OCR required, so it does keep the banner until ready. |
 | `src/knowledge/config.ts` comment: local worker releases models after idle. | True for the indexing worker and the rerank worker. The separate query worker is not governed by the idle timeout, though it is disposed on teardown. |
 | `docs/REVIEW.md` KB-01: mutating tools bypass permissions in AD. | Fixed in this revision: `knowledgeToolWriteBlocked` exposes only read-only tools in AD. |
 

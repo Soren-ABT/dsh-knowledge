@@ -26,7 +26,12 @@ consent, HTTPS and site-specific ACLs before using real data.
 
 The install commands below use the profile name `web`. Replace it if you use another profile.
 
-Fast path: one command writes the build approvals, installs the tarball, and adds the profile bundles.
+For a fresh profile the installer sets the required build approvals and adds the
+profile bundles. It preserves existing workspace settings and unrelated build
+decisions. An explicit conflict or unsupported policy syntax stops the installer
+before the plugin is added. In that case review the decisions in section 1.2.
+Use a simple profile name made of letters, digits, underscores, dots or hyphens.
+Names starting with a dot or hyphen and symlinked profiles are rejected.
 
 ```sh
 sh scripts/install-plugin.sh web dsh-knowledge-0.9.21.tgz
@@ -150,7 +155,9 @@ The banner disappears when every required step is ready. Before that it offers *
 | `rerank` | `rerankModel` starts with `local:` | The local reranker is ready |
 | `ocr` | Always | Managed or legacy OvisOCR3 is detected |
 
-`ready` is true only when every emitted step is ready. With an external embedding provider, the embedding step is omitted. With a remote reranker, the rerank step is omitted. OCR is emitted unconditionally in the current source.
+`ready` is true when all required steps are ready. External embedding
+providers and remote rerankers have no download step. On hosts outside
+Linux x86-64 the OCR step is optional and setup skips the managed installer.
 
 Check readiness without the browser:
 
@@ -282,7 +289,18 @@ before the quota scan. Use a trusted mount with stable paths. Symlink
 aliases and paths outside that mount are rejected. Existing directory
 rescans require access to the bound source.
 
-To bind an existing uploaded directory to a server path later, open the directory row menu and choose Bind disk directory or Edit source path. Binding does not move bytes; it records the path used for later rescans and, in AD mode, for SMB path mapping.
+For an uploaded folder choose **Bind disk directory** and then rescan to import
+the files on disk. **Edit source path** on an existing tracked folder reconciles
+the new tree, including removal of tracked files missing from the new location.
+Confirm that the destination contains the expected data before rebinding. Retry
+a partial scan after correcting the reported access or parsing problem.
+For a tracked file the plugin keeps the previous content and permission checks
+until it can publish the replacement. Use Graph sync for Graph-backed content.
+
+A delegated SMB import checks each descendant with the signed-in user's ticket.
+Items the caller cannot open stay out of the scan and counts. A restricted scan
+cannot delete files by inferring that unseen items disappeared. After a restart,
+the same account must sign in again before its pending import can continue.
 
 The DSH process must be able to read the path. A path import is not limited by the 90 MiB browser cap; it is still subject to parser limits and the document processor timeout.
 
@@ -331,6 +349,13 @@ failed scan, correct the source or processor issue and retry the import.
 ## 3. Everyday use
 
 ### 3.1 Search modes
+
+When upgrading, rebuild bases containing older remote vectors, untagged
+vectors, or a different encoder fingerprint. Search excludes incompatible
+vectors even if the server uses the same model name and vector width.
+Lexical retrieval remains available. Rebuild after changing an embedding
+server or replacing local weights, then check vector coverage and test known
+questions before enabling automatic retrieval.
 
 Recall Test is the panel's manual search surface. It shows matching chunks, scores, latency, and a Copy citation action.
 
@@ -408,7 +433,9 @@ toolbar shows the current page. Choose **Return to citation** to jump back,
 **Extracted text** for Markdown, or **Open file** for the original PDF.
 
 The reader checks the cited page first, then searches nearby pages within a
-200-page budget. For scanned material it can use local Tesseract word boxes.
+200-page budget. Local OCR can locate a scan even when the PDF contains a
+native footer. The reader tries the cited page first and uses normalized word
+boxes that remain attached to the same page during scrolling and resizing.
 If the text cannot be located, the viewer explains why. The whole PDF remains
 scrollable. Non-PDF sources open as extracted text with line highlights.
 The reader starts at the cited occurrence even beyond the normal document
@@ -1194,7 +1221,10 @@ A path import or directory source stores an absolute `sourcePath`. Restoring to 
 4. If the log says the document-recovery ceiling was exceeded, reindex the document or base manually, or raise `autoRepairMaxDocuments` and restart. This ceiling does not apply to directory-import resume.
 5. If the log says `raw source missing ... dropping it`, the source bytes were never persisted. Re-import the file.
 6. If an import fails with `document_generation_target_missing`, the target base or document row disappeared or changed during ingest. Confirm the base still exists, then retry the import. Do not delete a base or document while its import is running.
-7. If an import fails with `ocr_incomplete`, split the PDF or switch to MinerU, then rebuild. Partial OCR text is not indexed for that failure.
+7. If an import fails with `ocr_incomplete`, check the OCR installation, page
+   count and worker report. The plugin requires text for every scan even if
+   other pages already contain native text. Split the PDF or switch to MinerU
+   if needed, then rebuild.
 8. If an import fails with `busy`, a processor or queue is saturated. Reduce `importConcurrency`, wait for the active job, and retry.
 
 ### 7.8 Startup guards
@@ -1233,7 +1263,7 @@ Use the HTTP envelope to tell an application error from a transport error. Every
 | 409 `conflict` | Same-name file and a keep/replace strategy was not chosen | Import dialog or job error | Retry with `conflict: "rename"`, `"replace"`, or `"keep"` |
 | 404 `not_found` on a document | Deleted, private, or ACL-hidden | Base and account; `GET /knowledge/bases` | Confirm ownership and ACL; a hidden document is intentionally indistinguishable from missing |
 | `document_generation_target_missing` in an import error | Base or document row disappeared during ingest | Base still exists? Was it deleted? | Retry the import; do not delete during import |
-| `ocr_incomplete` | OCR hit a page, pixel, raster, or time budget; partial text is not indexed | Document processing details and PDF page count | Split the PDF or switch to MinerU, then rebuild |
+| `ocr_incomplete` | OCR could not verify every scan or returned an invalid result | Worker status and source page count | Verify the OCR installation or use MinerU, then rebuild |
 | `ocr_busy` | Local OCR queue is full | Active document count | Wait and retry; reduce `importConcurrency` |
 | `busy` | Processor queue or MinerU deployment has an operation in flight | `/knowledge/processors/managed/status`, active imports | Wait for the operation, then retry |
 | `model_not_downloaded` or local model load error | Model files absent or runtime failed | Local Models status and message | Download the model; if files are present, restart or check the runtime |

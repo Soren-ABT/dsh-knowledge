@@ -2,6 +2,21 @@
 
 ## Wikipedia import
 
+The paired run at `3867678` used the same corpus and settings described
+below. With Blackwell enabled it finished in 171.04 seconds at 246.97
+documents/min and 17,646.79 chunks/min. Blackwell handled 47,822 of 50,235
+inference texts (95.20%). With Blackwell disabled, the other seven workers
+finished in 3,952.52 seconds at 10.69 documents/min and 763.62 chunks/min.
+The measured speedup was 23.11×.
+
+All 704 source hashes and 50,304 passage inputs matched. No vector was
+missing. Corresponding vectors had mean cosine 0.999982 and minimum
+0.999649. All 256 sampled searches returned the same first source file,
+with 99.57% top-ten overlap. Both arms found the expected result in the top
+three for 40 of 40 hybrid queries and scored 0.975 mean reciprocal rank.
+
+### Earlier measurements
+
 The paired A and B runs used fresh, isolated Harness profiles, the same built
 plugin, the same 704 Markdown files and an empty destination base. A separate
 96-section document warmed the workers before the timer. Measurements start
@@ -91,7 +106,8 @@ labeled relevance set.
 - Use a fresh empty disposable `DSH_HOME` under the operating system
   temporary directory for each run. Build once. Start one isolated server
   at a time on `127.0.0.1:3098` with the default database location inside
-  that home. The benchmark client creates and removes its own named bases.
+  that home. Use a single installed profile and run the script from its
+  installed plugin directory. The benchmark client creates and removes its own named bases.
   The operator controls the server lifecycle. Never aim the client at a
   production instance.
 
@@ -118,7 +134,9 @@ Each arm requires all five four-thread OpenVINO CPU workers, the Intel GPU
 and the NPU. A also requires a calibrated native CUDA worker on GPU.1.
 The client runs 40 labeled hybrid queries against 24 separate documents
 before timing. It rejects device changes and checks that every worker
-advanced. The comparator checks both manifests, search text, source hashes,
+advanced. The script records hashes of the built runtime, shared effective
+settings and labeled documents and questions. The comparator requires these
+hashes to agree and checks both manifests, search text, source hashes,
 stored model generations, finite unit vectors, cosine similarity, neighborhood
 agreement and hybrid rankings. See [the corpus verifier](USAGE.md#98-verify-corpus-completeness)
 for additional source-tree checks.

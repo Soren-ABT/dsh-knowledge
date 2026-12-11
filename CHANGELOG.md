@@ -5,9 +5,9 @@
 - SQLite now looks up old passages by document when publishing a replacement. Large bases use segmented vector caches that update after imports and enforce access filters before ranking.
 - Whole-base reindex plans survive restart. Upload replacements retain the prior version until publication, including when parsing or quota checks fail. Changed tracked files retain their IDs.
 - The panel reports published vector coverage, skipped items and full failure counts. Only repairable rows trigger the missing-chunks action.
-- A pause stops local workers and new remote submissions, preserves accepted remote jobs and suspends their polling budgets. Workers requalify after restart.
-
-- Administrators can pause and resume processing for the whole profile. The panel shows paused jobs and worker state. Pausing releases local inference workers, keeps queued work and supports lexical search. New processing requests return HTTP 409 while paused.
+- Administrators can pause the whole profile from the panel. Pause drains local parsers and inference workers, preserves accepted remote jobs and suspends polling budgets. A failed shutdown can be retried. A failed resume releases partially started workers.
+- Mixed PDF imports verify coverage of scanned pages before using native text. Malformed or oversized worker replies retire the child. Local queue and GPU pressure now cause cancellable waits.
+- Embedding reuse and search respect the encoder fingerprint and server endpoint. Rebuild older remote and untagged vectors after upgrading.
 - The Blackwell lane now claims pending work after waking. The optional native CUDA worker loads local Qwen3 weights, checks passage isolation and replays validated graph shapes. Intel GPU, NPU and CPU workers share the queue. Long NPU inputs go to full-length inference without truncation.
 - Cold OCR takes priority. A warm OCR engine can share the NVIDIA card with one memory-limited CUDA worker. The scheduler still yields to local interactive generation.
 - Directory scanning, import and reindex use bounded concurrency. Reindex visits files under manual folders. Recovery honors each base’s startup preference and applies per-base and profile limits to affected rows.
@@ -19,12 +19,13 @@
 - Samba accounts use stable SID-derived IDs. Existing deployments should [bind legacy accounts](docs/authentication.md#existing-domain-accounts) before sign-in. Disabling an account or changing a local password revokes its existing sessions.
 - Restricted Graph sources accept direct, non-expiring grants. Large syncs save continuations separately from their committed delta. Reader responses omit private ACL, storage and upstream diagnostics.
 
-- Path imports by sync operators are confined to the configured SMB mount and checked with their own ticket. Arbitrary host paths require administrative access.
+- Delegated SMB imports verify each descendant with the caller's ticket. File moves publish new permissions and content together. Tracked folder moves reconcile descendants, including removals.
+- Restore checks every source grant and retains folder structure, source paths, parsing evidence and access controls. Reader statistics and search results follow document permissions.
 - Changed Graph items publish new permissions, file content and passages together. A failed replacement stays inaccessible until a successful retry.
 - PDF citations open a continuous, scrollable document at the match. Page-local boxes move with the text while scrolling and resizing. **Return to citation** jumps back to the original evidence.
 - Samba AD resolves verified user and nested group SIDs. Restricted SharePoint sync maps synchronized Graph grants, refreshes old snapshots and clears stale grants on failed permission refresh. Ticketless tools exclude private and restricted sources.
 - The panel respects administrative permissions, scopes acknowledgement and automatic retrieval by base, and disables invocation when the last base is unchecked. Upload requests split at 90 MiB of raw files.
-- Local package checks cover the CUDA worker and current installation metadata. See [performance measurements](docs/performance.md) and [operating instructions](docs/USAGE.md).
+- The installer preserves existing profile policies and rejects unsafe paths. The package includes only named benchmark and script inputs. Release checks verify packed exports and native build decisions. See [performance measurements](docs/performance.md) and [operating instructions](docs/USAGE.md).
 
 ### Additional fixes
 

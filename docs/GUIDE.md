@@ -607,8 +607,8 @@ Directory rows have no chunk status; they show **Importing** while any
 descendant is processing and **Ready** otherwise.
 
 **Processing completeness:** `complete`, `partial`, `unknown` comes from the
-processor; `partial` is common for OCR/MinerU pages that could not all be
-processed. A `partial` document is usable but may be missing pages.
+processor. A `partial` MinerU result can be missing pages. The built-in
+Ovis adapter rejects incomplete reports before publishing any text.
 
 **Base stats:** `documentCount` counts source items including directory
 containers; `storedDocCount` counts docs with a stored raw copy. The `/stats`
@@ -1195,11 +1195,11 @@ populated base's embedding model is rejected until the base is rebuilt.
 - Discovery is Unix-path based (`venv/bin/python`); a Windows `Scripts/python.exe`
   install is not found. AD mode is also Unix-oriented (`/usr/bin/kinit`,
   `/usr/bin/python3`, `python3-samba`).
-- The old Paddle/Tesseract code path remains in the tree but `ocrPdfText` returns
-  the Ovis path; docs/performance's "tesseract fallback" number is stale.
-- If Ovis is absent, a scanned PDF fails with a message that currently tells you
-  to download OCR models in Settings — misleading, because OCR is managed. See
-  the review.
+- OvisOCR3 handles document recognition. Tesseract supplies view-time word
+  boxes on scanned citations. Install OvisOCR3 through Knowledge settings.
+  The old download and removal routes return `409 ocr_managed`.
+- Missing or inconsistent scan pages fail the import. Correct the source or
+  the OCR installation and rebuild before relying on its coverage.
 
 ### 6.6 MinerU, URLs, and SharePoint ingestion
 
