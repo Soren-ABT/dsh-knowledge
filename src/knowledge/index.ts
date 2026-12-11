@@ -12,9 +12,9 @@ import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { documentGrep } from './document-grep.js'
 import { migrateModelFiles } from './model-migration.js'
-import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { sourceDirectory, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
+import { sourceDirectory, sourceFileStat, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -4090,10 +4090,11 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async sourceEntries(baseId: string, dir: string) {
+  private async sourceEntries(baseId: string, dir: string, caller?: AbortSignal) {
     const actor = this.sourceActor.getStore()
     if (!actor) return sourceDirectory(dir)
-    return this.processingGate.parse(baseId, this.authService.sessionSignal(actor), async attempt => {
+    const session = this.authService.sessionSignal(actor)
+    return this.processingGate.parse(baseId, caller ? AbortSignal.any([session, caller]) : session, async attempt => {
       await this.checkImportPath(actor, baseId, dir, attempt)
       const base = this.requireStore().getBase(baseId)
       const root = base?.config?.smb?.localRoot
@@ -4274,7 +4275,7 @@ export class KnowledgeService extends Service {
    * rounding one aggregate. This only stats files/directories — it never
    * parses or copies them.
    */
-  async estimatePathImport(path: string, baseId?: string, userId?: string): Promise<{
+  async estimatePathImport(path: string, baseId?: string, userId?: string, mode: 'tree' | 'flat' = 'tree', caller?: AbortSignal): Promise<{
     kind: 'file' | 'directory'
     files: number
     directories: number
@@ -4283,15 +4284,21 @@ export class KnowledgeService extends Service {
     replacementCredit?: number
   }> {
     this.assertProcessingActive()
+    const actor = this.sourceActor.getStore()
+    const signals = [this.shutdown.signal, ...(actor ? [this.authService.sessionSignal(actor)] : []), ...(caller ? [caller] : [])]
+    const signal = AbortSignal.any(signals)
+    const check = async (): Promise<void> => {
+      await this.processingGate.wait(baseId, signal)
+      this.assertSourceSession()
+    }
+    await check()
     const trimmed = path.trim()
     if (trimmed.length === 0) throw new Error('path is required')
     if (!isAbsolute(trimmed)) throw new Error(`path must be absolute: ${trimmed}`)
     let st
-    try {
-      st = await stat(trimmed)
-    } catch {
-      throw new Error(`path not found: ${trimmed}`)
-    }
+    try { st = actor ? await lstat(trimmed) : await stat(trimmed) }
+    catch { throw new Error(`path not found: ${trimmed}`) }
+    await check()
     // Existing documents can only be compared inside the target base. Without
     // a base id every path is treated as new: under-counting would let an
     // unknown target overrun its quota, over-counting is merely conservative.
@@ -4325,55 +4332,75 @@ export class KnowledgeService extends Service {
       let directories = 0
       let bytes = 0
       let credit = 0
+      let enumerated = 0
+      let exhausted = false
       const fileBytes: number[] = []
-      // Mirror scanDirectory's bounds exactly: the estimate must not walk
-      // deeper or count more importable files than the flat importer would
-      // actually take, or a bounded job could be rejected by an unbounded
-      // pre-scan. Directories beyond the depth cap are not created by the
-      // import, so they are not counted as rows either.
+      const atFlatLimit = () => mode === 'flat' && enumerated >= this.directoryMaxFiles
       const walk = async (dir: string, depth: number): Promise<void> => {
-        if (depth > DIRECTORY_MAX_DEPTH || files >= this.directoryMaxFiles) return
-        if (!existing.has(this.sourcePathKey(dir))) directories += 1
+        if (exhausted || atFlatLimit() || depth > DIRECTORY_MAX_DEPTH) return
+        await check()
+        if (mode === 'tree' && !existing.has(this.sourcePathKey(dir))) directories += 1
         let entries
-        try {
-          entries = baseId ? await this.sourceEntries(baseId, dir) : await sourceDirectory(dir)
-        } catch {
-          // The import captures an unreadable subdirectory as a failed item.
-          return
+        try { entries = baseId ? await this.sourceEntries(baseId, dir, signal) : await sourceDirectory(dir) }
+        catch (error) {
+          await check()
+          if (mode === 'flat' || error instanceof AuthError || (error instanceof DOMException && error.name === 'AbortError')) throw error
+          return // An unreadable tree node is reported as a failed item by the sync.
+        }
+        if (mode === 'tree') entries.sort((a, b) => a.name.localeCompare(b.name))
+        const pending: string[] = []
+        const flush = async (): Promise<void> => {
+          if (!pending.length) return
+          await check()
+          // Limit outstanding filesystem calls and account in traversal order.
+          const records = await Promise.all(pending.splice(0).map(async file => {
+            let info
+            try { info = actor ? await sourceFileStat(file) : await lstat(file) }
+            catch { return undefined } // A removed or inaccessible leaf cannot be imported.
+            if (!info.isFile() || unchanged(file, info.size, Math.floor(info.mtimeMs))) return undefined
+            return { size: info.size, credit: await replacementCredit(file, info.size) }
+          }))
+          await check()
+          for (const record of records) {
+            if (!record) continue
+            if (files >= this.directoryMaxFiles) { exhausted = true; break }
+            files++
+            bytes += record.size
+            fileBytes.push(record.size)
+            credit += record.credit
+          }
         }
         for (const entry of entries) {
-          if (files >= this.directoryMaxFiles) return
-          this.assertProcessingActive()
+          if (exhausted || atFlatLimit()) break
           const full = join(dir, entry.name)
           if (entry.isDirectory()) {
+            await flush()
             await walk(full, depth + 1)
-            continue
-          }
-          if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
-          try {
-            const info = await stat(full)
-            if (!info.isFile()) continue
-            const mtime = Math.floor(info.mtimeMs)
-            if (unchanged(full, info.size, mtime)) continue
-            files += 1
-            bytes += info.size
-            fileBytes.push(info.size)
-            credit += await replacementCredit(full, info.size)
-          } catch {
-            // A file removed between scan and stat is skipped by the import too.
+          } else if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+            // A flat import selects its first N paths before checking for
+            // changes. A tree rescan spends a slot only on a changed file.
+            enumerated++
+            pending.push(full)
+            if (pending.length >= 16) await flush()
           }
         }
+        await flush()
       }
       await walk(canonical, 0)
+      await check()
       return { kind: 'directory', files, directories, bytes, fileBytes, ...(credit ? { replacementCredit: credit } : {}) }
     }
     if (st.isFile()) {
       const sourcePath = await this.canonicalSourcePath(trimmed)
-      const mtime = Math.floor(st.mtimeMs)
-      if (unchanged(sourcePath, st.size, mtime)) {
+      if (actor && !this.sameSourcePath(trimmed, sourcePath)) throw new AuthError(403, 'forbidden', 'Source changed')
+      const info = actor ? await sourceFileStat(sourcePath) : st
+      await check()
+      if (unchanged(sourcePath, info.size, Math.floor(info.mtimeMs))) {
         return { kind: 'file', files: 0, directories: 0, bytes: 0, fileBytes: [] }
       }
-      return { kind: 'file', files: 1, directories: 0, bytes: st.size, fileBytes: [st.size], replacementCredit: await replacementCredit(sourcePath, st.size) }
+      const credit = await replacementCredit(sourcePath, info.size)
+      await check()
+      return { kind: 'file', files: 1, directories: 0, bytes: info.size, fileBytes: [info.size], replacementCredit: credit }
     }
     throw new Error(`not a file or directory: ${trimmed}`)
   }

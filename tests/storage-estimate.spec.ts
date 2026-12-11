@@ -215,6 +215,28 @@ describe('storage estimate', () => {
     expect(changed.fileBytes).toEqual([Buffer.byteLength(added)])
   }, 30_000)
 
+  it('matches the flat file selection and the separate tree change budget', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-estimate-file-limit-'))
+    dirs.push(dir)
+    await writeFile(join(dir, 'a.md'), 'stable body')
+    const base = await service.createBase({ name: 'bounded estimate' })
+    await service.importFromPath(base.id, dir)
+    await writeFile(join(dir, 'z.md'), 'additional body')
+    Object.assign(service, { directoryMaxFiles: 1 })
+    const internal = service as unknown as { sourceEntries(baseId: string, path: string): Promise<import('node:fs').Dirent[]> }
+    const list = internal.sourceEntries.bind(internal)
+    const order = vi.spyOn(internal, 'sourceEntries').mockImplementation(async (id, path) =>
+      (await list(id, path)).sort((a, b) => a.name.localeCompare(b.name)))
+    try {
+      expect(await service.estimatePathImport(dir, base.id, undefined, 'flat')).toMatchObject({ files: 0, directories: 0, bytes: 0 })
+      expect(await service.estimatePathImport(dir, base.id)).toMatchObject({ files: 1, directories: 0, bytes: 15 })
+      const aborted = new AbortController()
+      order.mockImplementationOnce(async () => { aborted.abort(); return [] })
+      await expect(service.estimatePathImport(dir, base.id, undefined, 'flat', aborted.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    } finally { order.mockRestore() }
+  })
+
   it('estimates the change in owned source storage without crediting another account', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-estimate-replace-'))

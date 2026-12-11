@@ -51,6 +51,13 @@ async function verifySource(handle: FileHandle, path: string, directory: boolean
   return info
 }
 
+/** Read file metadata through the same pinned path as an authenticated import. */
+export async function sourceFileStat(path: string) {
+  const handle = await openSource(path, false)
+  try { return await verifySource(handle, path, false) }
+  finally { await handle.close() }
+}
+
 export async function sourceDirectory(path: string): Promise<Dirent[]> {
   if (process.platform !== 'linux') {
     if (!same(await realpath(path), path)) throw changed()

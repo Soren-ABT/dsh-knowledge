@@ -552,10 +552,11 @@ async function assertPathImportQuota(
   path: string,
   baseId: string,
   includesDirectories = true,
+  caller?: AbortSignal,
 ): Promise<void> {
   const limit = service.storageLimitFor(user.id)
   if (limit === undefined) return
-  const estimate = await service.estimatePathImport(path, baseId, user.id)
+  const estimate = await service.estimatePathImport(path, baseId, user.id, includesDirectories ? 'tree' : 'flat', caller)
   if (estimate.files === 0 && (estimate.directories === 0 || !includesDirectories)) return
   const chunkSize = service.getConfigFor(baseId).chunkSize
   const incoming = estimatePathImportBytes(estimate.files, estimate.bytes, chunkSize, {
@@ -1280,7 +1281,8 @@ async function route(
         // Settings administrators remain exempt (they administer the quota).
         if (user.permissions.includes('settings')) return start()
         return service.withSourceAccess(user, () => withQuotaLock(user.id, async () => {
-          await assertPathImportQuota(service, user, path, baseId, segments[2] !== 'import-directory')
+          await assertPathImportQuota(service, user, path, baseId, segments[2] !== 'import-directory', disconnect)
+          disconnect?.throwIfAborted()
           return start()
         }))
       }

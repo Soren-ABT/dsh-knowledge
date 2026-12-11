@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Capacity } from '../src/knowledge/shared-work.js'
-import { readPathDigest, readPathSnapshot, sourceDirectory } from '../src/knowledge/source-files.js'
+import { readPathDigest, readPathSnapshot, sourceDirectory, sourceFileStat } from '../src/knowledge/source-files.js'
 
 describe('queued source identity', () => {
   it('holds byte admission through consumption and removes an abandoned waiter', async () => {
@@ -36,10 +36,12 @@ describe('queued source identity', () => {
       const snapshot = await readPathSnapshot(file)
       try { expect(snapshot.bytes.toString()).toBe('initial') } finally { snapshot.release() }
       expect((await sourceDirectory(dir))[0]?.name).toBe('doc.txt')
+      expect((await sourceFileStat(file)).size).toBe(7)
       await rename(dir, join(top, 'moved'))
       await symlink(join(top, 'moved'), dir)
       await expect(readPathSnapshot(file)).rejects.toThrow()
       await expect(sourceDirectory(dir)).rejects.toThrow()
+      await expect(sourceFileStat(file)).rejects.toThrow()
       await rm(dir)
       await mkdir(dir)
       await symlink(join(top, 'moved', 'doc.txt'), file)
