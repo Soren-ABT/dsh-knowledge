@@ -11,6 +11,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm, stat, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DirectoryImportResumeStore } from '../src/knowledge/import-resume.js'
+import { randomUUID } from 'node:crypto'
 import { ArtifactRepository } from '../src/knowledge/artifacts.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
@@ -72,6 +74,45 @@ describe('startup artifact cleanup (issue #73)', () => {
     }
     return domain
   }
+
+  it('preserves the default and a real resume record when SQLite and domain inventory disagree', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-metadata-guard-')); dirs.push(dir)
+    vi.stubEnv('DSH_HOME', dir)
+    const domain = await seededDomain(1), first = await mountShared(domain, dir)
+    await first.service.whenReady()
+    await first.dispose()
+    const records = new DirectoryImportResumeStore({ home: dir, chunkStorePath: join(dir, 'chunks.sqlite') }, () => {})
+    const jobId = randomUUID()
+    await records.remember({ jobId, kind: 'flat', baseId: 'base', path: dir })
+    await domain.table('bases').delete('base')
+    const saved = domain.global.get()
+    const attempt = await mountShared(domain, dir)
+    try {
+      await attempt.service.whenReady()
+      expect((attempt.service as unknown as { storageError: Error }).storageError.message).toMatch(/metadata is empty/)
+      expect(domain.global.get()).toEqual(saved)
+      expect((await records.list()).map(job => job.jobId)).toContain(jobId)
+    } finally { await attempt.dispose() }
+  })
+
+  it.each([0, 1])('protects old artifact directories when a base has %s document rows and many unknown trees', async count => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-artifact-inventory-')); dirs.push(dir)
+    const domain = await seededDomain(count), first = await mountShared(domain, dir)
+    await first.dispose()
+    const artifactRoot = join(dir, 'knowledge-artifacts'), repository = new ArtifactRepository(artifactRoot)
+    const output = parsedTextDocument('preserved evidence', new Uint8Array([1]), 'builtin', 'options')
+    const old = new Date(Date.now() - 9 * 86400_000)
+    const ids = Array.from({ length: count ? 6 : 1 }, (_, i) => 'unmatched-' + i)
+    for (const id of ids) {
+      await repository.save('base', id, output)
+      await utimes(join(artifactRoot, 'base', id), old, old)
+    }
+    const next = await mountShared(domain, dir)
+    try {
+      await (next.service as unknown as {collectStaleArtifacts(): Promise<void>}).collectStaleArtifacts()
+      for (const id of ids) expect((await stat(join(artifactRoot, 'base', id))).isDirectory()).toBe(true)
+    } finally { await next.dispose() }
+  })
 
   it('keeps a 7,200-document library ready with bounded work and cancels collection on teardown', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-startup-gc-cancel-'))

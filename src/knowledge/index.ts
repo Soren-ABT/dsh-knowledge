@@ -1169,7 +1169,12 @@ export class KnowledgeService extends Service {
     // library that discards writes on the next restart.
     const allowMemory = process.env.DSH_KNOWLEDGE_ALLOW_MEMORY === '1'
     try {
-      this.store = await openStore(facility, { chunkStorePath: this.baseConfig.chunkStorePath, allowMemory })
+      const opened = await openStore(facility, { chunkStorePath: this.baseConfig.chunkStorePath, allowMemory })
+      if (opened.startupGuard) {
+        await opened.close()
+        throw new Error(opened.startupGuard)
+      }
+      this.store = opened
     } catch (error) {
       // The durable backend exists but could not be opened or healed. Keep the
       // plugin alive so the failure is visible and diagnosable, but never
@@ -1269,7 +1274,7 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => this.authService.dispose(), 'knowledge: dispose auth sessions')
     if (store === undefined) { this.resolveStore(); return }
     this.artifacts = new ArtifactRepository(store.raw !== undefined
-      ? join(dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
+      ? join(store.materialDirectory ?? dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
       : undefined)
     // Legacy libraries predate the default-import flag. Adopt the only base so
     // a base-less drop keeps working after an upgrade; a stale default (base
@@ -1958,16 +1963,20 @@ export class KnowledgeService extends Service {
     const targets = documentHeaders(store)
       .filter(doc => store.getBase(doc.baseId) !== undefined)
       .map(doc => ({ baseId: doc.baseId, documentId: doc.id }))
-    // A row may already be gone after a crash during deletion. Limit cleanup
-    // to known bases and verify against live metadata immediately before rm.
-    const live = new Set(targets.map(target => target.documentId))
-    for (const base of store.listBases()) {
-      if (signal.aborted) return
-      await this.artifacts.collectOrphans(base.id, id =>
-        !live.has(id) && !this.indexing.has(id) && store.getBase(base.id) !== undefined
-        && store.getDocument(id) === undefined && !store.getStagedHeader(id), signal).catch(() => {})
-    }
     if (targets.length === 0 || signal.aborted) return
+    const live = new Set(targets.map(target => target.documentId))
+    const scopes = new Map<string, number>()
+    for (const target of targets) scopes.set(target.baseId, (scopes.get(target.baseId) ?? 0) + 1)
+    let budget = Math.min(1000, Math.max(50, Math.floor(targets.length / 10)))
+    // An empty base inventory cannot establish that an old material tree is
+    // abandoned. Refuse a suspiciously large pass before removing any of it.
+    for (const [baseId, count] of scopes) {
+      if (signal.aborted || budget === 0) break
+      const limit = Math.min(budget, Math.max(5, Math.floor(count / 10)))
+      budget -= await this.artifacts.collectOrphans(baseId, id =>
+        !live.has(id) && !this.indexing.has(id) && store.getBase(baseId) !== undefined
+        && documentHeaderById(store, id) === undefined && !store.getStagedHeader(id), signal, limit).catch(() => 0)
+    }
     let cursor = 0
     let removed = 0
     let deferred = 0

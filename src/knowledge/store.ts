@@ -1,3 +1,4 @@
+import { materialRoot } from './storage-owner.js'
 import type { StagedHeader } from './chunkdb.js'
 /**
  * Store abstraction over the knowledge data. The service reads and writes
@@ -364,6 +365,8 @@ export interface Store {
   /** SQL-backed retrieval lanes (FTS5 + vector scan); absent on in-memory stores. */
   readonly retrievalLane?: RetrievalLane
   /** Original source bytes of uploaded documents (absent on in-memory stores). */
+  readonly materialDirectory?: string
+  readonly startupGuard?: string
   readonly raw?: RawFileStore
   /**
    * Return space a large delete freed back to the OS (Cherry's
@@ -466,18 +469,20 @@ export async function openStore(
   try {
     const chunkStorePath = resolveChunkStorePath(options?.chunkStorePath)
     chunkDb = new ChunkDatabase(chunkStorePath)
+    const root = await materialRoot(chunkStorePath, chunkDb.storageIdentity(), chunkDb.hasStoredContent() || (domain.table(TABLES.documents)?.size ?? 0) > 0)
     await migrateLegacyChunkFile(options?.legacyJsonPath ?? legacyChunkFilePath(), chunkDb, message => console.warn(message))
     // Original source bytes live next to the chunk store (Cherry's `raw/`
     // material store): `<chunkStoreDir>/knowledge-raw`.
-    const raw = new RawFileStorage(join(dirname(chunkStorePath), 'knowledge-raw'))
-    const store = new DomainStore(domain, chunkDb, raw)
+    const raw = new RawFileStorage(join(root, 'knowledge-raw'))
+    const store = new DomainStore(domain, chunkDb, raw, root)
     await store.initialize()
     let recovery: InterruptedImportRecovery | undefined
     // A load that returns documents while the base table is empty is a partial
     // read, not a deleted library. Touch nothing: every reconciliation below
     // assumes base metadata is authoritative and would delete real work.
-    if (store.listBases().length === 0 && chunkDb.countDocumentRows() > 0) {
-      console.warn('dsh-knowledge: refusing startup recovery: base metadata is empty while documents exist')
+    if (store.listBases().length === 0 && chunkDb.hasStoredContent()) {
+      store.startupGuard = 'Base metadata is empty while indexed content exists. Restore the matching domain metadata and reopen the profile.'
+      console.warn('dsh-knowledge: ' + store.startupGuard)
     } else try {
       await store.recoverDocumentGenerations()
       // Startup self-healing: drop documents a crashed import left behind
@@ -529,6 +534,7 @@ export async function openStore(
 }
 
 class DomainStore implements Store {
+  startupGuard?: string
   startupRecovery?: InterruptedImportRecovery
   private readonly metadata = new MetadataWriter()
   private stagingBatch?: { bytes: number; items: Array<{ doc: KnowledgeDocument; chunks: KnowledgeChunk[]; resolve(): void; reject(error: unknown): void }> }
@@ -537,6 +543,7 @@ class DomainStore implements Store {
     private readonly domain: Domain<typeof knowledgeDomainSpec>,
     private readonly chunkDb: ChunkDatabase,
     private readonly rawStore: RawFileStorage,
+    readonly materialDirectory: string,
   ) {}
 
   private get bases() {
@@ -1135,7 +1142,8 @@ class DomainStore implements Store {
         referenced.add(staged.rawFilePath)
       }
     }
-    const orphaned = stored.filter(rel => !referenced.has(rel))
+    const ownedBases = new Set(documents.map(doc => doc.baseId).filter(id => this.getBase(id) !== undefined))
+    const orphaned = stored.filter(rel => ownedBases.has(rel.split(/[\\/]/)[0]!) && !referenced.has(rel))
     // Match the chunk sweep's ceiling: a startup pass must never be the
     // largest deleter in the library.
     const cap = Math.max(50, Math.floor(documents.length * 0.1))

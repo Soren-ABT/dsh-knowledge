@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { FakeTable } from './helpers/memory-kv-table.js'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -85,6 +85,30 @@ describe('document metadata in SQLite', () => {
     stores.push(store)
     expect(store.getDocument(guarded.id)?.title).toBe(guarded.title)
     expect(store.listChunksByDoc(guarded.id)).toHaveLength(1)
+  })
+
+  it('isolates originals of two databases placed in one directory and refuses a replaced database identity', async () => {
+    const path = await storagePath(), sibling = join(dirname(path), 'secondary.sqlite')
+    const bases = [fakeDomain(), fakeDomain()]
+    const a = await mount(path, bases[0]!.domain), b = await mount(sibling, bases[1]!.domain)
+    expect(b.materialDirectory).not.toBe(a.materialDirectory)
+    const raw = async (store: Store, text: string) => {
+      await store.putBase({ id: 'shared-id', name: 'base', kind: 'internal', createdAt: 1, updatedAt: 1 } as never)
+      const file = await store.raw!.write('shared-id', 'same-doc', 'txt', Buffer.from(text))
+      await store.putDocument({ ...documentOf(1), id: 'same-doc', baseId: 'shared-id', rawFilePath: file })
+      return file
+    }
+    const [one, two] = await Promise.all([raw(a, 'original A'), raw(b, 'original B')])
+    expect(one).toBe(two)
+    await Promise.all([a.close(), b.close()])
+    const reopened = await mount(path, bases[0]!.domain), second = await mount(sibling, bases[1]!.domain)
+    expect(Buffer.from((await reopened.raw!.read(one))!).toString()).toBe('original A')
+    expect(Buffer.from((await second.raw!.read(two))!).toString()).toBe('original B')
+    await reopened.close(); await second.close()
+    // A new SQLite file at the same pathname cannot claim the older originals.
+    await rm(path)
+    await expect(mount(path, bases[0]!.domain)).rejects.toThrow(/ownership/)
+    expect(await readFile(join(a.materialDirectory!, 'knowledge-raw', one), 'utf8')).toBe('original A')
   })
 
   it('writes 5,000 documents in linear time without touching the domain unit', async () => {

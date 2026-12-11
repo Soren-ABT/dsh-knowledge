@@ -251,20 +251,29 @@ export class ArtifactRepository {
 
   /** Recover interrupted deletes without following links or touching fresh
    * work. Restrict enumeration to bases positively identified by this store. */
-  async collectOrphans(baseId: string, absent: (id: string) => boolean, signal: AbortSignal): Promise<void> {
-    if (this.root === undefined || signal.aborted) return
+  async collectOrphans(baseId: string, absent: (id: string) => boolean, signal: AbortSignal, limit = 50): Promise<number> {
+    if (this.root === undefined || signal.aborted || limit <= 0) return 0
     const dir = this.path(component(baseId))
-    if (!(await lstat(dir)).isDirectory()) return
+    if (!(await lstat(dir)).isDirectory()) return 0
     const cutoff = Date.now() - 7 * 24 * 3600_000
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (signal.aborted) return
-      if (!entry.isDirectory() || !/^[a-zA-Z0-9_-]{1,160}$/.test(entry.name) || !absent(entry.name)) continue
-      const key = this.key(baseId, entry.name)
+    const candidates: string[] = []
+    const removable = async (id: string) => {
+      const key = this.key(baseId, id)
       const info = await lstat(this.path(key))
-      if (!info.isDirectory() || info.mtimeMs > cutoff || signal.aborted || this.saves.has(key)
-        || this.jobWrites.has(key) || !absent(entry.name)) continue
-      await this.deleteDocument(baseId, entry.name)
+      return info.isDirectory() && info.mtimeMs <= cutoff && !signal.aborted && !this.saves.has(key)
+        && !this.jobWrites.has(key) && absent(id)
     }
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (signal.aborted) return 0
+      if (!entry.isDirectory() || !/^[a-zA-Z0-9_-]{1,160}$/.test(entry.name) || !absent(entry.name)) continue
+      if (await removable(entry.name)) candidates.push(entry.name)
+      if (candidates.length > limit) return 0
+    }
+    let removed = 0
+    for (const id of candidates) {
+      if (await removable(id)) { await this.deleteDocument(baseId, id); removed++ }
+    }
+    return removed
   }
 
   /** Background GC. Resolve live/staged pins at deletion time; keep job

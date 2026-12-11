@@ -1219,6 +1219,17 @@ export class ChunkDatabase implements RetrievalLane {
     return rows.map(row => row.id)
   }
 
+  storageIdentity(): string {
+    if (this.readMeta('storage-identity') === undefined) this.db.exec("INSERT OR IGNORE INTO chunk_meta(key,value) VALUES('storage-identity',lower(hex(randomblob(16))))")
+    const value = this.readMeta('storage-identity')
+    if (!value || !/^[0-9a-f]{32}$/.test(value)) throw new Error('Invalid knowledge database identity')
+    return value
+  }
+
+  hasStoredContent(): boolean {
+    return this.db.prepare('SELECT 1 WHERE EXISTS(SELECT 1 FROM document) OR EXISTS(SELECT 1 FROM chunk) OR EXISTS(SELECT 1 FROM document_generation_stage) OR EXISTS(SELECT 1 FROM document_generation_commit)').get() !== undefined
+  }
+
   /** Total document rows, optionally scoped to one base. */
   countDocumentRows(baseId?: string): number {
     const row = baseId === undefined
