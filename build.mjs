@@ -128,7 +128,7 @@ for (const [entry, outfile] of hostEntries) {
 mkdirSync('lib/runtime/ad', { recursive: true })
 copyFileSync('src/runtime/ad/check_access.py', 'lib/runtime/ad/check_access.py')
 mkdirSync('lib/runtime/embed', { recursive: true })
-for (const worker of ['ov_embed.py', 'cuda_embed.py']) {
+for (const worker of ['ov_embed.py', 'cuda_embed.py', 'cuda_qwen.py']) {
   copyFileSync(`src/runtime/embed/${worker}`, `lib/runtime/embed/${worker}`)
 }
 // OvisOCR3 installer pins. The host bundle reads these next to itself at

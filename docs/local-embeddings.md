@@ -33,6 +33,24 @@ separate causal attention and position IDs. It compares a mixed batch against
 the padded reference before processing documents. If the API or isolation
 check fails, it uses right-padded SDPA.
 
+On the exact 28-layer Qwen3-Embedding-0.6B layout, a compatible Triton
+installation can combine the query, key and value projections. A CUDA kernel
+normalizes and rotates each query and key head independently. It uses
+the original FP16 weights, FP32 norm reduction and the same attention
+boundaries. The original Transformers path stays available. If Triton is
+missing, the shape checks fail, a probe disagrees with isolated attention,
+or a fused request fails, the worker uses the standard model path. Set
+`DSH_KNOWLEDGE_CUDA_FUSED=0` to test without this optimization.
+
+For an offline diagnostic, build the package, set the native interpreter
+and model variables above and run this command on an idle test GPU. It
+requires working fusion and graph replay. It compares 67 vectors with eager
+packed inference, including reversed and repeated sequences and long inputs.
+
+```sh
+DSH_KNOWLEDGE_ALLOW_MAIN_GPU=1 python3 scripts/smoke-cuda-embedding.py
+```
+
 With 16 inputs and fewer than 4,096 real tokens, a native packed worker can
 replay CUDA graphs. A separate dummy sequence rounds the total to the next
 multiple of 256. It never contributes a row to the result. Each of at most

@@ -47,13 +47,19 @@ def packed_attention(module, query, key, value, attention_mask, scaling, offsets
     return output.unsqueeze(0), None
 
 
+fused = None
+
+
 def forward_packed(ids, positions, offsets, longest, dummy=False):
-    hidden = model(
-        input_ids=ids, position_ids=positions, attention_mask={"full_attention": None},
-        offsets=offsets, longest=longest, use_cache=False,
-    ).last_hidden_state
     ends = offsets[1:-1] if dummy else offsets[1:]
-    rows = hidden[0, ends - 1]
+    if fused is not None:
+        rows = fused(ids, positions, offsets, longest, ends)
+    else:
+        hidden = model(
+            input_ids=ids, position_ids=positions, attention_mask={"full_attention": None},
+            offsets=offsets, longest=longest, use_cache=False,
+        ).last_hidden_state
+        rows = hidden[0, ends - 1]
     return torch.nn.functional.normalize(rows.float(), dim=-1)
 
 
@@ -131,7 +137,7 @@ try:
     from torch.nn.attention.varlen import varlen_attn
     from transformers import AttentionInterface
     probes = ["Blue.", "The river crosses the forest before reaching the sea. " * 8,
-              "独立的段落", "Blue."]
+              "独立的段落", "Blue.", "long input with numbers 123 " * 150, "Blue."]
     reference = padded(probes)
     AttentionInterface.register("kb_packed", packed_attention)
     model.set_attn_implementation("kb_packed")
@@ -145,12 +151,46 @@ except Exception as error:
     print(f"Using padded SDPA ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
+def disable_fusion(error):
+    global fused, graph_cache
+    # A recorded graph must never outlive the weights it captured.
+    graph_cache = None
+    fused = None
+    print(f"Using standard model projections ({type(error).__name__})", file=sys.stderr, flush=True)
+
+
+if embed is packed and os.environ.get("DSH_KNOWLEDGE_CUDA_FUSED", "1") == "1":
+    try:
+        from cuda_qwen import PackedQwen
+        with torch.inference_mode():
+            fused = PackedQwen(model, varlen_attn)
+            # Compare against ordinary isolated attention, including truncation
+            # at the model limit and repeated text next to unrelated passages.
+            candidate = packed(probes)
+            if not ((candidate * reference).sum(axis=1) >= 0.9999).all():
+                raise ValueError("Fused projection failed isolation check")
+    except Exception as error:
+        disable_fusion(error)
+    torch.cuda.empty_cache()
+
+
+def infer(texts):
+    try:
+        return embed(texts)
+    except Exception as error:
+        if fused is None:
+            raise
+        disable_fusion(error)
+    torch.cuda.empty_cache()
+    return embed(texts)
+
+
 for line in sys.stdin:
     request = {}
     try:
         request = json.loads(line)
         texts = request["texts"]
-        vectors = embed(texts) if texts else []
+        vectors = infer(texts) if texts else []
         reply = {"id": request["id"], "dims": 1024, "device": "GPU.1"}
         if texts and request.get("format") == "f32le":
             reply["vectorsF32"] = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
