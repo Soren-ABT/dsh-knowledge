@@ -30,11 +30,10 @@
  * @module dsh-knowledge/knowledge/multilane-embed
  */
 
-import { execFile } from 'node:child_process'
+import { CudaDevice } from './cuda-device.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import { promisify } from 'node:util'
 import { completeIgpuModel, IgpuEmbedder, NeedsFullLength } from './igpu-embed.js'
 
 export type EmbeddingLaneKind = 'igpu' | 'npu' | 'cpu' | 'main'
@@ -192,7 +191,6 @@ const CALIBRATION_TEXT = [
   'The archive preserves every revision so that a later reader can verify a citation.',
 ].join(' ')
 
-const execFileAsync = promisify(execFile)
 
 interface CallState {
   readonly total: number
@@ -259,26 +257,6 @@ interface MainGpuAdmissionResult {
   readonly allowed: boolean
   readonly freeMiB?: number
   readonly blockedReason?: string
-}
-
-/** CUDA enumerates the first visible NVIDIA device as cuda:0. */
-async function queryMainGpuFreeMiB(): Promise<number> {
-  const visible = process.env.CUDA_VISIBLE_DEVICES ?? process.env.NVIDIA_VISIBLE_DEVICES
-  const firstDevice = visible?.split(',')[0]?.trim()
-  if (firstDevice === '' || firstDevice === '-1' || firstDevice === 'none' || firstDevice === 'void') {
-    throw new Error('no NVIDIA device is visible')
-  }
-  const id = firstDevice && firstDevice !== 'all' ? firstDevice : '0'
-  const { stdout } = await execFileAsync(
-    'nvidia-smi',
-    [`--id=${id}`, '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
-    { timeout: 2_000, killSignal: 'SIGKILL', windowsHide: true },
-  )
-  const first = stdout.split(/\r?\n/).map(line => line.trim()).find(line => line !== '')
-  if (first === undefined) throw new Error('nvidia-smi returned no GPU memory value')
-  const value = Number(first)
-  if (!Number.isFinite(value) || value < 0) throw new Error(`nvidia-smi returned an unparseable free-memory value "${first}"`)
-  return value
 }
 
 /** Cached free-memory admission for the discrete GPU lane. */
@@ -598,6 +576,7 @@ export class MultiLaneEmbedder {
   private readonly waiters: Array<{ wake: () => void; main: boolean }> = []
   private readonly activeCalls = new Set<CallState>()
   private readonly timeoutMs: number
+  private readonly mainDevice: CudaDevice
   private readonly mainAdmission: MainGpuAdmission
   private lastMainAdmissionAllowed: boolean | undefined
   private ready: Promise<void> | undefined
@@ -625,9 +604,10 @@ export class MultiLaneEmbedder {
 
   constructor(private readonly options: MultiLaneEmbedderOptions) {
     this.timeoutMs = options.timeoutMs ?? MULTILANE_TIMEOUT_MS
+    this.mainDevice = new CudaDevice(options.cuda?.python ?? options.python, { ...process.env, ...options.env })
     this.mainAdmission = new MainGpuAdmission(
       options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT,
-      options.freeMainGpuMemory ?? queryMainGpuFreeMiB,
+      options.freeMainGpuMemory ?? (() => this.mainDevice.freeMiB()),
     )
     const descriptors = resolveEmbeddingLaneDescriptors({
       lanes: options.lanes,
@@ -677,6 +657,7 @@ export class MultiLaneEmbedder {
       workerPath: runtime.workerPath,
       device: descriptor.workerDevice,
       timeoutMs: this.timeoutMs,
+      ...(cuda ? { deviceEnvironment: (env: NodeJS.ProcessEnv) => this.mainDevice.workerEnv(env) } : {}),
       env: { ...laneEnvironment(this.options, descriptor), DSH_KNOWLEDGE_SHORT_NPU: shortNpu ? '1' : '0' },
       affinity: descriptor.affinity,
     })

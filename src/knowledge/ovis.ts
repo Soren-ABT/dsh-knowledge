@@ -6,7 +6,8 @@
  * @module dsh-knowledge/knowledge/ovis
  */
 import { keepNativeOwner, nativeState } from './native-scope.js'
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { CudaDevice } from './cuda-device.js'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -110,9 +111,9 @@ class OvisWorker {
   private readonly shutdown = new ChildShutdown('OvisOCR3')
   private warm = false
 
-  constructor(private readonly install: OvisInstall) {
+  constructor(private readonly install: OvisInstall, device?: CudaDevice) {
     this.child = spawn(install.python, ['-m', 'ovisocr3_pipeline', 'worker', '--model-dir', install.modelDir], {
-      env: { ...process.env, PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' },
+      env: { ...(device?.workerEnv(process.env) ?? process.env), PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.shutdown.observe(this.child)
@@ -290,38 +291,6 @@ function ocrMinFreeGpuMiB(): number {
   return Number.isFinite(configured) ? configured : OCR_MIN_FREE_GPU_MIB_DEFAULT
 }
 
-/** The device CUDA will hand to Ovis, matching CUDA_VISIBLE_DEVICES. */
-function ocrGpuId(): string {
-  const visible = process.env.CUDA_VISIBLE_DEVICES ?? process.env.NVIDIA_VISIBLE_DEVICES
-  const first = visible?.split(',')[0]?.trim()
-  if (first === '' || first === '-1' || first === 'none' || first === 'void') {
-    throw ocrError('ocr_gpu_busy', 'No CUDA device is visible for OCR')
-  }
-  return first === undefined || first === 'all' ? '0' : first
-}
-
-function gpuFreeMiB(device: string): Promise<number | undefined> {
-  return new Promise(resolve => {
-    execFile(
-      'nvidia-smi',
-      [`--id=${device}`, '--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits'],
-      { timeout: 5000 },
-      (error, stdout) => {
-        if (error !== null) {
-          resolve(undefined)
-          return
-        }
-        // Query only the device Ovis will use. Taking the minimum over every
-        // GPU rejected OCR on hosts with a small display card.
-        const line = stdout.trim().split('\n')[0]
-        if (line === undefined) { resolve(undefined); return }
-        const [total, used] = line.split(',').map(Number)
-        resolve(total !== undefined && used !== undefined && Number.isFinite(total) && Number.isFinite(used) ? total - used : undefined)
-      },
-    )
-  })
-}
-
 type ActivityListener = (active: boolean, resident: boolean) => void
 // The process selects one CUDA device. Its resident OCR model can occupy most
 // of VRAM. Transfer that allocation only between documents and after exit of
@@ -342,10 +311,10 @@ export function setOcrActivityListener(listener: ActivityListener): () => void {
   return () => { ocrListeners.delete(listener) }
 }
 
-async function checkFreeMemory(limit: number): Promise<number | undefined> {
+async function checkFreeMemory(limit: number, device: CudaDevice): Promise<number | undefined> {
   const deadline = Date.now() + 2_000
   for (;;) {
-    const free = await gpuFreeMiB(ocrGpuId())
+    const free = await device.freeMiB().catch(() => undefined)
     if (free === undefined || free >= limit || Date.now() >= deadline) return free
     await new Promise(resolve => setTimeout(resolve, 100))
   }
@@ -437,11 +406,14 @@ async function recognizeOnSharedWorker(
     if (!ownerState.worker) notifyCold()
     // The startup reserve applies to a cold engine. A warm engine already
     // owns its allocation and must not be denied by its own VRAM usage.
+    let device = new CudaDevice(install.python, { ...process.env })
     const limit = ocrMinFreeGpuMiB()
     if (limit > 0 && !ownerState.worker) {
-      const admission = ownerState.pendingAdmission ??= checkFreeMemory(limit)
-      const free = await admission.finally(() => { if (ownerState.pendingAdmission === admission) ownerState.pendingAdmission = undefined })
+      const admission = ownerState.pendingAdmission ??= checkFreeMemory(limit, device).then(free => ({ free, device }))
+      const verified = await admission.finally(() => { if (ownerState.pendingAdmission === admission) ownerState.pendingAdmission = undefined })
       signal?.throwIfAborted()
+      device = verified.device
+      const free = verified.free
       if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
       if (free < limit) {
         throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
@@ -449,7 +421,7 @@ async function recognizeOnSharedWorker(
     }
     signal?.throwIfAborted()
     if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
-    const current = ownerState.worker ??= new OvisWorker(install)
+    const current = ownerState.worker ??= new OvisWorker(install, device)
     try {
       return await current.recognize(bytes, required, force, signal)
     } catch (error) {
@@ -473,7 +445,7 @@ class OvisWorkers {
   worker: OvisWorker | undefined
   readonly retiringOcr = new Set<OvisWorker>()
   generation = 0
-  pendingAdmission: Promise<number | undefined> | undefined
+  pendingAdmission: Promise<{ free: number | undefined; device: CudaDevice }> | undefined
   activeRequests = 0
   idleRelease: ReturnType<typeof setTimeout> | undefined
 }

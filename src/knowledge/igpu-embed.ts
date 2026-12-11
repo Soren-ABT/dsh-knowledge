@@ -15,6 +15,7 @@ export interface IgpuEmbedderOptions {
   readonly device?: string
   readonly timeoutMs?: number
   /** Extra worker environment; defaults to the parent process environment. */
+  readonly deviceEnvironment?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
   readonly env?: NodeJS.ProcessEnv
   /** Linux CPU set for the worker (e.g. `4-7`); applied with taskset. */
   readonly affinity?: string
@@ -90,14 +91,15 @@ export class IgpuEmbedder {
       command = taskset
       args = ['-c', this.options.affinity!, this.options.python, this.options.workerPath, this.options.modelDir, device]
     }
+    const env = this.options.env ?? process.env
     const child = spawn(command, args, {
       // Keep stderr: an OpenVINO worker that exits during compile reports the
       // real cause there, and a bare "worker exited" hides an unsupported
       // device/op from the lane status and the operator log.
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.options.affinity && process.platform === 'linux'
-        ? { ...(this.options.env ?? process.env), DSH_KNOWLEDGE_CPU_AFFINITY: this.options.affinity }
-        : this.options.env ?? process.env,
+        ? { ...env, DSH_KNOWLEDGE_CPU_AFFINITY: this.options.affinity }
+        : this.options.deviceEnvironment?.(env) ?? env,
     })
     if (child.stdout === null || child.stdin === null) throw new Error('iGPU worker stdio unavailable')
     let stderr = ''
