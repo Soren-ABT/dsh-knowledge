@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest'
+import { officeOrder, epubOrder, presentationText, worksheetText, sharedCellStrings } from '../src/knowledge/office-reading.js'
+import { parseDocumentBuffer } from '../src/knowledge/parse.js'
+
+const archive = (files: Record<string, string>) => ({files: Object.fromEntries(Object.entries(files).map(([name, value]) => [name, {async: async () => value}]))})
+describe('document reading order', () => {
+  it.each([true, false])('follows relationships when internal filenames disagree with display order', async slides => {
+    const root = slides ? 'ppt' : 'xl', stem = slides ? 'presentation' : 'workbook', tag = slides ? 'p:sldId' : 'sheet'
+    const first = slides ? 'slides/slide10.xml' : 'worksheets/sheet10.xml', last = slides ? 'slides/slide2.xml' : 'worksheets/sheet2.xml'
+    const files = { [root + '/' + stem + '.xml']: '<book><' + tag + ' r:id="b"/><' + tag + ' r:id="a"/></book>',
+      [root + '/_rels/' + stem + '.xml.rels']: '<r><Relationship Id="a" Target="' + last + '"/><Relationship Id="b" Target="' + first + '"/></r>',
+      [root + '/' + first]: '', [root + '/' + last]: '' }
+    expect(await officeOrder(archive(files), slides)).toEqual([root + '/' + first, root + '/' + last])
+  })
+  it('reads text runs and distinct paragraphs in a slide table', () => {
+    expect(presentationText('<a:tbl><a:tc><a:p><a:t>First</a:t><a:t> cell</a:t></a:p></a:tc><a:tc><a:p><a:t>Next</a:t></a:p></a:tc></a:tbl>')).toBe('First cell\nNext')
+  })
+  it('preserves physical columns and blank rows in worksheets', () => {
+    const strings = sharedCellStrings('<sst><si><r><t>Cell</t></r><r><t> C</t></r></si></sst>')
+    expect(worksheetText('<sheet><row r="1"><c r="A1"><v>7</v></c><c r="B1"/><c t="s" r="C1"><v>0</v></c></row><row r="3"><c r="B3"><v>11</v></c></row></sheet>', strings, 100)).toBe('7\t\tCell C\n\n\t11')
+  })
+  it('reads EPUB chapters in spine order including chapters whose names contain cover', async () => {
+    const zip = archive({'META-INF/container.xml': '<c><rootfile full-path="OPS/package.opf"/></c>',
+      'OPS/package.opf': '<package><manifest><item id="a" href="end.xhtml" media-type="application/xhtml+xml"/><item id="b" href="discoveries.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>',
+      'OPS/end.xhtml': '', 'OPS/discoveries.xhtml': ''})
+    expect(await epubOrder(zip)).toEqual(['OPS/discoveries.xhtml', 'OPS/end.xhtml'])
+  })
+  it.each(['le','be'])('honors the UTF-16 %s byte order marker for Excel text exports', async order => {
+    const bytes = Buffer.from('\ufeffA\t北京\n2\tvalue', 'utf16le')
+    if (order === 'be') bytes.swap16()
+    expect(await parseDocumentBuffer(bytes, 'sheet.csv')).toBe('A\t北京\n2\tvalue')
+  })
+})

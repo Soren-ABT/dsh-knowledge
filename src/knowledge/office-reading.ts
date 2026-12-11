@@ -1,0 +1,136 @@
+import { posix } from 'node:path'
+import { SaxesParser } from 'saxes'
+
+type Archive = { files: Record<string, { async(type: 'string'): Promise<string> }> }
+type Attributes = Record<string, string>
+interface Events { open?(name: string, attrs: Attributes): void; close?(name: string): void; text?(value: string): void }
+function readXml(xml: string, events: Events): void {
+  const parser = new SaxesParser({ xmlns: false })
+  const local = (name: string) => name.slice(name.lastIndexOf(':') + 1)
+  parser.on('opentag', tag => events.open?.(local(tag.name), tag.attributes))
+  parser.on('closetag', tag => events.close?.(local(tag.name)))
+  parser.on('text', value => events.text?.(value))
+  parser.on('cdata', value => events.text?.(value))
+  parser.write(xml).close()
+}
+
+const has = (zip: Archive, name: string): boolean => Object.hasOwn(zip.files, name)
+function internal(source: string, value: string): string | undefined {
+  const raw = value.split('#', 1)[0]
+  if (!raw || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(raw)) return undefined
+  let name: string
+  try { name = decodeURIComponent(raw) } catch { return undefined }
+  if (name.includes('\\') || name.includes('\0')) return undefined
+  const path = posix.normalize(name.startsWith('/') ? name.slice(1) : posix.join(posix.dirname(source), name))
+  return path !== '..' && !path.startsWith('../') ? path : undefined
+}
+function orderedNames(zip: Archive, match: RegExp) {
+  return Object.keys(zip.files).filter(name => match.test(name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+}
+
+export async function officeOrder(zip: Archive, slides: boolean): Promise<string[]> {
+  const main = slides ? 'ppt/presentation.xml' : 'xl/workbook.xml'
+  const rels = posix.join(posix.dirname(main), '_rels', posix.basename(main) + '.rels')
+  if (!has(zip, main) || !has(zip, rels)) return orderedNames(zip, slides ? /^ppt\/slides\/slide\d+\.xml$/ : /^xl\/worksheets\/sheet\d+\.xml$/)
+  const [book, relationships] = await Promise.all([zip.files[main]!.async('string'), zip.files[rels]!.async('string')])
+  const targets = new Map<string, string>()
+  readXml(relationships, { open(name, attrs) {
+    if (name !== 'Relationship' || attrs.TargetMode === 'External' || !attrs.Id || !attrs.Target) return
+    const path = internal(main, attrs.Target)
+    if (path && has(zip, path)) targets.set(attrs.Id, path)
+  } })
+  const parts: string[] = []
+  readXml(book, { open(name, attrs) {
+    if (name !== (slides ? 'sldId' : 'sheet')) return
+    const id = attrs['r:id'] ?? Object.entries(attrs).find(([key]) => key.endsWith(':id'))?.[1]
+    if (!id || !targets.has(id)) throw new Error('Office part relationship is missing')
+    parts.push(targets.get(id)!)
+  } })
+  return parts
+}
+
+export function presentationText(xml: string): string {
+  const lines: string[] = []
+  let text = '', active = false
+  readXml(xml, {
+    open(name) { if (name === 't') active = true; else if (name === 'br') text += '\n' },
+    text(value) { if (active) text += value },
+    close(name) {
+      if (name === 't') active = false
+      if (name === 'p') { if (text) lines.push(text); text = '' }
+    },
+  })
+  if (text) lines.push(text)
+  return lines.join('\n')
+}
+
+export function sharedCellStrings(xml: string): string[] {
+  const strings: string[] = []
+  let value = '', capture = false, phonetic = false
+  readXml(xml, {
+    open(name) { if (name === 'si') value = ''; if (name === 'rPh') phonetic = true; if (name === 't') capture = !phonetic },
+    text(part) { if (capture) value += part },
+    close(name) { if (name === 't') capture = false; if (name === 'rPh') phonetic = false; if (name === 'si') strings.push(value) },
+  })
+  return strings
+}
+
+export function worksheetText(xml: string, strings: string[], limit: number): string {
+  const lines: string[] = []
+  let cells: string[] = [], column = 0, type = '', value = '', capture = false, inCell = false, used = 0, row = 0
+  readXml(xml, {
+    open(name, attrs) {
+      if (name === 'row') {
+        const number = Number(attrs.r ?? row + 1)
+        if (!Number.isSafeInteger(number) || number <= row || number > 1_048_576) throw new Error('Invalid spreadsheet row')
+        const skip = number - row - 1
+        if (skip) { if ((used += skip) > limit) throw new Error('Spreadsheet exceeds the text limit'); lines.push('\n'.repeat(skip - 1)) }
+        cells = []; row = number
+      }
+      if (name === 'c') {
+        column = cells.length
+        if (attrs.r) {
+          const match = /^([A-Z]{1,3})(\d+)$/i.exec(attrs.r)
+          if (!match || +match[2]! !== row) throw new Error('Invalid spreadsheet cell')
+          column = [...match[1]!.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
+        }
+        if (column < cells.length || column >= 16384) throw new Error('Invalid spreadsheet column')
+        type = attrs.t ?? ''; value = ''; inCell = true
+      }
+      if (inCell && (name === 'v' || name === 't' && type === 'inlineStr')) capture = true
+    },
+    text(part) { if (capture) value += part },
+    close(name) {
+      if (name === 'v' || name === 't') capture = false
+      if (name === 'c') {
+        cells[column] = type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
+        inCell = false
+      }
+      if (name === 'row') {
+        const line = cells.join('\t')
+        if ((used += line.length + 1) > limit) throw new Error('Spreadsheet exceeds the text limit')
+        lines.push(line)
+      }
+    },
+  })
+  return lines.join('\n')
+}
+
+export async function epubOrder(zip: Archive): Promise<string[]> {
+  if (!has(zip, 'META-INF/container.xml')) return orderedNames(zip, /\.(?:x?html|htm)$/i)
+  let manifest: string | undefined
+  readXml(await zip.files['META-INF/container.xml']!.async('string'), { open(name, attrs) {
+    if (!manifest && name === 'rootfile' && attrs['full-path']) manifest = internal('', attrs['full-path'])
+  } })
+  if (!manifest || !has(zip, manifest)) throw new Error('EPUB package document is missing')
+  const packagePath = manifest
+  const parts = new Map<string, string>(), spine: string[] = []
+  readXml(await zip.files[packagePath]!.async('string'), { open(name, attrs) {
+    if (name === 'item' && attrs.id && attrs.href && /^(application\/xhtml\+xml|text\/html)$/i.test(attrs['media-type'] ?? '')) {
+      const path = internal(packagePath, attrs.href)
+      if (path && has(zip, path)) parts.set(attrs.id, path)
+    }
+    if (name === 'itemref' && attrs.idref) spine.push(attrs.idref)
+  } })
+  return spine.flatMap(id => parts.has(id) ? [parts.get(id)!] : [])
+}

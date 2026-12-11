@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
+import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { createPageToken, pageMarker } from './page-markers.js'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
@@ -97,6 +98,8 @@ function decodeText(buffer: Uint8Array): string {
   if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
     return new TextDecoder('utf-8').decode(buffer.subarray(3))
   }
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer.subarray(2))
+  if (buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder('utf-16be').decode(buffer.subarray(2))
   const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(buffer)
   // A cheap heuristic: count replacement characters. Real text (CJK or
   // latin) virtually never contains U+FFFD; GBK bytes decode to it in bulk.
@@ -493,12 +496,11 @@ async function parsePptx(buffer: Uint8Array, signal?: AbortSignal): Promise<stri
   const zip = await loadZip(buffer)
   signal?.throwIfAborted()
   const slides: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
+  for (const name of await officeOrder(zip, true)) {
     signal?.throwIfAborted()
-    if (!/^ppt\/slides\/slide\d+\.xml$/.test(name)) continue
     const xml = await zip.files[name].async('string')
     signal?.throwIfAborted()
-    slides.push(stripXmlText(xml, 'a:t'))
+    slides.push(presentationText(xml))
   }
   if (slides.length === 0) throw new Error('PPTX contains no extractable slides')
   return slides.join('\n\n')
@@ -508,68 +510,26 @@ async function parseXlsx(buffer: Uint8Array, signal?: AbortSignal): Promise<stri
   const zip = await loadZip(buffer)
   signal?.throwIfAborted()
   const shared = zip.files['xl/sharedStrings.xml']
-  const sharedStrings: string[] = []
-  if (shared !== undefined) {
-    const xml = await shared.async('string')
+  const strings = shared ? sharedCellStrings(await shared.async('string')) : []
+  const sheets: string[] = []
+  let remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES
+  for (const name of await officeOrder(zip, false)) {
     signal?.throwIfAborted()
-    // One entry per <si> — a rich-text shared string with multiple runs
-    // (<r><t>…</t></r>×N) must join into ONE string, not N entries, or every
-    // later index would be off by the run count.
-    for (const si of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
-      const inner = si[1] ?? ''
-      const text = [...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeEntities(m[1] ?? '')).join('')
-      sharedStrings.push(text)
-    }
+    const text = worksheetText(await zip.files[name]!.async('string'), strings, remaining)
+    remaining -= text.length + 2
+    if (remaining < 0) throw new Error('Spreadsheet exceeds the text limit')
+    sheets.push(text)
   }
-  const lines: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
-    signal?.throwIfAborted()
-    if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(name)) continue
-    const xml = await zip.files[name].async('string')
-    signal?.throwIfAborted()
-    const rows = xml.split(/<row\b/)
-    for (const row of rows) {
-      const cells: string[] = []
-      for (const cell of row.matchAll(/<c\b[^>]*>([\s\S]*?)<\/c>/g)) {
-        const tag = cell[0] ?? ''
-        const type = /<c\b[^>]*\bt="([^"]*)"/.exec(tag)?.[1]
-        const content = cell[1] ?? ''
-        const inline = /<is>([\s\S]*?)<\/is>/.exec(content)
-        if (inline !== null) {
-          const text = [...(inline[1] ?? '').matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeEntities(m[1] ?? '')).join('')
-          cells.push(text)
-          continue
-        }
-        const ref = /<v>([\s\S]*?)<\/v>/.exec(content)
-        const raw = ref?.[1] ?? ''
-        if (type === 's') {
-          // Shared-string reference: the <v> is an INDEX, and only for t="s".
-          const sharedIdx = Number(raw)
-          if (Number.isInteger(sharedIdx) && sharedIdx >= 0 && sharedIdx < sharedStrings.length) {
-            cells.push(sharedStrings[sharedIdx])
-          }
-        } else if (type === 'b') {
-          cells.push(raw === '1' ? '1' : '0')
-        } else if (raw.trim().length > 0) {
-          // Numbers, dates, formula results etc.: <v> is the literal value.
-          cells.push(decodeEntities(raw))
-        }
-      }
-      if (cells.some(cell => cell.trim().length > 0)) lines.push(cells.join('\t'))
-    }
-  }
-  if (lines.length === 0) throw new Error('XLSX contains no extractable cells')
-  return lines.join('\n')
+  if (!sheets.some(text => text.trim())) throw new Error('XLSX contains no extractable cells')
+  return sheets.join('\n\n')
 }
 
 async function parseEpub(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
   signal?.throwIfAborted()
   const pages: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
+  for (const name of await epubOrder(zip)) {
     signal?.throwIfAborted()
-    if (!/\.(xhtml|html|htm)$/.test(name)) continue
-    if (/nav|toc|cover/i.test(name)) continue
     const html = await zip.files[name].async('string')
     signal?.throwIfAborted()
     const text = await extractHtmlToMarkdown(html)
@@ -580,15 +540,7 @@ async function parseEpub(buffer: Uint8Array, signal?: AbortSignal): Promise<stri
   return pages.join('\n\n')
 }
 
-/** Extract the text nodes of one XML tag name, in document order. */
-function stripXmlText(xml: string, tag: string): string {
-  const parts: string[] = []
-  const pattern = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'g')
-  for (const match of xml.matchAll(pattern)) {
-    if (match[1] !== undefined) parts.push(decodeEntities(match[1]))
-  }
-  return parts.join('')
-}
+
 
 // ── lazy loaders ─────────────────────────────────────────────────────────────
 
