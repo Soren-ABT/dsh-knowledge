@@ -1,3 +1,4 @@
+import { documentHeaderById } from './document-header.js'
 import { clampInt } from './bounds.js'
 import { composeContextWindow } from './context.js'
 import type { RankedHit } from './retrieval.js'
@@ -10,7 +11,7 @@ export function searchHitOf(store: Store, chunk: KnowledgeChunk | undefined, hit
     chunkId: chunk.id,
     docId: chunk.docId,
     baseId: chunk.baseId,
-    documentTitle: store.getDocument(chunk.docId)?.title ?? chunk.docId,
+    documentTitle: documentHeaderById(store, chunk.docId)?.title ?? chunk.docId,
     ...(chunk.heading !== undefined ? { heading: chunk.heading } : {}),
     index: chunk.index,
     text: chunk.text,
@@ -58,7 +59,7 @@ export function attachContextWindows(
       ...(hit.heading !== undefined ? { heading: hit.heading } : {}),
     }
     const neighbours = byDoc.get(hit.docId) ?? [anchor]
-    const document = store.getDocument(hit.docId)
+    const document = documentHeaderById(store, hit.docId)
     const contextWindow = composeContextWindow(neighbours, anchor, {
       before: safeRadius,
       after: safeRadius,

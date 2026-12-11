@@ -307,6 +307,30 @@ describe('document metadata in SQLite', () => {
     }
   })
 
+  it('reads cold headers from a covering index and matches ECMAScript whitespace', async () => {
+    const path = await storagePath()
+    const writer = new ChunkDatabase(path)
+    const values = [undefined, '', '\t\u2028\u00a0\ufeff', '\u0000', ' \u2029 x ', 'large body '.repeat(850_000)]
+    try {
+      values.forEach((rawText, index) => writer.putDocumentRow({ ...documentOf(index), rawText }))
+    } finally { writer.close() }
+    const reader = new ChunkDatabase(path)
+    const plan = new DatabaseSync(path)
+    try {
+      const index = String(plan.prepare("SELECT sql FROM sqlite_schema WHERE name = 'document_header_idx'").get()?.sql)
+      const expression = index.slice(index.indexOf('(id, ') + 5, -1)
+      const rows = plan.prepare(`EXPLAIN QUERY PLAN SELECT ${expression} FROM document INDEXED BY document_header_idx WHERE id = ?`).all('document')
+      expect(rows.some(row => String(row.detail).includes('COVERING INDEX document_header_idx'))).toBe(true)
+      const full = vi.spyOn(reader, 'getDocumentRow')
+      for (const [index, text] of values.entries()) {
+        const result = reader.getDocumentHeaderRow(documentOf(index).id)
+        expect(result).toMatchObject({ hasRawText: text !== undefined, hasNonemptyText: !!text?.trim() })
+        expect(result).not.toHaveProperty('rawText')
+      }
+      expect(full).not.toHaveBeenCalled()
+    } finally { reader.close(); plan.close() }
+  })
+
   it('invalidates projected ACLs on another connection and respects published journal rows', async () => {
     const path = await storagePath()
     const { domain } = fakeDomain()
@@ -319,14 +343,19 @@ describe('document metadata in SQLite', () => {
       const doc = documentOf(1)
       writer.putDocumentRow({ ...doc, acl: [{ kind: 'user', principal: 'alice', permission: 'read' }] })
       expect(store.listDocumentHeaders!()[0]?.acl?.[0]?.principal).toBe('alice')
+      expect(store.getDocumentHeader!(doc.id)?.acl?.[0]?.principal).toBe('alice')
       writer.putDocumentRow({ ...doc, acl: [] })
       expect(store.listDocumentHeaders!()[0]?.acl).toEqual([])
+      expect(store.getDocumentHeader!(doc.id)?.acl).toEqual([])
       writer.publishDocumentGeneration({ ...doc, title: 'new generation', rawText: 'next' }, [], doc.createdAt)
       expect(store.listDocumentHeaders!()[0]?.title).toBe('new generation')
       expect(store.listDocumentHeaders!()[0]).not.toHaveProperty('rawText')
+      expect(store.getDocumentHeader!(doc.id)).toMatchObject({ title: 'new generation', hasNonemptyText: true })
+      expect(store.getDocumentHeader!(doc.id)).not.toHaveProperty('rawText')
       expect(store.getDocument(doc.id)?.rawText).toBe('next')
       writer.deleteDocumentRow(doc.id)
       expect(store.listDocumentHeaders!()).toEqual([])
+      expect(store.getDocumentHeader!(doc.id)).toBeUndefined()
     } finally {
       writer.close()
     }

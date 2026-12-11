@@ -216,6 +216,7 @@ export interface Store {
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
   listDocumentHeaders?(baseId?: string): DocumentHeader[]
+  getDocumentHeader?(id: string): DocumentHeader | undefined
   vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number }
   chunklessFileIds?(baseId: string): string[]
   documentProgress?(baseId: string): { documents: number; chunks: number; chunkless: number }
@@ -627,14 +628,21 @@ class DomainStore implements Store {
   }
 
   listDocumentHeaders(baseId?: string): DocumentHeader[] {
-    const pending = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
+    const pending = this.chunkDb.pendingDocumentHeaders(baseId)
     const headers = this.chunkDb.listDocumentHeaders(baseId)
     if (pending.size === 0) return headers
     return headers.map(header => {
       const next = pending.get(header.id)
       return next !== undefined && next.previousCreatedAt === header.createdAt && next.document.baseId === header.baseId
-        ? documentHeader(next.document) : header
+        ? next.document : header
     })
+  }
+
+  getDocumentHeader(id: string): DocumentHeader | undefined {
+    const current = this.chunkDb.getDocumentHeaderRow(id)
+    if (current === undefined) return undefined
+    const pending = this.chunkDb.pendingDocumentHeader(id)
+    return pending?.previousCreatedAt === current.createdAt && pending.document.baseId === current.baseId ? pending.document : current
   }
 
   getDocument(id: string): KnowledgeDocument | undefined {
@@ -1288,6 +1296,15 @@ class MemoryStore implements Store {
   listDocuments(baseId?: string): KnowledgeDocument[] {
     const documents = [...this.documents.values()]
     return baseId === undefined ? documents : documents.filter(doc => doc.baseId === baseId)
+  }
+
+  private readonly headers = new WeakMap<KnowledgeDocument, DocumentHeader>()
+  getDocumentHeader(id: string): DocumentHeader | undefined {
+    const doc = this.documents.get(id)
+    if (!doc) return undefined
+    let value = this.headers.get(doc)
+    if (!value) { value = documentHeader(doc); this.headers.set(doc, value) }
+    return value
   }
 
   getDocument(id: string): KnowledgeDocument | undefined {

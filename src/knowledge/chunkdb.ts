@@ -31,7 +31,7 @@ import { dirname, join } from 'node:path'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
 import { LexicalReader } from './lexical-reader.js'
 import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
-import { documentHeader, type DocumentHeader } from './document-header.js'
+import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { searchTextOf } from './retrieval.js'
 
@@ -63,6 +63,22 @@ const DOCUMENT_MIGRATION_BATCH = 500
 
 /** Payloads fetched per document-cache fill query (under SQLite's parameter cap). */
 const DOCUMENT_CACHE_BATCH = 500
+
+// Store the searchable metadata in a covering SQLite index. The trim set is
+// ECMAScript WhiteSpace + LineTerminator, matching rawText?.trim() on writes.
+function headerProjection(column: 'payload' | 'next_document'): string {
+  const whitespace = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)'
+  return `json_set(json_remove(${column}, '$.rawText'),
+    '$.hasRawText', json_type(${column}, '$.rawText') IS NOT NULL,
+    '$.hasNonemptyText', coalesce(trim(json_extract(${column}, '$.rawText'), ${whitespace}) <> '', 0))`
+}
+const DOCUMENT_HEADER_SQL = headerProjection('payload')
+const PENDING_HEADER_SQL = headerProjection('next_document')
+
+function decodeHeader(json: string): DocumentHeader {
+  const header = JSON.parse(json) as DocumentHeader
+  return { ...header, hasRawText: !!header.hasRawText, hasNonemptyText: !!header.hasNonemptyText }
+}
 
 /** Chunk rows deleted per statement (each row fires the FTS tombstone trigger). */
 const DELETE_BATCH_SIZE = 2000
@@ -415,6 +431,7 @@ export class ChunkDatabase implements RetrievalLane {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS document_base_idx ON document(base_id);
+      CREATE INDEX IF NOT EXISTS document_header_idx ON document(id, ${DOCUMENT_HEADER_SQL});
       -- Import dedupe must not list/parse every document payload per file.
       -- Expression indexes keep a 50k-document import at O(log n).
       CREATE INDEX IF NOT EXISTS document_source_hash_idx
@@ -497,6 +514,7 @@ export class ChunkDatabase implements RetrievalLane {
       CREATE TABLE IF NOT EXISTS document_generation_commit (
         doc_id TEXT PRIMARY KEY, base_id TEXT NOT NULL, previous_created_at INTEGER NOT NULL, next_document TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS generation_header_idx ON document_generation_commit(doc_id, ${PENDING_HEADER_SQL}, previous_created_at);
     `)
   }
 
@@ -938,38 +956,46 @@ export class ChunkDatabase implements RetrievalLane {
     return documents
   }
 
-  /** Same stable order as listDocumentRows. Decode cache misses incrementally
-   * so the peak does not include all the source texts (or all the JSON). */
+  getDocumentHeaderRow(id: string): DocumentHeader | undefined {
+    this.syncDocumentCache()
+    const cached = this.headerCache.get(id)
+    if (cached !== undefined) return cached
+    const row = this.db.prepare(`SELECT ${DOCUMENT_HEADER_SQL} AS header FROM document INDEXED BY document_header_idx WHERE id = ?`)
+      .get(id) as { header: string } | undefined
+    if (row === undefined) return undefined
+    const value = decodeHeader(row.header)
+    this.headerCache.set(id, value)
+    this.trimHeaderCache()
+    return value
+  }
+
+  /** Same stable order as listDocumentRows. Cold scans read compact headers
+   * from the covering index and leave large source text on disk. */
   listDocumentHeaders(baseId?: string): DocumentHeader[] {
     this.syncDocumentCache()
     const ids = (baseId === undefined
       ? this.db.prepare('SELECT id FROM document ORDER BY created_at, rowid').all()
       : this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY created_at, rowid').all(baseId)) as Array<{ id: string }>
-    const missing: string[] = []
-    for (const { id } of ids) {
-      if (this.headerCache.has(id)) continue
-      const cached = this.documentCache.get(id)
-      if (cached === undefined) missing.push(id)
-      else this.headerCache.set(id, documentHeader(cached))
-    }
+    const missing = ids.filter(row => !this.headerCache.has(row.id)).map(row => row.id)
     for (let start = 0; start < missing.length; start += DOCUMENT_CACHE_BATCH) {
       const batch = missing.slice(start, start + DOCUMENT_CACHE_BATCH)
-      const query = this.db.prepare(`SELECT id, payload FROM document WHERE id IN (${batch.map(() => '?').join(',')})`)
-      for (const row of query.iterate(...batch) as Iterable<{ id: string; payload: string }>) {
-        this.headerCache.set(row.id, documentHeader(JSON.parse(row.payload) as KnowledgeDocument))
-      }
+      const query = this.db.prepare(`SELECT id, ${DOCUMENT_HEADER_SQL} AS header FROM document INDEXED BY document_header_idx WHERE id IN (${batch.map(() => '?').join(',')})`)
+      for (const row of query.iterate(...batch) as Iterable<{ id: string; header: string }>) this.headerCache.set(row.id, decodeHeader(row.header))
     }
     const headers: DocumentHeader[] = []
     for (const { id } of ids) {
       const value = this.headerCache.get(id)
       if (value !== undefined) headers.push(value)
     }
-    // Evict only after assembling the snapshot, including for very large bases.
+    this.trimHeaderCache()
+    return headers
+  }
+
+  private trimHeaderCache(): void {
     for (const id of this.headerCache.keys()) {
       if (this.headerCache.size <= ChunkDatabase.HEADER_CACHE_LIMIT) break
       this.headerCache.delete(id)
     }
-    return headers
   }
 
   vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number } {
@@ -1353,6 +1379,21 @@ export class ChunkDatabase implements RetrievalLane {
       this.vectorCache.delete(doc.baseId)
     }
     this.discardDocumentGenerations(doc.id)
+  }
+
+  pendingDocumentHeader(docId: string): { document: DocumentHeader; previousCreatedAt: number } | undefined {
+    const row = this.db.prepare(`SELECT ${PENDING_HEADER_SQL} AS header, previous_created_at FROM document_generation_commit INDEXED BY generation_header_idx WHERE doc_id = ?`)
+      .get(docId) as { header: string; previous_created_at: number } | undefined
+    return row && { document: decodeHeader(row.header), previousCreatedAt: row.previous_created_at }
+  }
+
+  pendingDocumentHeaders(baseId?: string): Map<string, { document: DocumentHeader; previousCreatedAt: number }> {
+    const sql = `SELECT ${PENDING_HEADER_SQL} AS header, previous_created_at FROM document_generation_commit INDEXED BY generation_header_idx`
+    const rows = baseId === undefined ? this.db.prepare(sql).all() : this.db.prepare(sql + ' WHERE base_id = ?').all(baseId)
+    return new Map(rows.map(row => {
+      const document = decodeHeader(String(row.header))
+      return [document.id, { document, previousCreatedAt: Number(row.previous_created_at) }]
+    }))
   }
 
   pendingDocumentGeneration(docId: string): PendingDocumentGeneration | undefined {

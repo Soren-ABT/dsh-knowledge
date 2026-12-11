@@ -18,6 +18,7 @@
  * @module dsh-knowledge/knowledge/acl
  */
 
+import { documentHeaderById, type DocumentHeader } from './document-header.js'
 import { AuthError } from './auth/service.js'
 import { isAbsolute, relative } from 'node:path'
 import type { AdBackend, Probe } from './auth/ad.js'
@@ -87,7 +88,7 @@ function directoryRoot(store: Store, doc: KnowledgeDocument): string | undefined
   const seen = new Set<string>()
   while (current?.parentDirectoryId !== undefined && !seen.has(current.parentDirectoryId)) {
     seen.add(current.parentDirectoryId)
-    const parent = store.getDocument(current.parentDirectoryId)
+    const parent = documentHeaderById(store, current.parentDirectoryId)
     // A moved root with no fixed SMB mount cannot yet prove which
     // share-relative path authorized the previously published descendants.
     if (parent?.relocatingSource) return undefined
@@ -169,8 +170,8 @@ export class AccessController {
   async allowed(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
     if (this.deps.authMode() !== 'ad') return new Set(documentIds)
     const store = this.deps.store()
-    const rows = [...new Set(documentIds)].map(id => store.getDocument(id))
-    return this.allowedRows(user, rows.filter((doc): doc is KnowledgeDocument => doc !== undefined))
+    const rows = [...new Set(documentIds)].map(id => documentHeaderById(store, id))
+    return this.allowedRows(user, rows.filter((doc): doc is DocumentHeader => doc !== undefined))
   }
 
   /** Only accept rows from an authoritative store snapshot. Reusing them

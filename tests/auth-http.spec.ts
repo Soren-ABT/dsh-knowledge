@@ -800,6 +800,36 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(JSON.stringify(seen)).not.toContain('needle secret')
   }, 30_000)
 
+  it('rechecks publication from headers after reranking a large readable document', async () => {
+    const { service, root, engineeringBaseId, pubId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const { store, searchEngine } = service as unknown as {
+      store: Store; searchEngine: { reranker: { apply: (...args: unknown[]) => Promise<unknown> } }
+    }
+    const current = store.getDocument(pubId)!
+    const large = { ...current, rawText: 'project records '.repeat(640_000) }
+    await store.putDocument(large)
+    const original = searchEngine.reranker.apply
+    let sawPublished = false
+    searchEngine.reranker.apply = (async (...args: unknown[]) => {
+      const hits = args[3] as Array<{ docId: string }>
+      sawPublished = hits.some(hit => hit.docId === pubId)
+      await store.putDocument({ ...large, updatedAt: (large.updatedAt ?? large.createdAt) + 1 })
+      return { hits, reranked: false }
+    }) as never
+    const fullReads = vi.spyOn(store, 'getDocument')
+    try {
+      const result = await call(root, 'POST', '/search', { cookie: alice, body: { baseId: engineeringBaseId, query: 'needle', topK: 10 } })
+      expect(result.status).toBe(200)
+      expect(sawPublished).toBe(true)
+      expect((result.body.value as { hits: Array<{ docId: string }> }).hits.every(hit => hit.docId !== pubId)).toBe(true)
+      expect(fullReads.mock.calls.filter(([id]) => id === pubId)).toHaveLength(0)
+    } finally {
+      fullReads.mockRestore()
+      searchEngine.reranker.apply = original
+    }
+  }, 30_000)
+
   it('applies prefilter ACLs before ranking and still hides denied documents', async () => {
     const { service, root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')

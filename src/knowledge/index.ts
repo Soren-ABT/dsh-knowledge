@@ -102,7 +102,7 @@ import {
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
-import { documentHeader, documentHeaders, type DocumentHeader } from './document-header.js'
+import { documentHeader, documentHeaderById, documentHeaders, type DocumentHeader } from './document-header.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
@@ -7299,7 +7299,7 @@ export class KnowledgeService extends Service {
       const doc = revisions.get(id)
       return !!doc && allowed.has(id) && visible.has(doc.baseId)
         && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
-        && samePublication(doc, store.getDocument(id))
+        && samePublication(doc, documentHeaderById(store, id))
     }
     const filter = intersectFilter(request.filter, allowed)
     const result = await this.searchEngine.search({ ...request, filter }, { ...execution, accepts })
@@ -7340,7 +7340,7 @@ export class KnowledgeService extends Service {
     const wanted = new Set(documentIds)
     const rows = wanted.size > 128
       ? documentHeaders(store).filter(row => wanted.has(row.id))
-      : [...wanted].map(id => store.getDocument(id)).filter((doc): doc is KnowledgeDocument => doc !== undefined)
+      : [...wanted].map(id => documentHeaderById(store, id)).filter((doc): doc is DocumentHeader => doc !== undefined)
     // Ownership is a separate boundary from folder and item ACLs.
     const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
     if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
@@ -7348,7 +7348,7 @@ export class KnowledgeService extends Service {
     const visible = await this.accessibleBases(user, [...policies.keys()])
     const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)))
     return new Set(candidates.filter(doc => allowed.has(doc.id) && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
-      && samePublication(doc, store.getDocument(doc.id))).map(doc => doc.id))
+      && samePublication(doc, documentHeaderById(store, doc.id))).map(doc => doc.id))
   }
 
   private async accessibleBases(user: SessionUser | undefined, ids: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
@@ -7370,22 +7370,22 @@ export class KnowledgeService extends Service {
   /** A protected asynchronous read is authorized for this publication only. */
   documentReadGuard(id: string): () => boolean {
     const store = this.requireStore()
-    const row = store.getDocument(id)
+    const row = documentHeaderById(store, id)
     if (!row) return () => false
     const policy = accessPolicy(store.getBase(row.baseId))
-    return () => policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, store.getDocument(id))
+    return () => policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, documentHeaderById(store, id))
   }
 
   async canAccessDocument(user: SessionUser | undefined, documentId: string, signal?: AbortSignal): Promise<boolean> {
     const store = this.requireStore()
-    const document = store.getDocument(documentId)
+    const document = documentHeaderById(store, documentId)
     if (document === undefined) return false
     if (!(user ? await this.canAccessBase(user, document.baseId, signal) : this.baseVisibleToService(document.baseId))) return false
     if (this.authMode !== 'ad') return true
     const policy = accessPolicy(store.getBase(document.baseId))
     return (await this.access.allowedRows(user, [document], signal)).has(documentId)
       && policy === accessPolicy(store.getBase(document.baseId))
-      && samePublication(document, store.getDocument(documentId))
+      && samePublication(document, documentHeaderById(store, documentId))
   }
 
   async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal): Promise<boolean> {
