@@ -352,8 +352,11 @@ Interrupted import resume (`import-resume.ts`):
   base, is a directory, and has the recorded canonical path; a stale identity
   drops the record instead of importing into the wrong tree.
 - Boot waits for interrupted-document recovery to settle, then acquires a
-  per-store resume lock (a lock from a dead PID on the same host or older than
-  a day is reclaimed). Reclamation is atomic: the judged-stale file is renamed
+  per-store resume lock. A lock is reclaimed when its owner PID is dead, when
+  the live PID's process start identity no longer matches the one recorded in
+  the lock (Linux `/proc/<pid>/stat` starttime, so a recycled PID cannot hold a
+  crashed owner's lease forever), or when it is older than a day on another
+  host. Reclamation is atomic: the judged-stale file is renamed
   to a unique tombstone and its inode/bytes are re-checked before use, so a
   fresh lease installed by a concurrent boot is never deleted.
   A record written by another store/profile is left untouched. A deleted base
@@ -777,11 +780,14 @@ After removals, `reconcileChunkCounts` writes the actual chunk count onto any
 document whose metadata drifted.
 
 `repairChunklessDocuments` is a second startup pass. It finds non-directory
-documents with `chunkCount === 0` and triggers a whole-base reindex, but only
-when `resumeInterruptedOnStartup` is not false and the affected document count
-(and base size) is within `autoRepairMaxDocuments` (default 2000; zero or
-negative disables the ceiling). The per-base value is stored but this pass
-reads the global value.
+damage candidates (`isDamageCandidate`: interrupted work, or a legacy chunkless
+document whose source text survives; a completed-empty index and a terminal
+parse/embedding failure are not damage) and triggers a whole-base reindex, but
+only when `resumeInterruptedOnStartup` is not false and the affected document
+count (and base size) is within `autoRepairMaxDocuments` (default 2000; zero or
+negative disables the ceiling). Interrupted (`incomplete`) documents are left
+to the recovery pass, which resumes them without a second indexer for the same
+row. The per-base value is stored but this pass reads the global value.
 
 `resumeInterruptedDocuments` runs in the background. A document with only a
 raw file is re-parsed through the base's configured processor chain and
@@ -867,7 +873,7 @@ and global writes are read-modify-write serialized only inside one process.
 Two profiles sharing one `DSH_HOME` can clobber base and configuration updates,
 run duplicate directory syncs, and keep independent session registries (sessions
 are process-local, so each process has its own). Directory-import resume uses a
-per-store lock file and reclaims it after a dead PID or 24 hours, which prevents
+per-store lock file and reclaims it after a dead PID, a PID whose start identity no longer matches, or 24 hours (other hosts), which prevents
 two processes from resuming the same record; it does not make other shared
 writes safe. The repository guidance is one `DSH_HOME` per security domain or a
 single profile.
@@ -1238,10 +1244,13 @@ box per glyph and the whole CJK quote is a single token. Punctuation, case, and
 small recognition differences are tolerated. Matching line boxes are normalized
 and drawn over the page image.
 
-Recognized pages are cached per document revision and page for ten minutes, at
-most 40 pages. The cached value is the `OcrPage` word list, not a chunk-specific
-highlight; `matchOcrCitation` runs for each caller, so two chunks on one page
-cannot inherit each other's boxes even when their requests overlap. `tesseract`
+Recognized pages are cached per document revision, page, and selected script set
+(`eng`, `eng+chi_sim`, `eng+jpn`, ...) for ten minutes, at most 40 pages. The
+script set is part of the cache key because a page recognized for an English
+quote did not include CJK traineddata; a later CJK quote on the same page runs
+its own recognition. The cached value is the `OcrPage` word list, not a
+chunk-specific highlight; `matchOcrCitation` runs for each caller, so two chunks
+on one page cannot inherit each other's boxes even when their requests overlap. `tesseract`
 runs only on a citation click, through a gate of two processes and eight waiting
 requests; a request beyond that gets HTTP 429 `ocr_busy`. The `tesseract
 --version` probe is cached for 60 seconds, so a host without the binary skips
@@ -1284,6 +1293,14 @@ The cited passage draws as a translucent amber block with a left border. A
 1.8-second pulse settles into a persistent translucent background;
 `prefers-reduced-motion` disables the pulse.
 
+The continuous page strip is windowed: only pages within two of the page at the
+reading marker render an image, and spacers preserve the scroll height for the
+rest. A resize, Prev/Next, or scroll repositions from measured page offsets; the
+page number is updated only when it actually changes. Each page reports its own
+`naturalWidth`/`naturalHeight`, so a mixed-size PDF does not stretch every page
+to the cited page's aspect ratio. Pages are memoized, and an off-window page's
+image is unmounted.
+
 If the cited chunk id is not in the first 2,000 chunks, `chunk` is undefined,
 the text is shown from the top, and the "could not be located" message is not
 shown because it is gated on a chunk having been found.
@@ -1300,9 +1317,12 @@ The citation experience is partly DOM-driven and depends on host contracts:
 | `data-chat-flow-kind`, `data-variant="think"`, `data-tool`, `data-disclosure-header`, `data-chat-turn`, `data-conversation-session` | Working-details collapse and per-conversation override | Unknown DOM produces no matches; the feature degrades to doing nothing. |
 | `data-kb-popup` | Popover outside-click handling | Outside-click dismissal for menus and history popovers stops working. |
 
-The original-link injection is heuristic. If a model reformats the URL
-(relative path, extra fragment, different percent-encoding), the helper appends
-a second original link. Cosmetic only.
+The original-link injection is heuristic. It recovers the quote from the
+containing `<blockquote>` (tool layout, where the source line and both links are
+descendants) or from a sibling blockquote (older layout), strips link labels,
+and cuts the source line. If a model reformats the URL (relative path, extra
+fragment, different percent-encoding), the helper appends a second original
+link. Cosmetic only.
 
 ---
 
@@ -1323,6 +1343,15 @@ In `none`, `authenticate` returns the local admin directly and
 surface to anyone who can reach the listener. The code does not bind the
 listener or warn about non-loopback exposure; that is a deployment
 responsibility.
+
+Because `none` has no session cookie, SameSite cannot protect its mutations.
+Every non-GET `/knowledge/*` request in this mode must carry
+`x-dsh-knowledge-management: 1`; a request with `Sec-Fetch-Site: cross-site` or
+a foreign `Origin` is rejected with 403 `forbidden`. A cross-origin page cannot
+add the custom header without a CORS preflight the server never approves. The
+browser panel's API helper sends the header on every mutating call. `local` and
+`ad` modes keep the `SameSite=Strict` session-cookie boundary and do not require
+this header.
 
 ### 6.2 Local admin, sessions, and cookies
 
@@ -1511,15 +1540,19 @@ return one.
   request because `authenticate` rejects them. Local mode ignores the flag:
   `authenticate` returns the local admin directly, and local login does not
   check `managed_user`.
-- A storage limit is enforced only on `POST /bases/:id/files-batch` when the
-  caller lacks `settings` and owns the base. The batch is added one file at a
-  time under a per-user lock and each file is checked against the limit before
-  it is accepted, so one stale reading cannot let a whole batch through. The
-  incoming estimate is `ceil(base64 length * 0.75) * 2 + 8192` per file. Usage
-  is the same estimate shown in `usageOverview`: stored raw file bytes (or
-  source chars when no raw file exists) plus source chars plus
-  `chunks * (1024 * 4 + 256)` plus 512 bytes per document. Path imports, URL
-  imports, and SharePoint sync are not quota-checked.
+- A storage limit is enforced on `POST /bases/:id/files-batch` when the caller
+  lacks `settings` and owns the base, and on server-side path imports for
+  non-settings sync operators (pre-scan under the per-user quota lock). The
+  whole batch is estimated and rejected before anything is added, so a stale
+  per-file reading cannot let part of an over-limit batch through. The incoming
+  estimate is the decoded upload bytes plus extracted text, its chunks
+  (`estimated chunks * (1024 * 4 + 256)`) and 8 KiB of per-file row/FTS
+  overhead. Chunk count is estimated from the base's configured `chunkSize`;
+  path imports use the aggregate file count/bytes with the same chunk term.
+  Usage is the same per-document number shown in `usageOverview`: stored raw
+  file bytes (or source chars when no raw file exists) plus source chars plus
+  `chunks * (1024 * 4 + 256)` plus 512 bytes per document. URL imports and
+  SharePoint sync are not quota-checked.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map
@@ -1616,6 +1649,9 @@ Body handling:
 
 Authentication runs before the body is buffered, except on `/auth/*`. A
 missing session is 401 `unauthorized`. A missing permission is 403 `forbidden`.
+In `authMode: none`, every non-GET request must also carry
+`x-dsh-knowledge-management: 1`; cross-site fetch metadata or a foreign
+`Origin` is 403 `forbidden` (see §6.1).
 
 Path segments are percent-decoded individually and used only as store keys,
 never as filesystem paths.
@@ -2518,7 +2554,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Tool base scope wording | `knowledge_list_bases` and `knowledge_stats` descriptions say every or all bases; they use the enabled, service-visible scope. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Local admin disable | `managed_user.disabled` is checked for AD login and for session authentication, but local-mode authentication returns the local admin without checking it. |
-| Quotas | Enforced on `files-batch` for non-settings owners, and on server-side path imports by non-settings sync operators through a pre-scan estimate (twice the source bytes plus 8 KiB per file, taken under the per-user quota lock). SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | Enforced on `files-batch` for non-settings owners, and on server-side path imports by non-settings sync operators through a pre-scan estimate (source bytes plus extracted text, per-chunk vector/row cost estimated from `chunkSize`, and 8 KiB per file, taken under the per-user quota lock). SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | Base statistics in AD | Base stats and pipeline counts are not document-filtered. A reader who can see a base can infer hidden document and chunk counts, and pipeline active titles. |
 | UI permission gating | Settings gear, New group, group menus, and save buttons remain visible to readers without `settings`; their requests answer 403. `canConfigure` is true for a `policy`-only account, which then sees the admin usage panel load-failed. |
 | OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |

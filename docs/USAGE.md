@@ -583,10 +583,15 @@ The totals are users, searches, tokens, storage, and average latency. The per-us
 Storage is an estimate, not a filesystem measurement:
 
 ```text
-document chars + chunks * (1024 * 4 + 256) + 512 bytes per document
+stored raw bytes (or source chars when no raw file exists)
+  + source chars + chunks * (1024 * 4 + 256) + 512 bytes per document
 ```
 
-That formula assumes 1024-dimensional float vectors. It is the same number the quota check uses, so the dashboard and the enforcement agree. It is not an exact SQLite file size; FTS indexes, WAL, raw files, and artifacts are separate.
+That formula assumes 1024-dimensional float vectors. Quota pre-checks use the
+same chunk term and estimate the chunk count from the configured `chunkSize`,
+so the dashboard and the enforcement agree on the expensive part. It is not an
+exact SQLite file size; FTS indexes, WAL, raw files, and artifacts are
+separate.
 
 Search metering stores the user id, a token estimate (query length divided by 4), latency, and a timestamp. It does not store the query text. There is no automatic retention job in the current source; the `usage_event` table grows until an operator removes rows or replaces the database.
 
@@ -635,14 +640,14 @@ curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
 
 Use `null` to clear the limit. The value must be zero or a positive finite number; zero is allowed.
 
-Enforcement is narrow:
+Enforcement:
 
-- it applies only when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns;
-- the incoming estimate is the base64 payload length times 0.75;
+- it applies when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns, and when a non-settings sync operator starts a server-side path import (the directory is pre-scanned before a job is registered);
+- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from the configured `chunkSize`, and 8 KiB per file of row/FTS overhead;
 - the used estimate is the same storage estimate shown in the usage dashboard;
-- files in a batch are checked one by one, so a late file cannot ride in on an earlier reading; exceeding it returns 413 `storage_quota_exceeded` with `This account's storage limit does not allow <n> more bytes`.
+- the whole batch is checked before anything is added, and an over-limit request returns 413 `storage_quota_exceeded` with `This account's storage limit does not allow <n> more bytes`.
 
-The current check does not cover directory/path imports, URL imports, administrator uploads, or uploads to an unowned base. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
+The current check does not cover URL imports, administrator uploads, uploads to an unowned base, or SharePoint sync. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 
 ### 4.10 Private and shared bases
 
@@ -1018,7 +1023,7 @@ Imports are resumable when the document carries an `incomplete` marker and a raw
 
 Recovery reuses the parse artifact when the source hash and processor fingerprint match. Otherwise it re-parses the stored raw source or re-reads the live path. Embedding reuse means only missing batches are re-embedded. A document with no raw source is dropped and logged.
 
-Directory imports (the flat `POST /bases/:id/import-directory` job and the tree/path import used by the panel's Path/folder action) also persist one intent record per job under `$DSH_HOME/storages/knowledge-resume/<jobId>.json`. After document recovery settles, the next boot validates the canonical source path, checks the base's `resumeInterruptedOnStartup` and `autoRepairMaxDocuments`, and re-enters the flat scan or the tree sync. A skip keeps the record and logs why. It stops retrying after three attempts. Single-file path imports and uploads do not use this record; they rely on the document recovery above.
+Directory imports (the flat `POST /bases/:id/import-directory` job and the tree/path import used by the panel's Path/folder action) also persist one intent record per job under `$DSH_HOME/storages/knowledge-resume/<jobId>.json`. After document recovery settles, the next boot validates the canonical source path, checks the base's `resumeInterruptedOnStartup`, and re-enters the flat scan or the tree sync. The chunkless-repair ceiling `autoRepairMaxDocuments` does not bound directory resume; a large interrupted import must still be able to finish. A skip keeps the record and logs why. It stops retrying after three attempts. Single-file path imports and uploads do not use this record; they rely on the document recovery above.
 
 Check progress:
 
@@ -1111,7 +1116,7 @@ A path import or directory source stores an absolute `sourcePath`. Restoring to 
 1. Read the startup log for `resuming`, `marked ... failed`, or `exceed autoRepairMaxDocuments`.
 2. Open the base and check the pipeline panel for active work and `Index incomplete`.
 3. If the document reports that its import was interrupted by a shutdown and that reindexing resumes it, click Reindex.
-4. If the log says the ceiling was exceeded, reindex the document or base manually, or raise `autoRepairMaxDocuments` and restart.
+4. If the log says the document-recovery ceiling was exceeded, reindex the document or base manually, or raise `autoRepairMaxDocuments` and restart. This ceiling does not apply to directory-import resume.
 5. If the log says `raw source missing ... dropping it`, the source bytes were never persisted. Re-import the file.
 6. If an import fails with `document_generation_target_missing`, the target base or document row disappeared or changed during ingest. Confirm the base still exists, then retry the import. Do not delete a base or document while its import is running.
 7. If an import fails with `ocr_incomplete`, split the PDF or switch to MinerU, then rebuild. Partial OCR text is not indexed for that failure.
@@ -1129,7 +1134,7 @@ These guards refuse destructive or surprising actions instead of repairing them 
 | Orphan-chunk cleanup with empty document metadata | Refuses to remove chunks | A metadata hiccup would otherwise wipe the index |
 | Orphan-chunk cleanup cap | Refuses to remove more than `max(50, 10% of documents)` chunk sets in one pass | Larger cleanup needs an explicit operator decision |
 | Chunkless repair ceiling | Skips automatic repair when the affected base exceeds `autoRepairMaxDocuments` | Startup repair must not compete with a large import or flood the embedder |
-| Interrupted-import resume ceiling | Skips automatic resume when the count exceeds `autoRepairMaxDocuments` | Same reason; the log tells the operator to run a manual reindex |
+| Interrupted-document recovery ceiling | Skips automatic document recovery when the count exceeds `autoRepairMaxDocuments` | Same reason; the log tells the operator to run a manual reindex. Directory-import resume is not bounded by this ceiling |
 | Directory-import resume path | Drops a record with a relative path or a path that exists but is not a directory | A stored path is canonical at write; a non-directory can never re-enter the import |
 | Directory-import resume attempts | Stops after 3 failed attempts, keeping the record | A permanent failure must not retry every boot forever |
 | OCR root validation | Refuses the filesystem root, DSH home, the `storages` root, the legacy root, a relative path, or an overlapping path | Recursive removal could delete the library or someone else's install |

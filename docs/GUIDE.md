@@ -1345,7 +1345,10 @@ in a separate `DSH_HOME` before relying on it.
 
 - Do not expose `authMode: none` to a network. It gives every caller the local
   admin identity, including provider keys and destructive APIs. Bind to
-  loopback or use `local`/`ad`.
+  loopback or use `local`/`ad`. As defense in depth, every mutating request in
+  this mode must carry the panel's `x-dsh-knowledge-management: 1` header;
+  cross-site fetch metadata and foreign `Origin` values are refused, so a
+  cross-origin form/fetch cannot change state even though no cookie is needed.
 - Put the DSH Web server behind HTTPS. AD/local login sends a password to
   `/knowledge/auth/login`; the session cookie is `HttpOnly`/`SameSite=Strict`
   but has no `Secure` attribute (`src/knowledge/auth/session.ts`). Without TLS,
@@ -1971,8 +1974,8 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 ## Deleting bases and recovering from interruptions
 
 - **Delete cancels its own work first.** Deleting a base marks every directory-import and reindex job for that base `cancelled`, aborts active index/processing controllers, then waits only for the current file boundary on the base lock. A base that is mid-import therefore deletes in milliseconds instead of waiting for the whole import; chunks, raw files and artifacts are swept by base id.
-- **Interrupted writes self-heal at boot.** If a hard shutdown interrupts a chunk/vector write, the document rows remain in the SQLite store but may have zero chunks. With `resumeInterruptedOnStartup` enabled (default), startup finds file documents with `chunkCount === 0` and launches a reindex for their base, rebuilding chunks and embeddings from the stored text — no re-import needed. Directory container documents are skipped because they legitimately have no chunks.
-- **Long imports can be interrupted at any time.** Committed documents stay; an uncommitted batch is discarded by SQLite's WAL recovery and reindexed. Re-running the same Path import is idempotent: unchanged files are skipped by content hash. A directory import also leaves one intent record under `<DSH_HOME>/storages/knowledge-resume/`; the next boot resumes the flat job or tree sync after document recovery, subject to the base's `resumeInterruptedOnStartup` and `autoRepairMaxDocuments`.
+- **Interrupted writes self-heal at boot.** If a hard shutdown interrupts a chunk/vector write, the document rows remain in the SQLite store but may have zero chunks. With `resumeInterruptedOnStartup` enabled (default), startup finds genuine damage candidates — file documents with `chunkCount === 0` that are not a completed-empty index and not a terminal parse/embedding failure — and launches a reindex for their base, rebuilding chunks and embeddings from the stored text. Completed-empty documents and terminal failures are skipped so a healthy library does not reindex on every boot. Directory container documents are skipped because they legitimately have no chunks.
+- **Long imports can be interrupted at any time.** Committed documents stay; an uncommitted batch is discarded by SQLite's WAL recovery and reindexed. Re-running the same Path import is idempotent: unchanged files are skipped by content hash. A directory import also leaves one intent record under `<DSH_HOME>/storages/knowledge-resume/`; the next boot resumes the flat job or tree sync after document recovery, subject to the base's `resumeInterruptedOnStartup`. The chunkless-repair ceiling `autoRepairMaxDocuments` does not bound directory resume, so a large interrupted import is not blocked by it.
 - **Do not measure progress from an in-flight `stats` call alone.** The importing connection can report chunks that are not yet committed; after an abrupt stop those rows disappear. Verify with a reindex/status sweep before declaring an import complete.
 
 ### Import progress API
