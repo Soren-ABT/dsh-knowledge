@@ -198,6 +198,35 @@ describe('directory import resume', () => {
     expect(second.service.getDocument(doc.id).rawText).toContain('works on restart')
   })
 
+  it.each([false, true])('restores the importer and charges actual bytes on startup (over limit %s)', async overLimit => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'recovery quota' })
+    const store = (first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    first.service.setUserControls('importer', { storageLimitBytes: overLimit ? 1_000 : 50_000 })
+    const id = randomUUID()
+    const bytes = Buffer.from('interrupted raw file')
+    const rawFilePath = await store.raw!.write(base.id, id, '.md', bytes)
+    await store.putDocument({ id, baseId: base.id, sourceType: 'file', title: 'test.md', fileName: 'test.md',
+      rawFilePath, importedBy: 'importer', charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+    await first.fiber.dispose()
+    const second = await mountService()
+    const recovered = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => !recovered.getDocument(id)?.incomplete)
+    const current = recovered.getDocument(id)
+    const quota = await second.service.beginStorageQuota('importer')
+    if (overLimit) {
+      expect(current).toBeUndefined()
+      expect(quota?.usedBytes).toBe(0)
+      expect(await recovered.raw!.read(rawFilePath)).toBeNull()
+    } else {
+      expect(current?.importedBy).toBe('importer')
+      expect(current?.quotaUserId).toBe('importer')
+      expect(current?.quotaChargedBytes).toBeGreaterThan(bytes.length)
+      expect(current?.quotaChargedBytes).toBe(quota?.usedBytes)
+    }
+  })
+
   it('resumes a flat import through a fresh service mount and removes its record', async () => {
     const source = join(home, 'flat-source')
     await writeSourceFile(source, 'a.md', '# A\n\nfirst article')

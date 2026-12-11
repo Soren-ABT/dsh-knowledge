@@ -1106,7 +1106,7 @@ export class KnowledgeService extends Service {
     // filesystem calls per document on the startup path — on a large library
     // (7k+ documents) that could exceed the host's 60s startup budget. Run it
     // detached so the panel and tools become available immediately.
-    this.runBackground('artifact cleanup', this.collectStaleArtifacts())
+    this.runBackground('artifact cleanup', this.collectStaleArtifacts(), false)
     // Reapply the RUNTIME overrides persisted in the domain (they survive
     // restarts): without this, a saved localModelCacheDir / hfEndpoint was
     // only live after the next explicit save — model downloads/checks and the
@@ -1461,66 +1461,61 @@ export class KnowledgeService extends Service {
       // A live reindex/import already owns this document; recovery must not
       // start a second generation for it.
       if (this.indexing.has(id)) return
-      if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
-        // The whole recovery path parses and indexes; reserve it before the
-        // first await so a second startup pass cannot claim the same document.
-        this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller: new AbortController() })
-        reserved = true
-        // Crash before the text was persisted: rebuild from the raw copy.
+      const controller = new AbortController()
+      this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller })
+      reserved = true
+      const staged = store.getStagedDocumentGeneration(id)
+      const candidate = staged?.document ?? doc
+      const quota = await this.beginStorageQuota(doc.importedBy ?? doc.quotaUserId ?? store.getBase(doc.baseId)?.config?.ownerId)
+      if (!staged?.document.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
+        // Text-only rows have no staged parser output. Keep the normal
+        // compare-and-swap marker and reconstruction path for these rows.
+        await this.processingGate.wait(doc.baseId)
+        controller.signal.throwIfAborted()
+        this.indexing.delete(id)
+        reserved = false
+        await this.reindexDocument(id, { mode: doc.processing ? 'rechunk' : undefined, quota })
+        return
+      }
+      let processed: ProcessedFile | undefined
+      if (candidate.processing) {
+        const parsed = await this.artifacts.load(doc.baseId, id, candidate.processing)
+        processed = { text: parsed.text, parsed, processing: candidate.processing }
+      } else if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
         const bytes = await store.raw?.read(doc.rawFilePath)
-        if (bytes === null || bytes === undefined || bytes.byteLength === 0) {
+        if (!bytes?.byteLength) {
           this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
           await store.deleteDocument(id)
           return
         }
-        // Same processor chain as the import: a crash during a MinerU import
-        // is resumed through MinerU instead of failing on a local parser that
-        // cannot read the scanned source.
-        const processed = await this.extractDocumentText({
-          baseId: doc.baseId,
-          documentId: doc.id,
-          fileName: doc.fileName ?? doc.title,
-          ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
-          bytes,
-          resume: true,
+        processed = await this.extractDocumentText({
+          baseId: doc.baseId, documentId: doc.id, fileName: doc.fileName ?? doc.title,
+          mimeType: doc.mimeType, bytes, resume: true, signal: controller.signal,
         })
-        const { text } = processed
-        if (text.trim().length === 0) throw new Error('parsed document is empty')
-        await this.ingestDocument({
-          baseId: doc.baseId,
-          title: doc.title,
-          sourceType: 'file',
-          ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
-          ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
-          ...(doc.parentDirectoryId !== undefined ? { parentDirectoryId: doc.parentDirectoryId } : {}),
-          placeholderId: doc.id,
-          ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-          rawFilePath: doc.rawFilePath,
-          text,
-          // A resumed import keeps the identity its placeholder was created
-          // with; recomputing from the extracted text would change the hash
-          // that dedupe and rescan rely on.
-          ...(processed.processing?.sourceHash !== undefined || doc.sourceHash !== undefined
-            ? { sourceHash: processed.processing?.sourceHash ?? doc.sourceHash }
-            : {}),
-          ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
-          ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
-          processed,
-        })
-      } else {
-        const staged = store.getStagedDocumentGeneration(id)
-        if (staged?.document.processing !== undefined) {
-          // Claim the document before loading artifacts as well: another
-          // reindex could otherwise start while recovery is still reading.
-          this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'embedding', total: 0, progress: 0, controller: new AbortController() })
-          reserved = true
-          const parsed = await this.artifacts.load(doc.baseId, id, staged.document.processing)
-          await this.finishRecoveredGeneration(doc, staged.document, { text: parsed.text, parsed, processing: staged.document.processing })
-        } else {
-          await this.processingGate.wait(doc.baseId)
-          if (this.indexing.has(id)) return
-          await this.reindexDocument(id, { mode: doc.processing === undefined ? undefined : 'rechunk' })
+      }
+      controller.signal.throwIfAborted()
+      try {
+        await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
+      } catch (error) {
+        if (quota && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+          await store.discardStagedDocumentGeneration(id)
+          if (doc.chunkCount === 0 && !doc.quotaChargedBytes) {
+            // The startup seed contains this raw placeholder. Return those
+            // bytes only after the row has actually been removed.
+            const charged = storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
+            await this.discardQuotaRejectedImport(doc)
+            if (!store.getDocument(id)) await this.creditStorageQuota(quota, charged)
+          } else {
+            const live = store.getDocument(id)
+            if (live) {
+              const { incomplete: _interrupted, ...prior } = live
+              await store.putDocument(prior)
+            }
+          }
+          if (candidate.rawFilePath && candidate.rawFilePath !== doc.rawFilePath) await store.raw?.delete(candidate.rawFilePath)
+          return
         }
+        throw error
       }
     } catch (error) {
       // A shutdown or delete can interrupt the wait itself. Never stamp a
@@ -1557,45 +1552,56 @@ export class KnowledgeService extends Service {
   }
 
   /** Resume the persisted candidate without paying for a second parse. */
-  private async finishRecoveredGeneration(previous: KnowledgeDocument, candidate: KnowledgeDocument, processed: ProcessedFile): Promise<void> {
+  private async finishRecoveredGeneration(previous: KnowledgeDocument, candidate: KnowledgeDocument,
+    processed: ProcessedFile | undefined, controller: AbortController, quota?: ImportQuota): Promise<void> {
     const store = this.requireStore()
-    const controller = new AbortController()
-    this.indexing.set(previous.id, { baseId: previous.baseId, title: previous.title, phase: 'embedding', total: 0, progress: 0, controller })
+    const text = processed?.text ?? candidate.rawText
+    if (!text?.trim()) throw new Error('parsed document is empty')
+    const { id, baseId } = previous
+    const config = this.getConfigFor(baseId)
+    const processing = processed?.processing
+    const staged = { ...candidate, rawText: text, processing }
+    const result = await this.buildChunks(baseId, id, candidate.title, text, config,
+      this.processingChunks(processed, config), batch => store.stageDocumentGeneration(staged, batch), controller.signal, processing?.revision)
+    controller.signal.throwIfAborted()
+    if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
+    const current = store.getDocument(id)
+    if (!current || current.baseId !== baseId || current.createdAt !== previous.createdAt
+      || current.rawFilePath !== previous.rawFilePath || current.processing?.revision !== previous.processing?.revision) {
+      throw new Error('document_changed_during_generation')
+    }
+    const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = current
+    const title = current.title === previous.title ? candidate.title : current.title
+    const rawFilePath = candidate.rawFilePath ?? current.rawFilePath
+    const sourceHash = processing?.sourceHash ?? candidate.sourceHash ?? current.sourceHash
+    const urlCheckedAt = current.urlCheckedAt === previous.urlCheckedAt ? candidate.urlCheckedAt ?? current.urlCheckedAt : current.urlCheckedAt
+    const next: KnowledgeDocument = {
+      ...rest, title, rawFilePath, sourceHash, urlCheckedAt, processing, rawText: text,
+      fileSize: candidate.fileSize, fileMtime: candidate.fileMtime,
+      contentHash: sha256(text), charCount: text.length, tokenCount: estimateTokens(text),
+      ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
+      ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
+    }
+    // The newly seeded account ledger already contains the interrupted row
+    // including its persisted raw copy. Only reserve the increase on recovery.
+    let delta = 0
+    if (quota) {
+      const oldBytes = storedDocumentBytes(await this.rawBytesOf(current.rawFilePath), current.charCount, current.chunkCount)
+      const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), next.charCount, next.chunkCount)
+      delta = actual - oldBytes
+      if (delta > 0) await this.chargeStorageQuota(quota, delta)
+      else if (quota.usedBytes + delta > quota.limit) throw new AuthError(413, 'storage_quota_exceeded', 'Recovered content exceeds the storage limit')
+      Object.assign(next, { quotaUserId: quota.userId, quotaChargedBytes: actual })
+    }
     try {
-      const config = this.getConfigFor(previous.baseId)
-      const result = await this.buildChunks(previous.baseId, previous.id, candidate.title, processed.text, config,
-        this.processingChunks(processed, config), batch => store.stageDocumentGeneration(candidate, batch), controller.signal, processed.processing.revision)
       controller.signal.throwIfAborted()
-      if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
-      // Re-read the row instead of restoring the persisted candidate snapshot:
-      // a rename or ACL refresh may have landed while recovery was embedding.
-      // Only recovery-owned fields change, and the CAS still uses the revision
-      // the caller saw, so a concurrent write rejects instead of being lost.
-      const current = store.getDocument(previous.id)
-      if (current === undefined) throw new Error('document_generation_target_missing')
-      const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = current
-      // Adopt the persisted candidate's source fields only when the live row
-      // still matches the snapshot that started recovery. A concurrent rename,
-      // URL refresh, or raw-file swap wins over the stale candidate.
-      const adopt = (live: string | undefined, before: string | undefined, candidateValue: string | undefined): string | undefined =>
-        live === before ? candidateValue ?? live : live
-      const title = adopt(current.title, previous.title, candidate.title) ?? current.title
-      const rawFilePath = adopt(current.rawFilePath, previous.rawFilePath, candidate.rawFilePath)
-      const urlCheckedAt = current.urlCheckedAt === previous.urlCheckedAt ? candidate.urlCheckedAt ?? current.urlCheckedAt : current.urlCheckedAt
-      await store.commitDocumentGeneration({ ...rest, title, ...(rawFilePath !== undefined ? { rawFilePath } : {}),
-        ...(urlCheckedAt !== undefined ? { urlCheckedAt } : {}), processing: processed.processing, rawText: processed.text,
-        contentHash: sha256(processed.text), charCount: processed.text.length, tokenCount: estimateTokens(processed.text),
-        ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
-        ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
-      }, result.chunks, { expectedUpdatedAt: current.updatedAt })
-      if (previous.rawFilePath !== undefined && previous.rawFilePath !== rawFilePath) {
-        try {
-          await store.raw?.delete(previous.rawFilePath)
-        } catch (error) {
-          this.ctx.logger.warn(`knowledge: failed to remove superseded recovery source ${previous.rawFilePath}: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
-    } finally { this.indexing.delete(previous.id); this.processingProgress.delete(previous.id) }
+      await store.commitDocumentGeneration(next, result.chunks, { expectedUpdatedAt: current.updatedAt })
+    } catch (error) {
+      if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
+      throw error
+    }
+    if (quota && delta < 0) await this.creditStorageQuota(quota, -delta)
+    if (previous.rawFilePath && previous.rawFilePath !== rawFilePath) await store.raw?.delete(previous.rawFilePath).catch(() => {})
   }
 
   /** Wait until the durable store is ready; the HTTP route awaits this. */
@@ -1653,8 +1659,8 @@ export class KnowledgeService extends Service {
    * `tmp + rename` unit, which can fail transiently on Windows (`EPERM` while
    * another handle holds the file); such a failure must degrade to a warning.
    */
-  private runBackground(label: string, task: Promise<unknown>): void {
-    this.backgroundTasks.add(task)
+  private runBackground(label: string, task: Promise<unknown>, drain = true): void {
+    if (drain) this.backgroundTasks.add(task)
     void task.catch(error => {
       if (!this.shutdown.signal.aborted) this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
     }).finally(() => this.backgroundTasks.delete(task))
@@ -3367,7 +3373,7 @@ export class KnowledgeService extends Service {
                 try {
                   if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
                   await this.processingGate.wait(job.baseId)
-                  const repaired = await this.reindexDocument(existing.id, { mode: 'reparse' })
+                  const repaired = await this.reindexDocument(existing.id, { mode: 'reparse', quota: job.quota })
                   if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
                   known.set(this.sourcePathKey(file), { id: repaired.id, chunkCount: repaired.chunkCount,
                     fileSize: repaired.fileSize, fileMtime: repaired.fileMtime })
