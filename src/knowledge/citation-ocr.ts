@@ -47,20 +47,35 @@ function releaseTesseractSlot(): void {
  *  (and does not create a temp directory) on every citation click. */
 let tesseractProbe: { at: number; available: boolean } | undefined
 let probingTesseract: Promise<boolean> | undefined
+/** Incremented by every cache reset so an in-flight probe cannot repopulate a
+ *  cache that the install/removal hook already invalidated. */
+let tesseractProbeGeneration = 0
 
 async function tesseractAvailable(): Promise<boolean> {
   if (tesseractProbe !== undefined && Date.now() - tesseractProbe.at < TESSERACT_PROBE_TTL_MS) return tesseractProbe.available
-  probingTesseract ??= run('tesseract', ['--version'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 })
+  const generation = tesseractProbeGeneration
+  const probe = run('tesseract', ['--version'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 })
     .then(() => true, () => false)
-    .then(available => { tesseractProbe = { at: Date.now(), available }; return available })
-    .finally(() => { probingTesseract = undefined })
-  return probingTesseract
+    .then(available => {
+      // A reset that happened while this process ran means its answer describes
+      // the pre-install host. Drop it instead of reviving the old cache entry.
+      if (generation === tesseractProbeGeneration) tesseractProbe = { at: Date.now(), available }
+      return available
+    })
+    .finally(() => {
+      // Only clear the single-flight slot if it still points at this probe; a
+      // reset + new caller may already have installed a newer one.
+      if (probingTesseract === probe) probingTesseract = undefined
+    })
+  probingTesseract = probe
+  return probe
 }
 
 /** Test hook: forget the binary probe after changing PATH or installing tesseract. */
 export function resetTesseractProbeCache(): void {
   tesseractProbe = undefined
   probingTesseract = undefined
+  tesseractProbeGeneration += 1
 }
 
 export interface OcrWord {

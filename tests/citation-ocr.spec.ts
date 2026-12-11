@@ -66,6 +66,32 @@ printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\tto
     expect(page?.languages?.join('+')).toBe(await ocrLanguageKey('中文测试'))
   })
 
+  it('does not let an in-flight binary probe repopulate the cache after a reset', async () => {
+    const { dir, bin } = await fakeTesseract('exit 1')
+    // Replace the fixture script with one that records every invocation and
+    // keeps `--version` in flight long enough to reset the cache mid-probe.
+    const calls = join(dir, 'probe-calls.log')
+    const path = join(bin, 'tesseract')
+    await writeFile(path, `#!/bin/sh
+echo "$@" >> '${calls}'
+if [ "$1" = "--version" ]; then sleep 0.25; echo 'tesseract 5'; exit 0; fi
+if [ "$1" = "--list-langs" ]; then printf 'List of available languages (1):\neng\n'; exit 0; fi
+exit 1
+`)
+    await chmod(path, 0o755)
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
+    resetTesseractCaches()
+    const inFlight = ocrLanguageKey('plain latin')
+    // Let the version probe start, then simulate an install/removal reset while
+    // it is still running. Its answer must not become the new cache entry.
+    await new Promise(resolve => setTimeout(resolve, 60))
+    resetTesseractCaches()
+    await expect(inFlight).resolves.toBe('eng')
+    expect(await ocrLanguageKey('plain latin')).toBe('eng')
+    const invocations = (await readFile(calls, 'utf8')).trim().split('\n')
+    expect(invocations.filter(line => line === '--version')).toHaveLength(2)
+  }, 15_000)
+
   it('resetTesseractCaches invalidates both the binary and language probes', async () => {
     const { dir, bin } = await fakeTesseract('exit 1')
     const calls = join(dir, 'probe-calls.log')
