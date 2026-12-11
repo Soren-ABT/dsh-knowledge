@@ -926,12 +926,12 @@ function KnowledgeWorkspace(props: {
         const result = await api.setBaseSourcePath(selectedBaseId, sourceId, trimmed)
         setDialog(null)
         notify('success', `${t('sourcePathEdit')}: ${result.set}`)
-        await refreshBases()
+        await Promise.all([refreshBases(), reloadDocuments()])
       } catch (err) {
         notify('error', err instanceof Error ? err.message : String(err))
       }
     })
-  }, [api, run, refreshBases, notify, selectedBaseId, t])
+  }, [api, run, refreshBases, reloadDocuments, notify, selectedBaseId, t])
 
   const addText = useCallback((title: string, content: string): void => {
     if (selectedBaseId === null) return

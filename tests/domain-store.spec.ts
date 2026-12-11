@@ -1271,6 +1271,32 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('reconciles a moved tree by relative path, including nested deletions and retries', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const a = join(dir, 'before'), b = join(dir, 'after')
+      for (const root of [a, b]) await mkdir(join(root, 'folder'), { recursive: true })
+      await writeFile(join(a, 'folder', 'private.txt'), 'old sensitive evidence')
+      await writeFile(join(a, 'gone.txt'), 'obsolete evidence')
+      await writeFile(join(b, 'folder', 'private.txt'), 'replacement evidence')
+      const base = await service.createBase({ name: 'relocation' })
+      const result = await service.importFromPath(base.id, a)
+      const store = storeOf(service)
+      const old = store.listDocuments(base.id).find(d => d.fileName === 'private.txt')!
+      const fail = vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('test interruption'))
+      await expect(service.setBaseSourcePath(base.id, result.sourceId!, b)).rejects.toThrow(/unresolved/)
+      fail.mockRestore()
+      expect(store.getDocument(old.id)?.sourcePath).toBe(old.sourcePath)
+      expect(store.getDocument(old.id)?.rawText).toContain('old sensitive')
+      await service.setBaseSourcePath(base.id, result.sourceId!, b)
+      expect(store.getDocument(old.id)?.sourcePath).toBe(await realpath(join(b, 'folder', 'private.txt')))
+      expect(store.getDocument(old.id)?.rawText).toContain('replacement evidence')
+      expect(store.listDocuments(base.id).filter(d => d.sourceType === 'file')).toHaveLength(1)
+      expect(store.listDocuments(base.id).some(d => d.relocatingSource)).toBe(false)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('reindexes a single-file path import from the repointed sourcePath', async () => {
     const dir = await tempDir()
     try {
@@ -1504,10 +1530,9 @@ describe('local-path import source tracking', () => {
         const store = storeOf(service)
         const doc = store.listDocuments(base.id).find(row => row.sourceType === 'file')!
         const previousRaw = doc.rawFilePath!
-        await service.setBaseSourcePath(base.id, doc.id, replacement)
-
         const putChunks = vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('simulated chunk commit failure'))
-        await expect(service.reindexDocument(doc.id)).rejects.toThrow('simulated chunk commit failure')
+        await expect(service.setBaseSourcePath(base.id, doc.id, replacement)).rejects.toThrow('simulated chunk commit failure')
+        expect(store.getDocument(doc.id)?.sourcePath).toBe(await realpath(original))
         putChunks.mockRestore()
 
         const failed = store.getDocument(doc.id)!

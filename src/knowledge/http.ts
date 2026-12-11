@@ -143,7 +143,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // Authorize first, then refuse expensive bodies and quota pre-scans.
     // Service entry points repeat the check after any asynchronous preflight.
     if (method === 'POST' && (segments[0] === 'import' ||
-      (segments[0] === 'bases' && ['files-batch', 'documents', 'import-directory', 'import-directory-tree', 'import-path', 'reindex'].includes(segments[2] ?? '')))) {
+      (segments[0] === 'bases' && ['files-batch', 'documents', 'import-directory', 'import-directory-tree', 'import-path', 'source-path', 'reindex'].includes(segments[2] ?? '')))) {
       service.assertProcessingActive?.()
     }
     const body = method === 'GET' ? undefined : await readJson(req, bodyLimitFor(segments))

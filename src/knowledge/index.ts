@@ -286,6 +286,7 @@ const ARTIFACT_CLEANUP_CONCURRENCY = 4
 type PathSnapshot = Awaited<ReturnType<typeof readPathSnapshot>>
 
 interface RebuiltSource {
+  replacementPath?: string
   fileSize?: number
   fileMtime?: number
   text: string
@@ -4098,6 +4099,7 @@ export class KnowledgeService extends Service {
    * and editing one must never redirect its siblings.
    */
   async setBaseSourcePath(baseId: string, sourceId: string, path: string): Promise<{ set: number }> {
+    this.assertProcessingActive()
     return this.withDirectorySyncLock(baseId, () => this.setBaseSourcePathUnlocked(baseId, sourceId, path))
   }
 
@@ -4111,6 +4113,7 @@ export class KnowledgeService extends Service {
     if (source.sourceType !== 'file' && source.sourceType !== 'directory') {
       throw new Error('source path can only be changed for a file or directory source')
     }
+    if (source.sharePointItemId || store.getBase(baseId)?.config?.sharepoint) throw new Error('Graph sources must be updated by Graph sync')
     const trimmed = path.trim()
     if (trimmed.length === 0) throw new Error('path is required')
     if (!isAbsolute(trimmed)) throw new Error(`path must be absolute: ${trimmed}`)
@@ -4120,9 +4123,15 @@ export class KnowledgeService extends Service {
     } catch {
       throw new Error(`path not found: ${trimmed}`)
     }
+    const canonical = await this.canonicalSourcePath(trimmed)
+    const mount = store.getBase(baseId)?.config?.smb?.localRoot
+    if (mount && !this.sameSourcePath(mount, canonical) && !withinLocalRoot(mount, canonical)) {
+      throw new Error('Source must be inside the configured SMB mount')
+    }
+    await this.processingGate.wait(baseId)
+    this.access.clear()
     if (source.sourceType === 'directory') {
       if (!st.isDirectory()) throw new Error('a directory source must be repointed to a directory')
-      const canonical = await this.canonicalSourcePath(trimmed)
       // Repointing must respect the same one-source-one-path invariant that
       // prepareDirectoryImport enforces. Without this check a repoint onto a path
       // another root already owns left TWO trees bound to one directory: the next
@@ -4142,22 +4151,24 @@ export class KnowledgeService extends Service {
           { sourcePath: canonical, sourceId: conflict.id },
         )
       }
-      await store.putDocument({ ...source, sourcePath: canonical, updatedAt: Date.now() })
+      await sourceDirectory(canonical)
+      const bound = await this.bindDocumentSourcePath(source, canonical)
+      if (bound.relocatingSource) {
+        const outcome = await this.syncDirectorySource(bound, canonical, 'synced', [], undefined, bound.importedBy)
+        if (outcome.failed) throw new Error(`Moved directory has ${outcome.failed} unresolved items. Retry the scan.`)
+      }
     } else {
       if (!st.isFile()) throw new Error('a file source must be repointed to a file')
       const nextFileName = basename(trimmed)
       if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(nextFileName))) {
         throw new Error(`Unsupported knowledge file type: ${nextFileName}`)
       }
-      // Drop stale MIME metadata so parser dispatch follows the new source's
-      // extension. Preserve the user-facing title, which may have been renamed.
-      const { mimeType: _staleMimeType, ...withoutMimeType } = source
-      await store.putDocument({
-        ...withoutMimeType,
-        sourcePath: await this.canonicalSourcePath(trimmed),
-        fileName: nextFileName,
-        updatedAt: Date.now(),
-      })
+      if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(canonical))) throw new Error('Unsupported source extension')
+      if (documentHeaders(store, baseId).some(doc => doc.id !== sourceId && doc.sourcePath && this.sameSourcePath(doc.sourcePath, canonical))) {
+        throw new Error('Another document is already bound to that path')
+      }
+      // Publication changes the bytes, source ACL identity and chunks together.
+      await this.syncDirectoryFile(source, canonical)
     }
     await this.touchBase(baseId)
     return { set: 1 }
@@ -4423,7 +4434,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const document = store.getDocument(id)
@@ -4491,7 +4502,10 @@ export class KnowledgeService extends Service {
           ...(parsed !== undefined && document.processing !== undefined ? { processed: { text: parsed.text, parsed, processing: { ...document.processing, reused: true } } } : {}),
         }
       } else {
-        rebuilt = await this.sourceTextOf(document, controller.signal, options.strictSource, options.snapshot)
+        const path = options.replacementPath
+        const target = path === undefined ? document : { ...document, sourcePath: path, fileName: basename(path), mimeType: undefined }
+        rebuilt = await this.sourceTextOf(target, controller.signal, path !== undefined || options.strictSource, options.snapshot)
+        if (path !== undefined) rebuilt.replacementPath = path
       }
       return await this.commitRebuiltDocument(document, rebuilt, controller.signal, options.quota)
     } finally {
@@ -4540,6 +4554,7 @@ export class KnowledgeService extends Service {
       await store.putDocument({ ...current, incomplete: true, updatedAt: markerAt })
       generationStarted = true
       const candidate: KnowledgeDocument = { ...current, rawText: rebuilt.text,
+        ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
         sourceHash: rebuilt.processed?.processing.sourceHash ?? current.sourceHash,
         ...(rebuilt.fileSize !== undefined ? { fileSize: rebuilt.fileSize, fileMtime: rebuilt.fileMtime } : {}),
         ...(rebuilt.title !== undefined ? { title: rebuilt.title } : {}),
@@ -4611,7 +4626,7 @@ export class KnowledgeService extends Service {
         }
       }
       if (quotaMarker !== undefined) Object.assign(next, quotaMarker)
-      if (rebuilt.urlCheckedAt !== undefined) {
+      if (rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined) {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
           this.assertUniqueContent(document.baseId, contentHash, id)
@@ -5064,7 +5079,9 @@ export class KnowledgeService extends Service {
     if (!current || current.baseId !== document.baseId || current.createdAt !== document.createdAt) {
       throw new Error('directory source changed during scan')
     }
-    const next = { ...current, sourcePath, updatedAt: Date.now() }
+    if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
+    const next = { ...current, sourcePath, updatedAt: Date.now(),
+      ...(current.sourcePath ? { relocatingSource: true } : {}) }
     await this.requireStore().putDocument(next)
     return next
   }
@@ -5081,14 +5098,15 @@ export class KnowledgeService extends Service {
 
   /** Index each sibling once. A physical path wins over a legacy name,
    * and collisions remain explicit instead of silently picking a document. */
-  private directoryChildLookup(children: readonly KnowledgeDocument[]) {
+  private directoryChildLookup(children: readonly KnowledgeDocument[], childPath: (child: KnowledgeDocument) => string | undefined) {
     const index = new Map<string, KnowledgeDocument[]>()
     for (const child of children) {
       if (child.sourceType !== 'file' && child.sourceType !== 'directory') continue
       const name = child.sourceType === 'directory' ? child.title : child.fileName ?? child.title
-      const key = child.sourcePath === undefined
+      const path = childPath(child)
+      const key = path === undefined
         ? `${child.sourceType}:name:${name}`
-        : `${child.sourceType}:path:${this.sourcePathKey(child.sourcePath)}`
+        : `${child.sourceType}:path:${this.sourcePathKey(path)}`
       const matches = index.get(key)
       if (matches === undefined) index.set(key, [child])
       else matches.push(child)
@@ -5148,6 +5166,11 @@ export class KnowledgeService extends Service {
     const entriesByName = new Map(entries.map(entry => [this.sourcePathKey(join(diskPath, entry.name)), entry]))
     const children = childrenByParent.get(directory.id) ?? []
     const removed = new Set<string>()
+    const firstItem = items.length
+    // A move is resumable. Match tracked descendants by their original
+    // basenames within this parent, without changing a file's published ACL.
+    const childPath = (child: KnowledgeDocument) => child.sourcePath && directory.relocatingSource
+      ? join(diskPath, basename(child.sourcePath)) : child.sourcePath
 
     // Remove only direct, path-bound children whose source really disappeared
     // or changed kind. User-created/legacy children with no source path are
@@ -5155,8 +5178,9 @@ export class KnowledgeService extends Service {
     // A restricted enumeration can never prove that a path disappeared.
     for (const child of this.sourceActor.getStore() ? [] : children) {
       await this.processingGate.wait(directory.baseId)
-      if (child.sourcePath === undefined || this.sourcePathKey(dirname(child.sourcePath)) !== this.sourcePathKey(diskPath)) continue
-      const entry = entriesByName.get(this.sourcePathKey(child.sourcePath))
+      const candidate = childPath(child)
+      if (!candidate || this.sourcePathKey(dirname(candidate)) !== this.sourcePathKey(diskPath)) continue
+      const entry = entriesByName.get(this.sourcePathKey(candidate))
       const actualKind = entry?.isDirectory() === true ? 'directory' : entry?.isFile() === true ? 'file' : undefined
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
       if (expectedKind === undefined || (actualKind === expectedKind) || actualKind === undefined && entry !== undefined) continue
@@ -5165,7 +5189,7 @@ export class KnowledgeService extends Service {
         removed.add(child.id)
       } catch (error) {
         items.push({
-          relativePath: this.relativeSourcePath(rootPath, child.sourcePath),
+          relativePath: this.relativeSourcePath(rootPath, candidate),
           kind: expectedKind,
           documentId: child.id,
           action: 'failed',
@@ -5174,7 +5198,7 @@ export class KnowledgeService extends Service {
       }
     }
 
-    const lookup = this.directoryChildLookup(children.filter(child => !removed.has(child.id)))
+    const lookup = this.directoryChildLookup(children.filter(child => !removed.has(child.id)), childPath)
     const syncFile = async (name: string): Promise<DirectorySyncItem> => {
       const fullPath = join(diskPath, name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
@@ -5314,6 +5338,14 @@ export class KnowledgeService extends Service {
       }
     }
     await flushFiles()
+    if (directory.relocatingSource && !this.sourceActor.getStore() && !budget.capReached &&
+        !items.slice(firstItem).some(item => item.action === 'failed')) {
+      const live = this.requireStore().getDocument(directory.id)
+      if (live?.sourcePath === diskPath) {
+        const { relocatingSource: _done, ...rest } = live
+        await this.requireStore().putDocument(rest)
+      }
+    }
   }
 
   private async ingestDirectoryFile(
@@ -5401,32 +5433,31 @@ export class KnowledgeService extends Service {
       prefetched ?? this.importSnapshot(document.baseId, sourcePath),
       document.rawFilePath !== undefined ? store.raw?.read(document.rawFilePath) : undefined,
     ])
-    if (document.sourcePath !== sourcePath) beforeRebuild?.()
-    const bound = await this.bindDocumentSourcePath(document, sourcePath)
-    const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && snapshot.bytes.equals(stored)
+    const moved = document.sourcePath !== sourcePath
+    const unchanged = !moved && stored !== undefined && stored !== null && stored.byteLength > 0 && snapshot.bytes.equals(stored)
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a
     // retry. Only a complete row may take the unchanged shortcut.
-    if (unchanged && !missingVectors && hasCompleteIndex(bound)) {
+    if (unchanged && !missingVectors && hasCompleteIndex(document)) {
       // Take a fresh full row. A tree scan can hold a header without rawText.
-      if (bound.fileSize !== snapshot.fileSize || bound.fileMtime !== snapshot.fileMtime) {
-        const live = store.getDocument(bound.id)
-        if (live && live.rawFilePath === bound.rawFilePath && live.updatedAt === bound.updatedAt) {
+      if (document.fileSize !== snapshot.fileSize || document.fileMtime !== snapshot.fileMtime) {
+        const live = store.getDocument(document.id)
+        if (live && live.rawFilePath === document.rawFilePath && live.updatedAt === document.updatedAt) {
           await store.putDocument({ ...live, fileSize: snapshot.fileSize, fileMtime: snapshot.fileMtime })
         }
       }
-      return bound === document ? 'unchanged' : 'updated'
+      return 'unchanged'
     }
     // Only a changed row consumes a tree-sync file slot; the caller's check
     // throws `max_files` before the rebuild when the budget is exhausted.
-    if (bound === document) beforeRebuild?.()
+    beforeRebuild?.()
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
-    await this.processingGate.wait(bound.baseId)
-    const owner = bound.quotaUserId ?? bound.importedBy
+    await this.processingGate.wait(document.baseId)
+    const owner = document.quotaUserId ?? document.importedBy
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
-    const result = await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true, snapshot, quota: account })
+    const result = await this.reindexDocument(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
     if (result.embeddingError) throw new Error(result.embeddingError)
     return 'updated'
   }

@@ -87,6 +87,9 @@ function directoryRoot(store: Store, doc: KnowledgeDocument): string | undefined
   while (current?.parentDirectoryId !== undefined && !seen.has(current.parentDirectoryId)) {
     seen.add(current.parentDirectoryId)
     const parent = store.getDocument(current.parentDirectoryId)
+    // A moved root with no fixed SMB mount cannot yet prove which
+    // share-relative path authorized the previously published descendants.
+    if (parent?.relocatingSource) return undefined
     if (parent === undefined) break
     if (parent.sourceType === 'directory' && parent.sourcePath !== undefined) top = parent.sourcePath
     current = parent
