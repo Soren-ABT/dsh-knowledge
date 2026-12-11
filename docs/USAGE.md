@@ -31,7 +31,10 @@ consent, HTTPS and site-specific ACLs before using real data.
 If a stored original differs from its recorded digest, the download is
 unavailable and a base restore stops before publishing a copy. Recover the
 original bytes from a verified backup. The indexed citation text remains
-available to authorized readers. An upload, reparse or interrupted import
+available to authorized readers. The PDF viewer checks the original signature
+first. It reserves the file’s full size against the source buffer budget while
+reading and rendering. An oversized original remains available for download.
+An upload, reparse or interrupted import
 shares the memory budget with other active source reads across all bases.
 
 ## 1. Install and first boot
@@ -454,8 +457,10 @@ pane. The boxes stay attached to the words, including after a resize. The
 toolbar shows the current page. Choose **Return to citation** to jump back,
 **Extracted text** for Markdown, or **Open file** for the original PDF.
 
-The reader checks the cited page first, then searches nearby pages within a
-200-page budget. Local OCR can locate a scan even when the PDF contains a
+For a citation with a saved page, the reader checks the page that contains the
+cited span. For an older chunk with no saved page, it compares the surrounding
+words across up to 200 pages within four seconds. It leaves the passage
+unmarked if the check is incomplete or the evidence is tied. Local OCR can locate a scan even when the PDF contains a
 native footer. The reader tries the cited page first and uses normalized word
 boxes that remain attached to the same page during scrolling and resizing.
 If the text cannot be located, the viewer explains why. The whole PDF remains

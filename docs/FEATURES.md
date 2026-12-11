@@ -10,9 +10,15 @@ distinguishes local tests from site-specific acceptance checks.
 The original viewer stacks pages vertically. Repeated quotations use nearby
 words or saved block geometry to select the occurrence. For scans, the viewer
 makes this decision against OCR word boxes. An unresolved location has no
-highlight. A supplied quote must match the passage. The page number from an
+highlight. A supplied quote must match the cited chunk. For an older chunk without a saved page, the viewer checks up to 200 pages and compares surrounding text. The page number from an
 initial citation is a hint when there is a quote or chunk to locate. Original downloads are verified before headers. Each streamed
 block is verified again before it reaches the client.
+
+Graph document access is tied to the recorded drive. A missing or mismatched
+binding keeps its rows hidden, even on a shared base. A private owner can
+request a sync. Only settings administrators see the drive-wide item report.
+Directory and progress views cancel outstanding SMB checks on sign-out or
+disconnect.
 
 Terminology used here:
 

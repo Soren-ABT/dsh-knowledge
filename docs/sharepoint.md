@@ -108,6 +108,14 @@ and full access. Each includes read access. A missing or empty ACL denies
 access to a restricted item. A shared base deliberately bypasses item-level
 filtering. A model tool without a ticket cannot search a restricted drive.
 
+Every managed item keeps the drive ID it was imported from. If the active
+binding is missing or names a different drive, the item stays hidden. To
+switch drives, create another base or remove the old drive’s documents after
+its sync finishes. A sync from the previous drive cannot publish a cursor or
+content into the new binding. A private owner sees a completion
+acknowledgment when requesting sync. Only a settings administrator can see
+the drive-wide report and paths.
+
 ### Identity matching
 
 In Samba AD mode the sync resolves Entra object IDs through the Graph

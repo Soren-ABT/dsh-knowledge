@@ -2,6 +2,10 @@
 
 ### Processing and indexing
 
+- SharePoint rows retain their drive identity during access checks. Changing an active drive requires a separate base or removal of the previous documents. A private owner receives a completion acknowledgment for sync.
+- Directory quota estimates follow each import mode’s file selection. A disconnected or signed-out reader releases active SMB probes. Restart recovery can publish a smaller replacement after a quota reduction.
+- PDF previews inspect the first KiB before allocating the original. Legacy citations compare matching pages and leave unresolved quotes unmarked. Spreadsheet extraction retains uncached shared formulas and identifies expressions it cannot translate.
+
 - Rare lexical searches read transactionally maintained passage totals. Model inventories and outlines support bounded pages. Reading selected chunks avoids loading their vectors and full source text.
 - The PDF viewer uses surrounding text or block geometry for repeated quotes, including OCR rows. It leaves the passage unhighlighted when its position is ambiguous. Large original downloads verify and transmit bounded blocks.
 - Restore rechecks Active Directory source access before embedding batches and publication. SharePoint sync reconciles folder changes and removes old indexed copies of files that exceed the size limit.

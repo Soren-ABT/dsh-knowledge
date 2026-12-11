@@ -120,6 +120,15 @@ uses 40 questions, including multi-query, evidence chains and prompt injection.
 It passed 40/40 with the original thresholds. The Wikipedia corpus is not a
 labeled relevance set.
 
+### File selection at the configured ceiling
+
+A disposable Linux tmpfs held 60,001 one-byte Markdown files. Flat discovery
+selected 60,000 files and reported a partial result in 0.18 seconds. The flat
+and tree quota estimates counted those same 60,000 bytes in 3.20 and 2.58
+seconds. The tree estimate included the root directory. The job was canceled
+after discovery and its base was removed. These timings measure enumeration
+and file metadata. They exclude parsing and embedding.
+
 ## Reproduce the comparison
 
 - The machine was an Intel Core Ultra 9 285HX with 24 cores, an Intel iGPU
