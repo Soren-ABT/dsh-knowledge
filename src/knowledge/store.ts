@@ -528,33 +528,19 @@ class DomainStore implements Store {
     await this.migrateLegacyDocuments()
   }
 
-  /**
-   * One-time domain-JSON → SQLite copy. Runs while the SQLite table has fewer
-   * rows than the legacy unit; a completed copy records `documents-migrated=1`
-   * and the domain table is never read again.
-   *
-   * The unit may already hold more rows than the legacy table when an older
-   * build has been writing new documents into the domain: those are copied
-   * too, so the move loses nothing in either direction.
-   */
+  /** Copy missing legacy IDs while preserving authoritative SQLite rows.
+   * The marker is published only after every legacy ID has been verified. */
   private async migrateLegacyDocuments(): Promise<number> {
     let migrated = 0
     if (!this.chunkDb.documentsMigrated()) {
-      const legacy = [...this.legacyDocuments.entries()].map(([, doc]) => doc)
-      if (legacy.length > 0) {
-        if (this.chunkDb.countDocumentRows() >= legacy.length) {
-          // A previous migration committed but its marker write was lost (or a
-          // newer store already owns more rows): adopt SQLite instead of
-          // copying stale JSON over live rows.
-          this.chunkDb.markDocumentsMigrated()
-        } else {
-          migrated = this.chunkDb.insertDocumentRows(legacy)
-          this.chunkDb.markDocumentsMigrated()
-          console.warn(`dsh-knowledge: migrated ${migrated} document(s) from the domain unit to the SQLite store`)
-        }
-      }
+      const legacy = [...this.legacyDocuments.entries()]
+      if (!legacy.length) return 0
+      if (legacy.some(([key, doc]) => key !== doc.id)) throw new Error('Legacy document identity mismatch')
+      migrated = this.chunkDb.insertDocumentRows(legacy.map(([, doc]) => doc), undefined, true)
+      this.chunkDb.markDocumentsMigrated(legacy.map(([id]) => id))
+      if (migrated) console.warn(`dsh-knowledge: migrated ${migrated} document(s) from the domain unit to the SQLite store`)
     }
-    if (migrated > 0 || this.chunkDb.documentsMigrated()) await this.clearLegacyDocuments()
+    await this.clearLegacyDocuments()
     return migrated
   }
 

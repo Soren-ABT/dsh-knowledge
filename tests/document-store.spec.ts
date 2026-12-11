@@ -239,6 +239,25 @@ describe('document metadata in SQLite', () => {
     expect(reopened.getDocument('minimal')).toBeDefined()
   })
 
+  it.each([1, 4])('merges overlapping unmarked stores with %s SQLite rows without overwriting current data', async sqlCount => {
+    const path = await storagePath(), { domain, documents } = fakeDomain()
+    const legacy = [documentOf(1), documentOf(2), documentOf(3)]
+    for (const doc of legacy) {
+      await documents.put(doc.id, doc)
+      await domain.table('bases').put(doc.baseId, { id: doc.baseId, name: doc.baseId, description: '', createdAt: 1, updatedAt: 1 })
+    }
+    const db = new ChunkDatabase(path)
+    db.putDocumentRow({ ...legacy[0]!, title: 'New SQLite title', updatedAt: 9000 })
+    for (let i = 1; i < sqlCount; i++) db.putDocumentRow({ ...documentOf(100 + i), baseId: legacy[0]!.baseId })
+    db.close()
+    const store = await mount(path, domain)
+    stores.push(store)
+    expect(store.listDocuments()).toHaveLength(legacy.length + sqlCount - 1)
+    expect(store.getDocument(legacy[0]!.id)?.title).toBe('New SQLite title')
+    expect(store.getDocument(legacy[2]!.id)).toEqual(legacy[2])
+    expect(documents.size).toBe(0)
+  })
+
   it('resumes an interrupted migration without duplicating or losing rows', async () => {
     const path = await storagePath()
     const docs = [1, 2, 3].map(index => documentOf(index))

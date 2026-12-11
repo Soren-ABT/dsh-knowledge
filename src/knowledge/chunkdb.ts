@@ -1180,15 +1180,19 @@ export class ChunkDatabase implements RetrievalLane {
    *
    * @returns the number of rows written by this call.
    */
-  insertDocumentRows(documents: readonly KnowledgeDocument[], batchSize = DOCUMENT_MIGRATION_BATCH): number {
+  insertDocumentRows(documents: readonly KnowledgeDocument[], batchSize = DOCUMENT_MIGRATION_BATCH, missingOnly = false): number {
     if (documents.length === 0) return 0
     this.syncDocumentCache()
     const size = Math.max(1, Math.trunc(batchSize))
     let inserted = 0
     for (let start = 0; start < documents.length; start += size) {
-      const batch = documents.slice(start, start + size)
+      let batch = documents.slice(start, start + size)
       this.db.exec('BEGIN IMMEDIATE')
       try {
+        if (missingOnly) {
+          const exists = this.db.prepare('SELECT 1 FROM document WHERE id = ?')
+          batch = batch.filter(doc => !exists.get(doc.id))
+        }
         for (const doc of batch) this.runDocumentUpsert(doc)
         this.db.exec('COMMIT')
       } catch (error) {
@@ -1207,8 +1211,14 @@ export class ChunkDatabase implements RetrievalLane {
     return this.readMeta('documents-migrated') === '1'
   }
 
-  markDocumentsMigrated(): void {
-    this.writeMeta('documents-migrated', '1')
+  markDocumentsMigrated(expected: readonly string[] = []): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const exists = this.db.prepare('SELECT 1 FROM document WHERE id = ?')
+      for (const id of expected) if (!exists.get(id)) throw new Error('Legacy document copy is incomplete')
+      this.writeMeta('documents-migrated', '1')
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
 
   putChunks(chunks: KnowledgeChunk[]): void {
