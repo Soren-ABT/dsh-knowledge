@@ -592,6 +592,7 @@ export class MultiLaneEmbedder {
   private mainPaused = false
   private ocrPaused = false
   private ocrRunning = false
+  private ocrResident = false
   private coldOcrUntil = 0
   private interactiveMainPaused = false
   private cpuPaused = false
@@ -705,16 +706,17 @@ export class MultiLaneEmbedder {
     const main = this.lanes.filter(lane => lane.enabled && lane.kind === 'main')
     const share = resident && main.length === 1 && main[0]?.cuda === true
       && (this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT) > 0
-    const pause = active && !share
+    const pause = (active || resident) && !share
     // A cold Ovis process imports and initializes its engine on the host.
     // Saturating memory bandwidth with every CPU model at this point can
     // delay the return of the much faster CUDA worker by more than a minute.
     // Give it a bounded startup window. Never extend it on repeated signals.
     const cold = active && !resident && main.some(lane => lane.cuda)
       && this.lanes.some(lane => lane.kind === 'igpu' && lane.enabled)
-    if (this.ocrRunning === active && this.ocrPaused === pause && cold === (this.coldOcrUntil !== 0)) return
+    if (this.ocrRunning === active && this.ocrResident === resident && this.ocrPaused === pause && cold === (this.coldOcrUntil !== 0)) return
     this.coldOcrUntil = cold ? this.coldOcrUntil || performance.now() + 90_000 : 0
     this.ocrRunning = active
+    this.ocrResident = resident
     this.ocrPaused = pause
     if (pause) this.releaseMainGpu('embedding lane preempted for OCR')
     else this.mainAdmission.invalidate()
@@ -1058,8 +1060,8 @@ export class MultiLaneEmbedder {
       lane.modelDir = fallback
       // Only native CUDA qualifies for co-residency. A failed native load
       // must not start an OpenVINO compiler beside a running OCR engine.
-      if (this.ocrRunning) {
-        this.setOcrActive(true)
+      if (this.ocrRunning || this.ocrResident) {
+        this.setOcrActive(this.ocrRunning, this.ocrResident)
         return
       }
       try {
@@ -1355,7 +1357,7 @@ export class MultiLaneEmbedder {
     // waiting behind a single CPU forward pass while the dGPU sits idle.
     const hasCuda = !this.mainParked() && this.lanes.some(other =>
       other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
-    const cudaCap = lane.reducedBatch || this.ocrRunning ? 8 : 64
+    const cudaCap = lane.reducedBatch || this.ocrRunning || this.ocrResident ? 8 : 64
     const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, cudaCap)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {

@@ -61,7 +61,8 @@ A missing or failed Intel accelerator restores normal bulk scheduling.
 When the OCR model is already resident, one native worker may share the
 NVIDIA card after a free-memory check. During sharing it takes at most eight
 passages. A zero reserve disables probing and concurrent OCR sharing. A warm
-engine unloads after 30 seconds without work. OCR recognition requires
+engine begins unloading after 30 seconds without work. The batch limit and
+sharing restrictions stay in force until the engine has exited. OCR recognition requires
 OvisOCR3. Tesseract supplies optional view-time word boxes for scans.
 
 The embedding scheduler parks CPU bulk work for local reranking and yields

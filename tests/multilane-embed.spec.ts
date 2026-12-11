@@ -572,17 +572,34 @@ describe('MultiLaneEmbedder', () => {
     expect(work.length).toBeGreaterThan(0)
     expect(work.every(row => row.texts.length <= 8)).toBe(true)
     expect(pool.status()).toMatchObject({ ocrActive: true, mainGpuAllowed: true })
+    pool.setOcrActive(false, true)
+    await pool.embed(Array.from({ length: 48 }, (_, i) => 'text-' + (i + 48)))
+    const idle = recordedTexts(log).filter(row => row.device === 'main').slice(work.length)
+    expect(idle.length).toBeGreaterThan(0)
+    expect(idle.every(row => row.texts.length <= 8)).toBe(true)
+    expect(pool.status()).toMatchObject({ ocrActive: false, mainGpuAllowed: true })
     pool.setOcrActive(true, false)
     expect(pool.status()).toMatchObject({ ocrActive: true, mainGpuAllowed: false })
     expect(pool.status().lanes[0]?.qualified).toBe(false)
   })
 
-  it('defers an OpenVINO fallback until the warm OCR request ends', async () => {
+  it.each([[0, 1], [2048, 2]])('parks unprobed or replicated CUDA through OCR idle time (%i MiB, %i workers)', async (reserve, workers) => {
+    const { pool } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', workers },
+      mainGpuMinFreeMiB: reserve, freeMainGpuMemory: async () => 15000,
+    })
+    pool.setOcrActive(false, true)
+    expect(pool.status()).toMatchObject({ ocrActive: false, mainGpuAllowed: false })
+    pool.setOcrActive(false, false)
+    expect(pool.status().mainGpuAllowed).toBe(true)
+  })
+
+  it('defers an OpenVINO fallback until the idle OCR engine unloads', async () => {
     const { pool, log } = await poolFor('main,cpu:1', {
       cuda: { python: join(tmpdir(), 'missing-cuda-python'), workerPath, modelDir: '/models/native' },
       mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 12000,
     })
-    pool.setOcrActive(true, true)
+    pool.setOcrActive(false, true)
     await pool.embed(['text-1', 'text-2'])
     expect(batches(log).some(row => row.device === 'main')).toBe(false)
     expect(pool.status().lanes[0]).toMatchObject({ backend: 'openvino', qualified: false })

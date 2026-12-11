@@ -353,7 +353,9 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
   } finally {
     if (releaseSlot) {
       if (gpuEngine?.owner === ownerState && !ownerState.worker && !ownerState.retiringOcr.size) gpuEngine = undefined
-      try { publishActivity(false, false) } finally { releaseSlot() }
+      // An idle child may still hold its entire model, including after a
+      // document error. Keep sharing restrictions until shutdown is confirmed.
+      try { publishActivity(false, gpuEngine !== undefined) } finally { releaseSlot() }
     }
     ownerState.activeRequests--
     if (ownerState.activeRequests === 0 && ownerState.worker) {
@@ -381,7 +383,10 @@ async function releaseResidentEngine(): Promise<void> {
   const current = ownerState.worker
   if (current) await retire(current)
   await drainOcr()
-  if (lease?.owner === ownerState && gpuEngine === lease && !ownerState.worker) gpuEngine = undefined
+  if (lease?.owner === ownerState && gpuEngine === lease && !ownerState.worker) {
+    gpuEngine = undefined
+    if (!gpuActive) publishActivity(false, false)
+  }
 }
 
 /**

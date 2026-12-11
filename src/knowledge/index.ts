@@ -1048,7 +1048,7 @@ export class KnowledgeService extends Service {
     this.localEmbedder = embedder
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
-      if (this.hardwareOcrActive) embedder.setOcrActive(true, this.hardwareOcrResident)
+      embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrResident)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }
     this.binding = {

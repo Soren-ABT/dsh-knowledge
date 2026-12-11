@@ -74,7 +74,7 @@ describe('shared OvisOCR3 worker lifecycle', () => {
   it.runIf(process.platform !== 'win32')('preserves an active scan and its CPU cache across another mount pausing and unloading', async () => {
     const root = await fakeOvisInstall()
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
-    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'ok', pages: 1, page_results: [{ page: 1, text: 'kept running' }] }))
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'ok', native_pages: 0, pages: 1, page_results: [{ page: 1, text: 'kept running' }] }))
     const gate = join(root, 'scan')
     vi.stubEnv('OVIS_TEST_GATE', gate)
     async function mount(id: string) {
@@ -109,9 +109,11 @@ describe('shared OvisOCR3 worker lifecycle', () => {
       expect(original).toHaveBeenLastCalledWith(true, false)
       await writeFile(gate + '.release', '')
       await expect(recognition).resolves.toEqual([{ page: 1, text: 'kept running' }])
+      expect(original).toHaveBeenLastCalledWith(false, true)
+      expect(late).toHaveBeenLastCalledWith(false, true)
+      await second.service.pauseAllProcessing()
       expect(original).toHaveBeenLastCalledWith(false, false)
       expect(late).toHaveBeenLastCalledWith(false, false)
-      await second.service.pauseAllProcessing()
     } finally {
       controller.abort()
       stopOriginal()
