@@ -545,9 +545,16 @@ class DomainStore implements Store {
   /** Drop every document row of a base plus its staged/published generations. */
   private async removeDocumentsByBase(baseId: string): Promise<void> {
     // Ids only: a large base delete must not decode every document payload.
-    for (const docId of this.chunkDb.documentIdsByBase(baseId)) {
-      this.chunkDb.discardDocumentGenerations(docId)
-      await this.writeDocumentRowDeletion(docId)
+    const ids = this.chunkDb.documentIdsByBase(baseId)
+    for (let start = 0; start < ids.length; start += 128) {
+      if (start) await new Promise<void>(resolve => setImmediate(resolve))
+      const batch = ids.slice(start, start + 128)
+      try {
+        await this.metadata.run(() => this.chunkDb.deleteDocumentRows(baseId, batch))
+      } catch (error) {
+        if (isMetadataWriteFailure(error)) throw error
+        throw new MetadataWriteError(error)
+      }
     }
   }
 

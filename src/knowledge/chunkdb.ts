@@ -1003,6 +1003,26 @@ export class ChunkDatabase implements RetrievalLane {
     return deleted
   }
 
+  /** Remove a bounded group of rows together with their recovery records.
+   * Check ownership before touching a journal, even for stale ID lists. */
+  deleteDocumentRows(baseId: string, ids: readonly string[]): void {
+    this.syncDocumentCache()
+    const remove = this.db.prepare('DELETE FROM document WHERE id = ? AND base_id = ?')
+    const journals = ['document_generation_commit', 'document_generation_stage', 'document_generation_chunk']
+      .map(table => this.db.prepare(`DELETE FROM ${table} WHERE doc_id = ?`))
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const id of ids) {
+        if (remove.run(id, baseId).changes) for (const journal of journals) journal.run(id)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
+    for (const id of ids) {
+      this.documentCache.delete(id)
+      this.headerCache.delete(id)
+    }
+  }
+
   /** One base's document ids without decoding their JSON payloads (base delete). */
   documentIdsByBase(baseId: string): string[] {
     const rows = this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY rowid').all(baseId) as Array<{ id: string }>

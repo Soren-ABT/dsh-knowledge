@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -1074,7 +1074,13 @@ describe('KnowledgeService', () => {
     await service.addTextDocument({ baseId: source.id, title: 'a', content: 'alpha text' })
     await service.addTextDocument({ baseId: source.id, title: 'b', content: 'beta text' })
 
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const list = vi.spyOn(store, 'listDocuments')
     const restored = await service.restoreBase(source.id, 'restored')
+    // The in-memory store may enumerate the source once to project headers.
+    expect(list).not.toHaveBeenCalledWith(restored.id)
+    expect(list.mock.calls.length).toBeLessThanOrEqual(1)
+    list.mockRestore()
     expect(restored.id).not.toBe(source.id)
     expect(restored.name).toBe('restored')
 
@@ -1083,6 +1089,19 @@ describe('KnowledgeService', () => {
     expect(restoredDocs).toHaveLength(2)
     expect(restoredDocs.map(doc => doc.title).sort()).toEqual(['a', 'b'])
     expect(sourceDocs).toHaveLength(2) // source is left untouched
+  })
+
+  it('retains the source and removes a failed restore when the selected model rejects the work', async () => {
+    const service = await mountService()
+    const source = await service.createBase({ name: 'before' })
+    await service.addTextDocument({ baseId: source.id, title: 'keep', content: 'retained source' })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'no model' }, { status: 400 })))
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    await expect(service.restoreBase(source.id, 'failed', {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://127.0.0.1:1', embeddingModel: 'missing',
+    })).rejects.toThrow('restore failed')
+    expect(service.listDocuments(source.id)).toHaveLength(1)
+    expect(service.listBases().some(base => base.name === 'failed')).toBe(false)
   })
 
   it('preserves SMB and SharePoint security config when restore switches models', async () => {
@@ -1095,8 +1114,10 @@ describe('KnowledgeService', () => {
       },
     })
     await service.addTextDocument({ baseId: source.id, title: 'a', content: 'alpha text' })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
+    onTestFinished(() => { vi.unstubAllGlobals() })
     const restored = await service.restoreBase(source.id, 'restored-acl', {
-      embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'm2', embeddingApiKey: 'k',
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://127.0.0.1:1', embeddingModel: 'm2', embeddingApiKey: 'k',
     })
     expect(restored.config?.smb).toEqual({ server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: '/srv/dept', verifyFiles: true })
     expect(restored.config?.sharepoint?.driveId).toBe('drive-1')
@@ -1117,6 +1138,8 @@ describe('KnowledgeService', () => {
       })
       await service.importFileFromPath(source.id, file)
       await service.addTextDocument({ baseId: source.id, title: 'note', content: 'note text' })
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ embeddings: [[1, 0]] })))
+      onTestFinished(() => { vi.unstubAllGlobals() })
       const restored = await service.restoreBase(source.id, 'smb-restored', {
         embeddingProvider: 'ollama', embeddingModel: 'm2',
       } as never)

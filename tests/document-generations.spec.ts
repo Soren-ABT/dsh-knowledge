@@ -177,3 +177,19 @@ describe('SQLite evidence persistence', () => {
     } finally { db.close() }
   })
 })
+
+it('clears only owned rows, caches and recovery journals during a base purge', () => {
+  const db = new ChunkDatabase(':memory:')
+  try {
+    const other = { ...document, id: 'other', baseId: 'other' }
+    db.putDocumentRow(document)
+    db.putDocumentRow(other)
+    db.stageDocumentGeneration(nextDocument, [newChunk])
+    db.stageDocumentGeneration(other, [])
+    db.deleteDocumentRows(base.id, [document.id, other.id])
+    expect(db.getDocumentRow(document.id)).toBeUndefined()
+    expect(db.getStagedDocumentGeneration(document.id)).toBeUndefined()
+    expect(db.getDocumentRow(other.id)).toMatchObject(other)
+    expect(db.getStagedDocumentGeneration(other.id)?.document.id).toBe(other.id)
+  } finally { db.close() }
+})

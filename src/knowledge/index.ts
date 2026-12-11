@@ -2005,98 +2005,103 @@ export class KnowledgeService extends Service {
     // Preserve folder containers first so restored files keep their parent
     // chain and therefore their SMB path identity for ACL probes.
     const directoryIds = new Map<string, string>()
-    const directories = store.listDocuments(sourceBaseId)
+    const sourceHeaders = documentHeaders(store, sourceBaseId)
+    const directories = sourceHeaders
       .filter(doc => doc.sourceType === 'directory')
       .sort((a, b) => (a.sourcePath?.split('/').length ?? 0) - (b.sourcePath?.split('/').length ?? 0))
-    for (const doc of directories) {
-      await this.processingGate.wait(base.id)
-      const restoredPath = isSmb ? doc.sourcePath : (sourceLocalRoot === undefined ? undefined : withinLocalRoot(sourceLocalRoot, doc.sourcePath))
-      if (restoredPath === undefined) continue
-      const id = crypto.randomUUID()
-      directoryIds.set(doc.id, id)
-      await store.putDocument({
-        id,
-        baseId: base.id,
-        title: doc.title,
-        sourceType: 'directory',
-        sourcePath: restoredPath,
-        ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
-          ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
-          : {}),
-        charCount: 0,
-        chunkCount: 0,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-    }
     let restored = 0
     const failures: string[] = []
     try {
-    for (const doc of store.listDocuments(sourceBaseId)) {
-      if (doc.sourceType === 'directory') continue
-      const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
-      if (text.trim().length === 0) continue
-      let rawFilePath: string | undefined
-      // An SMB document's source path is part of its identity: the per-user
-      // probe needs the exact share path later. Preserve it even when it sits
-      // outside the configured local mount; the probe then denies that reader.
-      const localRoot = source.config?.smb?.localRoot
-      const restoredSourcePath = isSmb
-        ? doc.sourcePath
-        : localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
-      // Never restore an SMB document without the path its ACL is derived
-      // from; dropping identity would silently turn it into an unrestricted doc.
-      if (isSmb && doc.sourceType !== 'url' && doc.sourceType !== 'text' && restoredSourcePath === undefined) continue
-      // Copy the original bytes only after the identity guard: a skipped SMB
-      // document must not leave an orphan raw file in the restored base.
-      if (store.raw !== undefined && doc.rawFilePath !== undefined) {
-        const raw = await store.raw.read(doc.rawFilePath)
-        if (raw !== null) {
-          const ext = rawExtensionOf(doc.rawFilePath)
-          rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
-        }
-      }
-      const beforeIds = new Set(store.listDocuments(base.id).map(existing => existing.id))
-      try {
-        await this.ingestDocument({
-        baseId: base.id,
-        title: doc.title,
-        sourceType: doc.sourceType,
-        ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
-        ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
-        ...(doc.url !== undefined ? { url: doc.url } : {}),
-        ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
-        ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
-          ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
-          : {}),
-        ...(rawFilePath !== undefined ? { rawFilePath } : {}),
-        // A graph-backed base keeps its drive coordinates and permission
-        // snapshots in the rebuilt library, so future delta syncs still map
-        // items by id and readers keep the same visibility.
-        ...(doc.sharePointDriveId !== undefined ? { sharePointDriveId: doc.sharePointDriveId } : {}),
-        ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
-        ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
-        ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
-        ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
-        ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
-        ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
-        ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
-        text,
+      for (const doc of directories) {
+        await this.processingGate.wait(base.id)
+        const restoredPath = isSmb ? doc.sourcePath : (sourceLocalRoot === undefined ? undefined : withinLocalRoot(sourceLocalRoot, doc.sourcePath))
+        if (restoredPath === undefined) continue
+        const id = crypto.randomUUID()
+        directoryIds.set(doc.id, id)
+        await store.putDocument({
+          id,
+          baseId: base.id,
+          title: doc.title,
+          sourceType: 'directory',
+          sourcePath: restoredPath,
+          ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
+            ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
+            : {}),
+          charCount: 0,
+          chunkCount: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
         })
-        restored += 1
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        failures.push(`${doc.title}: ${message}`)
-        this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
-        // ingestDocument may have persisted a placeholder or partial chunks
-        // before failing; remove anything it created so the base stays clean.
-        for (const created of store.listDocuments(base.id)) {
-          if (beforeIds.has(created.id)) continue
-          await this.deleteDocument(created.id, { recursive: true }).catch(() => undefined)
-        }
-        if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
       }
-    }
+      for (const header of sourceHeaders) {
+        if (header.sourceType === 'directory') continue
+        await this.processingGate.wait(base.id)
+        const doc = store.getDocument(header.id)
+        if (!doc || doc.baseId !== sourceBaseId) continue
+        const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
+        if (text.trim().length === 0) continue
+        let rawFilePath: string | undefined
+        // An SMB document's source path is part of its identity: the per-user
+        // probe needs the exact share path later. Preserve it even when it sits
+        // outside the configured local mount; the probe then denies that reader.
+        const localRoot = source.config?.smb?.localRoot
+        const restoredSourcePath = isSmb
+          ? doc.sourcePath
+          : localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
+        // Never restore an SMB document without the path its ACL is derived
+        // from; dropping identity would silently turn it into an unrestricted doc.
+        if (isSmb && doc.sourceType !== 'url' && doc.sourceType !== 'text' && restoredSourcePath === undefined) continue
+        // Copy the original bytes only after the identity guard: a skipped SMB
+        // document must not leave an orphan raw file in the restored base.
+        if (store.raw !== undefined && doc.rawFilePath !== undefined) {
+          const raw = await store.raw.read(doc.rawFilePath)
+          if (raw !== null) {
+            const ext = rawExtensionOf(doc.rawFilePath)
+            rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
+          }
+        }
+        const documentId = crypto.randomUUID()
+        try {
+          const next = await this.ingestDocument({
+            documentId,
+            baseId: base.id,
+            title: doc.title,
+            sourceType: doc.sourceType,
+            ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
+            ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
+            ...(doc.url !== undefined ? { url: doc.url } : {}),
+            ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
+            ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
+              ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
+              : {}),
+            ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+            // A graph-backed base keeps its drive coordinates and permission
+            // snapshots in the rebuilt library, so future delta syncs still map
+            // items by id and readers keep the same visibility.
+            ...(doc.sharePointDriveId !== undefined ? { sharePointDriveId: doc.sharePointDriveId } : {}),
+            ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
+            ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
+            ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
+            ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
+            ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
+            ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
+            ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
+            text,
+          })
+          if (next.embeddingError) throw new Error(next.embeddingError)
+          restored += 1
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          failures.push(`${doc.title}: ${message}`)
+          this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
+          // A concurrent import into the destination must survive this
+          // failure. Only the UUID reserved for this attempt belongs to us.
+          if (store.getDocument(documentId)?.baseId === base.id) {
+            await this.deleteDocument(documentId, { recursive: true })
+          }
+          if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
+        }
+      }
     } catch (error) {
       // A fatal failure (storage, raw copy) must not leave a half-restored base
       // visible. Remove it before surfacing the error.
@@ -2140,7 +2145,7 @@ export class KnowledgeService extends Service {
     }
     const store = this.store
     if (store === undefined) return
-    for (const doc of store.listDocuments(id)) {
+    for (const doc of documentHeaders(store, id)) {
       this.processingControllers.get(doc.id)?.abort()
       this.processingProgress.delete(doc.id)
     }
@@ -2164,7 +2169,7 @@ export class KnowledgeService extends Service {
     // inventing headroom from a recomputed size. The ledger must be seeded
     // while the rows still exist: a post-delete seed would already exclude them
     // and crediting afterwards would subtract the same bytes twice.
-    const documents = store.listDocuments(id)
+    const documents = documentHeaders(store, id)
     for (const doc of documents) {
       this.directorySyncScheduler.remove(doc.id)
       this.processingControllers.get(doc.id)?.abort()
@@ -7068,7 +7073,7 @@ export class KnowledgeService extends Service {
     for (const base of store.listBases()) {
       const owner = base.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public'
       entry(owner).bases += 1
-      for (const document of store.listDocuments(base.id)) {
+      for (const document of documentHeaders(store, base.id)) {
         // Directory/path imports record the signed-in importer. Existing rows
         // (and uploads, URL documents, and SharePoint syncs) have no marker and
         // keep the historical owner/public attribution.
