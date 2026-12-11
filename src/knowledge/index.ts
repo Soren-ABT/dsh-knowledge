@@ -365,6 +365,7 @@ interface BackgroundJob {
    *  abandon the durable resume record too. */
   pausedMs?: number
   explicitCancel?: boolean
+  cancelCleanupPending?: boolean
   /** A resumed file could not be repaired (for example an incomplete document
    *  whose source cannot be re-read). Keep the record so the next boot can
    *  retry it instead of silently finishing the job. */
@@ -1630,6 +1631,12 @@ export class KnowledgeService extends Service {
     const text = processed?.text ?? candidate.rawText
     if (!text?.trim()) throw new Error('parsed document is empty')
     const { id, baseId } = previous
+    if (candidate.id !== id || candidate.baseId !== baseId || candidate.sourceType !== previous.sourceType
+      || candidate.createdAt !== previous.createdAt || candidate.parentDirectoryId !== previous.parentDirectoryId
+      || (candidate.sourcePath !== previous.sourcePath && (candidate.sourceType !== 'file' || !candidate.sourcePath
+        || !isAbsolute(candidate.sourcePath) || candidate.fileName !== basename(candidate.sourcePath)))) {
+      throw new Error('invalid_staged_source_identity')
+    }
     const config = this.getConfigFor(baseId)
     const processing = processed?.processing
     const staged = { ...candidate, rawText: text, processing }
@@ -1639,6 +1646,8 @@ export class KnowledgeService extends Service {
     if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
     const current = store.getDocument(id)
     if (!current || current.baseId !== baseId || current.createdAt !== previous.createdAt
+      || current.sourcePath !== previous.sourcePath || current.fileName !== previous.fileName
+      || current.parentDirectoryId !== previous.parentDirectoryId || current.mimeType !== previous.mimeType
       || current.rawFilePath !== previous.rawFilePath || current.processing?.revision !== previous.processing?.revision) {
       throw new Error('document_changed_during_generation')
     }
@@ -1649,6 +1658,7 @@ export class KnowledgeService extends Service {
     const urlCheckedAt = current.urlCheckedAt === previous.urlCheckedAt ? candidate.urlCheckedAt ?? current.urlCheckedAt : current.urlCheckedAt
     const next: KnowledgeDocument = {
       ...rest, title, rawFilePath, sourceHash, urlCheckedAt, processing, rawText: text,
+      sourcePath: candidate.sourcePath, fileName: candidate.fileName, mimeType: candidate.mimeType,
       fileSize: candidate.fileSize, fileMtime: candidate.fileMtime,
       contentHash: sha256(text), charCount: text.length, tokenCount: estimateTokens(text),
       ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
@@ -3380,16 +3390,23 @@ export class KnowledgeService extends Service {
     return job?.kind === 'directory' ? job : undefined
   }
 
-  async cancelDirectoryImport(jobId: string): Promise<void> {
+  cancelDirectoryImport(jobId: string): Promise<void> {
+    return this.cancelJob(jobId, 'directory')
+  }
+
+  private async cancelJob(jobId: string, kind: BackgroundJob['kind']): Promise<void> {
     const job = this.jobs.get(jobId)
-    if (job?.kind === 'directory' && !job.done) {
-      job.cancelled = true
-      job.stopInFlight = this.processingGate.paused || job.stopInFlight
-      job.explicitCancel = true
-      this.processingGate.wake()
-      // Do not acknowledge cancellation while a restart could replay the job.
-      if (this.store?.raw) await this.resumeStore.forget(jobId, true)
-    }
+    if (job?.kind !== kind || (job.done && !job.cancelCleanupPending)) return
+    job.cancelled = true
+    job.explicitCancel = true
+    job.cancelCleanupPending = true
+    job.stopInFlight = this.processingGate.paused || job.stopInFlight
+    this.processingGate.wake()
+    // A queued checkpoint can otherwise recreate a cancelled plan. A failed
+    // removal remains retryable even after the worker has exited.
+    if (kind === 'reindex') await this.reindexWrites.get(jobId)
+    if (this.store?.raw) await this.resumeStore.forget(jobId, true)
+    job.cancelCleanupPending = false
   }
 
   /**
@@ -3619,7 +3636,7 @@ export class KnowledgeService extends Service {
   private pruneJobs(): void {
     if (this.jobs.size < 50) return
     for (const [id, job] of this.jobs) {
-      if (job.done) this.jobs.delete(id)
+      if (job.done && !job.cancelCleanupPending) this.jobs.delete(id)
     }
   }
 
@@ -5612,8 +5629,10 @@ export class KnowledgeService extends Service {
       })
     } finally {
       if (this.store?.raw) {
-        if (job.explicitCancel || !pending.size) await this.forgetResumeJob(jobId)
-        else await snapshot()
+        if (!job.explicitCancel) {
+          if (!pending.size) await this.forgetResumeJob(jobId)
+          else await snapshot()
+        }
       }
       job.done = true
       job.current = ''
@@ -5627,16 +5646,8 @@ export class KnowledgeService extends Service {
     return job?.kind === 'reindex' ? job : undefined
   }
 
-  async cancelReindexJob(jobId: string): Promise<void> {
-    const job = this.jobs.get(jobId)
-    if (job?.kind === 'reindex' && !job.done) {
-      job.cancelled = true
-      job.explicitCancel = true
-      job.stopInFlight = this.processingGate.paused || job.stopInFlight
-      this.processingGate.wake()
-      await this.reindexWrites.get(jobId)
-      if (this.store?.raw) await this.forgetResumeJob(jobId)
-    }
+  cancelReindexJob(jobId: string): Promise<void> {
+    return this.cancelJob(jobId, 'reindex')
   }
 
   private async runReindexJob(job: BackgroundJob, plan: ReindexPlan, settled: (id: string) => Promise<void>): Promise<void> {

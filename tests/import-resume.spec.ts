@@ -175,6 +175,13 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).not.toContain(`${jobId}.json`)
     const abandoned = await second.service.startReindexBase(base.id)
     await second.service.pauseAllProcessing()
+    const checkpoint = (second.service as unknown as { resumeStore: DirectoryImportResumeStore }).resumeStore
+    const blocked = vi.spyOn(checkpoint, 'forget').mockRejectedValue(new Error('disk busy'))
+    await expect(second.service.cancelReindexJob(abandoned.jobId)).rejects.toThrow('disk busy')
+    expect(blocked).toHaveBeenCalledWith(abandoned.jobId, true)
+    await waitFor(() => second.service.reindexJobStatus(abandoned.jobId)?.done === true)
+    expect(await pendingRecords()).toContain(`${abandoned.jobId}.json`)
+    blocked.mockRestore()
     await second.service.cancelReindexJob(abandoned.jobId)
     await second.fiber.dispose()
     expect(await pendingRecords()).toEqual([])
@@ -258,7 +265,7 @@ describe('directory import resume', () => {
     expect(service.listDocuments(base.id)).toHaveLength(1)
   })
 
-  it('recovers the staged raw file, hash, size and storage charge together after a failed publication', async () => {
+  it.each([true, false])('recovers staged source identity, bytes and charge together after a failed publication (move %s)', async move => {
     const first = await mountService()
     await waitForBootResumePass()
     const base = await first.service.createBase({ name: 'staged source' })
@@ -268,10 +275,12 @@ describe('directory import resume', () => {
     await first.service.importFileFromPath(base.id, file, 'importer')
     const id = first.service.listDocuments(base.id)[0]!.id
     const bytes = Buffer.from('the replacement has different bytes')
-    await writeFile(file, bytes)
-    const mtime = Math.floor((await stat(file)).mtimeMs)
+    const target = move ? await writeSourceFile(join(home, 'restricted'), 'new.txt', 'initial') : file
+    await writeFile(target, bytes)
+    const mtime = Math.floor((await stat(target)).mtimeMs)
     vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new MetadataWriteError(new Error('disk busy')))
-    await expect(first.service.importFileFromPath(base.id, file, 'importer')).rejects.toThrow(/disk busy/)
+    await expect(move ? first.service.setBaseSourcePath(base.id, id, target)
+      : first.service.importFileFromPath(base.id, file, 'importer')).rejects.toThrow(/disk busy/)
     expect(store.getDocument(id)?.rawText).toContain('first version')
     await first.fiber.dispose()
     const second = await mountService()
@@ -280,6 +289,9 @@ describe('directory import resume', () => {
     const row = recovered.getDocument(id)!
     expect(row).toMatchObject({ importedBy: 'importer', quotaUserId: 'importer', fileSize: bytes.length, fileMtime: mtime,
       sourceHash: createHash('sha256').update(bytes).digest('hex') })
+    expect(row.sourcePath).toBe(await realpath(target))
+    expect(row.fileName).toBe(basename(target))
+    if (move) expect(row.mimeType).toBeUndefined()
     expect(row.rawText).toContain('replacement')
     expect(await recovered.raw!.read(row.rawFilePath!)).toEqual(bytes)
     expect(row.quotaChargedBytes).toBe((await second.service.beginStorageQuota('importer'))?.usedBytes)
