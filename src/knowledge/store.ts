@@ -538,7 +538,7 @@ class DomainStore implements Store {
   startupGuard?: string
   startupRecovery?: InterruptedImportRecovery
   private readonly metadata = new MetadataWriter()
-  private stagingBatch?: { bytes: number; items: Array<{ doc: KnowledgeDocument; chunks: KnowledgeChunk[]; resolve(): void; reject(error: unknown): void }> }
+  private stagingBatch?: { draft?: KnowledgeBase; bytes: number; items: Array<{ doc: KnowledgeDocument; chunks: KnowledgeChunk[]; resolve(): void; reject(error: unknown): void }> }
   private documentWriteChain: Promise<void> = Promise.resolve()
   constructor(
     private readonly domain: Domain<typeof knowledgeDomainSpec>,
@@ -580,7 +580,7 @@ class DomainStore implements Store {
   async initialize(): Promise<void> {
     if (!this.readGlobal().storageIdentity) await this.writeGlobal({ storageIdentity: this.chunkDb.storageIdentity() })
     for (const id of this.chunkDb.baseRemovals()) {
-      if (this.getBase(id)) this.chunkDb.forgetBaseRemoval(id)
+      if (this.bases.get(id)) this.chunkDb.forgetBaseRemoval(id)
       else await this.finishBaseRemoval(id)
     }
     await this.migrateLegacyDocuments()
@@ -624,8 +624,18 @@ class DomainStore implements Store {
   }
 
   private readonly draft = new AsyncLocalStorage<KnowledgeBase>()
-  withDraftBase<T>(base: KnowledgeBase, work: () => Promise<T>): Promise<T> {
-    return this.draft.run(base, work)
+  async withDraftBase<T>(base: KnowledgeBase, work: () => Promise<T>): Promise<T> {
+    // A restore writes private rows and files before the catalog can expose
+    // them. A crash in that interval must leave a recoverable cleanup intent.
+    if (this.bases.get(base.id)) throw new Error('Restore destination already exists')
+    this.chunkDb.recordBaseRemoval(base.id)
+    try {
+      return await this.draft.run(base, work)
+    } finally {
+      // Only a durable catalog entry wins. The draft is visible through
+      // getBase inside this context even when publication never happened.
+      if (this.bases.get(base.id)) this.chunkDb.forgetBaseRemoval(base.id)
+    }
   }
 
   getBase(id: string): KnowledgeBase | undefined {
@@ -653,7 +663,7 @@ class DomainStore implements Store {
       // Only an explicit removal can authorize startup to finish a missing scope.
       this.chunkDb.recordBaseRemoval(id)
       try { await this.metadata.run(() => this.bases.delete(id)) } catch (error) {
-        if (this.getBase(id)) this.chunkDb.forgetBaseRemoval(id)
+        if (this.bases.get(id)) this.chunkDb.forgetBaseRemoval(id)
         throw error
       }
       // Collect the base's document rows too. Removing only the base row
@@ -850,9 +860,12 @@ class DomainStore implements Store {
 
   stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
     const bytes = (doc.rawText?.length ?? 0) * 2 + chunks.reduce((n, c) => n + c.text.length * 2 + (c.embedding?.length ?? 0) * 8 + 1024, 2048)
+    // The write callback inherits the first caller's draft scope. Only
+    // coalesce requests that share that same publication boundary.
+    const draft = this.draft.getStore()
     let batch = this.stagingBatch
-    if (!batch || batch.items.length >= 128 || batch.bytes + bytes > 16 * 1024 ** 2) {
-      batch = { bytes: 0, items: [] }
+    if (!batch || batch.draft !== draft || batch.items.length >= 128 || batch.bytes + bytes > 16 * 1024 ** 2) {
+      batch = { draft, bytes: 0, items: [] }
       const currentBatch = batch
       void this.writeDocuments(async () => {
         if (this.stagingBatch === currentBatch) this.stagingBatch = undefined

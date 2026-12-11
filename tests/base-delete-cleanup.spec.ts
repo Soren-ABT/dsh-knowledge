@@ -132,6 +132,52 @@ describe('startup recovery never resumes documents of a removed base', () => {
     } finally { await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true }))) }
   })
 
+  it.each([true, false])('recovers a restore interrupted around catalog publication (published %s)', async published => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-restore-journal-')), domain = fakeDomain()
+    let store = await domainStore(dir, domain)
+    try {
+      await store.putBase(base('live'))
+      const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
+      const clear = vi.spyOn(db, 'forgetBaseRemoval').mockImplementation(() => {})
+      await expect(store.withDraftBase(base('copy'), async () => {
+        expect(db.baseRemovals()).toEqual(['copy'])
+        await store.putDocument(doc('restored', 'copy', { rawText: 'copy', chunkCount: 1 }))
+        await store.putChunks([chunk('restored-chunk', 'restored', 'copy')])
+        if (published) await store.putBase(base('copy'))
+        throw new Error('interrupted')
+      })).rejects.toThrow('interrupted')
+      expect(clear).toHaveBeenCalledTimes(published ? 1 : 0)
+      await store.close()
+      store = await domainStore(dir, domain)
+      expect(store.startupGuard).toBeUndefined()
+      expect(store.getBase('live')).toBeDefined()
+      expect(store.listChunks('copy')).toHaveLength(published ? 1 : 0)
+      expect(!!store.getDocument('restored')).toBe(published)
+      expect((store as unknown as { chunkDb: ChunkDatabase }).chunkDb.baseRemovals()).toEqual([])
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('isolates staging writes by draft even when a normal import queues first', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-restore-batch-')), domain = fakeDomain()
+    const store = await domainStore(dir, domain)
+    try {
+      await store.putBase(base('live'))
+      const live = doc('d1', 'live')
+      await store.putDocument(live)
+      const draft = doc('d3', 'draft')
+      await store.withDraftBase(base('draft'), async () => { await store.putDocument(draft) })
+      await Promise.all([
+        store.stageDocumentGeneration(live, [chunk('c1', 'd1', 'live')]),
+        store.withDraftBase(base('draft'), async () => {
+          await store.stageDocumentGeneration(draft, [chunk('c3', 'd3', 'draft')])
+          expect(store.getStagedDocument('d3')).toBeDefined()
+          await store.putBase(base('draft'))
+        }),
+      ])
+      expect(store.getStagedDocument('d1')).toBeDefined()
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('finishes an explicitly recorded base removal after a crash', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delete-journal-')), domain = fakeDomain()
     let store = await domainStore(dir, domain)
