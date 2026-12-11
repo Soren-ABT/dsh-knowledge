@@ -718,12 +718,9 @@ In AD mode, an SMB base must also pass a live folder probe before it appears. A 
 
 ### 4.11 Audit expectations
 
-The plugin has no durable audit log API or table. What exists:
+The durable store records sign-in attempts in SQLite. Administrators with the `settings` permission can read recent attempts with `GET /knowledge/admin/auth-events`. By default it returns the latest 100 events. Each event records the user identifier, time, outcome and a diagnostic description. The in-memory test store keeps these events only until shutdown.
 
-- process logs from the DSH logger, prefixed `knowledge:`;
-- one explicit log line for each user-control change;
-- search usage counts, tokens, and latency without query text;
-- notifications for import and reindex completion.
+For operational troubleshooting, the DSH logger emits `knowledge:` messages and records user-control changes. The plugin tracks search usage, token counts and latency without logging the query text. It also emits notifications when imports and reindexes finish.
 
 Base creation, deletion, sharing, document uploads, and downloads are not written to a durable plugin audit trail. If you need an audit record, pair the plugin with DSH host logs and the file server or Microsoft 365 audit source. For AD, the SMB server's own access logs are the authoritative record of file reads.
 
