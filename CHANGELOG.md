@@ -2,6 +2,10 @@
 
 ### Processing and indexing
 
+- Overlapping service mounts keep separate model settings, queues and native workers. OCR shares one physical GPU allocation and frees the previous model before switching mounts.
+- Whole-base reindex rebuilds document trees through both the panel and the agent tool. An administrator's rebuild reconciles the storage charged to the document owner. Deleting a publication removes its passages atomically.
+- Import benchmarks check the physical model and architecture reported by each Intel worker. See the [matched Blackwell results](docs/performance.md#hardware-counters-and-standalone-cpu-queries).
+
 - Concurrent imports of one mapped source preserve its document ID. Separate files with identical bytes retain their own access rules. A second interruption during OCR recovery preserves the remote job ID.
 - Standalone CPU vector searches validate the query result and stop abandoned inference. Search and permission checks read indexed document metadata, including a newly published revision, without loading the original text per passage.
 
@@ -27,6 +31,9 @@
 - SQLite batches checkpoint writes, publishes complete generations and caches document metadata without retaining full article text. The corpus verifier checks the published rows and flags incomplete or duplicated sources.
 
 ### Reading and access
+
+- Citation text windows reuse one revision of the extracted document. Original-file recovery verifies its byte hash. Sparse PDF footers can no longer hide a page of outlined text from OCR.
+- An expired Microsoft Graph delta cursor triggers a complete rescan. A restricted drive stays closed until permission reconciliation finishes. Files removed during the expired interval or renamed to unsupported formats are unpublished.
 
 - Adjacent citation pages share their source PDF. Closing the last viewer cancels outstanding OCR and stops the search for a matching page. Protected downloads check for session or source-policy changes before returning bytes.
 

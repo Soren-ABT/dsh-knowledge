@@ -35,7 +35,9 @@ three for 40 of 40 hybrid queries and scored 0.975 mean reciprocal rank.
 
 ### Hardware counters and standalone CPU queries
 
-A later enabled run at `3611a0e` processed the same 704 documents and 50,304 chunks in 158.97 seconds. That is 265.70 documents/min and 18,985.76 chunks/min. Native CUDA on Blackwell handled 48,327 of the 50,235 inference texts (96.20%). Its validated CUDA graphs replayed 46,848 texts. All eight workers advanced in 17 of 75 polling intervals. Five longer sampling windows also recorded work on all eight workers.
+The enabled arm at `3611a0e` processed the same 704 documents and 50,304 chunks in 158.97 seconds. That is 265.70 documents/min and 18,985.76 chunks/min. Native CUDA on Blackwell handled 48,327 of the 50,235 inference texts (96.20%). Its validated CUDA graphs replayed 46,848 texts. All eight workers advanced in 17 of 75 polling intervals. Five longer sampling windows also recorded work on all eight workers.
+
+The matching disabled arm finished in 4,017.12 seconds at 10.51 documents/min and 751.34 chunks/min. The Intel GPU handled 16,877 inference texts, the NPU 22,189 and the CPU workers 11,169. Blackwell handled zero. Enabling it gave a 25.27× end-to-end speedup. Both arms retrieved all 40 labeled answers in the top three with 0.975 mean reciprocal rank. All 256 sampled vector queries agreed on the first source document. Mean vector cosine was 0.999982, the minimum was 0.999649 and top-ten overlap was 99.53%.
 
 A separate offline smoke test used the standalone Qwen3 ONNX CPU worker. Three source documents received fingerprinted 1,024-dimensional vectors. All three vector-only questions returned their expected first document. The service released both children on shutdown.
 

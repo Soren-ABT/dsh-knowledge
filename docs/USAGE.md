@@ -741,7 +741,7 @@ badge applies across every base. Running imports, OCR, embedding and reindex
 jobs keep their progress. Inference workers shut down. An in-progress database
 write can finish. Existing documents and lexical search remain available.
 The service rejects new processing requests with HTTP 409 and
-`processing_paused`.
+`processing_paused`. If two service mounts overlap during a reload, pausing one leaves the other mount’s jobs running.
 
 Choose **Resume all** to continue the same jobs. Local batches can restart.
 Remote calls already submitted may finish on the provider. Pausing preserves

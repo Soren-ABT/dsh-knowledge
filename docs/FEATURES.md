@@ -711,6 +711,10 @@ are allowed to settle without replay. The service suspends polling, retains
 accepted task IDs and freezes processing timeouts. Restart cancelled model
 downloads explicitly. Explicit cancellation and deletion still apply.
 
+Each mounted service owns its inference, parsing and model-management workers.
+When two mounts overlap during reload, pausing or unloading the old mount leaves the new one running.
+The local OCR engines take turns on the same physical CUDA device and notify every embedding pool when a scan needs GPU memory.
+
 Pause state lives in the server process. A restart starts unpaused and uses
 the normal durable import recovery rules.
 
