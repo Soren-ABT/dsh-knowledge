@@ -1966,7 +1966,7 @@ export class KnowledgeService extends Service {
 
   // ── bases ─────────────────────────────────────────────────────────────────
 
-  async createBase(request: CreateBaseRequest): Promise<KnowledgeBase> {
+  private async prepareBase(request: CreateBaseRequest): Promise<KnowledgeBase> {
     const name = request.name.trim()
     if (name.length === 0) throw new Error('base name is required')
     const now = Date.now()
@@ -2000,6 +2000,12 @@ export class KnowledgeService extends Service {
       createdAt: now,
       updatedAt: now,
     }
+    return base
+  }
+
+  async createBase(request: CreateBaseRequest): Promise<KnowledgeBase> {
+    const store = this.requireStore()
+    const base = await this.prepareBase(request)
     await store.putBase(base)
     // The first base a user ever creates becomes the drop target: a later
     // import with no explicit selection lands here instead of silently
@@ -2081,7 +2087,7 @@ export class KnowledgeService extends Service {
     }
     const mergedConfig = mergeRestoreConfig(source.config, config)
     const restoredOwner = mergedConfig?.ownerId
-    const base = await this.createBase({
+    const base = await this.prepareBase({
       name: name.trim() || `${source.name} (恢复)`,
       description: source.description,
       group: source.group,
@@ -2092,105 +2098,108 @@ export class KnowledgeService extends Service {
             ...(restoredOwner !== undefined ? { ownerId: restoredOwner } : {}),
           },
     })
-    // Assign every container ID before writing any row. Pathless folders
-    // have no meaningful filesystem depth to sort by.
-    const directories = sourceHeaders.filter(doc => doc.sourceType === 'directory')
-    const directoryIds = new Map(directories.map(doc => [doc.id, crypto.randomUUID()]))
-    let restored = 0
-    const failures: string[] = []
-    try {
-      for (const doc of directories) {
-        await this.processingGate.wait(base.id)
-        assertCurrent(doc)
-        const id = directoryIds.get(doc.id)!
-        await store.putDocument({
-          id,
-          baseId: base.id,
-          title: doc.title,
-          sourceType: 'directory',
-          sourcePath: doc.sourcePath,
-          ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
-            ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
-            : {}),
-          charCount: 0,
-          chunkCount: 0,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        })
-      }
-      for (const header of sourceHeaders) {
-        if (header.sourceType === 'directory') continue
-        await this.processingGate.wait(base.id)
-        const doc = assertCurrent(header)
-        const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
-        if (!text.trim() || (doc.incomplete && !doc.rawText) || doc.processing?.completeness === 'partial') {
-          failures.push(`${doc.title}: source is empty or incomplete`)
-          continue
-        }
-        let rawFilePath: string | undefined
-        const restoredSourcePath = doc.sourcePath
-        if (store.raw !== undefined && doc.rawFilePath !== undefined) {
-          const raw = await store.raw.read(doc.rawFilePath)
-          if (raw === null) throw new Error('Restore source file is missing')
-          const ext = rawExtensionOf(doc.rawFilePath)
-          rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
-        }
-        const documentId = crypto.randomUUID()
-        try {
-          const processed = doc.processing ? await this.artifacts.copyRevision(
-            source.id, doc.id, doc.processing, base.id, documentId) : undefined
-          assertCurrent(header)
-          const next = await this.ingestDocument({
-            documentId, processed,
+    // No other request can discover or import into this destination until
+    // all rows, ACLs and vectors are ready. Its UUID is private to this task.
+    await store.withDraftBase(base, async () => {
+      // Assign every container ID before writing any row. Pathless folders
+      // have no meaningful filesystem depth to sort by.
+      const directories = sourceHeaders.filter(doc => doc.sourceType === 'directory')
+      const directoryIds = new Map(directories.map(doc => [doc.id, crypto.randomUUID()]))
+      let restored = 0
+      const failures: string[] = []
+      try {
+        for (const doc of directories) {
+          await this.processingGate.wait(base.id)
+          assertCurrent(doc)
+          const id = directoryIds.get(doc.id)!
+          await store.putDocument({
+            id,
             baseId: base.id,
             title: doc.title,
-            sourceType: doc.sourceType,
-            ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
-            ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
-            ...(doc.url !== undefined ? { url: doc.url } : {}),
-            ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
+            sourceType: 'directory',
+            sourcePath: doc.sourcePath,
             ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
               ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
               : {}),
-            ...(rawFilePath !== undefined ? { rawFilePath } : {}),
-            // A graph-backed base keeps its drive coordinates and permission
-            // snapshots in the rebuilt library, so future delta syncs still map
-            // items by id and readers keep the same visibility.
-            ...(doc.sharePointDriveId !== undefined ? { sharePointDriveId: doc.sharePointDriveId } : {}),
-            ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
-            ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
-            ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
-            ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
-            ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
-            ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
-            ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
-            text,
+            charCount: 0,
+            chunkCount: 0,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
           })
-          if (next.embeddingError) throw new Error(next.embeddingError)
-          restored += 1
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          failures.push(`${doc.title}: ${message}`)
-          this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
-          // A concurrent import into the destination must survive this
-          // failure. Only the UUID reserved for this attempt belongs to us.
-          if (store.getDocument(documentId)?.baseId === base.id) {
-            await this.deleteDocument(documentId, { recursive: true })
-          }
-          await this.deleteOrphanArtifacts(base.id, documentId)
-          if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
         }
+        for (const header of sourceHeaders) {
+          if (header.sourceType === 'directory') continue
+          await this.processingGate.wait(base.id)
+          const doc = assertCurrent(header)
+          const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
+          if (!text.trim() || (doc.incomplete && !doc.rawText) || doc.processing?.completeness === 'partial') {
+            failures.push(`${doc.title}: source is empty or incomplete`)
+            continue
+          }
+          let rawFilePath: string | undefined
+          const restoredSourcePath = doc.sourcePath
+          if (store.raw !== undefined && doc.rawFilePath !== undefined) {
+            const raw = await store.raw.read(doc.rawFilePath)
+            if (raw === null) throw new Error('Restore source file is missing')
+            const ext = rawExtensionOf(doc.rawFilePath)
+            rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
+          }
+          const documentId = crypto.randomUUID()
+          try {
+            const processed = doc.processing ? await this.artifacts.copyRevision(
+              source.id, doc.id, doc.processing, base.id, documentId) : undefined
+            assertCurrent(header)
+            const next = await this.ingestDocument({
+              documentId, processed,
+              baseId: base.id,
+              title: doc.title,
+              sourceType: doc.sourceType,
+              ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
+              ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
+              ...(doc.url !== undefined ? { url: doc.url } : {}),
+              ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
+              ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
+                ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
+                : {}),
+              ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+              // A graph-backed base keeps its drive coordinates and permission
+              // snapshots in the rebuilt library, so future delta syncs still map
+              // items by id and readers keep the same visibility.
+              ...(doc.sharePointDriveId !== undefined ? { sharePointDriveId: doc.sharePointDriveId } : {}),
+              ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
+              ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
+              ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
+              ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
+              ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
+              ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
+              ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
+              text,
+            })
+            if (next.embeddingError) throw new Error(next.embeddingError)
+            restored += 1
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            failures.push(`${doc.title}: ${message}`)
+            this.ctx.logger.warn(`knowledge: restore skipped ${doc.title}: ${message}`)
+            if (store.getDocument(documentId)?.baseId === base.id) {
+              await this.deleteDocument(documentId, { recursive: true })
+            }
+            await this.deleteOrphanArtifacts(base.id, documentId)
+            if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
+          }
+        }
+        if (failures.length > 0) {
+          throw new Error(`restore failed for ${failures.length} of ${restored + failures.length} documents. ${failures.slice(0, 5).join(', ')}`)
+        }
+        for (const doc of sourceHeaders) assertCurrent(doc)
+        await store.putBase(base)
+      } catch (error) {
+        // A fatal failure (storage, raw copy) must not leave a half-restored base
+        // visible. Remove it before surfacing the error.
+        await this.deleteBase(base.id).catch(() => undefined)
+        throw error
       }
-    } catch (error) {
-      // A fatal failure (storage, raw copy) must not leave a half-restored base
-      // visible. Remove it before surfacing the error.
-      await this.deleteBase(base.id).catch(() => undefined)
-      throw error
-    }
-    if (failures.length > 0) {
-      await this.deleteBase(base.id).catch(() => undefined)
-      throw new Error(`restore failed for ${failures.length} of ${restored + failures.length} documents. ${failures.slice(0, 5).join(', ')}`)
-    }
+    })
     return base
   }
 
@@ -2297,48 +2306,27 @@ export class KnowledgeService extends Service {
 
   async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
     const store = this.requireStore()
-    const existing = store.getBase(id)
-    if (existing === undefined) throw new Error(`knowledge base not found: ${id}`)
-    // A config patch may change sharing/embedding settings but never the
-    // owner: transferring ownership of a private base would hand its content
-    // to the caller (and hide it from the real owner).
+    if (!store.getBase(id)) throw new NotFoundError('knowledge base not found')
+    const group = request.group?.trim()
+    if (group && !store.getGroups().includes(group)) await store.setGroups([...store.getGroups(), group])
     const patch = withoutBaseOwnership(request.config)
-    const next: KnowledgeBase = {
-      ...existing,
-      name: request.name?.trim() || existing.name,
-      description: request.description?.trim() ?? existing.description,
-      ...(request.group !== undefined && request.group !== null
-        ? { group: request.group.trim().length > 0 ? request.group.trim() : undefined }
-        : {}),
-      ...(patch !== undefined
-        ? { config: mergeBaseConfig(existing.config, patch) }
-        : {}),
-      updatedAt: Date.now(),
-    }
-    // A base moved into a new group must register that group (createBase does;
-    // renaming must not leave a group that owns bases but is absent from the
-    // sidebar's group list).
-    const nextGroup = next.group
-    if (nextGroup !== undefined && !store.getGroups().includes(nextGroup)) {
-      await store.setGroups([...store.getGroups(), nextGroup])
-    }
-    // Cherry's embedding-model change routes (resolveEmbeddingModelChangeRoute):
-    // an empty base saves directly; a BM25-only base gaining a model backfills
-    // vectors in place; switching an already-configured model invalidates every
-    // stored vector and must go through rebuild (restore) — refuse the direct
-    // change with that guidance instead of silently breaking retrieval.
-    if (patch !== undefined) {
-      // Shared flags and SMB coordinates change who may see this base.
-      this.access.clear()
-      const oldConfig = this.getConfigFor(id)
-      const newConfig = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), next.config)
-      if (this.checkEmbeddingModelChange(existing, oldConfig, newConfig)) {
-        await store.putBase(next)
-        await this.scheduleBackfill(id)
-        return next
+    let backfill = false
+    const next = await store.patchBase(id, current => {
+      const updated: KnowledgeBase = {
+        ...current,
+        name: request.name?.trim() || current.name,
+        description: request.description?.trim() ?? current.description,
+        ...(group !== undefined ? { group: group || undefined } : {}),
+        ...(patch ? { config: mergeBaseConfig(current.config, patch) } : {}),
+        updatedAt: Date.now(),
       }
-    }
-    await store.putBase(next)
+      if (patch) backfill = this.checkEmbeddingModelChange(current, this.getConfigFor(id),
+        resolveConfigFor(this.baseConfig, store.getConfigOverrides(), updated.config))
+      return updated
+    })
+    if (!next) throw new NotFoundError('knowledge base not found')
+    if (patch) this.access.clear()
+    if (backfill) await this.scheduleBackfill(id)
     return next
   }
 
@@ -2538,18 +2526,15 @@ export class KnowledgeService extends Service {
     continuation?: SharePointSource['continuation'],
   ): Promise<void> {
     const store = this.requireStore()
-    const current = store.getBase(baseId)
-    if (current?.config?.sharepoint === undefined) return
-    const nextSource: SharePointSource = {
-      ...current.config.sharepoint,
-      continuation,
-      ...(deltaToken !== undefined ? { deltaToken, directorySids: this.authService.usesDirectorySids } : {}),
-      lastSync,
-    }
-    await store.putBase({
-      ...current,
-      config: { ...current.config, sharepoint: nextSource },
-      updatedAt: Date.now(),
+    await store.patchBase(baseId, current => {
+      if (!current.config?.sharepoint) return undefined
+      const nextSource: SharePointSource = {
+        ...current.config.sharepoint,
+        continuation,
+        ...(deltaToken !== undefined ? { deltaToken, directorySids: this.authService.usesDirectorySids } : {}),
+        lastSync,
+      }
+      return { ...current, config: { ...current.config, sharepoint: nextSource }, updatedAt: Date.now() }
     })
   }
 
@@ -2607,7 +2592,8 @@ export class KnowledgeService extends Service {
     if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
-    const title = existing?.title ?? input.name
+    const title = existing && existing.title !== existing.fileName ? existing.title : input.name
+    const mimeType = mimeTypeForFileName(input.name, input.mimeType)
     this.indexing.set(documentId, { baseId: input.baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let candidatePath: string | undefined
     let placeholder = false
@@ -2618,7 +2604,7 @@ export class KnowledgeService extends Service {
           || current.sharePointDriveId !== input.driveId || current.sharePointItemId !== input.itemId))) {
           throw new Error('document_generation_target_missing')
         }
-        if (current && current.sourceHash === sourceHash && hasCompleteIndex(current)) {
+        if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
           if (!sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath) {
             await store.putDocument({ ...current, acl: input.acl, sharePointPath: input.relPath, updatedAt: Date.now() })
           }
@@ -2639,7 +2625,6 @@ export class KnowledgeService extends Service {
       })
       if (!marker) return { documentId, action: 'unchanged' }
       signal.throwIfAborted()
-      const mimeType = mimeTypeForFileName(input.name, input.mimeType)
       // A versioned path lets the database pointer change atomically with
       // the ACL and chunks. Never overwrite a file held by an older reader.
       candidatePath = await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
@@ -2648,17 +2633,17 @@ export class KnowledgeService extends Service {
       })
       if (!extracted.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(input.baseId)
-      const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, marker.title, extracted.text,
+      const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, title, extracted.text,
         config, this.processingChunks(extracted, config), undefined, signal, extracted.processing.revision)
       if (embeddingError !== undefined) throw new Error('SharePoint embedding failed')
       const grant = input.refreshGrant ? await input.refreshGrant() : input.acl
       await this.withBaseWriteLock(input.baseId, async () => {
         signal.throwIfAborted()
         const contentHash = sha256(extracted.text)
-        this.assertUniqueContent(input.baseId, contentHash, documentId)
+        // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
         await this.publishGeneration(store, {
-          ...rest, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
+          ...rest, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant,
@@ -2755,7 +2740,7 @@ export class KnowledgeService extends Service {
     groups.delete(from)
     groups.add(trimmed)
     for (const base of store.listBases()) {
-      if (base.group === from) await store.putBase({ ...base, group: trimmed, updatedAt: Date.now() })
+      if (base.group === from) await store.patchBase(base.id, row => row.group === from ? { ...row, group: trimmed, updatedAt: Date.now() } : undefined)
     }
     await store.setGroups([...groups])
     return [...groups].sort((a, b) => a.localeCompare(b))
@@ -2766,7 +2751,7 @@ export class KnowledgeService extends Service {
     const groups = store.getGroups().filter(group => group !== name)
     await store.setGroups(groups)
     for (const base of store.listBases()) {
-      if (base.group === name) await store.putBase({ ...base, group: undefined, updatedAt: Date.now() })
+      if (base.group === name) await store.patchBase(base.id, row => row.group === name ? { ...row, group: undefined, updatedAt: Date.now() } : undefined)
     }
   }
 
@@ -7800,7 +7785,7 @@ export class KnowledgeService extends Service {
       if (input.placeholderId !== undefined && store.getDocument(input.placeholderId) === undefined) {
         throw new Error('document no longer exists (deleted while indexing)')
       }
-      this.assertUniqueContent(input.baseId, contentHash, input.placeholderId)
+      if (!input.sharePointItemId) this.assertUniqueContent(input.baseId, contentHash, input.placeholderId)
       const docId = input.placeholderId ?? input.documentId ?? crypto.randomUUID()
       const prior = input.placeholderId !== undefined ? store.getDocument(docId) : undefined
       const createdAt = prior?.createdAt ?? Date.now()
@@ -8322,8 +8307,7 @@ export class KnowledgeService extends Service {
   /** Bump the base's updatedAt so the data view's "更新于" stays meaningful. */
   private async touchBase(baseId: string): Promise<void> {
     const store = this.requireStore()
-    const base = store.getBase(baseId)
-    if (base !== undefined) await store.putBase({ ...base, updatedAt: Date.now() })
+    await store.patchBase(baseId, base => ({ ...base, updatedAt: Date.now() }))
   }
 
   private requireStore(): Store {

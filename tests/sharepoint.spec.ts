@@ -185,6 +185,24 @@ const toUser = (id: string, groups: string[] = []): SessionUser => ({
 })
 
 describe('SharePoint Graph ingestion', () => {
+  it('keeps identical drive items separate and republishes renamed context with its new grant', async () => {
+    const service = await mountService({ adMockFile: await adUserFile() })
+    const { id: baseId } = await service.createBase({ name: 'items' })
+    const host = (service as unknown as { sharePointHost(baseId: string, drive: string): SharePointSyncHost }).sharePointHost(baseId, 'drive')
+    const ingest = (itemId: string, name: string, principal: string) => host.ingest({
+      baseId, driveId: 'drive', itemId, name, relPath: name, bytes: Buffer.from('identical'),
+      acl: [{ kind: 'user', principal, permission: 'read' }],
+    })
+    const a = await ingest('A', 'private.md', 'alice')
+    const b = await ingest('B', 'separate.md', 'bob')
+    expect(a.documentId).not.toBe(b.documentId)
+    expect((await ingest('A', 'renamed.txt', 'bob')).action).toBe('updated')
+    const current = service.getDocument(a.documentId)
+    expect(current).toMatchObject({ title: 'renamed.txt', fileName: 'renamed.txt', acl: [{ principal: 'bob' }] })
+    expect(service.listChunks(a.documentId)[0].context).toBe('renamed.txt')
+    expect(service.getDocument(b.documentId).fileName).toBe('separate.md')
+  })
+
   it('publishes new permissions, raw content and passages together for a changed Graph item', async () => {
     const service = await mountService({ adMockFile: await adUserFile() })
     const base = await service.createBase({ name: 'Changes' })
@@ -332,7 +350,7 @@ describe('SharePoint Graph ingestion', () => {
     const call = async (method: string, path: string, body?: unknown, cookieOverride?: string): Promise<{ status: number; body: { ok: boolean; value?: unknown; error?: { code: string; message: string } } }> => {
       const response = await fetch(`${root}${path}`, {
         method,
-        headers: { cookie: cookieOverride ?? cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        headers: { 'x-dsh-knowledge-management': '1', cookie: cookieOverride ?? cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       })
       return { status: response.status, body: await response.json() as { ok: boolean; value?: unknown; error?: { code: string; message: string } } }

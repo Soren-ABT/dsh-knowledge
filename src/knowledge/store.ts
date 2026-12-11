@@ -14,6 +14,7 @@
  * @module dsh-knowledge/knowledge/store
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -180,6 +181,8 @@ export interface Store {
   listBases(): KnowledgeBase[]
   getBase(id: string): KnowledgeBase | undefined
   putBase(base: KnowledgeBase): Promise<void>
+  patchBase(id: string, patch: (base: KnowledgeBase) => KnowledgeBase | undefined): Promise<KnowledgeBase | undefined>
+  withDraftBase<T>(base: KnowledgeBase, work: () => Promise<T>): Promise<T>
   deleteBase(id: string): Promise<void>
 
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
@@ -520,8 +523,25 @@ class DomainStore implements Store {
     return [...this.bases.entries()].map(([, value]) => value)
   }
 
+  private readonly draft = new AsyncLocalStorage<KnowledgeBase>()
+  withDraftBase<T>(base: KnowledgeBase, work: () => Promise<T>): Promise<T> {
+    return this.draft.run(base, work)
+  }
+
   getBase(id: string): KnowledgeBase | undefined {
-    return this.bases.get(id)
+    const pending = this.draft.getStore()
+    return this.bases.get(id) ?? (pending?.id === id ? pending : undefined)
+  }
+
+  patchBase(id: string, patch: (base: KnowledgeBase) => KnowledgeBase | undefined): Promise<KnowledgeBase | undefined> {
+    // Re-read inside the queue, including on retry. Only explicit creation
+    // can insert a base. A late update must never undo another patch or delete.
+    return this.metadata.run(async () => {
+      const current = this.bases.get(id)
+      const next = current && patch(current)
+      if (next) await this.bases.put(id, next)
+      return next
+    })
   }
 
   putBase(base: KnowledgeBase): Promise<void> {
@@ -1192,8 +1212,21 @@ class MemoryStore implements Store {
     return [...this.bases.values()]
   }
 
+  private readonly draft = new AsyncLocalStorage<KnowledgeBase>()
+  withDraftBase<T>(base: KnowledgeBase, work: () => Promise<T>): Promise<T> {
+    return this.draft.run(base, work)
+  }
+
   getBase(id: string): KnowledgeBase | undefined {
-    return this.bases.get(id)
+    const pending = this.draft.getStore()
+    return this.bases.get(id) ?? (pending?.id === id ? pending : undefined)
+  }
+
+  async patchBase(id: string, patch: (base: KnowledgeBase) => KnowledgeBase | undefined): Promise<KnowledgeBase | undefined> {
+    const current = this.bases.get(id)
+    const next = current && patch(current)
+    if (next) this.bases.set(id, next)
+    return next
   }
 
   async putBase(base: KnowledgeBase): Promise<void> {
@@ -1267,7 +1300,7 @@ class MemoryStore implements Store {
 
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined {
     const doc = this.documents.get(docId)
-    return doc !== undefined && this.bases.has(doc.baseId) ? this.staged.get(docId) : undefined
+    return doc !== undefined && !!this.getBase(doc.baseId) ? this.staged.get(docId) : undefined
   }
 
   async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { validate?: () => void; expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
@@ -1293,7 +1326,7 @@ class MemoryStore implements Store {
 
   private assertGenerationTarget(doc: KnowledgeDocument): void {
     const current = this.documents.get(doc.id)
-    if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || !this.bases.has(doc.baseId)) {
+    if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || !this.getBase(doc.baseId)) {
       throw new Error('document_generation_target_missing')
     }
   }
@@ -1443,7 +1476,7 @@ class MemoryStore implements Store {
     let removed = 0
     const resume: string[] = []
     for (const [id, doc] of [...this.documents.entries()]) {
-      if (!this.bases.has(doc.baseId)) {
+      if (!this.getBase(doc.baseId)) {
         await this.deleteChunks(id)
         this.documents.delete(id)
         removed += 1

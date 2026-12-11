@@ -1120,16 +1120,33 @@ describe('KnowledgeService', () => {
     expect(sourceDocs).toHaveLength(2) // source is left untouched
   })
 
+  it('preserves a concurrent access revocation during group registration and never recreates a deleted base', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'live', config: { shared: true } })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    vi.spyOn(store, 'setGroups').mockImplementationOnce(async () => { await service.renameBase(base.id, { config: { shared: false } }) })
+    await service.renameBase(base.id, { group: 'new' })
+    expect(store.getBase(base.id)?.config?.shared).toBe(false)
+    vi.spyOn(store, 'setGroups').mockImplementationOnce(async () => { await service.deleteBase(base.id) })
+    await expect(service.renameBase(base.id, { group: 'other' })).rejects.toThrow()
+    expect(store.getBase(base.id)).toBeUndefined()
+  })
+
   it('retains the source and removes a failed restore when the selected model rejects the work', async () => {
     const service = await mountService()
     const source = await service.createBase({ name: 'before' })
     await service.addTextDocument({ baseId: source.id, title: 'keep', content: 'retained source' })
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'no model' }, { status: 400 })))
+    let exposed: boolean | undefined
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      exposed = service.listBases().some(base => base.name === 'failed')
+      return Response.json({ error: 'no model' }, { status: 400 })
+    }))
     onTestFinished(() => { vi.unstubAllGlobals() })
     await expect(service.restoreBase(source.id, 'failed', {
       embeddingProvider: 'openai', embeddingBaseUrl: 'http://127.0.0.1:1', embeddingModel: 'missing',
     })).rejects.toThrow('restore failed')
     expect(service.listDocuments(source.id)).toHaveLength(1)
+    expect(exposed).toBe(false)
     expect(service.listBases().some(base => base.name === 'failed')).toBe(false)
   })
 
