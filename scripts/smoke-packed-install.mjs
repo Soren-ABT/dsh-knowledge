@@ -161,6 +161,9 @@ async function main() {
       timeout: 10 * 60_000,
     })
 
+    const installedGuides = join(profiles, 'web', 'node_modules', packed.name, 'scripts', 'check-guides.mjs')
+    run(process.execPath, [installedGuides], { env, stdio: 'inherit' })
+
     child = spawn(dsh, [...dshPrefix, '--profile', 'web', '--no-open', '--port', String(port)], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
