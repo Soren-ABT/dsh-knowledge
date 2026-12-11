@@ -102,6 +102,30 @@ async function mountService(): Promise<KnowledgeServiceType> {
 }
 
 describe('embedding hash reuse (Cherry decision A4)', () => {
+  it('isolates equal-width remote encoders by endpoint for checkpoint reuse and multi-base queries', async () => {
+    const service = await mountService()
+    const create = (url: string) => service.createBase({ name: url, config: {
+      embeddingProvider: 'openai', embeddingModel: 'same-name', embeddingBaseUrl: url,
+    } })
+    const first = await create('https://first.invalid/v1')
+    const second = await create('https://second.invalid/v1')
+    const add = (baseId: string) => service.addTextDocument({ baseId, title: 'same', content: 'identical bytes' })
+    const a = await add(first.id)
+    embedTextsMock.mockClear()
+    const b = await add(second.id)
+    expect(embedTextsMock).toHaveBeenCalledTimes(1)
+    expect(service.listChunks(a.id)[0]?.embeddingModel).not.toBe(service.listChunks(b.id)[0]?.embeddingModel)
+    await expect(service.renameBase(first.id, { config: { embeddingBaseUrl: 'https://second.invalid/v1' } })).rejects.toThrow()
+    embedTextsMock.mockClear()
+    const single = await service.search({ query: 'only first', baseIds: [first.id], mode: 'vector' })
+    expect(single.hits.map(hit => hit.docId)).toEqual([a.id])
+    expect(embedTextsMock.mock.calls[0]?.[1]).toBe('https://first.invalid/v1')
+    embedTextsMock.mockClear()
+    const both = await service.search({ query: 'both encoders', baseIds: [first.id, second.id], mode: 'vector' })
+    expect(new Set(both.hits.map(hit => hit.docId))).toEqual(new Set([a.id, b.id]))
+    expect(embedTextsMock.mock.calls.map(call => call[1]).sort()).toEqual(['https://first.invalid/v1', 'https://second.invalid/v1'])
+  })
+
   it.each([false, true])('rebuilds markup-only documents without embedding discarded text (semantic=%s)', async semanticChunk => {
     const service = await mountService()
     const base = await service.createBase({ name: 'markup', config: {
@@ -223,7 +247,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(modelSwitchTexts.length).toBeGreaterThan(0)
     // The rebuilt base indexes with the new model key.
     const chunk = service.listChunks(rebuiltDoc.id)[0]
-    expect(chunk.embeddingModel).toBe('openai:m2')
+    expect(chunk.embeddingModel).toMatch(/^openai:m2@[\da-f]{64}$/)
   })
 
   it('enables a model on a BM25-only base in place (Cherry enable-in-place backfill)', async () => {
@@ -240,7 +264,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(embedTextsMock).toHaveBeenCalled()
     const doc = service.listDocuments(base.id)[0]
     const chunk = service.listChunks(doc.id)[0]
-    expect(chunk.embeddingModel).toBe('openai:m9')
+    expect(chunk.embeddingModel).toMatch(/^openai:m9@[\da-f]{64}$/)
   })
 
   it('rejects paused backfill before persistence and embeds the stored leaves of an offline tree', async () => {
@@ -260,7 +284,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     await service.resumeAllProcessing()
     await service.renameBase(base.id, { config: patch })
     await service.waitForIdle()
-    expect(service.listChunks(doc.id)[0]?.embeddingModel).toBe('openai:m9')
+    expect(service.listChunks(doc.id)[0]?.embeddingModel).toMatch(/^openai:m9@[\da-f]{64}$/)
   })
 
   it('reuses vectors across documents with identical chunk text', async () => {
@@ -293,7 +317,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const sharedB = chunksB.find(c => c.text.includes('shared paragraph'))
     const sharedA = chunksA.find(c => c.text.includes('shared paragraph'))
     expect(sharedB?.embedding).toEqual(sharedA?.embedding)
-    expect(sharedB?.embeddingModel).toBe('openai:m1')
+    expect(sharedB?.embeddingModel).toMatch(/^openai:m1@[\da-f]{64}$/)
   })
 
   it('reuses across bases when the model matches', async () => {

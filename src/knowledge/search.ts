@@ -1,4 +1,4 @@
-import type { EmbeddingRuntime } from './embedding-runtime.js'
+import { embeddingKey, EmbeddingChangedError, type EmbeddingRuntime } from './embedding-runtime.js'
 import { documentHeaders } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
@@ -65,22 +65,46 @@ export class KnowledgeSearch {
 
     const variants = normalizeQueryVariants(query, request.queries)
     const allowRerank = execution.rerank !== 'skip'
-    if (variants.length === 1) {
-      return this.searchSingle({ ...request, query, queries: undefined }, allowRerank, startedAt, execution.signal, execution.deadlineAt, execution.accepts)
-    }
-
-    const config = this.getConfigFor(request.baseId)
+    const store = this.getStore()
+    const scope = request.baseId ? [request.baseId] : [...new Set(request.baseIds ?? store.listBases().map(base => base.id))]
+    const config = this.getConfigFor(scope.length === 1 ? scope[0] : request.baseId)
     const requestedMode = request.mode ?? config.searchMode
+    if (!scope.length) return emptySearchResult(query, requestedMode, Date.now() - startedAt)
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
-    const subTopK = Math.min(50, Math.max(topK * 2, 12))
-    const results = await Promise.all(variants.map(variant => this.searchSingle({
-      ...request,
-      query: variant,
-      queries: undefined,
-      topK: subTopK,
-    }, false, startedAt, execution.signal, execution.deadlineAt, execution.accepts)))
-    throwIfAborted(execution.signal)
-    return this.finishMultiQuerySearch(config, query, requestedMode, results, topK, request.threshold, startedAt, allowRerank, execution.signal, execution.accepts)
+    // Even two same-width encoders can represent unrelated vector spaces.
+    // Resolve the effective provider per base, embed once per encoder/query
+    // and fuse rankings only after scoring within the appropriate space.
+    const groups = new Map<string | undefined, { ids: string[]; encoder: KnowledgeConfig }>()
+    for (const id of scope) {
+      if (!store.getBase(id)) continue
+      const encoder = requestedMode === 'lexical' ? config : this.getConfigFor(id)
+      const key = requestedMode === 'lexical' ? undefined : embeddingKey(encoder, this.runtimeFor?.(encoder))
+      if (requestedMode === 'vector' && !key) continue
+      const group = groups.get(key) ?? { ids: [], encoder }
+      group.ids.push(id)
+      groups.set(key, group)
+    }
+    if (!groups.size) return emptySearchResult(query, requestedMode, Date.now() - startedAt)
+    const single = variants.length === 1 && groups.size === 1
+    const groupTopK = single ? topK : Math.min(50, Math.max(topK * 2, 12))
+    const tasks = [...groups.values()].flatMap(({ ids, encoder }) => variants.map(variant => () => this.searchSingle({
+      ...request, query: variant, queries: undefined, mode: requestedMode, topK: groupTopK,
+      baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
+    }, single && allowRerank, startedAt, config, encoder, execution.signal, execution.deadlineAt, execution.accepts)))
+    if (single) return tasks[0]!()
+    const results: SearchResult[] = []
+    // Bound query/endpoint fan-out even with a large heterogeneous catalog.
+    for (let i = 0; i < tasks.length; i += 4) {
+      results.push(...await Promise.all(tasks.slice(i, i + 4).map(run => run())))
+      throwIfAborted(execution.signal)
+    }
+    const merged = await this.finishMultiQuerySearch(config, query, requestedMode, results, topK, request.threshold,
+      startedAt, allowRerank, execution.signal, execution.accepts)
+    let total = 0
+    for (let i = 0; i < results.length; i += variants.length) {
+      total += Math.max(...results.slice(i, i + variants.length).map(value => value.total))
+    }
+    return { ...merged, total }
   }
 
   /** One retrieval pass. Multi-query orchestration lives in search() so each
@@ -89,6 +113,8 @@ export class KnowledgeSearch {
     request: SearchRequest,
     allowRerank: boolean,
     startedAt: number,
+    config: KnowledgeConfig,
+    encoder: KnowledgeConfig,
     signal?: AbortSignal,
     deadlineAt?: number,
     accepts?: SearchExecutionOptions['accepts'],
@@ -96,7 +122,6 @@ export class KnowledgeSearch {
     throwIfAborted(signal)
     throwIfDeadline(deadlineAt)
     const store = this.getStore()
-    const config = this.getConfigFor(request.baseId)
     const query = request.query.trim()
     if (query.length === 0) return emptySearchResult(query, request.mode ?? config.searchMode, 0)
     const requestedMode = request.mode ?? config.searchMode
@@ -111,6 +136,7 @@ export class KnowledgeSearch {
     }
 
     const threshold = request.threshold ?? config.similarityThreshold
+    const key = requestedMode === 'lexical' ? undefined : embeddingKey(encoder, this.runtimeFor?.(encoder))
 
     // Both retrieval paths apply the same document selection before their
     // candidate limits, so excluded rows cannot consume retrieval seats.
@@ -141,8 +167,8 @@ export class KnowledgeSearch {
             .catch((error: unknown) => ({ error }))
         : undefined
 
-      const queryVector = (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && config.embeddingProvider !== 'none'
-        ? await this.embedQuery(config, query, signal)
+      const queryVector = (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && key !== undefined
+        ? await this.embedQuery(encoder, query, signal)
         : undefined
 
       const useVector = queryVector !== undefined && requestedMode !== 'lexical'
@@ -162,7 +188,7 @@ export class KnowledgeSearch {
       if (useVector) {
         vectorAttempted = true
         try {
-          vec = await lane.vector(queryVector!, scope, poolSize, documentFilter, deadlineAt)
+          vec = await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt)
           vectorSucceeded = true
           vectorReturned = vec.hits.length
           total = Math.max(total, vec.total)
@@ -171,7 +197,7 @@ export class KnowledgeSearch {
           vectorError = retrievalErrorCode(error)
           this.warn(`vector retrieval failed, using lexical retrieval: ${safeErrorMessage(error)}`)
         }
-      } else if (requestedMode !== 'lexical' && config.embeddingProvider !== 'none' && queryVector === undefined) {
+      } else if (requestedMode !== 'lexical' && key !== undefined && queryVector === undefined) {
         vectorError = 'embedding_unavailable'
       }
 
@@ -245,17 +271,18 @@ export class KnowledgeSearch {
         ? request.baseIds.flatMap(id => store.listChunks(id))
         : store.listBases().flatMap(base => store.listChunks(base.id)))
       .filter(chunk => (allowed === undefined || allowed.has(chunk.docId)) && !excluded.has(chunk.docId))
+      .filter(chunk => requestedMode !== 'vector' || (key !== undefined && chunk.embeddingModel === key))
     if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0)
 
     const byId = new Map(chunks.map(chunk => [chunk.id, chunk]))
     const candidates = chunks.map(chunk => ({
       id: chunk.id,
       text: searchTextOf(chunk),
-      embedding: chunk.embedding,
+      embedding: key && chunk.embeddingModel === key ? chunk.embedding : undefined,
     }))
 
-    const queryVector = requestedMode !== 'lexical' && config.embeddingProvider !== 'none'
-      ? await this.embedQuery(config, query, signal)
+    const queryVector = requestedMode !== 'lexical' && key !== undefined
+      ? await this.embedQuery(encoder, query, signal)
       : undefined
 
     // Retrieval produces a candidate pool; rerank (if configured) re-scores it
@@ -274,7 +301,7 @@ export class KnowledgeSearch {
       requestedMode,
       { attempted: true, succeeded: true, returnedCount: ranked.filter(hit => hit.lexicalScore !== undefined).length },
       {
-        attempted: requestedMode !== 'lexical' && config.embeddingProvider !== 'none',
+        attempted: requestedMode !== 'lexical' && key !== undefined,
         succeeded: queryVector !== undefined,
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
@@ -400,7 +427,8 @@ export class KnowledgeSearch {
   private async embedQuery(config: KnowledgeConfig, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
     const runtime = this.runtimeFor?.(config)
     if (runtime && !runtime.unchanged()) throw new Error('Local embedding files changed. Reopen the runtime before searching.')
-    const cacheKey = `${runtime?.identity ?? ''}\u0000${config.embeddingProvider}\u0000${config.embeddingBaseUrl}\u0000${config.embeddingModel}\u0000${query}`
+    const identity = embeddingKey(config, runtime)
+    const cacheKey = JSON.stringify([identity, query])
     const cached = queryVectorCache.get(cacheKey)
     if (cached !== undefined) return [...cached]
     try {
@@ -408,6 +436,7 @@ export class KnowledgeSearch {
         config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal, undefined, runtime, 'query',
       )
       throwIfAborted(signal)
+      if (identity !== embeddingKey(config, this.runtimeFor?.(config))) throw new EmbeddingChangedError()
       cacheQueryVector(cacheKey, vector)
       return vector
     } catch (error) {

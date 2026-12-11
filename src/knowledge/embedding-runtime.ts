@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { DEFAULT_LOCAL_MODEL } from './embed.js'
 import type { KnowledgeConfig } from './types.js'
 
 /** Keep the inference binding on the service which owns these workers. */
@@ -58,4 +59,32 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
   }
   if (!unchanged()) throw new Error('Embedding files changed while the local runtime was opening')
   return { identity: hash.digest('hex'), settings, unchanged }
+}
+
+/** Canonicalize the public endpoint. Never persist credentials with a chunk. */
+export function encoderEndpoint(config: KnowledgeConfig): string {
+  const raw = config.embeddingBaseUrl.trim() || (config.embeddingProvider === 'ollama' ? 'http://127.0.0.1:11434' : '')
+  let address = raw
+  try {
+    const url = new URL(raw)
+    url.username = url.password = url.hash = ''
+    url.pathname = url.pathname.replace(/\/+$/, '')
+    url.searchParams.sort()
+    address = url.href
+  } catch { /* Invalid endpoints cannot embed. Still isolate their cache. */ }
+  return createHash('sha256').update(address).digest('hex')
+}
+
+export class EmbeddingChangedError extends Error {
+  constructor() { super('Embedding files changed. Reopen the runtime and rebuild the affected documents.') }
+}
+
+/** The tag is shared by checkpoint reuse, query routing and publication. */
+export function embeddingKey(config: KnowledgeConfig, runtime?: EmbeddingRuntime): string | undefined {
+  if (config.embeddingProvider === 'none') return undefined
+  const model = config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? DEFAULT_LOCAL_MODEL : '')
+  if (!model) return undefined
+  if (config.embeddingProvider !== 'local') return `${config.embeddingProvider}:${model}@${encoderEndpoint(config)}`
+  if (runtime && !runtime.unchanged()) throw new EmbeddingChangedError()
+  return `local:${model}${runtime ? '@' + runtime.identity : ''}`
 }

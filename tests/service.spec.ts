@@ -1,3 +1,4 @@
+import { embeddingKey } from '../src/knowledge/embedding-runtime.js'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -500,14 +501,12 @@ describe('KnowledgeService', () => {
 
   it('propagates owner cancellation through remote embedding without lexical fallback', async () => {
     const service = await mountService()
-    const base = await service.createBase({ name: 'embedding-abort' })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
+    const base = await service.createBase({ name: 'embedding-abort', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'https://embedding.invalid',
+      embeddingModel: 'embedding-model', searchMode: 'vector',
+    } })
     await service.addTextDocument({ baseId: base.id, title: 'doc', content: 'alpha cancellation evidence' })
-    await service.setConfig({
-      embeddingProvider: 'openai',
-      embeddingBaseUrl: 'https://embedding.invalid',
-      embeddingModel: 'embedding-model',
-      searchMode: 'vector',
-    })
     let markStarted!: () => void
     const started = new Promise<void>(resolve => { markStarted = resolve })
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
@@ -609,10 +608,10 @@ describe('KnowledgeService', () => {
     }
     const store = (service as unknown as { store: Store }).store
     const catalogIds = catalogs.map(doc => doc.id)
-    await store.putChunkBatch(store.listChunks(base.id).map(chunk => ({
-      ...chunk, embedding: catalogIds.includes(chunk.docId) ? [1, 0] : [0.9, 0.1],
-    })))
     await store.setConfigOverrides({ embeddingProvider: 'openai', embeddingBaseUrl: 'https://embed.invalid', embeddingModel: 'test', mmrDiversity: 0.5 })
+    await store.putChunkBatch(store.listChunks(base.id).map(chunk => ({
+      ...chunk, embeddingModel: embeddingKey(service.getConfigFor(base.id)), embedding: catalogIds.includes(chunk.docId) ? [1, 0] : [0.9, 0.1],
+    })))
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ embedding: [1, 0] }] }))))
     try {
       for (const mode of ['lexical', 'vector', 'hybrid', 'auto'] as const) {

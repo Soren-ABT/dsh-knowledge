@@ -1,3 +1,4 @@
+import { embeddingKey } from '../src/knowledge/embedding-runtime.js'
 import { describe, expect, it, vi } from 'vitest'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { FakeTable } from './helpers/memory-kv-table.js'
@@ -637,11 +638,11 @@ describe('DomainStore wiring', () => {
           rawText: doc.text, charCount: doc.text.length, chunkCount: 1, createdAt: 10, updatedAt: 20,
         })
       }
+      await store.setConfigOverrides({ embeddingProvider: 'openai', embeddingBaseUrl: 'https://embed.invalid', embeddingModel: 'test', mmrDiversity: 0.5 })
       await store.putChunkBatch(documents.map(doc => ({
         id: `${doc.id}-chunk`, docId: doc.id, baseId: doc.baseId, index: 0,
-        text: doc.text, context: doc.title, embedding: doc.vector, embeddingModel: 'openai:test',
+        text: doc.text, context: doc.title, embedding: doc.vector, embeddingModel: embeddingKey(service.getConfigFor(doc.baseId)),
       })))
-      await store.setConfigOverrides({ embeddingProvider: 'openai', embeddingBaseUrl: 'https://embed.invalid', embeddingModel: 'test', mmrDiversity: 0.5 })
       const httpFetch = fetch
       vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ embedding: [1, 0] }] }))))
 
@@ -990,15 +991,19 @@ describe('directory sync lifecycle', () => {
 
 describe('local-path import source tracking', () => {
   const decode = (bytes: Uint8Array | null): string => bytes !== null ? new TextDecoder().decode(bytes) : ''
+  const teardowns = new WeakMap<KnowledgeService, () => Promise<void>>()
   const mount = async (dir: string, domain = fakeDomain()): Promise<KnowledgeService> => {
     const ctx = new Context()
     ctx.provide('webServer', { routes: [], register: () => () => {} })
     ctx.provide('storageDomain', { open: async () => domain })
-    await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
-    return ctx.get('knowledge') as KnowledgeService
+    const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+    const service = ctx.get('knowledge') as KnowledgeService
+    teardowns.set(service, async () => { await fiber.dispose() })
+    return service
   }
   const closeStore = async (service: KnowledgeService): Promise<void> => {
-    await (service as unknown as { store: { close(): Promise<void> } }).store.close()
+    await teardowns.get(service)?.()
+    teardowns.delete(service)
   }
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store

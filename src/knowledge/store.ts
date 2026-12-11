@@ -203,7 +203,7 @@ export interface Store {
   discardStagedDocumentGeneration(docId: string): Promise<void>
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined
   /** Publish complete chunks + recovery metadata, then persist the document row. */
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void>
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { validate?: () => void; expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void>
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
@@ -702,8 +702,9 @@ class DomainStore implements Store {
     return this.writeDocuments(async () => { this.chunkDb.discardStagedDocumentGeneration(docId) })
   }
 
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { validate?: () => void; expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
     return this.writeDocuments(async () => {
+      options?.validate?.()
       const current = this.chunkDb.getDocumentRow(options?.replace?.id ?? doc.id)
       if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== (options?.replace?.createdAt ?? doc.createdAt) || this.getBase(doc.baseId) === undefined) {
         throw new Error('document_generation_target_missing')
@@ -1263,7 +1264,8 @@ class MemoryStore implements Store {
     return doc !== undefined && this.bases.has(doc.baseId) ? this.staged.get(docId) : undefined
   }
 
-  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
+  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: { validate?: () => void; expectedUpdatedAt?: number; replace?: Pick<KnowledgeDocument, 'id' | 'createdAt'> }): Promise<void> {
+    options?.validate?.()
     const replaced = options?.replace
     if (replaced && (this.documents.has(doc.id) || replaced.id === doc.id)) throw new Error('document_changed_during_replacement')
     this.assertGenerationTarget(replaced ? { ...doc, ...replaced } : doc)

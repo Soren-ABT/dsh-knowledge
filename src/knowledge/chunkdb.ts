@@ -253,6 +253,8 @@ export interface LaneResult {
 
 /** Document selection shared by lexical and vector candidate retrieval. */
 export interface RetrievalDocumentFilter {
+  /** A query vector is comparable only within its generating model. */
+  readonly encoder?: string
   /** Absent means unrestricted; an empty array matches no documents. */
   readonly docIds?: readonly string[]
   /** Exact ids removed before counting, scoring, or limiting candidates. */
@@ -1687,11 +1689,15 @@ export class ChunkDatabase implements RetrievalLane {
       for (const [docId, doc] of cache.documents) {
         if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
         if (!visible(docId)) continue
-        total += doc.count
+        if (filter?.encoder === undefined) total += doc.count
         const segment = doc.widths.get(query.length)
         if (!segment) continue
         for (let i = 0; i < segment.ids.length; i++) {
           if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
+          if (filter?.encoder !== undefined) {
+            if (segment.models[i] !== filter.encoder) continue
+            total++
+          }
           const id = segment.ids[i]!
           if (candidates) candidates.offer(id, -hamming(signs, segment.signs!, i))
           else top.offer(id, cosineFloat32(query, segment.vectors![i]!, queryNorm, segment.norms![i]!))
@@ -1704,10 +1710,11 @@ export class ChunkDatabase implements RetrievalLane {
         for (let i = 0; i < ids.length; i += 400) {
           throwIfDeadlineExpired(deadlineAt)
           const batch = ids.slice(i, i + 400)
-          const sql = `SELECT chunk_id, base_id, doc_id, embedding FROM chunk WHERE chunk_id IN (${batch.map(() => '?').join(',')})`
-          const rows = this.db.prepare(sql).iterate(...batch) as Iterable<{ chunk_id: string; base_id: string; doc_id: string; embedding: Buffer }>
+          const sql = `SELECT chunk_id, base_id, doc_id, embedding_model, embedding FROM chunk WHERE chunk_id IN (${batch.map(() => '?').join(',')})`
+          const rows = this.db.prepare(sql).iterate(...batch) as Iterable<{ chunk_id: string; base_id: string; doc_id: string; embedding_model: string | null; embedding: Buffer }>
           for (const row of rows) {
-            if (row.base_id !== baseId || !visible(row.doc_id)) continue
+            if (row.base_id !== baseId || !visible(row.doc_id)
+              || (filter?.encoder !== undefined && row.embedding_model !== filter.encoder)) continue
             const vector = decodeEmbeddingFloat32(row.embedding)
             if (vector?.length === query.length) top.offer(row.chunk_id, cosineFloat32(query, vector, queryNorm))
           }
@@ -1717,7 +1724,7 @@ export class ChunkDatabase implements RetrievalLane {
     const hits: LaneHit[] = []
     for (const candidate of top.winners()) {
       const chunk = this.getChunk(candidate.id)
-      if (chunk && scope.has(chunk.baseId) && visible(chunk.docId)) hits.push({ ...chunk, score: candidate.score })
+      if (chunk && scope.has(chunk.baseId) && visible(chunk.docId) && (filter?.encoder === undefined || chunk.embeddingModel === filter.encoder)) hits.push({ ...chunk, score: candidate.score })
     }
     return { total, hits }
   }
@@ -1734,16 +1741,16 @@ export class ChunkDatabase implements RetrievalLane {
     }
     if (cache.complete) return cache
     const resume = cache.lastRow !== undefined
-    const sql = `SELECT rowid, chunk_id, doc_id, embedding FROM chunk INDEXED BY chunk_base_idx
+    const sql = `SELECT rowid, chunk_id, doc_id, embedding_model, embedding FROM chunk INDEXED BY chunk_base_idx
       WHERE base_id = ? AND embedding IS NOT NULL ${resume ? 'AND rowid > ?' : ''} ORDER BY rowid`
     const rows = this.db.prepare(sql).iterate(baseId, ...(resume ? [cache.lastRow!] : [])) as Iterable<{
-      rowid: number; chunk_id: string; doc_id: string; embedding: Buffer
+      rowid: number; chunk_id: string; doc_id: string; embedding_model: string | null; embedding: Buffer
     }>
     let scanned = 0
     for (const row of rows) {
       if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
       const vector = decodeEmbeddingFloat32(row.embedding)
-      if (vector) cache.append(row.doc_id, row.chunk_id, vector)
+      if (vector) cache.append(row.doc_id, row.chunk_id, vector, row.embedding_model ?? undefined)
       cache.lastRow = row.rowid
     }
     cache.complete = true
@@ -1758,7 +1765,7 @@ export class ChunkDatabase implements RetrievalLane {
     if (!cache.complete) { this.vectorCache.delete(baseId); return }
     cache.remove(docId)
     for (const chunk of chunks) {
-      if (chunk.embedding?.length) cache.append(chunk.docId, chunk.id, Float32Array.from(chunk.embedding))
+      if (chunk.embedding?.length) cache.append(chunk.docId, chunk.id, Float32Array.from(chunk.embedding), chunk.embeddingModel)
     }
     if (cache.compact !== (cache.count > ChunkDatabase.VECTOR_CACHE_LIMIT)) this.vectorCache.delete(baseId)
   }

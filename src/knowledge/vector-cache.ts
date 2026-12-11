@@ -2,6 +2,7 @@
  * size of the rest of a base. During reindex, old and new widths may coexist. */
 interface Segment {
   ids: string[]
+  models: Array<string | undefined>
   vectors?: Float32Array[]
   norms?: number[]
   signs?: Uint8Array
@@ -54,13 +55,13 @@ export class VectorCache {
 
   constructor(readonly version: number, readonly compact: boolean) {}
 
-  append(docId: string, id: string, vector: Float32Array): void {
+  append(docId: string, id: string, vector: Float32Array, model?: string): void {
     if (!vector.length) return
     let doc = this.documents.get(docId)
     if (!doc) this.documents.set(docId, doc = { count: 0, widths: new Map() })
     let segment = doc.widths.get(vector.length)
     if (!segment) {
-      segment = this.compact ? { ids: [], signs: new Uint8Array(Math.ceil(vector.length / 8)) } : { ids: [], vectors: [], norms: [] }
+      segment = this.compact ? { ids: [], models: [], signs: new Uint8Array(Math.ceil(vector.length / 8)) } : { ids: [], models: [], vectors: [], norms: [] }
       doc.widths.set(vector.length, segment)
     }
     if (segment.signs) {
@@ -77,6 +78,7 @@ export class VectorCache {
       segment.norms!.push(magnitude(vector))
     }
     segment.ids.push(id)
+    segment.models.push(model)
     doc.count++
     this.count++
   }

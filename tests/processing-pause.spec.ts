@@ -377,6 +377,38 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
+  it('abandons a multi-batch generation if local weights changed while paused', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-pinned-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    await writeFile(join(dir, 'openvino_model.bin'), 'first')
+    const service = await mountService({ embeddingProvider: 'local', localEmbeddingDevice: 'auto',
+      localEmbeddingLanes: 'cpu:1', ovModelDir: dir, ovPython: process.execPath, embeddingBatchSize: 2, chunkSize: 128 })
+    const base = await service.createBase({ name: 'same-width' })
+    const started = latch()
+    const target = service as unknown as { embedTextsOnce(config: unknown, texts: string[], signal: AbortSignal): Promise<number[][]> }
+    let calls = 0
+    vi.spyOn(target, 'embedTextsOnce').mockImplementation(async (_config, texts, signal) => {
+      if (++calls === 2) {
+        started.resolve()
+        await new Promise<void>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      }
+      return texts.map(() => [0.6, 0.8])
+    })
+    const pending = service.addTextDocument({ baseId: base.id, title: 'pinned',
+      content: Array.from({ length: 90 }, (_, i) => 'Distinct paragraph ' + i + ' testing local embeddings.').join('\n\n') })
+    const rejected = expect(pending).rejects.toThrow(/embedding files changed/i)
+    await started.promise
+    await service.pauseAllProcessing()
+    const dispatchedBeforeResume = calls
+    expect(dispatchedBeforeResume).toBeGreaterThanOrEqual(2)
+    await writeFile(join(dir, 'openvino_model.bin'), 'other')
+    await service.resumeAllProcessing()
+    await rejected
+    expect(calls).toBe(dispatchedBeforeResume)
+    expect(service.stats(base.id).chunkCount).toBe(0)
+  })
+
   it('binds accelerators to their model and worker settings and reopens the pool on a configuration change', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

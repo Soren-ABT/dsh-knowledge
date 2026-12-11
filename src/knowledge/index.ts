@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge
  */
 
-import { fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { EmbeddingChangedError, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -1649,7 +1649,7 @@ export class KnowledgeService extends Service {
     }
     try {
       controller.signal.throwIfAborted()
-      await store.commitDocumentGeneration(next, result.chunks, { expectedUpdatedAt: current.updatedAt })
+      await this.publishGeneration(store, next, result.chunks, { expectedUpdatedAt: current.updatedAt })
     } catch (error) {
       if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
       throw error
@@ -1847,7 +1847,8 @@ export class KnowledgeService extends Service {
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
     if (before.embeddingProvider === 'none' && after.embeddingProvider === 'none') return false
     if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel
-      && (before.embeddingProvider !== 'local' || before.ovModelDir === after.ovModelDir)) return false
+      && (before.embeddingProvider === 'local' ? before.ovModelDir === after.ovModelDir
+        : encoderEndpoint(before) === encoderEndpoint(after))) return false
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
     if (before.embeddingProvider !== 'none' && (before.embeddingProvider === 'local' || before.embeddingModel.trim() !== '')) {
@@ -2609,7 +2610,7 @@ export class KnowledgeService extends Service {
         const contentHash = sha256(extracted.text)
         this.assertUniqueContent(input.baseId, contentHash, documentId)
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
-        await store.commitDocumentGeneration({
+        await this.publishGeneration(store, {
           ...rest, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
@@ -3012,7 +3013,7 @@ export class KnowledgeService extends Service {
         if (quota) await this.chargeStorageQuota(quota, delta)
         try {
           signal.throwIfAborted()
-          await store.commitDocumentGeneration(next, chunks, {
+          await this.publishGeneration(store, next, chunks, {
             replace: { id: old.id, createdAt: old.createdAt }, expectedUpdatedAt: old.updatedAt,
           })
         } catch (error) {
@@ -4597,10 +4598,10 @@ export class KnowledgeService extends Service {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
           this.assertUniqueContent(document.baseId, contentHash, id)
-          await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: markerAt })
+          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt })
         })
       } else {
-        await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: markerAt })
+        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt })
       }
       candidateCommitted = true
       if (quota !== undefined && quotaCredit > 0) {
@@ -7808,7 +7809,7 @@ export class KnowledgeService extends Service {
               : {}),
             updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
           }
-          await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: current.updatedAt })
+          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt })
           return next
         })
       } catch (error) {
@@ -7868,6 +7869,17 @@ export class KnowledgeService extends Service {
     })
   }
 
+  private publishGeneration(store: Store, document: KnowledgeDocument, chunks: KnowledgeChunk[],
+    options?: Parameters<Store['commitDocumentGeneration']>[2]): Promise<void> {
+    const validate = () => {
+      if (!chunks.some(chunk => chunk.embedding !== undefined)) return
+      const config = this.getConfigFor(document.baseId)
+      const key = embeddingKey(config, this.runtimeFor(config))
+      if (!key || chunks.some(chunk => chunk.embedding && chunk.embeddingModel !== key)) throw new EmbeddingChangedError()
+    }
+    return store.commitDocumentGeneration(document, chunks, { ...options, validate })
+  }
+
   private async buildChunks(
     baseId: string,
     docId: string,
@@ -7880,6 +7892,10 @@ export class KnowledgeService extends Service {
     processingRevision?: string,
   ): Promise<{ chunks: KnowledgeChunk[]; embeddingError?: string; embeddingErrorCode?: 'dimension_mismatch' | 'embedding_provider' }> {
     await this.processingGate.wait(baseId, signal)
+    const key = embeddingKey(config, this.runtimeFor(config))
+    const assertEncoder = () => {
+      if (key !== embeddingKey(config, this.runtimeFor(config))) throw new EmbeddingChangedError()
+    }
     let slices: ReadonlyArray<ChunkPiece & { embedding?: number[] }>
     if (pieces !== undefined) {
       slices = pieces
@@ -7901,7 +7917,7 @@ export class KnowledgeService extends Service {
             const batch = segments.slice(i, i + batchSize)
             let embedded: number[][]
             try {
-              embedded = await this.embedWithRetry(config, batch.map(segment => segment.text), signal)
+              embedded = await this.embedWithRetry(config, batch.map(segment => segment.text), assertEncoder, signal)
             } catch (error) {
               batchSize = this.reduceEmbeddingBatchSize(error, batch.length, signal)
               continue
@@ -7912,7 +7928,7 @@ export class KnowledgeService extends Service {
           merged = mergeSemanticSegments(segments, vectors, config.chunkSize, config.semanticChunkThreshold)
         } catch (error) {
           signal?.throwIfAborted()
-          if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError') throw error
+          if (error instanceof EmbeddingChangedError || this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError') throw error
           this.ctx.logger.warn(`knowledge: semantic chunking embedding failed, using regular chunker: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
@@ -7957,7 +7973,6 @@ export class KnowledgeService extends Service {
     let embeddingError: string | undefined
     let embeddingErrorCode: 'dimension_mismatch' | 'embedding_provider' | undefined
     if (config.embeddingProvider !== 'none' && chunks.length > 0) {
-      const key = embeddingKey(config, this.runtimeFor(config))
       const taskController = this.indexing.get(docId)?.controller
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
       try {
@@ -8031,7 +8046,7 @@ export class KnowledgeService extends Service {
         let completed = 0
         await runEmbeddingWindow(need.length, batchSize, window, async (start, end) => {
           const batch = embeddingIndexes.slice(start, end)
-          const vectors = await this.embedWithRetry(config, embeddingTexts.slice(start, end), signal)
+          const vectors = await this.embedWithRetry(config, embeddingTexts.slice(start, end), assertEncoder, signal)
           if (vectors.length !== batch.length) throw new Error('embedding provider returned the wrong number of vectors')
           // Same-width guarantee across the whole batch (a provider mixing
           // widths would poison every vector comparison in the store).
@@ -8072,7 +8087,7 @@ export class KnowledgeService extends Service {
         })
       } catch (error) {
         signal?.throwIfAborted()
-        if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isMetadataWriteFailure(error)) throw error
+        if (error instanceof EmbeddingChangedError || this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isMetadataWriteFailure(error)) throw error
         embeddingError = error instanceof Error ? error.message : String(error)
         embeddingErrorCode ??= 'embedding_provider'
         // Record it where /indexing-status can see it, with the REAL phase and
@@ -8110,6 +8125,7 @@ export class KnowledgeService extends Service {
         }
       }
     }
+    assertEncoder()
     return { chunks, embeddingError, embeddingErrorCode }
   }
 
@@ -8159,12 +8175,17 @@ export class KnowledgeService extends Service {
    * degrading a whole import to lexical-only. An external abort (delete)
    * interrupts the request chain immediately.
    */
-  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], assertEncoder: () => void, signal?: AbortSignal): Promise<number[][]> {
     let attempt = 1
     for (;;) {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
       try {
-        const embed = (owner: AbortSignal) => this.embedTextsOnce(config, texts, owner)
+        const embed = async (owner: AbortSignal) => {
+          assertEncoder()
+          const result = await this.embedTextsOnce(config, texts, owner)
+          assertEncoder()
+          return result
+        }
         return config.embeddingProvider === 'local'
           ? await this.processingGate.run(undefined, signal, embed)
           : await this.processingGate.once(undefined, signal, embed)
@@ -8173,7 +8194,7 @@ export class KnowledgeService extends Service {
         // the same slice with a smaller batch; OOM is handled inside the local
         // batch fallback. Retrying either unchanged would only repeat it.
         signal?.throwIfAborted()
-        if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isEmbeddingOutOfMemory(error) || isEmbeddingBatchLimitError(error)) throw error
+        if (error instanceof EmbeddingChangedError || this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isEmbeddingOutOfMemory(error) || isEmbeddingBatchLimitError(error)) throw error
         if (attempt >= EMBED_MAX_ATTEMPTS) throw error
         const delay = Math.min(EMBED_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), EMBED_RETRY_MAX_DELAY_MS)
         attempt += 1
@@ -8205,22 +8226,6 @@ export class KnowledgeService extends Service {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
-
-/** Stable identifier for the embedding source, used to detect model changes. */
-function embeddingKey(config: KnowledgeConfig, runtime?: EmbeddingRuntime): string | undefined {
-  if (config.embeddingProvider === 'none') return undefined
-  // `embedTexts` falls back to the default local model when the field is empty;
-  // mirror that so the key matches what actually produced the vectors.
-  const model = config.embeddingModel.trim() === '' && config.embeddingProvider === 'local'
-    ? DEFAULT_LOCAL_MODEL
-    : config.embeddingModel.trim()
-  if (model === '') return undefined
-  if (runtime) {
-    if (!runtime.unchanged()) throw new Error('Embedding files changed. Restart the runtime before reusing vectors.')
-    return `local:${model}@${runtime.identity}`
-  }
-  return `${config.embeddingProvider}:${model}`
-}
 
 function safeIndexingErrorMessage(message: string): string {
   // Status polling must remain useful without copying document text or a
