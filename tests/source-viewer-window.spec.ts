@@ -65,6 +65,7 @@ describe('original page strip geometry', () => {
   })
 
   it('keeps a sane height for missing or invalid image dimensions', () => {
+    expect(pageHeight(100, 1 / 30)).toBe(3000 + PAGE_GAP)
     expect(pageHeight(0, 2)).toBe(PAGE_GAP)
     expect(pageHeight(100, 0)).toBe(100 + PAGE_GAP)
     expect(pageHeight(100, Number.NaN)).toBe(100 + PAGE_GAP)

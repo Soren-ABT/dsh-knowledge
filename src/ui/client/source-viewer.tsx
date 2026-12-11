@@ -85,13 +85,13 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   }, [part])
   const [hover, setHover] = useState<number>()
   return (
-    <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere' }}>
+    <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere', minHeight: blocks.length ? undefined : '100%' }}>
       {blocks.map(({ start, end, html, left, right }) => {
         const cited = focus && left < focus.end && right > focus.start
         const line = part.line + start - 1
         // A single unbroken paragraph can fill the entire window. Center the
         // real passage inside it instead of scrolling to the block's middle.
-        const precise = cited && (right - left > 1_000 || (start === end && right - left > 2 * (focus.end - focus.start)))
+        const precise = cited && (left < focus.start || right > focus.end)
         return (
           <div key={start} className={`kb-md-block${cited && !precise ? ' kb-cited' : ''}`}
             data-line-start={line} data-line-end={part.line + end - 1}
@@ -156,11 +156,18 @@ function TextDocument({ target, title, revision, reload }: {
     return () => { active.current?.abort(); active.current = undefined }
   }, [target, revision, path])
 
-  const loadAtEdge = useCallback(() => {
+  const loadAtEdge = useCallback((fromScroll = false) => {
     const panel = scroller.current
     if (!panel || !panel.clientHeight || !first || !last || active.current || error || loading) return
+    // Mounting zero-height Markdown must never evict and immediately
+    // refetch the opposite edge. Once full, require actual reader movement.
+    if (!fromScroll && parts.length >= MAX_TEXT_WINDOWS) return
+    const nodes = [...panel.querySelectorAll('[data-text-start]')]
+    const top = panel.getBoundingClientRect().top
+    const visible = nodes.find(node => node.getBoundingClientRect().bottom > top)
     const margin = Math.max(panel.clientHeight, 700)
     const up = first.start > 0 && panel.scrollTop < margin
+    if (parts.length >= MAX_TEXT_WINDOWS && (!visible || visible === (up ? nodes.at(-1) : nodes[0]))) return
     if (!up && (last.end >= last.total || panel.scrollHeight - panel.clientHeight - panel.scrollTop > margin)) return
     const request = new AbortController()
     active.current = request
@@ -217,7 +224,7 @@ function TextDocument({ target, title, revision, reload }: {
       {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
       {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
       {first && first.total > 0 && target.chunkId && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
-      <div ref={scroller} onScroll={loadAtEdge} role="region" aria-label="Extracted text" tabIndex={0}
+      <div ref={scroller} onScroll={() => loadAtEdge(true)} role="region" aria-label="Extracted text" tabIndex={0}
         style={{ overflow: 'auto', overflowAnchor: 'none', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif' }}>
         {parts.map(part => <TextSegment key={part.start} part={part} focus={focus} />)}
       </div>

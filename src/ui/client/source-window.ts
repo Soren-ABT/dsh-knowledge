@@ -36,10 +36,10 @@ export function pageWindow(page: number, pageCount: number, radius = PAGE_WINDOW
   return { start: Math.max(0, current - spread), end: Math.min(count - 1, current + spread) }
 }
 
-/** Height of one page at `width`, clamped to a sane aspect ratio. */
+/** Height of one page at `width`, using the same ratio as the mounted page. */
 export function pageHeight(width: number, ratio: number, gap = PAGE_GAP): number {
   if (!(width > 0)) return gap
-  const aspect = Number.isFinite(ratio) && ratio > 0 ? Math.max(0.05, ratio) : 1
+  const aspect = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
   return width / aspect + gap
 }
 

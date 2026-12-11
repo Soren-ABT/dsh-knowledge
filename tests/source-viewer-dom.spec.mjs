@@ -70,6 +70,25 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('stops prefetching after five whitespace windows and highlights only the cited words across lines', async () => {
+    const calls = []
+    const initial = 'before exact\nquote after'
+    const { window, doc, close } = browser(url => {
+      calls.push(url)
+      const at = Number(url.searchParams.get('after') ?? 0)
+      const text = at ? '  \n\n  ' : initial
+      return { start: at, end: at + text.length, text, total: 10000, line: 1, title: 'Report', revision: 'r',
+        ...(at ? {} : { focus: { start: 7, end: 18 } }) }
+    })
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(5))
+      await new Promise(resolve => window.setTimeout(resolve, 40))
+      expect(calls).toHaveLength(5)
+      expect(doc.querySelector('mark.kb-cited')?.textContent).toBe('exact\nquote')
+    } finally { close() }
+  })
+
   it('loads adjacent text automatically, keeps the highlight and rejects revision drift', async () => {
     const calls = []
     const { window, doc, close } = browser(url => {
