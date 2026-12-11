@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cudaRuntime, MultiLaneEmbedder, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
+import { cudaRuntime, MultiLaneEmbedder, parseAllowedCpus, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
 
 const workerPath = fileURLToPath(new URL('./fixtures/fake-embed-worker.mjs', import.meta.url))
 
@@ -38,7 +38,7 @@ async function poolFor(lanes: string, options: {
     modelDir: options.modelDir ?? root,
     workerPath,
     lanes,
-    cores: options.cores,
+    cores: options.cores ?? 24,
     cpuInstances: options.cpuInstances,
     cpuThreads: options.cpuThreads,
     cpuReserve: options.cpuReserve,
@@ -103,7 +103,7 @@ describe('resolveEmbeddingLaneDescriptors', () => {
       .toEqual(['GPU.0', 'NPU', 'GPU.1', 'CPU', 'CPU', 'CPU', 'CPU', 'CPU'])
     expect(resolveEmbeddingLaneDescriptors({ lanes: 'auto', cores: 24, cpuReserve: 4, mainGpu: false, npuAvailable: false }).map(lane => lane.device))
       .toEqual(['GPU.0', 'CPU', 'CPU', 'CPU', 'CPU', 'CPU'])
-    expect(resolveEmbeddingLaneDescriptors({ lanes: 'cpu:3' }).map(lane => lane.device))
+    expect(resolveEmbeddingLaneDescriptors({ lanes: 'cpu:3', cores: 24 }).map(lane => lane.device))
       .toEqual(['CPU', 'CPU', 'CPU'])
     expect(resolveEmbeddingLaneDescriptors({ lanes: '' })).toEqual([])
     expect(resolveEmbeddingLaneDescriptors({ lanes: 'npu', device: 'cpu', cpuInstances: 1 }).map(lane => lane.kind))
@@ -119,6 +119,12 @@ describe('resolveEmbeddingLaneDescriptors', () => {
     for (const device of ['cpu', 'igpu', 'npu'] as const) {
       expect(resolveEmbeddingLaneDescriptors({ lanes: 'main,cpu', device, mainGpu: true }).some(lane => lane.kind === 'main')).toBe(false)
     }
+  })
+
+  it('keeps sparse Linux affinity and single-core quotas inside the allowed set', () => {
+    expect(parseAllowedCpus('4-6,9,15-16')).toEqual([4, 5, 6, 9, 15, 16])
+    expect(parseAllowedCpus('8-6')).toEqual([])
+    expect(resolveEmbeddingCpuTopology({ cores: 1 })).toEqual({ count: 1, threads: 1, budget: 1, offset: 0 })
   })
 
   it('sizes CPU workers from cores minus the reserve and honors overrides', () => {

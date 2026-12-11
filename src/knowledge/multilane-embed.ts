@@ -31,7 +31,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -400,9 +400,9 @@ export function resolveEmbeddingCpuTopology(options: {
 } = {}): EmbeddingCpuTopology {
   const cores = Math.max(1, Math.floor(finiteNumber(options.cores, availableParallelism())))
   const reserve = clampInteger(finiteNumber(options.reserve, CPU_RESERVE_DEFAULT), 0, CPU_RESERVE_MAX)
-  // Keep at least two threads available even on a tiny/over-reserved host.
+  // Honor single-core cgroups. A larger host keeps at least two threads.
   const effectiveReserve = Math.min(reserve, Math.max(0, cores - 2))
-  const budget = Math.max(2, cores - effectiveReserve)
+  const budget = cores - effectiveReserve
   const threads = clampInteger(finiteNumber(options.threads, CPU_THREADS_DEFAULT), CPU_THREADS_MIN, 64)
   const maxWorkers = Math.max(1, Math.floor(budget / threads))
   const requested = options.instances === undefined
@@ -434,10 +434,35 @@ function cpuDescriptor(threads: number, affinity?: string): EmbeddingLaneDescrip
   return { kind: 'cpu', device: 'CPU', workerDevice: 'cpu', batchSize: CPU_LANE_BATCH, threads, ...(affinity !== undefined ? { affinity } : {}) }
 }
 
-function cpuDescriptors(topology: EmbeddingCpuTopology, pinCpus = true): EmbeddingLaneDescriptor[] {
+// Linux reports the number of schedulable CPUs independently of their IDs.
+// A container allowed only 8-15 must never try to pin a worker to CPU 0.
+export function parseAllowedCpus(list: string): number[] {
+  const result: number[] = []
+  for (const range of list.trim().split(',')) {
+    if (!/^\d+(?:-\d+)?$/.test(range)) return []
+    const [start, last] = range.split('-').map(Number)
+    const end = last ?? start!
+    if (end < start! || end > 65535 || start! <= (result.at(-1) ?? -1)) return []
+    for (let id = start!; id <= end; id++) result.push(id)
+  }
+  return result
+}
+
+function allowedCpuIds(): number[] {
+  if (process.platform !== 'linux') return []
+  try {
+    const list = /^Cpus_allowed_list:\s*(.+)$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1]
+    return list === undefined ? [] : parseAllowedCpus(list)
+  } catch { return [] }
+}
+
+function cpuDescriptors(topology: EmbeddingCpuTopology, pinCpus: boolean, ids: number[]): EmbeddingLaneDescriptor[] {
   return Array.from({ length: topology.count }, (_, index) => {
     const start = topology.offset + index * topology.threads
-    const affinity = pinCpus ? `${start}-${start + topology.threads - 1}` : undefined
+    const group = ids.slice(start, start + topology.threads)
+    const contiguous = group.length === topology.threads && group[group.length - 1] === group[0]! + group.length - 1
+    const affinity = !pinCpus || group.length !== topology.threads ? undefined
+      : contiguous ? `${group[0]}-${group.at(-1)}` : group.join(',')
     return cpuDescriptor(topology.threads, affinity)
   })
 }
@@ -464,6 +489,8 @@ export function resolveEmbeddingLaneDescriptors(options: {
   const device = options.device ?? 'auto'
   const mainGpu = options.mainGpu !== false
   const pinCpus = options.cpuAffinity !== false
+  const ids = !pinCpus ? [] : options.cores === undefined ? allowedCpuIds()
+    : Array.from({ length: clampInteger(finiteNumber(options.cores, 1), 1, 65536) }, (_, i) => i)
   const topology = (instances?: number): EmbeddingCpuTopology => resolveEmbeddingCpuTopology({
     cores: options.cores,
     reserve: options.cpuReserve,
@@ -471,7 +498,7 @@ export function resolveEmbeddingLaneDescriptors(options: {
     instances,
   })
   if (device !== 'auto') {
-    if (device === 'cpu') return cpuDescriptors(topology(options.cpuInstances), pinCpus)
+    if (device === 'cpu') return cpuDescriptors(topology(options.cpuInstances), pinCpus, ids)
     if (device === 'igpu') return [igpuDescriptor()]
     return [npuDescriptor()]
   }
@@ -482,7 +509,7 @@ export function resolveEmbeddingLaneDescriptors(options: {
     const descriptors: EmbeddingLaneDescriptor[] = [igpuDescriptor()]
     if (npuAvailable) descriptors.push(npuDescriptor())
     if (mainGpu) descriptors.push(mainDescriptor())
-    descriptors.push(...cpuDescriptors(topology(options.cpuInstances), pinCpus))
+    descriptors.push(...cpuDescriptors(topology(options.cpuInstances), pinCpus, ids))
     return descriptors
   }
   let igpu = false
@@ -510,7 +537,7 @@ export function resolveEmbeddingLaneDescriptors(options: {
   if (igpu) descriptors.push(igpuDescriptor())
   if (npu) descriptors.push(npuDescriptor())
   if (main && mainGpu) descriptors.push(mainDescriptor())
-  if (wantCpu) descriptors.push(...cpuDescriptors(topology(cpuCount ?? options.cpuInstances), pinCpus))
+  if (wantCpu) descriptors.push(...cpuDescriptors(topology(cpuCount ?? options.cpuInstances), pinCpus, ids))
   return descriptors
 }
 

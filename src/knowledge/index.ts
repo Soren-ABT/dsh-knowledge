@@ -95,7 +95,8 @@ import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
-import { isMetadataWriteFailure } from './metadata-write.js'
+import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
+import { runEmbeddingWindow } from './embedding-window.js'
 import { DOCUMENT_ROW_BYTES, storedDocumentBytes } from './storage-estimate.js'
 import {
   activeOllamaPulls as activeOllamaPullsHelper,
@@ -7419,7 +7420,9 @@ export class KnowledgeService extends Service {
         // Cherry's `assertEmbeddingVectors`: one consistent width per batch and
         // it must match the width already stored under this model — a switched
         // model/维度 would silently corrupt every downstream cosine search.
-        const storedDimension = [...stored.values()][0]?.length
+        let storedDimension = [...stored.values()][0]?.length
+        const pendingHashes = new Map<string, number>()
+        const duplicateOf = new Map<number, number[]>()
         const need: number[] = []
         const needTexts: string[] = []
         for (let i = 0; i < chunks.length; i += 1) {
@@ -7433,6 +7436,14 @@ export class KnowledgeService extends Service {
           if (cached !== undefined) {
             chunks[i] = { ...chunks[i], embedding: cached, ...(key !== undefined ? { embeddingModel: key } : {}) }
           } else {
+            const original = pendingHashes.get(hashes[i]!)
+            if (original !== undefined) {
+              const duplicates = duplicateOf.get(original) ?? []
+              duplicates.push(i)
+              duplicateOf.set(original, duplicates)
+              continue
+            }
+            if (key !== undefined) pendingHashes.set(hashes[i]!, i)
             need.push(i)
             needTexts.push(searchTextOf(chunks[i]))
           }
@@ -7457,20 +7468,16 @@ export class KnowledgeService extends Service {
         }
         const embeddingIndexes = order.map(position => need[position]!)
         const embeddingTexts = order.map(position => needTexts[position]!)
-        let batchSize = this.embeddingDispatchSize(config)
-        for (let i = 0; i < embeddingIndexes.length;) {
-          const batch = embeddingIndexes.slice(i, i + batchSize)
-          const batchTexts = embeddingTexts.slice(i, i + batchSize)
-          // Cherry's job retry policy (3 attempts, exponential backoff): a
-          // transient provider/network failure retries the batch before the
-          // import degrades to lexical-only.
-          let vectors: number[][]
-          try {
-            vectors = await this.embedWithRetry(config, batchTexts, signal)
-          } catch (error) {
-            batchSize = this.reduceEmbeddingBatchSize(error, batch.length, signal)
-            continue
-          }
+        const batchSize = this.embeddingDispatchSize(config)
+        // Four 32-text calls keep a deep queue even when a slow CPU worker
+        // owns the last item in a call. Remote providers remain sequential.
+        const pooled = config.embeddingProvider === 'local' && this.localEmbedder instanceof MultiLaneEmbedder
+        const window = pooled ? Math.max(1, Math.min(4, Math.floor(128 / batchSize))) : 1
+        let completed = 0
+        await runEmbeddingWindow(need.length, batchSize, window, async (start, end) => {
+          const batch = embeddingIndexes.slice(start, end)
+          const vectors = await this.embedWithRetry(config, embeddingTexts.slice(start, end), signal)
+          if (vectors.length !== batch.length) throw new Error('embedding provider returned the wrong number of vectors')
           // Same-width guarantee across the whole batch (a provider mixing
           // widths would poison every vector comparison in the store).
           const widths = new Set(vectors.map(vector => vector.length))
@@ -7483,16 +7490,31 @@ export class KnowledgeService extends Service {
             embeddingErrorCode = 'dimension_mismatch'
             throw new Error(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
           }
+          storedDimension ??= width
           const done: KnowledgeChunk[] = []
           for (let j = 0; j < batch.length; j += 1) {
             const index = batch[j]
             chunks[index] = { ...chunks[index], embedding: vectors[j], ...(key !== undefined ? { embeddingModel: key } : {}) }
             done.push(chunks[index])
+            // Checkpoint just the first occurrence. Restart recovery already
+            // fills all byte-identical passages from that one model/hash pair.
+            for (const duplicate of duplicateOf.get(index) ?? []) {
+              chunks[duplicate] = { ...chunks[duplicate], embedding: vectors[j], embeddingModel: key }
+            }
           }
-          if (guardedOnBatch !== undefined) await guardedOnBatch(done)
-          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: need.length, progress: Math.round((Math.min(i + batch.length, need.length) / need.length) * 100), controller: taskController })
-          i += batch.length
-        }
+          if (guardedOnBatch !== undefined) {
+            try { await guardedOnBatch(done) } catch (error) {
+              signal?.throwIfAborted()
+              if (isMetadataWriteFailure(error)) throw error
+              throw new MetadataWriteError(error)
+            }
+          }
+          completed += batch.length
+          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: need.length, progress: Math.round(completed / need.length * 100), controller: taskController })
+        }, (error, count) => {
+          if (isMetadataWriteFailure(error)) throw error
+          return this.reduceEmbeddingBatchSize(error, count, signal)
+        })
       } catch (error) {
         signal?.throwIfAborted()
         if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isMetadataWriteFailure(error)) throw error
