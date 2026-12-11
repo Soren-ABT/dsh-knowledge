@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { createServer } from 'node:http'
 import { httpFetch, httpFetchPinned, httpFetchPinnedNoRedirect, isProxyConfigured, normalizeHostname, rememberValidatedHost } from '../src/knowledge/net.js'
 
@@ -137,6 +138,36 @@ describe('httpFetchPinned', () => {
       expect(resolutions).toBe(1)
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+})
+
+describe('direct paths of an installed proxy', () => {
+  it.each([
+    ['https only', '', ''],
+    ['no_proxy subdomain', 'http://127.0.0.1:1', '.example.test'],
+  ])('keeps the validated address for %s', async (_, httpProxy, noProxy) => {
+    const previous = getGlobalDispatcher()
+    const server = createServer((_req, res) => res.end('approved'))
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+    try {
+      vi.resetModules()
+      vi.stubEnv('http_proxy', httpProxy)
+      vi.stubEnv('https_proxy', 'http://127.0.0.1:1')
+      vi.stubEnv('no_proxy', noProxy)
+      const net = await import('../src/knowledge/net.js')
+      net.applyGlobalProxy()
+      expect(net.isProxyDispatcherInstalled()).toBe(true)
+      const url = `http://a.example.test:${(server.address() as { port: number }).port}/`
+      net.rememberValidatedHost(url, [{ address: '127.0.0.1', family: 4 }])
+      expect(await (await net.httpFetchPinned(url, { retries: 0 })).text()).toBe('approved')
+    } finally {
+      vi.unstubAllEnvs()
+      const current = getGlobalDispatcher()
+      setGlobalDispatcher(previous)
+      if (current !== previous) await current.close()
+      server.closeAllConnections()
+      await new Promise<void>(done => server.close(() => done()))
     }
   })
 })

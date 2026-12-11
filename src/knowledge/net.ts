@@ -16,7 +16,7 @@ import { isIP } from 'node:net'
 import { readResponseBytes } from './response-body.js'
 
 let proxyApplied = false
-let proxyDispatcherInstalled = false
+let proxyOptions: { httpProxy: string; httpsProxy: string } | undefined
 
 /** Test hook: replace the DNS resolution used by pinned fetches. */
 let testResolver: AddressResolver | undefined
@@ -32,11 +32,11 @@ export function setAddressResolver(resolver: AddressResolver | undefined): void 
 export function applyGlobalProxy(): void {
   if (proxyApplied) return
   proxyApplied = true
-  const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? process.env.https_proxy ?? process.env.http_proxy
-  if (proxy === undefined || proxy.trim() === '') return
+  const options = proxyEnvironment()
+  if (!options.httpProxy && !options.httpsProxy) return
   try {
-    setGlobalDispatcher(new EnvHttpProxyAgent())
-    proxyDispatcherInstalled = true
+    setGlobalDispatcher(new EnvHttpProxyAgent(options))
+    proxyOptions = options
   } catch {
     // A malformed proxy env must never break plugin load — fetch stays direct.
   }
@@ -154,13 +154,20 @@ export function normalizeHostname(hostname: string): string {
   return hostname.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
 }
 
-export function isProxyConfigured(): boolean {
-  return Boolean(process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? process.env.https_proxy ?? process.env.http_proxy)
+function proxyEnvironment() {
+  return {
+    httpProxy: process.env.http_proxy ?? process.env.HTTP_PROXY ?? '',
+    httpsProxy: process.env.https_proxy ?? process.env.HTTPS_PROXY ?? '',
+  }
 }
 
-/** True only when applyGlobalProxy actually installed a proxy dispatcher. */
+export function isProxyConfigured(): boolean {
+  const { httpProxy, httpsProxy } = proxyEnvironment()
+  return Boolean(httpProxy || httpsProxy)
+}
+
 export function isProxyDispatcherInstalled(): boolean {
-  return proxyDispatcherInstalled
+  return proxyOptions !== undefined
 }
 
 export async function resolveAllAddresses(
@@ -226,9 +233,6 @@ export async function httpFetchPinned(
   options: HttpFetchOptions & { resolve?: AddressResolver } = {},
 ): Promise<Response> {
   const parsed = new URL(url)
-  // A proxy already chooses the connection and applies NO_PROXY; installing a
-  // pinned dispatcher would bypass it. Validation still ran before this call.
-  if (isProxyDispatcherInstalled()) return httpFetch(url, options)
   if (isIP(normalizeHostname(parsed.hostname)) !== 0) return httpFetch(url, options)
   const cached = options.resolve === undefined && testResolver === undefined ? validatedHost(url) : undefined
   if (cached !== undefined) {
@@ -256,7 +260,12 @@ function pinnedDispatcher(address: string, family: 4 | 6): Dispatcher {
   const key = `${address}/${family}`
   const existing = pinnedDispatchers.get(key)
   if (existing !== undefined) return existing
-  const created = pinAddress(address, family)
+  // EnvHttpProxyAgent applies connect.lookup to its direct Agent, including
+  // NO_PROXY and protocols with no proxy. Its proxy transport dials the
+  // configured proxy separately, with its own connector.
+  const created = proxyOptions
+    ? new EnvHttpProxyAgent({ ...proxyOptions, connect: pinnedLookup(address, family) })
+    : pinAddress(address, family)
   pinnedDispatchers.set(key, created)
   while (pinnedDispatchers.size > 32) {
     const oldest = pinnedDispatchers.keys().next().value
@@ -295,15 +304,17 @@ export async function errorBodyText(response: Response, maximum = 512): Promise<
 
 /** An undici agent whose DNS lookup always returns one resolved address. */
 export function pinAddress(address: string, family: 4 | 6): Dispatcher {
-  return new Agent({
-    connect: {
-      lookup: ((_hostname: string, options: unknown, callback: (...args: unknown[]) => void) => {
-        if (typeof options === 'object' && options !== null && (options as { all?: boolean }).all === true) {
-          callback(null, [{ address, family }])
-        } else {
-          callback(null, address, family)
-        }
-      }) as never,
-    },
-  })
+  return new Agent({ connect: pinnedLookup(address, family) })
+}
+
+function pinnedLookup(address: string, family: 4 | 6) {
+  return {
+    lookup: ((_hostname: string, options: unknown, callback: (...args: unknown[]) => void) => {
+      if (typeof options === 'object' && options !== null && (options as { all?: boolean }).all === true) {
+        callback(null, [{ address, family }])
+      } else {
+        callback(null, address, family)
+      }
+    }) as never,
+  }
 }
