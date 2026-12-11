@@ -1,3 +1,4 @@
+import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 import { officeOrder, epubOrder, presentationText, worksheetText, sharedCellStrings } from '../src/knowledge/office-reading.js'
 import { parseDocumentBuffer } from '../src/knowledge/parse.js'
@@ -51,6 +52,23 @@ describe('document reading order', () => {
       'OPS/end.xhtml': '', 'OPS/discoveries.xhtml': ''})
     expect(await epubOrder(zip)).toEqual(['OPS/discoveries.xhtml', 'OPS/end.xhtml'])
   })
+  it.each(['le', 'be'])('decodes UTF-16 %s document relationships and body parts inside real archives', async order => {
+    const xml = (value: string, bom = true) => {
+      const buffer = Buffer.from((bom ? '\ufeff' : '') + value, 'utf16le')
+      return order === 'be' ? buffer.swap16() : buffer
+    }
+    const book = new JSZip()
+    book.file('xl/workbook.xml', xml('<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet r:id="s"/></sheets></workbook>'))
+    book.file('xl/_rels/workbook.xml.rels', xml('<Relationships><Relationship Id="s" Target="worksheets/sheet1.xml"/></Relationships>', false))
+    book.file('xl/worksheets/sheet1.xml', xml('<worksheet><row><c t="inlineStr"><is><t>Été 東京</t></is></c></row></worksheet>'))
+    expect(await parseDocumentBuffer(await book.generateAsync({ type: 'nodebuffer' }), 'book.xlsx')).toContain('Été 東京')
+    const epub = new JSZip()
+    epub.file('META-INF/container.xml', xml('<container><rootfile full-path="OPS/main.opf"/></container>'))
+    epub.file('OPS/main.opf', xml('<package><manifest><item id="a" href="body.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>', false))
+    epub.file('OPS/body.xhtml', xml('<html><body><p>Été 東京</p></body></html>'))
+    expect(await parseDocumentBuffer(await epub.generateAsync({ type: 'nodebuffer' }), 'book.epub')).toContain('Été 東京')
+  })
+
   it.each(['le','be'])('honors the UTF-16 %s byte order marker for Excel text exports', async order => {
     const bytes = Buffer.from('\ufeffA\t北京\n2\tvalue', 'utf16le')
     if (order === 'be') bytes.swap16()

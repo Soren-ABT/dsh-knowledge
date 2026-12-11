@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
-import { decodeText } from './text-encoding.js'
+import { decodeMarkup, decodeText } from './text-encoding.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { createPageToken, pageMarker } from './page-markers.js'
@@ -645,6 +645,7 @@ async function loadAnydoc(): Promise<{ toMarkdownBytes(bytes: Uint8Array, format
 }
 
 interface ZipEntry {
+  readonly name: string
   readonly dir?: boolean
   async(type: 'string'): Promise<string>
   bytes?(): Promise<Uint8Array>
@@ -672,6 +673,7 @@ async function inflateZipEntry(
   entry: ZipEntrySource,
   type: 'string' | 'uint8array',
   budget: ZipBudget = { used: 0 },
+  html = false,
 ): Promise<string | Uint8Array> {
   const stream = entry.nodeStream?.('nodebuffer')
   if (stream === undefined) {
@@ -734,7 +736,7 @@ async function inflateZipEntry(
     })
   }
   const buffer = Buffer.concat(chunks)
-  return type === 'string' ? buffer.toString('utf8') : new Uint8Array(buffer)
+  return type === 'string' ? decodeMarkup(buffer, html) : buffer
 }
 
 /** Read one archive entry as text through the same actual-byte cap. */
@@ -777,7 +779,7 @@ async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
       async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
       ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
     }
-    entry.async = async () => (await inflateZipEntry(source, 'string', budget)) as string
+    entry.async = async () => (await inflateZipEntry(source, 'string', budget, /\.(?:x?html?)$/i.test(entry.name))) as string
     entry.bytes = async () => (await inflateZipEntry(source, 'uint8array', budget)) as Uint8Array
   }
   return zip

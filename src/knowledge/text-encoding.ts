@@ -25,6 +25,35 @@ export function decodeText(bytes: Uint8Array, mime?: string): string {
   return new TextDecoder().decode(bytes)
 }
 
+/** XML parts declare their own encoding. Inspect bounded leading bytes
+ * before decoding so UTF-16 names, relationships and body text agree. */
+export function decodeMarkup(bytes: Buffer, html = false): string {
+  const signature = bytes.length >= 4 ? bytes.readUInt32BE(0) : -1
+  const le32 = signature === 0xfffe0000 || signature === 0x3c000000
+  if (le32 || signature === 0x0000feff || signature === 0x0000003c) {
+    if (bytes.length % 4) throw new Error('Truncated UTF-32 markup')
+    const strings: string[] = [], points: number[] = []
+    for (let i = signature === 0xfffe0000 || signature === 0x0000feff ? 4 : 0; i < bytes.length; i += 4) {
+      const point = le32 ? bytes.readUInt32LE(i) : bytes.readUInt32BE(i)
+      if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) throw new Error('Invalid UTF-32 markup')
+      points.push(point)
+      if (points.length === 2048) { strings.push(String.fromCodePoint(...points)); points.length = 0 }
+    }
+    return strings.join('') + String.fromCodePoint(...points)
+  }
+  let encoding = byteOrderMark(bytes)
+  if (!encoding && bytes.length >= 4) {
+    if (bytes[0] === 0 && bytes[1] === 60 && bytes[2] === 0) encoding = 'utf-16be'
+    if (bytes[0] === 60 && bytes[1] === 0 && bytes[3] === 0) encoding = 'utf-16le'
+  }
+  if (!encoding) {
+    const prefix = bytes.toString('latin1', 0, 1024)
+    encoding = /^<\?xml\s+[^?]*?\bencoding\s*=\s*['"]([a-z0-9._-]+)['"]/i.exec(prefix)?.[1]
+    if (!encoding && html) encoding = /<meta\s+[^>]*?\bcharset\s*=\s*["']?\s*([a-z0-9._-]+)/i.exec(prefix)?.[1]
+  }
+  return new TextDecoder(encoding ?? 'utf-8', { fatal: true }).decode(bytes)
+}
+
 /** A download contains the original bytes. Without a BOM, a valid declared
  * charset or valid UTF-8, leave its encoding unspecified. Validate legacy
  * declarations in bounded blocks to avoid another whole-document allocation. */
