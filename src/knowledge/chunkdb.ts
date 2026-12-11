@@ -1797,15 +1797,13 @@ export class ChunkDatabase implements RetrievalLane {
       ? (this.db.prepare(`SELECT coalesce(sum(n), 0) AS c FROM passage_count_base WHERE base_id IN (${placeholders})`).get(...scope) as { c: number }).c
       : 0
     if (count === 0) return { count, embedded: false, embeddingModelCounts: [] }
-    const embedded = scope.length > 0 && (this.db.prepare(`SELECT 1 AS one FROM chunk WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1`).get(...scope)) !== undefined
-    let dimensions: number | undefined
-    if (embedded && scope.length > 0) {
-      const row = this.db.prepare(`SELECT embedding FROM chunk WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1`).get(...scope) as { embedding: Buffer } | undefined
-      dimensions = row !== undefined ? decodeEmbedding(row.embedding)?.length : undefined
-    }
     const modelRows = this.db.prepare(
       `SELECT base_id, COALESCE(embedding_model, '') AS embedding_model, COUNT(*) AS c FROM chunk WHERE embedding IS NOT NULL AND base_id IN (${placeholders}) GROUP BY base_id, embedding_model`,
     ).all(...scope) as Array<{ base_id: string; embedding_model: string; c: number }>
+    const embedded = modelRows.length > 0
+    // Read the stored width without transferring or expanding a vector.
+    const dimensions = embedded ? (this.db.prepare(`SELECT nullif(length(embedding), 0) / 4 AS width FROM chunk
+      WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1`).get(...scope)?.width as number | null | undefined) ?? undefined : undefined
     return {
       count,
       embedded,

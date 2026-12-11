@@ -296,7 +296,7 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
     try {
       db.putChunks([{ ...chunk('c1', 'd1', 'b1', 0, 'legacy'), embedding: [1, 0] }, chunk('c2', 'd2', 'b1', 0, 'lexical')])
       const stale = [{ baseId: 'b1', model: '', count: 1 }]
-      expect(db.chunkStats(['b1']).embeddingModelCounts).toEqual(stale)
+      expect(db.chunkStats(['b1'])).toEqual({ count: 2, embedded: true, dimensions: 2, embeddingModelCounts: stale })
       expect(db.chunkStats(['b1'], ['d1']).embeddingModelCounts).toEqual(stale)
       expect(db.chunkStats(['b1'], ['d2']).embeddingModelCounts).toEqual([])
     } finally { db.close(); await rm(dir, { recursive: true, force: true }) }

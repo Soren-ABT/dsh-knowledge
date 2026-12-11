@@ -7178,7 +7178,7 @@ export class KnowledgeService extends Service {
 
   listChunks(documentId: string, limit?: number, offset?: number, chunkId?: string, includeEmbeddings = true): KnowledgeChunk[] {
     if (chunkId !== undefined) {
-      const chunk = this.requireStore().getChunk(chunkId)
+      const chunk = this.requireStore().getChunk(chunkId, includeEmbeddings)
       return chunk?.docId === documentId ? [chunk] : []
     }
     // Bounded SQL read (LIMIT/OFFSET) on the SQLite-backed store.

@@ -349,7 +349,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   }, 30_000)
 
   it('defaults document responses to metadata and a bounded text prefix', async () => {
-    const { root, pubId } = await adFixture()
+    const { root, service, pubId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
     const lean = await call(root, 'GET', `/documents/${pubId}`, { cookie: alice })
     expect(lean.status).toBe(200)
@@ -359,6 +359,15 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const full = await call(root, 'GET', `/documents/${pubId}?includeChunks=true`, { cookie: alice })
     expect(full.status).toBe(200)
     expect(Array.isArray((full.body.value as { chunks?: unknown }).chunks)).toBe(true)
+    const store = (service as unknown as { store: Store }).store
+    const preview = service.listChunks(pubId, 1)[0]!
+    const point = vi.spyOn(store, 'getChunk')
+    const response = await call(root, 'GET', `/documents/${pubId}/chunks?chunkId=${preview.id}`, { cookie: alice })
+    expect(response.status).toBe(200)
+    expect(point).toHaveBeenCalledWith(preview.id, false)
+    expect((response.body.value as object[])[0]).not.toHaveProperty('embedding')
+    service.listChunks(pubId, 1, 0, preview.id, true)
+    expect(point).toHaveBeenCalledWith(preview.id, true)
     for (const [suffix, status] of [['?limit=500', 200], ['?limit=501', 400], ['?includeEmbeddings=true&limit=129', 400], ['?offset=0&limit=1', 200]]) {
       const page = await call(root, 'GET', `/documents/${pubId}/chunks${suffix}`, { cookie: alice })
       expect(page.status).toBe(status)
