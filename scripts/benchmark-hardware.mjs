@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /** Run against an empty scratch profile, one arm at a time. No server lifecycle or configuration changes. */
 import { createHash, randomUUID } from 'node:crypto'
-import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, sep } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { backup, DatabaseSync } from 'node:sqlite'
 import { setTimeout as sleep } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
-const [arm, directory] = process.argv.slice(2)
+const [arm, directory, snapshot] = process.argv.slice(2)
 assert(['A', 'B', 'manifest'].includes(arm) && directory && isAbsolute(directory), 'Usage: node scripts/benchmark-hardware.mjs A|B|manifest /absolute/corpus-directory')
 const corpus = await realpath(directory)
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -40,6 +40,10 @@ const temp = await realpath(tmpdir())
 assert(process.env.DSH_HOME && home.startsWith(temp + sep), 'DSH_HOME must be a dedicated disposable home under the temporary directory')
 const database = await realpath(join(home, 'storages', 'knowledge-chunks.sqlite'))
 assert(database.startsWith(home + sep), 'SQLite must be inside the disposable home')
+if (snapshot) {
+  assert(isAbsolute(snapshot), 'Supply an absolute path to a new private SQLite snapshot')
+  await (await open(snapshot, 'wx', 0o600)).close()
+}
 const db = new DatabaseSync(database, { readOnly: true })
 const rpc = async (path, method = 'GET', body) => {
   const response = await fetch('http://127.0.0.1:3098/knowledge' + path, {
@@ -62,6 +66,43 @@ const create = async suffix => {
 }
 const status = () => rpc('/embeddings/status')
 const elapsed = start => (performance.now() - start) / 1000
+function topology({ lanes, modelDir: defaultDir }) {
+  assert(defaultDir && lanes, 'No primary OpenVINO model identity')
+  assert.equal(lanes.length, arm === 'A' ? 8 : 7, 'Unexpected worker count')
+  assert.equal(lanes.filter(l => l.device === 'CPU' && l.threads === 4 && l.backend === 'openvino').length, 5,
+    'Require five OpenVINO workers with four CPU cores each')
+  for (const device of ['NPU', 'GPU.0']) assert.equal(lanes.filter(l => l.device === device && l.backend === 'openvino').length, 1)
+  assert.equal(lanes.filter(l => l.device === 'GPU.1' && l.backend === 'cuda').length, arm === 'A' ? 1 : 0, 'Expected native Blackwell CUDA in A only')
+  assert(lanes.every(l => l.enabled && l.qualified && l.calibrated), 'Worker offline or uncalibrated')
+  return lanes.map(({ device, backend, threads, modelDir }) => [device, backend, threads, modelDir ?? defaultDir])
+}
+
+// A labeled search exercises the actual hybrid engine on each hardware arm.
+// Its vectors and queries are outside the timed interval and worker deltas.
+async function labeledSearch() {
+  const base = await create('labels')
+  const read = async file => readFile(new URL('../benchmarks/' + file, import.meta.url), 'utf8')
+  const { documents } = JSON.parse(await read('corpus/manifest.json'))
+  const { questions } = JSON.parse(await read('questions.json'))
+  assert.equal(documents.length, 24)
+  assert.equal(questions.length, 40)
+  for (const { title, file } of documents) {
+    const doc = await rpc('/bases/' + base + '/documents', 'POST', { title, content: await read('corpus/' + file) })
+    assert(doc.chunkCount > 0 && !doc.embeddingError, 'Label fixture ingest failed')
+  }
+  const rows = []
+  for (const { id, query, expected } of questions) {
+    const result = await rpc('/search', 'POST', { baseId: decodeURIComponent(base), query, mode: 'hybrid', topK: 3 })
+    assert(result.retrieval?.vector.succeeded && result.retrieval?.lexical.succeeded, 'Hybrid retrieval degraded for ' + id)
+    const titles = result.hits.map(hit => hit.documentTitle)
+    rows.push({ id, rank: titles.findIndex(title => expected.includes(title)) + 1,
+      relevant: expected.filter(title => titles.includes(title)).length, expected: expected.length })
+  }
+  return { questions: rows.length, hitAt3: rows.filter(row => row.rank).length,
+    recallAt3: rows.reduce((sum, r) => sum + r.relevant, 0) / rows.reduce((sum, r) => sum + r.expected, 0),
+    mrr: rows.reduce((sum, row) => sum + (row.rank ? 1 / row.rank : 0), 0) / rows.length, rows }
+}
+
 try {
   assert.equal((await rpc('/auth/status')).mode, 'none', 'This benchmark requires an isolated trusted-local profile')
   assert.equal((await rpc('/bases')).length, 0, 'Use a fresh empty scratch profile')
@@ -76,11 +117,18 @@ try {
     await sleep(250)
   }
   assert(db.prepare('SELECT 1 FROM chunk WHERE base_id = ? AND embedding IS NOT NULL LIMIT 1').get(decodeURIComponent(warm)), 'Profile is using a different database')
+  const signature = topology(await status())
+  const model = base => {
+    const rows = db.prepare('SELECT DISTINCT embedding_model FROM chunk WHERE base_id = ?').all(decodeURIComponent(base))
+    assert.equal(rows.length, 1, 'Mixed embedding models')
+    assert.match(rows[0].embedding_model, /^local:.+@[0-9a-f]{64}$/, 'Expected a fingerprinted local worker model')
+    return rows[0].embedding_model
+  }
+  const embeddingModel = model(warm)
+  const quality = await labeledSearch()
+  console.error(JSON.stringify({ hitAt3: quality.hitAt3, questions: quality.questions, mrr: quality.mrr }))
   const initial = await status()
-  assert(initial.lanes?.every(lane => lane.enabled && lane.calibrated), 'A lane failed calibration')
-  const devices = new Set(initial.lanes.map(lane => lane.device))
-  for (const device of ['CPU', 'NPU', 'GPU.0']) assert(devices.has(device), 'Missing ' + device)
-  assert.equal(devices.has('GPU.1'), arm === 'A', 'Incorrect main GPU setting')
+  assert.deepEqual(topology(initial), signature)
   const base = await create('corpus')
   const start = performance.now()
   const job = await rpc('/bases/' + base + '/import-directory', 'POST', { path: corpus })
@@ -95,8 +143,10 @@ try {
     if (current.done) break
     assert(elapsed(start) < 14400, 'Import timed out')
     if (elapsed(start) >= sampleAt) {
-      const { lanes } = await status()
-      assert.equal(lanes.length, previous.length, 'Worker pool changed during the run')
+      const sample = await status()
+      const { lanes } = sample
+      assert.deepEqual(topology(sample), signature, 'Worker pool changed during the run')
+      assert(lanes.every((lane, i) => lane.completed >= previous[i]), 'A worker counter reset')
       if (lanes.every((lane, i) => lane.completed > previous[i])) allProgressed++
       previous = lanes.map(lane => lane.completed)
       samples++
@@ -117,7 +167,9 @@ try {
     FROM chunk WHERE base_id = ?`).get(decodeURIComponent(base))
   assert(counts.documents === manifest.files && counts.chunks === counts.embedded && counts.smallest === 4096 && counts.largest === 4096)
   assert.deepEqual(await inventory(), manifest, 'Corpus changed during the run')
-  assert.equal(final.lanes.length, initial.lanes.length)
+  assert.deepEqual(topology(final), signature)
+  assert.equal(model(base), embeddingModel, 'Embedding identity changed after warm-up')
+  assert(final.lanes.every((lane, i) => lane.completed >= previous[i]), 'A worker counter reset')
   const byDevice = {}
   const workers = final.lanes.map((lane, i) => {
     const old = initial.lanes[i]
@@ -128,9 +180,10 @@ try {
     return { device: lane.device, backend: lane.backend, threads: lane.threads, texts, cosine: lane.cosine }
   })
   const total = Object.values(byDevice).reduce((sum, n) => sum + n, 0)
-  console.log(JSON.stringify({ arm, ...manifest, ...counts, seconds, documentsPerMinute: counts.documents * 60 / seconds,
+  if (snapshot) await backup(db, snapshot)
+  console.log(JSON.stringify({ arm, baseId: decodeURIComponent(base), quality, ...manifest, ...counts, seconds, documentsPerMinute: counts.documents * 60 / seconds,
     chunksPerMinute: counts.chunks * 60 / seconds, gpu1Percent: (byDevice['GPU.1'] ?? 0) * 100 / total,
-    texts: total, samples, allProgressed, byDevice, workers }, null, 2))
+    embeddingModel, texts: total, samples, allProgressed, byDevice, workers }, null, 2))
 } finally {
   db.close()
   if (bases.size) {

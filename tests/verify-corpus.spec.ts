@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,7 +27,7 @@ it('gates only the requested source tree and base on complete, published vectors
   }
   expect(run(1)).toMatchObject({ files: 0 })
   writeFileSync(path, 'verified passage')
-  const payload = JSON.stringify({ sourcePath: path, sourceType: 'file', chunkCount: 1 })
+  const payload = JSON.stringify({ sourcePath: path, sourceHash: createHash('sha256').update('verified passage').digest('hex'), sourceType: 'file', chunkCount: 1 })
   const insert = db.prepare('INSERT INTO document VALUES (?, ?, ?)')
   insert.run('other', 'foreign', payload)
   expect(run(1)).toMatchObject({ missingDocuments: 1 })
@@ -36,7 +37,20 @@ it('gates only the requested source tree and base on complete, published vectors
   db.exec("INSERT INTO chunk VALUES ('doc', 'target', x'')")
   expect(run(1)).toMatchObject({ chunksWithoutVectors: 1 })
   db.exec("UPDATE chunk SET embedding = x'0000803f'")
+  expect(run(1)).toMatchObject({ malformedVectors: 1 })
+  const vector = Buffer.alloc(4096)
+  const set = db.prepare("UPDATE chunk SET embedding=? WHERE base_id = 'target'")
+  vector.writeFloatLE(Number.NaN)
+  set.run(vector)
+  expect(run(1)).toMatchObject({ malformedVectors: 1 })
+  vector.writeFloatLE(1)
+  set.run(vector)
   expect(run(0)).toMatchObject({ indexedFileDocuments: 1 })
+  writeFileSync(path, 'changed contents')
+  expect(run(1)).toMatchObject({ staleSources: 1 })
+  rmSync(path)
+  expect(run(1)).toMatchObject({ unexpectedSources: 1 })
+  writeFileSync(path, 'verified passage')
   db.exec("UPDATE document SET payload = json_set(payload, '$.incomplete', 1)")
   insert.run('copy', 'target', payload)
   expect(run(1)).toMatchObject({ duplicateSources: 1 })

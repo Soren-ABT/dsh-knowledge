@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Verify a fixed source tree against the published rows of one base. Do not
 // print document bodies, vectors or credentials. Inspect a snapshot read-only.
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { readdir, realpath } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const [directory, baseId, explicitDatabase] = process.argv.slice(2)
+const [directory, baseId, explicitDatabase, width = '1024'] = process.argv.slice(2)
+const dimensions = Number(width)
+if (!Number.isSafeInteger(dimensions) || dimensions <= 0) throw new Error('Invalid vector width')
 const home = process.env.DSH_HOME?.trim()
 if (!directory || !baseId || (!explicitDatabase && !home)) {
   console.error('usage: node scripts/verify-corpus.mjs <directory> <baseId> <database> (or set DSH_HOME)')
@@ -17,25 +21,36 @@ async function walk(path, out) {
   for (const entry of await readdir(path, { withFileTypes: true })) {
     const child = join(path, entry.name)
     if (entry.isDirectory()) await walk(child, out)
-    else if (entry.isFile()) out.add(child)
+    else if (entry.isFile()) {
+      const hash = createHash('sha256')
+      for await (const part of createReadStream(child)) hash.update(part)
+      out.set(child, hash.digest('hex'))
+    }
   }
   return out
 }
 
-const expected = await walk(await realpath(directory), new Set())
+const root = await realpath(directory)
+const expected = await walk(root, new Map())
+const stale = new Set()
+const unexpected = new Set()
+let malformed = 0
 const db = new DatabaseSync(database, { readOnly: true })
 const indexed = new Map()
+const checked = new Set()
 const duplicates = new Set()
 try {
   // A single snapshot avoids one query per file and catches a stale positive
   // chunkCount even when the document has lost every actual chunk.
+  db.exec('BEGIN')
   const rows = db.prepare(`
     WITH counts AS (
       SELECT doc_id, count(*) AS total,
         sum(CASE WHEN embedding IS NULL OR length(embedding) = 0 THEN 1 ELSE 0 END) AS absent
       FROM chunk WHERE base_id = ? GROUP BY doc_id
     )
-    SELECT json_extract(d.payload, '$.sourcePath') AS path,
+    SELECT d.id, json_extract(d.payload, '$.sourcePath') AS path,
+      json_extract(d.payload, '$.sourceHash') AS hash,
       json_extract(d.payload, '$.chunkCount') AS declared,
       json_extract(d.payload, '$.incomplete') AS incomplete,
       json_extract(d.payload, '$.embeddingError') IS NOT NULL OR
@@ -45,14 +60,31 @@ try {
     WHERE d.base_id = ? AND json_extract(d.payload, '$.sourceType') = 'file'
   `).iterate(baseId, baseId)
   for (const row of rows) {
-    if (typeof row.path !== 'string' || !expected.has(row.path)) continue
+    if (typeof row.path !== 'string') continue
+    const rel = relative(root, row.path)
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) continue
+    if (!expected.has(row.path)) { unexpected.add(row.path); continue }
+    if (expected.get(row.path) !== row.hash) stale.add(row.path)
     if (indexed.has(row.path)) duplicates.add(row.path)
     indexed.set(row.path, row)
+    checked.add(row.id)
   }
+  // Scanning vectors by document ID avoids reparsing a large raw body for
+  // every chunk. Walk the embeddings once and discard each row immediately.
+  const vectors = db.prepare('SELECT doc_id, embedding FROM chunk WHERE base_id = ? AND embedding IS NOT NULL')
+  for (const { doc_id, embedding } of vectors.iterate(baseId)) {
+    if (!checked.has(doc_id)) continue
+    if (!(embedding instanceof Uint8Array) || embedding.byteLength !== dimensions * 4) { malformed++; continue }
+    const data = new DataView(embedding.buffer, embedding.byteOffset, embedding.byteLength)
+    let square = 0
+    for (let offset = 0; offset < data.byteLength; offset += 4) square += data.getFloat32(offset, true) ** 2
+    if (!Number.isFinite(square) || Math.abs(Math.sqrt(square) - 1) >= 0.002) malformed++
+  }
+  db.exec('COMMIT')
 } finally {
   db.close()
 }
-const missing = [...expected].filter(path => !indexed.has(path))
+const missing = [...expected.keys()].filter(path => !indexed.has(path))
 const noChunks = []
 const mismatched = []
 const unfinished = []
@@ -67,6 +99,12 @@ const report = {
   database,
   baseId,
   files: expected.size,
+  staleSources: stale.size,
+  unexpectedSources: unexpected.size,
+  malformedVectors: malformed,
+  dimensions,
+  staleSample: [...stale].slice(0, 5),
+  unexpectedSample: [...unexpected].slice(0, 5),
   indexedFileDocuments: indexed.size,
   missingDocuments: missing.length,
   duplicateSources: duplicates.size,
@@ -82,5 +120,5 @@ const report = {
   unembeddedSample: unembedded.slice(0, 5),
 }
 console.log(JSON.stringify(report, null, 2))
-if (!expected.size || missing.length || duplicates.size || noChunks.length ||
+if (!expected.size || stale.size || unexpected.size || malformed || missing.length || duplicates.size || noChunks.length ||
     mismatched.length || unfinished.length || unembedded.length) process.exitCode = 1
