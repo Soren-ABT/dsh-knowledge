@@ -246,6 +246,60 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toEqual([])
   })
 
+  it('cancels saved imports and reindexes during a paused recovery before workers are registered', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'parked' })
+    const source = join(home, 'parked')
+    await writeSourceFile(source, 'note.md', 'must stay unimported')
+    const saved = records()
+    await saved.remember({ kind: 'flat', jobId: 'saved-flat', baseId: base.id, path: source })
+    await saved.remember({ kind: 'reindex', jobId: 'saved-index', baseId: base.id, path: chunkStorePath,
+      plan: { mode: 'full', roots: ['missing'] } })
+    await service.pauseAllProcessing()
+    const internal = service as unknown as { queueResumePass(): Promise<void>; recoveringJobs: Set<string> }
+    const pending = internal.queueResumePass()
+    await waitFor(() => internal.recoveringJobs.size > 0)
+    try {
+      expect((await service.jobForCancellation('saved-flat', 'directory'))?.baseId).toBe(base.id)
+      await service.cancelReindexJob('saved-flat')
+      await expect(service.cancelDirectoryImport('saved-flat', 'other')).rejects.toThrow('not found')
+      expect(await saved.list()).toHaveLength(2)
+      await service.cancelDirectoryImport('saved-flat')
+      await service.cancelReindexJob('saved-index')
+      expect(await saved.list()).toEqual([])
+    } finally { await service.resumeAllProcessing() }
+    await pending
+    expect(service.listDocuments(base.id)).toEqual([])
+    expect(service.reindexJobStatus('saved-index')).toMatchObject({ cancelled: true, skipped: 0 })
+  })
+
+  it('prevents a racing recovery claim from restoring a cancelled import', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'cancel claim' })
+    const source = join(home, 'cancel')
+    await writeSourceFile(source, 'note.md', 'must stay unimported')
+    const jobId = 'racing-claim'
+    await records().remember({ kind: 'flat', baseId: base.id, path: source, jobId })
+    const internal = service as unknown as { queueResumePass(): Promise<void>; resumeStore: DirectoryImportResumeStore }
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    const increment = internal.resumeStore.incrementAttempt.bind(internal.resumeStore)
+    const claim = vi.spyOn(internal.resumeStore, 'incrementAttempt').mockImplementation(async record => {
+      await hold
+      return increment(record)
+    })
+    const pending = internal.queueResumePass()
+    await waitFor(() => claim.mock.calls.length === 1)
+    const cancel = service.cancelDirectoryImport(jobId)
+    try { await waitFor(() => service.directoryImportStatus(jobId)?.cancelled === true) }
+    finally { release() }
+    await Promise.all([pending, cancel])
+    expect(await records().list()).toEqual([])
+    expect(service.listDocuments(base.id)).toEqual([])
+  })
+
   it('drains paused uploads during shutdown without turning them into settled parser failures', async () => {
     const first = await mountService({ importConcurrency: 1 })
     await waitForBootResumePass()
@@ -408,6 +462,31 @@ describe('directory import resume', () => {
     expect(row.rawText).toContain('replacement')
     expect(await recovered.raw!.read(row.rawFilePath!)).toEqual(bytes)
     expect(row.quotaChargedBytes).toBe((await second.service.beginStorageQuota('importer'))?.usedBytes)
+  })
+
+  it('cancels an AD resume before the original operator signs back in', async () => {
+    const source = join(home, 'signed-out')
+    await writeSourceFile(source, 'first.md', 'never imported')
+    const users = { anna: { password: 'user-pw', groups: ['Sync'], paths: ['Engineering', 'Engineering/**'] } }
+    const adMockFile = await writeSourceFile(home, 'users.json', JSON.stringify({ users }))
+    const adGroupPolicyFile = await writeSourceFile(home, 'policy.json', JSON.stringify({ sync: ['Sync'] }))
+    const { service } = await mountService({ authMode: 'ad', adBackend: 'mock', adMockFile, adGroupPolicyFile })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'share', config: {
+      smb: { server: 'server.example', share: 'data', prefix: 'Engineering', localRoot: source, verifyFiles: true },
+    } })
+    const { user, token } = await service.login('anna', 'user-pw')
+    await service.logout(token)
+    const jobId = 'waiting-for-ad'
+    await records().remember({ jobId, kind: 'flat', baseId: base.id, path: source, importedBy: user.id })
+    const internal = service as unknown as { queueResumePass(): Promise<void>; waitingForSignIn: Map<string, string> }
+    await internal.queueResumePass()
+    expect(internal.waitingForSignIn.get(jobId)).toBe(user.id)
+    await service.cancelDirectoryImport(jobId)
+    await service.login('anna', 'user-pw')
+    await service.waitForIdle()
+    expect(await records().list()).toEqual([])
+    expect(service.listDocuments(base.id)).toEqual([])
   })
 
   it.each(['tree', 'flat'])('defers %s SMB work on logout and resumes only with the original account', async kind => {

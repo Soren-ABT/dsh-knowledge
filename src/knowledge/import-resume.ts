@@ -205,6 +205,19 @@ export class DirectoryImportResumeStore {
       && record.store.chunkStorePath === this.identity.chunkStorePath
   }
 
+  /** Resolve a saved ID for the same base authorization used by live jobs. */
+  async owned(jobId: string): Promise<ResumeRecord | undefined> {
+    if (!JOB_ID.test(jobId)) return undefined
+    let record: ResumeRecord | undefined
+    try {
+      record = parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return undefined
+      throw new Error('Unable to verify the saved processing job')
+    }
+    return record?.jobId === jobId && this.matchesIdentity(record) ? record : undefined
+  }
+
   /** Write (or rewrite) the intent for one job. */
   async remember(input: ResumeRecordInput): Promise<void> {
     if (!JOB_ID.test(input.jobId)) throw new Error(`invalid import job id: ${input.jobId}`)
@@ -252,7 +265,7 @@ export class DirectoryImportResumeStore {
       this.log(`could not read import resume record ${jobId}; retaining it: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    if (record === undefined) {
+    if (record === undefined || record.jobId !== jobId) {
       if (strict) throw new Error('Unable to confirm removal of the interrupted import')
       this.log(`could not parse import resume record ${jobId}; retaining it`)
       return

@@ -1421,13 +1421,28 @@ export class KnowledgeService extends Service {
 
   private readonly flatCompletions = new Map<string, Promise<void>>()
 
+  private readonly recoveringJobs = new Set<string>()
+  private readonly resumeWrites = new Map<string, Promise<unknown>>()
+
+  /** Cancellation drains every queued journal write, including a boot claim
+   * or failure update that could otherwise recreate the removed intent. */
+  private async updateResume<T>(jobId: string, update: () => Promise<T>): Promise<T | undefined> {
+    const previous = this.resumeWrites.get(jobId)
+    const write = (previous ?? Promise.resolve()).then(() =>
+      this.jobs.get(jobId)?.explicitCancel ? undefined : update())
+    this.resumeWrites.set(jobId, write)
+    try { return await write } finally {
+      if (this.resumeWrites.get(jobId) === write) this.resumeWrites.delete(jobId)
+    }
+  }
+
   private async rememberResumeJob(input: ResumeRecordInput): Promise<void> {
     // An in-memory store cannot survive the process that would resume it, and
     // a test using it must not write records into the operator's DSH_HOME.
     if (this.store?.raw === undefined) return
     this.newJobsDuringRecovery?.add(input.jobId)
     try {
-      await this.resumeStore.remember(input)
+      await this.updateResume(input.jobId, () => this.resumeStore.remember(input))
     } catch (error) {
       this.newJobsDuringRecovery?.delete(input.jobId)
       this.ctx.logger.warn(`knowledge: could not persist job ${input.jobId}: ${error instanceof Error ? error.message : String(error)}`)
@@ -1446,7 +1461,7 @@ export class KnowledgeService extends Service {
 
   private async markResumeFailure(jobId: string, error: unknown): Promise<void> {
     try {
-      await this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error))
+      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error)))
     } catch (writeError) {
       this.ctx.logger.warn(`knowledge: could not update the import resume record ${jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
     }
@@ -1459,7 +1474,7 @@ export class KnowledgeService extends Service {
    */
   private async recordResumeFailure(record: ResumeRecord, error: unknown): Promise<void> {
     try {
-      await this.resumeStore.incrementAttempt(record)
+      await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
     } catch (writeError) {
       this.ctx.logger.warn(`knowledge: could not count an import resume attempt for ${record.jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
     }
@@ -1510,7 +1525,9 @@ export class KnowledgeService extends Service {
         if (account && (record.importedBy !== account || record.kind === 'reindex'
           || this.waitingForSignIn.get(record.jobId) !== account)) continue
         try {
+          this.recoveringJobs.add(record.jobId)
           await this.processingGate.wait(record.baseId)
+          if (this.jobs.get(record.jobId)?.explicitCancel) continue
           if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
             const actor = this.authService.activeUser(record.importedBy)
             this.waitingForSignIn.set(record.jobId, record.importedBy)
@@ -1533,6 +1550,8 @@ export class KnowledgeService extends Service {
         } catch (error) {
           // One malformed target must not stop the other records on boot.
           this.ctx.logger.warn(`knowledge: interrupted-import resume failed for ${record.jobId}: ${error instanceof Error ? error.message : String(error)}`)
+        } finally {
+          this.recoveringJobs.delete(record.jobId)
         }
       }
     } finally {
@@ -1542,6 +1561,7 @@ export class KnowledgeService extends Service {
 
   /** Gate, validate, then re-enter the flat or tree import path for one record. */
   private async resumeDirectoryImport(record: ResumeRecord): Promise<void> {
+    if (this.jobs.get(record.jobId)?.explicitCancel) return
     if (!this.resumeStore.matchesIdentity(record)) {
       this.ctx.logger.info(`knowledge: leaving import resume record ${record.jobId} for another store/profile`)
       return
@@ -1564,9 +1584,9 @@ export class KnowledgeService extends Service {
       return
     }
     if (record.kind === 'reindex' && record.plan) {
-      if (this.jobs.has(record.jobId)) return
-      const next = await this.resumeStore.incrementAttempt(record)
-      if (next) await this.launchReindex(record.baseId, record.plan, next)
+      if (this.jobs.get(record.jobId)?.done === false) return
+      const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+      if (next && !this.jobs.get(record.jobId)?.explicitCancel) await this.launchReindex(record.baseId, record.plan, next)
       return
     }
     if (this.jobs.get(record.jobId)?.done === false) return
@@ -1621,7 +1641,8 @@ export class KnowledgeService extends Service {
         return
       }
     }
-    const next = await this.resumeStore.incrementAttempt(record)
+    const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+    if (this.jobs.get(record.jobId)?.explicitCancel) return
     if (next === undefined) {
       this.ctx.logger.warn(`knowledge: could not claim the interrupted import record ${record.jobId}; leaving it for the next boot`)
       return
@@ -1653,21 +1674,30 @@ export class KnowledgeService extends Service {
       }
       return
     }
+    const treeJob: BackgroundJob = { baseId: record.baseId, kind: 'directory', startedAt: record.startedAt,
+      done: false, cancelled: false, current: '', total: 1, errors: [], skipped: 0, imported: 0 }
+    this.jobs.set(record.jobId, treeJob)
     try {
-      await this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
+      await this.processingGate.withJob(treeJob, () => this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
         record.baseId,
         canonical,
         record.parentDirectoryId,
         { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
         record.importedBy,
-      ))
+      )))
+      treeJob.imported = 1
     } catch (error) {
+      if (treeJob.explicitCancel) return
+      treeJob.retainResumeRecord = true
+      treeJob.partial = true
       if (this.store?.getBase(record.baseId) === undefined) {
         await this.forgetResumeJob(record.jobId)
         return
       }
       await this.markResumeFailure(record.jobId, error)
       this.ctx.logger.warn(`knowledge: could not resume the interrupted tree import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
+    } finally {
+      treeJob.done = true
     }
   }
 
@@ -3644,6 +3674,7 @@ export class KnowledgeService extends Service {
       attempts: resume?.attempts ?? 0,
       ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
     })
+    if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
     this.jobs.set(jobId, {
       baseId: request.baseId,
       kind: 'directory',
@@ -3837,13 +3868,32 @@ export class KnowledgeService extends Service {
     return job?.kind === 'directory' ? job : undefined
   }
 
-  cancelDirectoryImport(jobId: string): Promise<void> {
-    return this.cancelJob(jobId, 'directory')
+  /** A saved job may still be waiting behind startup recovery, a processing
+   * pause or AD login. Never infer its base from a caller-supplied path. */
+  async jobForCancellation(jobId: string, kind: BackgroundJob['kind']): Promise<BackgroundJob | undefined> {
+    let job = this.jobs.get(jobId)
+    if (!job && this.store?.raw) {
+      const record = await this.resumeStore.owned(jobId)
+      job = this.jobs.get(jobId)
+      if (!job && record && (record.kind === 'reindex' ? 'reindex' : 'directory') === kind) {
+        job = { baseId: record.baseId, kind, startedAt: record.startedAt, done: true,
+          current: '', total: record.plan?.roots.length ?? 0, errors: [], skipped: 0, imported: 0,
+          retainResumeRecord: true, cancelled: false }
+      }
+    }
+    return job?.kind === kind ? job : undefined
   }
 
-  private async cancelJob(jobId: string, kind: BackgroundJob['kind']): Promise<void> {
-    const job = this.jobs.get(jobId)
+  cancelDirectoryImport(jobId: string, expectedBase?: string): Promise<void> {
+    return this.cancelJob(jobId, 'directory', expectedBase)
+  }
+
+  private async cancelJob(jobId: string, kind: BackgroundJob['kind'], expectedBase?: string): Promise<void> {
+    const saved = this.jobs.get(jobId) ?? await this.jobForCancellation(jobId, kind)
+    const job = this.jobs.get(jobId) ?? saved
+    if (expectedBase && job && expectedBase !== job.baseId) throw new NotFoundError('processing job not found')
     if (job?.kind !== kind || (job.done && !job.cancelCleanupPending && !job.retainResumeRecord && !this.waitingForSignIn.has(jobId))) return
+    this.jobs.set(jobId, job)
     this.waitingForSignIn.delete(jobId)
     job.cancelled = true
     job.explicitCancel = true
@@ -3852,7 +3902,7 @@ export class KnowledgeService extends Service {
     this.processingGate.wake()
     // A queued checkpoint can otherwise recreate a cancelled plan. A failed
     // removal remains retryable even after the worker has exited.
-    if (kind === 'reindex') await this.reindexWrites.get(jobId)
+    await this.resumeWrites.get(jobId)?.catch(() => {})
     if (this.store?.raw) await this.resumeStore.forget(jobId, true)
     job.cancelCleanupPending = false
     job.retainResumeRecord = false
@@ -4067,7 +4117,7 @@ export class KnowledgeService extends Service {
   private pruneJobs(): void {
     if (this.jobs.size < 50) return
     for (const [id, job] of this.jobs) {
-      if (job.done && !job.retainResumeRecord && !job.cancelCleanupPending && !this.waitingForSignIn.has(id)) this.jobs.delete(id)
+      if (job.done && !this.recoveringJobs.has(id) && !job.retainResumeRecord && !job.cancelCleanupPending && !this.waitingForSignIn.has(id)) this.jobs.delete(id)
     }
   }
 
@@ -4163,6 +4213,7 @@ export class KnowledgeService extends Service {
       throw error
     }
     try {
+      if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
       const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
       this.shutdown.signal.throwIfAborted()
       this.assertSourceSession()
@@ -4341,7 +4392,7 @@ export class KnowledgeService extends Service {
   }
 
   private deferSourceJob(jobId: string, actor: SessionUser): void {
-    if (!this.store?.raw || this.shutdown.signal.aborted) return
+    if (!this.store?.raw || this.shutdown.signal.aborted || this.jobs.get(jobId)?.explicitCancel) return
     this.waitingForSignIn.set(jobId, actor.id)
     // A replacement sign-in can race the drain of the old workers.
     if (this.authService.activeUser(actor.id)) {
@@ -6399,17 +6450,13 @@ export class KnowledgeService extends Service {
     this.runBackground('in-place embedding backfill', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0 }))
   }
 
-  private readonly reindexWrites = new Map<string, Promise<void>>()
-
   private async persistReindex(jobId: string, baseId: string, plan: ReindexPlan, startedAt: number, attempts: number): Promise<void> {
     if (!this.store?.raw || this.jobs.get(jobId)?.explicitCancel) return
     // The record is already scoped to this store. It carries only document
     // IDs, never a path to reopen from an untrusted job manifest.
-    const write = (this.reindexWrites.get(jobId) ?? Promise.resolve()).then(() => this.rememberResumeJob({
+    await this.rememberResumeJob({
       kind: 'reindex', jobId, baseId, plan, path: resolveChunkStorePath(this.baseConfig.chunkStorePath), startedAt, attempts,
-    }))
-    this.reindexWrites.set(jobId, write)
-    try { await write } finally { if (this.reindexWrites.get(jobId) === write) this.reindexWrites.delete(jobId) }
+    })
   }
 
   private async launchReindex(baseId: string, plan: ReindexPlan, record: Pick<ResumeRecord, 'jobId' | 'startedAt' | 'attempts'>): Promise<void> {
@@ -6462,8 +6509,8 @@ export class KnowledgeService extends Service {
     return job?.kind === 'reindex' ? job : undefined
   }
 
-  cancelReindexJob(jobId: string): Promise<void> {
-    return this.cancelJob(jobId, 'reindex')
+  cancelReindexJob(jobId: string, expectedBase?: string): Promise<void> {
+    return this.cancelJob(jobId, 'reindex', expectedBase)
   }
 
   private async runReindexJob(job: BackgroundJob, plan: ReindexPlan, settled: (id: string) => Promise<void>): Promise<void> {

@@ -982,10 +982,10 @@ async function route(
         cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
-      const job = service.directoryImportStatus(jobId)
+      const job = await service.jobForCancellation(jobId, 'directory')
       // Same visibility rule as the status route: a job belongs to its base.
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('import job not found')
-      await service.cancelDirectoryImport(jobId)
+      if (job) await service.cancelDirectoryImport(jobId, job.baseId)
       return { cancelled: true }
     }
     return undefined
@@ -1002,7 +1002,9 @@ async function route(
         cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
-      await service.cancelReindexJob(jobId)
+      const job = await service.jobForCancellation(jobId, 'reindex')
+      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('reindex job not found')
+      if (job) await service.cancelReindexJob(jobId, job.baseId)
       return { cancelled: true }
     }
     return undefined
