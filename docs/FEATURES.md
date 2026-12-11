@@ -10,7 +10,8 @@ distinguishes local tests from site-specific acceptance checks.
 The original viewer stacks pages vertically. Repeated quotations use nearby
 words or saved block geometry to select the occurrence. For scans, the viewer
 makes this decision against OCR word boxes. An unresolved location has no
-highlight. Original downloads are verified before headers. Each streamed
+highlight. A supplied quote must match the passage. The page number from an
+initial citation is a hint when there is a quote or chunk to locate. Original downloads are verified before headers. Each streamed
 block is verified again before it reaches the client.
 
 Terminology used here:

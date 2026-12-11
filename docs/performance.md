@@ -2,6 +2,22 @@
 
 ## Wikipedia import
 
+A fourth matched run at `b89fe54` checked the devices reported by the running
+workers, CPU affinity, encoder identity and CUDA graph replay. All five
+four-core CPU workers, the Intel GPU and NPU, and the NVIDIA RTX PRO 5000
+Blackwell Laptop GPU completed real work in the same five 30-second windows.
+
+| Run | Seconds | Documents/min | Chunks/min | Blackwell texts and share | Intel GPU | NPU | CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A, Blackwell enabled | 165.27 | 255.57 | 18,261.98 | 48,218 (95.98%) | 681 | 877 | 459 |
+| B, Blackwell disabled | 4,011.53 | 10.53 | 752.39 | 0 (0%) | 17,219 | 21,794 | 11,222 |
+
+The paired speedup was 24.27×. Each arm published 50,304 chunks from the
+same 704 files (21,264,660 bytes). Both scored 40/40 on the labeled hybrid
+queries and 0.975 mean reciprocal rank. Mean paired-vector cosine was
+0.999982, with a minimum of 0.999649. All 256 sampled vector queries kept
+the same leading source file. Top-ten overlap was 99.22%.
+
 The repeat at `8c73af1` used the same fixed 21,264,660-byte sample on
 a 20-core CPU allocation. Blackwell, Intel GPU, NPU and all five CPU workers
 advanced in the same polling interval 20 times. The following counts exclude

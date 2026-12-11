@@ -15,6 +15,10 @@ Model calls to `knowledge_list_documents` and `knowledge_list_bases` accept
 `offset` and `limit`. Each response can contain fewer rows than requested to
 keep it small. Pass its `nextOffset` to continue until that field is absent.
 
+When a tracked subfolder disappears, the rescan retains manually added
+files, folders and notes under the nearest surviving parent. This lets you
+continue reading them using their existing document IDs.
+
 ## Verification status
 
 [Performance measurements](performance.md) cover a fixed Wikipedia import,

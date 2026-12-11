@@ -42,6 +42,10 @@
 
 ### Reading and access
 
+- Folder rescans move manual uploads and notes to a surviving parent when their tracked folder disappears. Legacy migration checks every source ID before removing the old copy. A newer SQLite document keeps its metadata.
+- Explicit citation quotes require matching text. A page hint can lead the viewer to an adjacent cited page. Structured headings and body text on different PDF pages retain separate mappings.
+- Pausing or signing out cancels source permission probes. Single-document retrieval checks only the requested scope. SQLite updates metadata and acknowledges an interrupted publication in one transaction.
+
 - Citation text windows reuse one revision of the extracted document. Original-file recovery verifies its byte hash. Sparse PDF footers can no longer hide a page of outlined text from OCR.
 - An expired Microsoft Graph delta cursor triggers a complete rescan. A restricted drive stays closed until permission reconciliation finishes. Files removed during the expired interval or renamed to unsupported formats are unpublished.
 
