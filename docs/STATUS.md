@@ -11,7 +11,7 @@ For the current integration checks, see [Usage](USAGE.md) and the
   one SQLite transaction. Startup recovery refuses destructive cleanup when
   base or document metadata is transiently empty, and caps removals at
   `max(50, 10%)`. Chunk counts survived SIGTERM, SIGKILL and restart with no
-  change; `PRAGMA quick_check` warns on a damaged store.
+  change; a failed `PRAGMA quick_check` stops writable startup before migration or cleanup.
 - **Vector scale**: exact float cache below 400k chunks, 1-bit coarse lane with
   exact rescoring above it; identical top-3 results on the ten-query A/B test
   at 947 MB RSS versus 3.9 GB. Caches may be served for up to 30 s while an

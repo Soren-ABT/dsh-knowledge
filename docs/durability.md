@@ -1,5 +1,13 @@
 # Index durability
 
+At startup, a failed SQLite health check stops the plugin before it changes
+the database schema or retires legacy data. Keep the affected profile for
+diagnosis and restore a verified backup into a separate profile. After a
+successful upgrade from the legacy JSON chunk table, SQLite records that the
+import finished. Keeping the old JSON file does not bring deleted or replaced
+passages back when you restart.
+
+
 This document records what preserves the vector index across restarts and
 crashes, and the tests that demonstrate it. Numbers are from the development
 host on 2026-12-08 and 2026-12-09; the active base is the Wikipedia Level 5

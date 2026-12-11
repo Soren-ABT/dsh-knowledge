@@ -1,5 +1,12 @@
 ## Unreleased
 
+- Pause now waits for admitted document writes to finish. An upload, restore, or rebuild waiting on authorization checks again after resume.
+- The document panel and keyword search remain available when local model files change or disappear. Local dimension checks use the model selected for the probe.
+- Model moves flush files and directory entries before retiring originals. If the filesystem cannot flush its directories, the move keeps the original files.
+- A failed SQLite health check stops startup before any migration. Completed upgrades remember the retired JSON import even after passages are rebuilt or deleted.
+- Read Office and EPUB XML parts in their declared encodings, including UTF-16. Active Ollama pulls distinguish separate endpoints routed through the same origin.
+- Decode and check each binary embedding in a single pass. This preserves float values and reduces CPU time spent reading worker replies.
+
 - Detect outlined PDF body text even when several header lines are selectable. Local embedding loads keep a separate timeout per request and accept queued IPC messages during backpressure.
 - Block restore of withheld Graph content in every sign-in mode. Pause waits for local Graph writes and renews interrupted grants. Deleted bases no longer appear in import-job listings.
 - Preserve model readiness when moving the cache, resume interrupted copies and resolve the profile default from `DSH_HOME`. Ollama inventory, delete confirmations and pull attempts follow the selected server. A failed cancellation remains visible.

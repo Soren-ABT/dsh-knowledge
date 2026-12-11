@@ -245,6 +245,15 @@ exposed a stale-cache bug. The updated implementation immediately retrieved
 the newly added document. These storage checks ran on the reserved CPU
 cores during the hardware comparison and are separate from import rates.
 
+### Reading worker replies
+
+In a CPU-only comparison on 16,384 real passage vectors, two decoders read
+the same binary worker replies six times in alternating order. The median
+for decoding and checking the vectors fell from 2,058 ms to 215 ms when the
+decoder checked finite values as it copied each float. Both produced the
+same output bytes. The timings cover this step alone. End-to-end import
+rates include parsing, inference and storage.
+
 ### Full export metadata
 
 A separate storage test copied 50,255 Markdown files (1,170,749,378 input
