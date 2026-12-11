@@ -35,7 +35,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import { IgpuEmbedder } from './igpu-embed.js'
+import { IgpuEmbedder, NeedsFullLength } from './igpu-embed.js'
 
 export type EmbeddingLaneKind = 'igpu' | 'npu' | 'cpu' | 'main'
 
@@ -209,11 +209,13 @@ interface Job {
   readonly text: string
   readonly priority: 'query' | 'bulk'
   attempts: number
+  fullLength?: boolean
 }
 
 interface Lane extends EmbeddingLaneDescriptor {
   worker: IgpuEmbedder
   cuda: boolean
+  shortNpu: boolean
   readonly replica: number
   modelDir: string
   enabled: boolean
@@ -611,11 +613,13 @@ export class MultiLaneEmbedder {
       npuAvailable: options.npuAvailable,
       cores: options.cores,
     })
+    const hasFullWorker = descriptors.some(d => d.kind === 'cpu' || d.kind === 'igpu')
     const cudaWorkers = clampInteger(finiteNumber(options.cuda?.workers, 1), 1, 3)
     this.lanes = descriptors.flatMap(descriptor => {
       const count = descriptor.kind === 'main' && options.cuda !== undefined ? cudaWorkers : 1
       return Array.from({ length: count }, (_, replica) => ({ descriptor, replica }))
     }).map(({ descriptor, replica }) => {
+      const shortNpu = descriptor.kind === 'npu' && hasFullWorker
       const cuda = descriptor.kind === 'main' && options.cuda !== undefined
       const modelDir = cuda ? options.cuda!.modelDir
         : descriptor.kind === 'main' ? options.mainGpuModelDir ?? options.modelDir : options.modelDir
@@ -624,7 +628,8 @@ export class MultiLaneEmbedder {
         modelDir,
         cuda,
         replica,
-        worker: this.createWorker(descriptor, modelDir, cuda),
+        shortNpu,
+        worker: this.createWorker(descriptor, modelDir, cuda, shortNpu),
         enabled: true,
         qualified: false,
         calibrated: descriptor.kind === 'cpu',
@@ -637,7 +642,7 @@ export class MultiLaneEmbedder {
     })
   }
 
-  private createWorker(descriptor: EmbeddingLaneDescriptor, modelDir: string, cuda = false): IgpuEmbedder {
+  private createWorker(descriptor: EmbeddingLaneDescriptor, modelDir: string, cuda = false, shortNpu = false): IgpuEmbedder {
     const runtime = cuda ? this.options.cuda! : this.options
     return new IgpuEmbedder({
       python: runtime.python,
@@ -645,7 +650,7 @@ export class MultiLaneEmbedder {
       workerPath: runtime.workerPath,
       device: descriptor.workerDevice,
       timeoutMs: this.timeoutMs,
-      env: laneEnvironment(this.options, descriptor),
+      env: { ...laneEnvironment(this.options, descriptor), DSH_KNOWLEDGE_SHORT_NPU: shortNpu ? '1' : '0' },
       affinity: descriptor.affinity,
     })
   }
@@ -938,6 +943,10 @@ export class MultiLaneEmbedder {
     } catch (error) {
       failure = error
     }
+    if (lane.shortNpu && !interrupted()) {
+      await this.restoreFullNpu(lane)
+      return
+    }
     // A failed CUDA runtime or an unsupported IR must not disable the
     // remaining candidates. Each alternative must still pass calibration.
     for (const fallback of this.mainGpuFallbacks(lane)) {
@@ -958,6 +967,18 @@ export class MultiLaneEmbedder {
       }
     }
     if (!interrupted()) this.disableLane(lane, errorMessage(failure))
+  }
+
+  private async restoreFullNpu(lane: Lane): Promise<void> {
+    lane.qualified = false
+    lane.calibrated = false
+    lane.shortNpu = false
+    await lane.worker.dispose().catch(() => {})
+    if (this.disposed) return
+    lane.worker = this.createWorker(lane, lane.modelDir)
+    await this.qualify(lane)
+    if (lane.qualified) await this.calibrateLane(lane)
+    this.notify()
   }
 
   private async warmLane(lane: Lane): Promise<void> {
@@ -1113,6 +1134,17 @@ export class MultiLaneEmbedder {
           continue
         }
       }
+      // Some Intel drivers cannot keep two static graphs resident. If the
+      // other full-width workers fail, replace the short graph in place
+      // before taking more work, even when CUDA is parked or memory blocked.
+      if (lane.shortNpu && !this.lanes.some(other =>
+        other.enabled && other.qualified && (other.kind === 'cpu' || other.kind === 'igpu'))) {
+        await this.restoreFullNpu(lane)
+        if (!lane.enabled && !this.lanes.some(other => other.enabled)) {
+          this.failQueued(new Error(lane.lastError ?? 'no live embedding lanes'))
+        }
+        continue
+      }
       const batch = this.takeBatch(lane)
       if (batch.length === 0) {
         // A bounded recheck closes the lost-wakeup window: work can be
@@ -1141,6 +1173,14 @@ export class MultiLaneEmbedder {
           for (const job of batch) if (!job.call.settled) this.enqueue(job)
           continue
         }
+        if (error instanceof NeedsFullLength && lane.shortNpu) {
+          for (const job of batch) {
+            if (job.call.settled) continue
+            job.fullLength = true
+            this.enqueue(job)
+          }
+          continue
+        }
         this.handleLaneFailure(lane, batch, error)
       } finally {
         lane.pending -= batch.length
@@ -1165,7 +1205,8 @@ export class MultiLaneEmbedder {
     // that search is waiting on; only bulk work waits for the rerank.
     if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) return []
     const npu = this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && candidate.qualified)
-    const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy && this.hasPending(this.queryQueue)
+    const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy
+      && this.queryQueue.some(job => !job.call.settled && !(npu.shortNpu && job.fullLength))
     // A parked CPU lane serves only the query it is holding, never the bulk
     // queue the NPU-preference path would hand it.
     const cpuParked = lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)
@@ -1179,6 +1220,11 @@ export class MultiLaneEmbedder {
     const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, 64)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
+      if (lane.shortNpu) {
+        const index = queue.findIndex(job => !job.call.settled && !job.fullLength)
+        if (index >= 0) return queue.splice(index, 1)
+        continue
+      }
       while (batch.length < capacity && queue.length > 0) {
         const job = queue.shift()
         if (job === undefined) break

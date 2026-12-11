@@ -56,6 +56,11 @@ process.stdin.on('data', chunk => {
       reply({ id: request.id, error: 'fake igpu failure' })
       continue
     }
+    if (device === 'npu' && process.env.DSH_KNOWLEDGE_SHORT_NPU === '1'
+      && texts.some(text => text.includes('__long__'))) {
+      reply({ id: request.id, needsFullLength: true })
+      continue
+    }
     if (device === 'npu' && texts.some(text => text.includes('__hang_npu__'))) {
       // Exercise the per-lane request timeout without answering.
       continue

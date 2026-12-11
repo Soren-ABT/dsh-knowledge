@@ -17,6 +17,11 @@ export interface IgpuEmbedderOptions {
   readonly affinity?: string
 }
 
+/** A scheduling response, not a worker failure or a partial embedding. */
+export class NeedsFullLength extends Error {
+  constructor() { super('Input exceeds the short NPU shape') }
+}
+
 interface Pending {
   readonly rows: number
   readonly resolve: (vectors: number[][]) => void
@@ -120,7 +125,7 @@ export class IgpuEmbedder {
       const line = this.buffer.slice(0, newline).trim()
       this.buffer = this.buffer.slice(newline + 1)
       if (line === '') continue
-      let message: { id?: number; vectors?: number[][]; vectorsF32?: string; dims?: number; error?: string; device?: string }
+      let message: { id?: number; needsFullLength?: boolean; vectors?: number[][]; vectorsF32?: string; dims?: number; error?: string; device?: string }
       try {
         message = JSON.parse(line) as typeof message
       } catch {
@@ -133,6 +138,7 @@ export class IgpuEmbedder {
       clearTimeout(pending.timer)
       this.pending.delete(id)
       if (message.error !== undefined) pending.reject(new Error(message.error))
+      else if (message.needsFullLength === true) pending.reject(new NeedsFullLength())
       else {
         if (typeof message.device === 'string') {
           if (message.device !== this.lastDevice) console.error(`[kb-embed] worker device ${message.device}`)

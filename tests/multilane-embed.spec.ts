@@ -409,6 +409,29 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes[0]?.completed).toBeGreaterThan(0)
   }, 15_000)
 
+  it('resubmits an oversized query intact without disabling the short NPU', async () => {
+    const { pool, log } = await poolFor('cpu:1,npu')
+    const text = 'text-8__long__' + '多言語'.repeat(220)
+    expect((await pool.embed([text]))[0]?.[0]).toBe(9)
+    const attempts = recordedTexts(log).filter(row => row.texts[0] === text)
+    expect(attempts.map(row => row.device)).toEqual(['npu', 'cpu'])
+    expect((await pool.embed(['text-9']))[0]?.[0]).toBe(10)
+    expect(pool.status().lanes.find(l => l.device === 'NPU')).toMatchObject({ enabled: true, completed: 1 })
+  })
+
+  it('recovers full-width NPU inference if the companion lane fails', async () => {
+    const { pool, log } = await poolFor('igpu,npu')
+    const text = 'text-8__long____fail_igpu__'
+    expect((await pool.embed([text]))[0]?.[0]).toBe(9)
+    expect(recordedTexts(log).map(row => row.device)).toEqual(['npu', 'igpu', 'npu'])
+    expect(pool.status().lanes.find(l => l.device === 'NPU')).toMatchObject({ enabled: true, completed: 1 })
+  }, 15_000)
+
+  it('keeps a standalone NPU at full length', async () => {
+    const { pool } = await poolFor('npu')
+    expect((await pool.embed(['text-0__long__']))[0]?.[0]).toBe(1)
+  })
+
   it('uses an explicitly configured CUDA worker and rejects untrusted relative paths', async () => {
     expect(cudaRuntime(workerPath, { DSH_KNOWLEDGE_CUDA_PYTHON: 'python', DSH_KNOWLEDGE_CUDA_MODEL_DIR: '/m' })).toBeUndefined()
     const { pool, log } = await poolFor('main,cpu:1', {

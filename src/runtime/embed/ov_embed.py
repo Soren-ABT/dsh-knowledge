@@ -14,8 +14,9 @@ Device selection:
     owns that worker as a separate process and must not disturb interactive
     models when the lane is paused. Explicit npu/igpu/cpu never select GPU.1.
 
-The NPU plugin only compiles static shapes, so its graph is reshaped to one
-512-token row. The iGPU and CPU graphs keep dynamic batching. CPU workers read
+The NPU plugin only compiles static shapes. A mixed pool can assign it
+one 128-token row and route larger passages, unmodified, to a full-width
+worker. A standalone NPU always uses the 512-token shape. The iGPU and CPU graphs keep dynamic batching. CPU workers read
 INFERENCE_NUM_THREADS from the environment so a pool can size one process per
 4 threads instead of letting every process oversubscribe every core.
 
@@ -39,6 +40,14 @@ try:
     CPU_THREADS = int(os.environ.get('INFERENCE_NUM_THREADS', '0') or '0')
 except ValueError:
     CPU_THREADS = 0
+
+# The pool sets this only for a dedicated mixed-mode NPU worker.
+NPU_LENGTH = 128 if REQUESTED == 'npu' and os.environ.get('DSH_KNOWLEDGE_SHORT_NPU') == '1' else MAX_LENGTH
+
+
+class NeedsFullLength(Exception):
+    pass
+
 
 core = ov.Core()
 tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, padding_side="right", local_files_only=True)
@@ -70,7 +79,7 @@ class Backend:
         self.device = device
         model = core.read_model(MODEL_DIR + '/openvino_model.xml')
         if device == 'NPU':
-            model.reshape({'input_ids': [1, MAX_LENGTH], 'attention_mask': [1, MAX_LENGTH]})
+            model.reshape({'input_ids': [1, NPU_LENGTH], 'attention_mask': [1, NPU_LENGTH]})
         config = {'INFERENCE_NUM_THREADS': CPU_THREADS} if device == 'CPU' and CPU_THREADS > 0 else {}
         self.compiled = core.compile_model(model, device, config) if config else core.compile_model(model, device)
         self.inputs = {port.get_any_name(): port for port in self.compiled.inputs}
@@ -90,7 +99,12 @@ class Backend:
         return normalize(hidden[np.arange(hidden.shape[0]), last])
 
     def _one(self, text):
-        encoded = tokenizer([text], padding='max_length', truncation=True, max_length=MAX_LENGTH, return_tensors='np')
+        # Let the actual tokenizer decide. Truncating to the static short
+        # shape would silently change embeddings for code, CJK and long text.
+        encoded = tokenizer([text], padding='max_length', truncation=NPU_LENGTH == MAX_LENGTH,
+                            max_length=NPU_LENGTH, return_tensors='np')
+        if encoded['input_ids'].shape[1] > NPU_LENGTH:
+            raise NeedsFullLength()
         feeds = {self.inputs[name]: encoded[name] for name in self.inputs}
         hidden = self.compiled(feeds, share_inputs=True, share_outputs=True)[self.output]
         last = encoded['attention_mask'].sum(axis=1) - 1
@@ -170,6 +184,8 @@ for line in sys.stdin:
             reply['vectors'] = vectors.tolist()
         sys.stdout.write(json.dumps(reply) + '\n')
         sys.stdout.flush()
+    except NeedsFullLength:
+        print(json.dumps({'id': request['id'], 'needsFullLength': True}), flush=True)
     except Exception as error:  # keep the worker alive for the next request
         sys.stdout.write(json.dumps({'id': request.get('id') if request else None, 'error': str(error)}) + '\n')
         sys.stdout.flush()
