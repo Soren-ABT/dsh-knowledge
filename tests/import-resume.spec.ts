@@ -155,6 +155,31 @@ async function writeSourceFile(root: string, name: string, body: string): Promis
 }
 
 describe('directory import resume', () => {
+  it.each([true, false])('keeps the ID when a retained raw source disappears (original matches %s)', async matches => {
+    const { service } = await mountService()
+    const base = await service.createBase({ name: 'source recovery' })
+    const source = join(home, 'live.md'), original = 'The original passage.'
+    await writeFile(source, matches ? original : 'A different passage.')
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store;
+      resumeInterruptedDocuments(ids: string[]): Promise<void> }
+    const raw = await internal.store.raw!.write(base.id, 'recovery', '.md', Buffer.from(original))
+    const hash = (await import('node:crypto')).createHash('sha256').update(original).digest('hex')
+    await internal.store.putDocument({ id: 'recovery', baseId: base.id, createdAt: 1, title: 'live.md', sourceType: 'file',
+      fileName: 'live.md', sourcePath: source, rawFilePath: raw, sourceHash: hash, charCount: 0, chunkCount: 0, incomplete: true })
+    await internal.store.raw!.delete(raw)
+    await internal.resumeInterruptedDocuments(['recovery'])
+    const result = internal.store.getDocument('recovery')!
+    expect(result.id).toBe('recovery')
+    if (matches) {
+      expect(result.rawText).toBe(original)
+      expect(result.chunkCount).toBe(1)
+      expect(result.incomplete).toBeFalsy()
+    } else {
+      expect(result.incomplete).toBe(true)
+      expect(result.embeddingError).toContain('Original bytes unavailable')
+    }
+  })
+
   it('restores a paused reindex plan, honors explicit cancellation and skips deleted roots', async () => {
     const first = await mountService({ importConcurrency: 1 })
     await waitForBootResumePass()

@@ -1708,9 +1708,26 @@ export class KnowledgeService extends Service {
       } else if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
         const size = await store.raw?.size(doc.rawFilePath)
         if (!size) {
-          this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
-          await this.removePublishedDocument(doc, await this.captureQuotaCredits([doc]))
-          return
+          let source: PathSnapshot | undefined
+          if (doc.sourcePath && /^[a-f0-9]{64}$/.test(doc.sourceHash ?? '')) {
+            try { source = await this.importSnapshot(doc.baseId, doc.sourcePath, controller.signal) }
+            catch (error) { controller.signal.throwIfAborted(); this.shutdown.signal.throwIfAborted(); if (isMetadataWriteFailure(error)) throw error }
+          }
+          try {
+            if (source && source.sourceHash === doc.sourceHash) {
+              this.indexing.delete(id)
+              reserved = false
+              await this.reindexDocument(id, { mode: 'reparse', strictSource: true, snapshot: source, quota })
+              return
+            }
+            // A missing mount, or changed live bytes, is not evidence that the
+            // original document and any published passages should be deleted.
+            const current = store.getDocument(id)
+            if (current && samePublication(doc, current)) await store.putDocument({ ...current, incomplete: true,
+              embeddingError: 'Original bytes unavailable. Restore the saved file or verify the source and reindex.',
+              errorCode: 'parse_failed', updatedAt: Date.now() })
+            return
+          } finally { source?.release() }
         }
         processed = await this.withStoredSource(doc.baseId, doc.rawFilePath, undefined, controller.signal,
           bytes => this.extractDocumentText({ baseId: doc.baseId, documentId: doc.id, fileName: doc.fileName ?? doc.title,
@@ -4781,6 +4798,7 @@ export class KnowledgeService extends Service {
   }
 
   private async removePublishedDocument(doc: KnowledgeDocument, credits: readonly PendingQuotaCredit[]): Promise<void> {
+    this.deferredDocuments.delete(doc.id)
     const store = this.requireStore()
     // The row, published passages and recovery journals disappear atomically.
     // A crash can only leave an unreferenced source for startup to collect.
