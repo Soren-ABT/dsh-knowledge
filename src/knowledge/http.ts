@@ -1483,7 +1483,7 @@ async function route(
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
         const result = await service.getCitationText(documentId, {
           chunkId, before, after, revision: query.get('revision') ?? undefined,
-          quote: query.get('quote')?.slice(0, 2_000),
+          quote: query.get('quote')?.slice(0, 2_000), quoteHint: query.get('quoteHint')?.slice(0, 1_000),
         })
         return { ...result, title: safeSourceText(result.title) }
       }
@@ -1494,7 +1494,7 @@ async function route(
         }
         const page = strictIntQuery(query, 'page', 0, 100_000)
         const quote = query.get('quote') ?? undefined
-        return service.getCitationView(documentId, chunkId, page, quote, disconnect, strictIntQuery(query, 'hint', 0, 100_000))
+        return service.getCitationView(documentId, chunkId, page, quote, disconnect, strictIntQuery(query, 'hint', 0, 100_000), query.get('quoteHint')?.slice(0, 1_000))
       }
       if (segments[2] === 'page-image' && method === 'GET') {
         const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0

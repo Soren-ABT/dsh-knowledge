@@ -64,6 +64,14 @@ export function locateCitationText(
   return { start: left, end: right }
 }
 
+/** Rendered chat text can lose Markdown punctuation and link destinations.
+ * Only a unique literal excerpt can narrow a verified chunk. An explicit
+ * quote remains a hard requirement even if the DOM supplied a better hint. */
+export function citationQuote(chunk: string | undefined, exact?: string, hint?: string): string | undefined {
+  if (exact !== undefined) return exact
+  return chunk && hint?.trim() && locateCitationText(chunk, chunk, () => [], hint) ? hint : undefined
+}
+
 // Split tables can repeat headers and wrappers. Translate verified pieces
 // directly from their immutable block coordinates into document offsets.
 export function locateMappedText(source: string, chunk: string, quote: string | undefined, revision: string,

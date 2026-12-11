@@ -82,7 +82,7 @@ import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { CitationLineIndex, citationTextWindow, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -7476,13 +7476,13 @@ export class KnowledgeService extends Service {
   }
 
   async getCitationText(documentId: string, options: {
-    chunkId?: string; quote?: string; before?: number; after?: number; revision?: string
+    chunkId?: string; quote?: string; quoteHint?: string; before?: number; after?: number; revision?: string
   }): Promise<CitationTextWindow> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
     if (!doc) throw new NotFoundError('document not found')
     const { text: source, revision, approximate } = await this.citationTextSource(doc)
-    const { before, after, chunkId, quote } = options
+    const { before, after, chunkId } = options
     const adjacent = before !== undefined || after !== undefined
     const offset = before ?? after
     // An initial switch from the original PDF carries its publication token.
@@ -7497,6 +7497,7 @@ export class KnowledgeService extends Service {
     const chunk = !adjacent && chunkId ? store.getChunk(chunkId, false) : undefined
     let focus: CitationTextWindow['focus']
     if (chunk?.docId === doc.id) {
+      const quote = citationQuote(chunk.text, options.quote, options.quoteHint)
       if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
           const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
@@ -7555,7 +7556,7 @@ export class KnowledgeService extends Service {
    * for the client overlay, or an honest scan/no-match state. Text extraction
    * and matching happen only when a citation is opened.
    */
-  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, quote?: string, signal?: AbortSignal, pageHint?: number): Promise<{
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, exactQuote?: string, signal?: AbortSignal, pageHint?: number, quoteHint?: string): Promise<{
     kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
     page: number
     pageCount: number
@@ -7574,6 +7575,7 @@ export class KnowledgeService extends Service {
     // The chat links carry the exact sentence that was quoted when the client
     // can recover it. Matching that sentence is far more precise than matching
     // the page-sized chunk that also contains unrelated table rows.
+    const quote = citationQuote(chunkText, exactQuote, quoteHint)
     const explicit = !!quote?.trim()
     const wanted = explicit ? quote!.trim().slice(0, 2_000) : chunkText
     const spans = chunk?.docId === documentId ? chunk.sourceSpans ?? [] : []

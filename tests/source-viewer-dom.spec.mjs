@@ -107,6 +107,36 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('keeps sparse headings scrollable without fetching the opposite edge on anchor restoration', async () => {
+    const calls = []
+    const { window, doc, close } = browser(url => {
+      calls.push(url)
+      const at = Number(url.searchParams.get('after') ?? 0)
+      return { start: at, end: at + 100, text: '# Heading ' + at + '\n'.repeat(85), total: 1200,
+        line: 1, title: 'Report', revision: 'r' }
+    })
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(calls).toHaveLength(5))
+      const panel = doc.querySelector('[role=region]')
+      const nodes = () => [...panel.querySelectorAll('[data-text-start]')]
+      const height = parseFloat(nodes()[0].style.minHeight) / 100 * panel.clientHeight
+      expect(height * nodes().length).toBeGreaterThan(panel.clientHeight)
+      Object.defineProperty(panel, 'scrollHeight', { get: () => height * nodes().length })
+      for (const node of nodes()) {
+        node.getBoundingClientRect = () => ({ top: nodes().indexOf(node) * height - panel.scrollTop,
+          bottom: (nodes().indexOf(node) + 1) * height - panel.scrollTop })
+      }
+      panel.scrollTop = panel.scrollHeight - panel.clientHeight
+      panel.dispatchEvent(new window.Event('scroll'))
+      await vi.waitFor(() => expect(nodes()[0].dataset.textStart).toBe('100'))
+      panel.dispatchEvent(new window.Event('scroll'))
+      await new Promise(resolve => window.setTimeout(resolve, 40))
+      expect(calls).toHaveLength(6)
+      expect(nodes()).toHaveLength(5)
+    } finally { close() }
+  })
+
   it('loads adjacent text automatically, keeps the highlight and rejects revision drift', async () => {
     const calls = []
     const { window, doc, close } = browser(url => {

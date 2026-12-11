@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
-import { CitationLineIndex, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
+import { CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
+  it('falls back to the verified passage only for inferred Markdown text', () => {
+    const chunk = 'You **must** follow the [policy](https://example.org/).'
+    const hint = 'You must follow the policy.'
+    const text = 'Read this. ' + chunk
+    expect(locateCitationText(text, chunk, () => [], citationQuote(chunk, undefined, hint)))
+      .toEqual({ start: 11, end: text.length })
+    expect(locateCitationText(text, chunk, () => [], citationQuote(chunk, hint, 'follow'))).toBeUndefined()
+    expect(citationQuote(chunk, undefined, 'follow the')).toBe('follow the')
+    expect(citationQuote(undefined, undefined, hint)).toBeUndefined()
+  })
   it('maps collapsed spaces, CRLF and overlapping chunks back to the original occurrence', () => {
     const text = 'tea   tea\r\n\ttea and  tea     tea'
     const excerpt = locateCitationText(text, 'tea tea', () => ['tea tea', 'tea tea', 'tea and'])

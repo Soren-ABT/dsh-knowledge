@@ -40,7 +40,7 @@ a.kb-original-link:hover{text-decoration:underline}
 interface TabInfo { tab: { navigation: { params?: { href?: string; title?: string } } } }
 interface SourceProps { useTabInfo: () => TabInfo }
 
-interface CitationTarget { docId: string; chunkId?: string; page?: number; quote?: string; href: string }
+interface CitationTarget { docId: string; chunkId?: string; page?: number; quote?: string; quoteHint?: string; href: string }
 
 function parseTarget(href: string): CitationTarget | undefined {
   try {
@@ -49,10 +49,11 @@ function parseTarget(href: string): CitationTarget | undefined {
     if (match === null || url.origin !== window.location.origin) return undefined
     const chunkId = url.searchParams.get('chunk') ?? undefined
     const quote = url.searchParams.get('quote')?.trim() || undefined
+    const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
     const pageParam = /#page=(\d+)/.exec(url.hash)?.[1]
     // Citation fragments are one-based; the viewer and service take zero-based pages.
     const page = pageParam === undefined ? undefined : Math.max(0, Number(pageParam) - 1)
-    return { docId: match[1]!, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
+    return { docId: match[1]!, quoteHint, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
   }
@@ -85,9 +86,12 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
       right: part.start + (offsets[block.end] ?? part.text.length),
     }))
   }, [part])
+  // A 64 KiB Markdown window can render as a single short heading. Give
+  // multi-window sources a scroll range even when every window is sparse.
+  const segmented = part.start > 0 || part.end < part.total
   const [hover, setHover] = useState<number>()
   return (
-    <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere', minHeight: blocks.length ? undefined : '100%' }}>
+    <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere', minHeight: segmented ? '65%' : undefined }}>
       {blocks.map(({ start, end, html, left, right }) => {
         const cited = focus && left < focus.end && right > focus.start
         const line = part.line + start - 1
@@ -157,6 +161,7 @@ function TextDocument({ target, title, revision, reload }: {
     const query = new URLSearchParams()
     if (target.chunkId) query.set('chunkId', target.chunkId)
     if (target.quote) query.set('quote', target.quote.slice(0, 2_000))
+    else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
     if (revision) query.set('revision', revision)
     void fetchJson<CitationTextWindow>(`${path}?${query}`, request.signal).then(part => {
       if (request.signal.aborted) return
@@ -179,7 +184,9 @@ function TextDocument({ target, title, revision, reload }: {
     const nodes = [...panel.querySelectorAll('[data-text-start]')]
     const top = panel.getBoundingClientRect().top
     const visible = nodes.find(node => node.getBoundingClientRect().bottom > top)
-    const margin = Math.max(panel.clientHeight, 700)
+    // Leave a dead zone between opposite edges even after shifting one
+    // sparse window. Restoring the anchor itself dispatches a scroll event.
+    const margin = panel.clientHeight * (parts.length >= MAX_TEXT_WINDOWS ? 0.45 : 1)
     const up = first.start > 0 && panel.scrollTop < margin
     if (parts.length >= MAX_TEXT_WINDOWS && (!visible || visible === (up ? nodes.at(-1) : nodes[0]))) return
     if (!up && (last.end >= last.total || panel.scrollHeight - panel.clientHeight - panel.scrollTop > margin)) return
@@ -345,6 +352,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (requestedPage !== undefined) query.set(chunkId || target?.quote ? 'hint' : 'page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.quote !== undefined) query.set('quote', target.quote)
+    else if (target?.quoteHint) query.set('quoteHint', target.quoteHint)
     setView(undefined)
     setDisplayPageState(0)
     displayPageRef.current = 0
@@ -362,7 +370,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       })
       .catch((failure: unknown) => { if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => request.abort()
-  }, [docId, chunkId, requestedPage, target?.quote, reload])
+  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, reload])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)
   const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1
@@ -543,8 +551,8 @@ export function installKnowledgeSource(ctx: Context): void {
         }
         try {
           const href = new URL(target.href)
-          const quote = target.quote ?? quoteBefore(anchor as HTMLAnchorElement)
-          if (quote !== undefined) href.searchParams.set('quote', quote)
+          const hint = target.quoteHint ?? quoteBefore(anchor as HTMLAnchorElement)
+          if (!target.quote && hint) href.searchParams.set('quoteHint', hint)
           sidebar.openTab(ORIGINAL_TAB_ID, { params: { href: href.href, title: anchor.textContent ?? 'Knowledge source' } })
         } catch {
           window.open(target.href, '_blank', 'noopener,noreferrer')
@@ -569,7 +577,7 @@ export function installKnowledgeSource(ctx: Context): void {
             url.searchParams.delete('chunk')
             const plain = url.toString()
             const quote = quoteBefore(anchor as HTMLAnchorElement)
-            if (quote !== undefined) url.searchParams.set('quote', quote)
+            if (quote !== undefined && !url.searchParams.has('quote')) url.searchParams.set('quoteHint', quote)
             const expected = url.toString()
             const next = anchor.nextElementSibling
             // The tool output already ships both links, but only the injected
