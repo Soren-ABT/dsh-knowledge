@@ -1456,7 +1456,7 @@ async function route(
         if (before !== undefined && after !== undefined) throw new InvalidRequestError('choose one direction')
         const chunkId = query.get('chunkId') ?? undefined
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
-        const result = service.getCitationText(documentId, {
+        const result = await service.getCitationText(documentId, {
           chunkId, before, after, revision: query.get('revision') ?? undefined,
           quote: query.get('quote')?.slice(0, 2_000),
         })

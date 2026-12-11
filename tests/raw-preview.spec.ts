@@ -111,10 +111,10 @@ describe('bounded citation text', () => {
     await store.putDocument({ id: 'manual', baseId: base.id, title: 'Manual', sourceType: 'text', rawText: source,
       charCount: source.length, chunkCount: 0, createdAt: 1 })
     const reads = vi.spyOn(store, 'getDocument')
-    let window = service.getCitationText('manual', {})
+    let window = await service.getCitationText('manual', {})
     let pages = 1
     while (window.end < source.length) {
-      window = service.getCitationText('manual', { after: window.end, revision: window.revision })
+      window = await service.getCitationText('manual', { after: window.end, revision: window.revision })
       expect(window.text).toBe(source.slice(window.start, window.end))
       pages++
     }
@@ -132,19 +132,19 @@ describe('bounded citation text', () => {
       charCount: source.length, chunkCount: 2, createdAt: 1 })
     await store.putChunks([0, 1].map(index => ({ id: 'copy' + index, baseId: base.id, docId: 'long', index, text: passage })))
     const spy = vi.spyOn(store, 'listChunksByDoc')
-    const window = service.getCitationText('long', { chunkId: 'copy1', quote: 'the grant' })
+    const window = await service.getCitationText('long', { chunkId: 'copy1', quote: 'the grant' })
     expect(spy).not.toHaveBeenCalled()
     expect(window.start).toBeGreaterThan(4_900_000)
     expect(window.text.length).toBeLessThanOrEqual(65_536)
     expect(window.focus?.start).toEqual(source.lastIndexOf('the grant'))
     expect(window.focus?.end).toEqual(source.lastIndexOf('the grant') + 9)
     expect(window.line).toBe(3)
-    const prior = service.getCitationText('long', { before: window.start, revision: window.revision })
-    const next = service.getCitationText('long', { after: window.end, revision: window.revision })
+    const prior = await service.getCitationText('long', { before: window.start, revision: window.revision })
+    const next = await service.getCitationText('long', { after: window.end, revision: window.revision })
     expect(prior.text + window.text + next.text).toBe(source.slice(prior.start, next.end))
-    expect(() => service.getCitationText('long', { after: window.end })).toThrow(/source changed/)
+    await expect(service.getCitationText('long', { after: window.end })).rejects.toThrow(/source changed/)
     await store.putDocument({ ...store.getDocument('long')!, rawText: 'edited' })
-    expect(() => service.getCitationText('long', { before: window.start, revision: window.revision })).toThrow(/source changed/)
+    await expect(service.getCitationText('long', { before: window.start, revision: window.revision })).rejects.toThrow(/source changed/)
   })
 })
 
@@ -278,7 +278,7 @@ describe('raw file MIME (issue #85)', () => {
       await service.waitForIdle()
       await store.raw!.delete(store.getDocument(id)!.rawFilePath!)
       expect(await service.getRawFile(id)).toBeUndefined()
-      expect(service.getCitationText(id, {}).text).toContain(fileName.endsWith('.html') ? 'Verified content.' : 'Verified encoding.')
+      expect((await service.getCitationText(id, {})).text).toContain(fileName.endsWith('.html') ? 'Verified content.' : 'Verified encoding.')
       expect(await service.getRawFile(id)).toBeUndefined()
     }
   })

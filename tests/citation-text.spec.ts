@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
-import { CitationLineIndex, citationTextWindow, locateCitationText } from '../src/knowledge/citation-text.js'
+import { CitationLineIndex, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
   it('maps collapsed spaces, CRLF and overlapping chunks back to the original occurrence', () => {
@@ -18,6 +18,20 @@ describe('citation text offsets', () => {
     expect(locateCitationText(chunk, chunk, () => [], 'Absent')).toBeUndefined()
     expect(locateCitationText(chunk, chunk, () => [], 'Repeat this.')).toBeUndefined()
   })
+  it.each([['| A | B |', '| final | 20 |'], ['<table><tr><th>Name</th></tr>', '<tr><td>final 20</td></tr>']])(
+    'locates a later table row using the original block offsets for %s', (header, row) => {
+      const separator = '\n', source = ['preface', header, row, row].join(separator)
+      const chunk = header + separator + row, start = source.indexOf(header), body = source.lastIndexOf(row)
+      const block = { id: 'table', type: 'table' as const, index: 0, text: source.slice(start), textStart: start, textEnd: source.length }
+      const spans = [[0, header.length, 0], [header.length + 1, chunk.length, body - start]].map(([a, b, x]) =>
+        ({ revision: 'r', blockId: 'table', blockType: 'table' as const, chunkStart: a, chunkEnd: b, blockStart: x, blockEnd: x + b - a }))
+      const parsed = { text: source, blocks: [block] } as unknown as import('../src/knowledge/processing-types.js').ParsedDocument
+      expect(locateMappedText(source, chunk, 'final', 'r', spans, parsed)?.start).toBe(source.lastIndexOf('final'))
+      expect(locateMappedText(source, chunk, undefined, 'r', spans, parsed)).toEqual({ start: body, end: source.length })
+      expect(locateMappedText(source, chunk, chunk, 'r', spans, parsed)).toBeUndefined()
+      expect(locateMappedText(source, chunk, 'final', 'other', spans, parsed)).toBeUndefined()
+    })
+
   it('preserves every character across both directions and long unbroken paragraphs', () => {
     const source = 'x' + '😀'.repeat(150_000) + '\r\ntext\n\n'
     const focus = { start: 137_001, end: 137_009 }

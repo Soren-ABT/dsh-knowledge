@@ -77,7 +77,7 @@ import { originalCitationFor, type OriginalSourceCitation } from './citations.js
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { CitationLineIndex, citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationTextWindow, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -7096,9 +7096,9 @@ export class KnowledgeService extends Service {
     return !header.contentHash && header.hasRawText ? this.citationTextSource(header).revision : citationRevision(header)
   }
 
-  getCitationText(documentId: string, options: {
+  async getCitationText(documentId: string, options: {
     chunkId?: string; quote?: string; before?: number; after?: number; revision?: string
-  }): CitationTextWindow {
+  }): Promise<CitationTextWindow> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
     if (!doc) throw new NotFoundError('document not found')
@@ -7113,9 +7113,16 @@ export class KnowledgeService extends Service {
       throw new ConflictError('This text window is no longer available. Reload the citation.')
     }
     const chunk = !adjacent && chunkId ? store.getChunk(chunkId, false) : undefined
-    const focus = chunk?.docId === doc.id
-      ? locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
-      : undefined
+    let focus: CitationTextWindow['focus']
+    if (chunk?.docId === doc.id) {
+      if (chunk.sourceSpans?.length) {
+        if (doc.processing && chunk.processingRevision === doc.processing.revision) {
+          const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
+          this.assertCitationRevision(documentId, revision)
+          if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
+        }
+      } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
+    }
     const key = documentId + ':' + revision
     const index = this.citationLines.get(key) ?? new CitationLineIndex()
     this.citationLines.delete(key)

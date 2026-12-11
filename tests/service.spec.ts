@@ -678,7 +678,7 @@ describe('KnowledgeService', () => {
     const previous = store.getDocument(doc.id)!
     const [chunk] = store.listChunksByDoc(doc.id)
     await store.putDocument({ ...previous, rawText: undefined })
-    const window = service.getCitationText(doc.id, { chunkId: chunk!.id, quote: 'unique paragraph' })
+    const window = await service.getCitationText(doc.id, { chunkId: chunk!.id, quote: 'unique paragraph' })
     expect(window.text).toContain('unique paragraph')
     expect(window.text.slice(window.focus!.start, window.focus!.end)).toBe('unique paragraph')
   })

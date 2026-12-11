@@ -1,3 +1,4 @@
+import type { DocumentSourceSpan, ParsedDocument } from './processing-types.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
 /** Absolute UTF-16 offsets in the stored source, never offsets into HTML. */
@@ -59,6 +60,39 @@ export function locateCitationText(
     right += extra
   }
   return { start: left, end: right }
+}
+
+// Split tables can repeat headers and wrappers. Translate verified pieces
+// directly from their immutable block coordinates into document offsets.
+export function locateMappedText(source: string, chunk: string, quote: string | undefined, revision: string,
+  spans: readonly DocumentSourceSpan[], parsed: ParsedDocument): TextRange | undefined {
+  if (parsed.text !== source) return undefined
+  const wanted = locateCitationText(chunk, chunk, () => [], quote)
+  if (!wanted) return undefined
+  const blocks = new Map(parsed.blocks.map(block => [block.id, block]))
+  const runs: Array<TextRange & { from: number; to: number; table: boolean }> = []
+  for (const span of spans) {
+    const start = Math.max(wanted.start, span.chunkStart), end = Math.min(wanted.end, span.chunkEnd)
+    if (start >= end) continue
+    const block = blocks.get(span.blockId)
+    if (!block || span.revision !== revision || span.blockStart < 0 || span.blockEnd > block.text.length
+      || span.blockEnd - span.blockStart !== span.chunkEnd - span.chunkStart) return undefined
+    const from = block.textStart + span.blockStart + start - span.chunkStart, to = from + end - start
+    if (source.slice(from, to) !== chunk.slice(start, end)) return undefined
+    const last = runs.at(-1)
+    if (last && start >= last.end && from >= last.to
+      && folded(source.slice(last.to, from)) === folded(chunk.slice(last.end, start))) {
+      last.end = end; last.to = to
+    } else runs.push({ start, end, from, to, table: block.type === 'table' })
+  }
+  if (quote?.trim()) {
+    const run = runs[0]
+    return runs.length === 1 && run.start === wanted.start && run.end === wanted.end ? { start: run.from, end: run.to } : undefined
+  }
+  // For an unquoted continuation, center the body between its repeated
+  // header and optional HTML footer. A single contiguous chunk keeps its range.
+  const run = runs.length > 1 && runs[0].table ? runs[1] : runs[0]
+  return run && { start: run.from, end: run.to }
 }
 
 interface LineState { line: number; inFence: boolean }
