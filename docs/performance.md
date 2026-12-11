@@ -117,10 +117,11 @@ labeled relevance set.
   four-core reserve and five four-thread CPU workers. For A, enable
   `localEmbeddingMainGpu` and provide the offline native CUDA interpreter
   and model paths, batch 16 and one worker. For B, disable that option
-  and omit the CUDA environment variables. For the original CUDA path on
-  the current build, set `DSH_KNOWLEDGE_CUDA_FUSED=0`. The integration
-  check used Triton 3.6 with fusion enabled. Keep the same Intel model
-  and leave all other settings unchanged.
+  and omit the CUDA environment variables. The current comparison requires
+  the fused CUDA path in A. Leave `DSH_KNOWLEDGE_CUDA_FUSED` unset or set it
+  to `1`. The historical unfused timings above used a different driver and
+  are outside this procedure. Keep the same Intel model and leave all other
+  settings unchanged.
 - Use a fresh empty disposable `DSH_HOME` under the operating system
   temporary directory for each run. Build once. Before starting each server,
   run `export DSH_KNOWLEDGE_BENCHMARK_NONCE=$(openssl rand -hex 32)` in a
