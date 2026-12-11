@@ -904,45 +904,70 @@ export class KnowledgeService extends Service {
   }
 
   /**
-   * Recover documents whose chunks/vectors were lost to an interrupted write
-   * (for example a hard reboot during an import). Their source text still lives
-   * in the domain store, so a reindex rebuilds chunks + embeddings without
-   * asking the user to re-import. Files with zero chunks are the signal; plain
-   * directories legitimately have none and are skipped.
+   * The store has already reconciled the journal and counted real chunks.
+   * Use that single list for legacy source-only rows as well as interrupted
+   * generations. A second base reindex would also process healthy siblings.
    */
-  private async repairChunklessDocuments(): Promise<void> {
-    try {
-      if (this.getConfig().resumeInterruptedOnStartup === false) return
-      const store = this.requireStore()
-      const damaged = new Set<string>()
-      let damagedCount = 0
-      let affectedDocuments = 0
-      for (const base of store.listBases()) {
-        const all = store.listDocuments(base.id)
-        // Interrupted documents (incomplete) are resumed by the recovery pass;
-        // reindexing them here as well would start a second indexer for the
-        // same document and fail with "still being indexed". isDamageCandidate
-        // also excludes completed-empty documents and terminal parse/embedding
-        // failures, which used to trigger a whole-base reindex on every boot.
-        const docs = all.filter(doc => doc.incomplete !== true && isDamageCandidate(doc))
-        if (docs.length === 0) continue
-        damagedCount += docs.length
-        // Repair runs a whole-base reindex, so the ceiling must consider the
-        // base size, not just the number of damaged documents.
-        affectedDocuments += all.length
-        damaged.add(base.id)
+  private async recoverStartupDocuments(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return
+    const store = this.requireStore()
+    const groups = new Map<string, string[]>()
+    for (const id of ids) {
+      if (this.shutdown.signal.aborted) return
+      try {
+        const doc = store.getDocument(id)
+        if (doc === undefined || store.getBase(doc.baseId) === undefined) continue
+        const group = groups.get(doc.baseId)
+        if (group === undefined) groups.set(doc.baseId, [id])
+        else group.push(id)
+      } catch (error) {
+        this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id} because its metadata is unavailable: ${error instanceof Error ? error.message : String(error)}`)
       }
-      const limit = this.getConfig().autoRepairMaxDocuments ?? 2000
-      if (!KnowledgeService.shouldAutoRepairChunkless(Math.max(damagedCount, affectedDocuments), limit)) {
-        this.ctx.logger.warn(`knowledge: automatic repair would reindex ${affectedDocuments} document(s) (${damagedCount} damaged) exceeding autoRepairMaxDocuments=${limit}; skipping (run a manual reindex when convenient)`)
-        return
+    }
+    const eligible: Array<{ ids: string[]; concurrency: number }> = []
+    let count = 0
+    for (const [baseId, documents] of groups) {
+      if (this.shutdown.signal.aborted) return
+      const config = this.getConfigFor(baseId)
+      if (!config.resumeInterruptedOnStartup) {
+        let marked = 0
+        for (const id of documents) {
+          if (this.shutdown.signal.aborted) return
+          try {
+            const doc = store.getDocument(id)
+            if (doc === undefined || doc.baseId !== baseId || this.indexing.has(id)) continue
+            const { incomplete: _resumableMarker, ...rest } = doc
+            await store.putDocument({
+              ...rest, embeddingError: 'import was interrupted by a shutdown; reindex to resume',
+              errorCode: 'interrupted', updatedAt: Date.now(),
+            })
+            marked++
+          } catch (error) {
+            this.ctx.logger.warn(`knowledge: could not mark interrupted import ${id} failed; previous metadata retained: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
+        this.ctx.logger.info(`knowledge: marked ${marked} interrupted import(s) failed (auto-resume disabled)`)
+        continue
       }
-      for (const baseId of damaged) {
-        this.ctx.logger.info(`knowledge: rebuilding chunks for damaged base ${baseId}`)
-        await this.startReindexBase(baseId)
+      const limit = config.autoRepairMaxDocuments ?? 2000
+      if (!KnowledgeService.shouldAutoRepairChunkless(documents.length, limit)) {
+        this.ctx.logger.warn(`knowledge: ${documents.length} interrupted documents exceed autoRepairMaxDocuments=${limit} for base ${baseId}; skipping automatic resume`)
+        continue
       }
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: chunk recovery skipped: ${error instanceof Error ? error.message : String(error)}`)
+      eligible.push({ ids: documents, concurrency: config.importConcurrency })
+      count += documents.length
+    }
+    // Preserve the aggregate safety ceiling across bases. Disabled or
+    // individually deferred bases must not consume another base's budget.
+    const limit = this.getConfig().autoRepairMaxDocuments ?? 2000
+    if (!KnowledgeService.shouldAutoRepairChunkless(count, limit)) {
+      this.ctx.logger.warn(`knowledge: ${count} interrupted documents exceed autoRepairMaxDocuments=${limit}; skipping automatic resume (run a manual reindex when convenient)`)
+      return
+    }
+    if (count > 0) this.ctx.logger.info(`knowledge: resuming ${count} interrupted import(s)`)
+    for (const group of eligible) {
+      if (this.shutdown.signal.aborted) return
+      await this.resumeInterruptedDocuments(group.ids, group.concurrency)
     }
   }
 
@@ -1021,7 +1046,6 @@ export class KnowledgeService extends Service {
     events.on('agent/status', ((payload: { agent?: { id?: string }; status?: string }) => {
       if (payload.status === 'idle') this.endInteractiveEmbedding(payload.agent?.id ?? 'service')
     }) as never)
-    void this.repairChunklessDocuments()
     this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
     // OvisOCR3 runs as a managed Python worker and pdf-parse as a Worker
@@ -1124,38 +1148,11 @@ export class KnowledgeService extends Service {
     // The resumeInterruptedOnStartup setting controls whether to reindex or
     // mark these documents interrupted for a manual retry.
     const recovery = store.startupRecovery ?? store.recoverInterruptedImports(Date.now())
-    const recoveryDone = Promise.resolve(recovery).then(async ({ resume: resumeIds }) => {
-      if (resumeIds.length === 0) return
-      const resumeLimit = this.getConfig().autoRepairMaxDocuments ?? 2000
-      if (!KnowledgeService.shouldAutoRepairChunkless(resumeIds.length, resumeLimit)) {
-        this.ctx.logger.warn(`knowledge: ${resumeIds.length} interrupted documents exceed autoRepairMaxDocuments=${resumeLimit}; skipping automatic resume (run a manual reindex when convenient)`)
-        return
-      }
-      if (!this.getConfig().resumeInterruptedOnStartup) {
-        const reason = 'import was interrupted by a shutdown; reindex to resume'
-        let marked = 0
-        for (const id of resumeIds) {
-          try {
-            const doc = store.getDocument(id)
-            if (doc !== undefined) {
-              // Clear the resumable marker only after the status is durable.
-              // A failed write retains the old row for a later recovery.
-              const { incomplete: _resumableMarker, ...rest } = doc
-              await store.putDocument({ ...rest, embeddingError: reason, errorCode: 'interrupted', updatedAt: Date.now() })
-              marked += 1
-            }
-          } catch (error) {
-            this.ctx.logger.warn(`knowledge: could not mark interrupted import ${id} failed; previous metadata retained: ${error instanceof Error ? error.message : String(error)}`)
-          }
-        }
-        this.ctx.logger.info(`knowledge: marked ${marked} interrupted import(s) failed (auto-resume disabled)`)
-        return
-      }
-      this.ctx.logger.info(`knowledge: resuming ${resumeIds.length} interrupted import(s)`)
-      await this.resumeInterruptedDocuments(resumeIds)
-    }).catch(error => {
-      this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+    const recoveryDone = Promise.resolve(recovery)
+      .then(({ resume }) => this.recoverStartupDocuments(resume))
+      .catch(error => {
+        this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
     this.armUrlRefreshTimer()
     // Recover directory imports a hard kill interrupted. Wait for the document
     // recovery pass above to settle first: both paths parse and ingest files,
@@ -1421,110 +1418,125 @@ export class KnowledgeService extends Service {
 
   /**
    * Re-index documents a crash left mid-import. Each document holds rawText
-   * and/or a persisted raw source file; hash reuse (decision A4) makes the
-   * re-embed re-embed only missing batches. A placeholder that only has the
+   * or a persisted raw source file. Hash reuse skips completed batches.
+   * A placeholder that only has the
    * raw file (crash before/during parse) is re-parsed from source. Runs in
    * the background so startup is not blocked.
    */
-  private async resumeInterruptedDocuments(ids: readonly string[]): Promise<void> {
-    for (const id of ids) {
-      let reserved = false
+  private async resumeInterruptedDocuments(ids: readonly string[], concurrency = 1): Promise<void> {
+    let cursor = 0
+    const recover = async (): Promise<void> => {
+      for (;;) {
+        if (this.shutdown.signal.aborted) return
+        const id = ids[cursor++]
+        if (id === undefined) return
+        await this.resumeInterruptedDocument(id)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(ids.length, clampInt(concurrency, 1, 8, 1)) }, recover))
+  }
+
+  private async resumeInterruptedDocument(id: string): Promise<void> {
+    let reserved = false
+    try {
+      const store = this.requireStore()
+      await this.processingGate.wait()
+      const doc = store.getDocument(id)
+      if (doc === undefined || doc.sourceType === 'directory') return
+      // A live reindex/import already owns this document; recovery must not
+      // start a second generation for it.
+      if (this.indexing.has(id)) return
+      if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
+        // The whole recovery path parses and indexes; reserve it before the
+        // first await so a second startup pass cannot claim the same document.
+        this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller: new AbortController() })
+        reserved = true
+        // Crash before the text was persisted: rebuild from the raw copy.
+        const bytes = await store.raw?.read(doc.rawFilePath)
+        if (bytes === null || bytes === undefined || bytes.byteLength === 0) {
+          this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
+          await store.deleteDocument(id)
+          return
+        }
+        // Same processor chain as the import: a crash during a MinerU import
+        // is resumed through MinerU instead of failing on a local parser that
+        // cannot read the scanned source.
+        const processed = await this.extractDocumentText({
+          baseId: doc.baseId,
+          documentId: doc.id,
+          fileName: doc.fileName ?? doc.title,
+          ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
+          bytes,
+          resume: true,
+        })
+        const { text } = processed
+        if (text.trim().length === 0) throw new Error('parsed document is empty')
+        await this.ingestDocument({
+          baseId: doc.baseId,
+          title: doc.title,
+          sourceType: 'file',
+          ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
+          ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
+          ...(doc.parentDirectoryId !== undefined ? { parentDirectoryId: doc.parentDirectoryId } : {}),
+          placeholderId: doc.id,
+          ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
+          rawFilePath: doc.rawFilePath,
+          text,
+          // A resumed import keeps the identity its placeholder was created
+          // with; recomputing from the extracted text would change the hash
+          // that dedupe and rescan rely on.
+          ...(processed.processing?.sourceHash !== undefined || doc.sourceHash !== undefined
+            ? { sourceHash: processed.processing?.sourceHash ?? doc.sourceHash }
+            : {}),
+          ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
+          ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
+          processed,
+        })
+      } else {
+        const staged = store.getStagedDocumentGeneration(id)
+        if (staged?.document.processing !== undefined) {
+          // Claim the document before loading artifacts as well: another
+          // reindex could otherwise start while recovery is still reading.
+          this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'embedding', total: 0, progress: 0, controller: new AbortController() })
+          reserved = true
+          const parsed = await this.artifacts.load(doc.baseId, id, staged.document.processing)
+          await this.finishRecoveredGeneration(doc, staged.document, { text: parsed.text, parsed, processing: staged.document.processing })
+        } else {
+          await this.processingGate.wait(doc.baseId)
+          if (this.indexing.has(id)) return
+          await this.reindexDocument(id, { mode: doc.processing === undefined ? undefined : 'rechunk' })
+        }
+      }
+    } catch (error) {
+      // A shutdown or delete can interrupt the wait itself. Never stamp a
+      // terminal provider error over a recoverable generation in that case.
+      if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
+      // A storage failure says nothing about parsing/embedding. Preserve the
+      // resumable row and any published-generation journal for the next boot.
+      if (isMetadataWriteFailure(error) || (error as { published?: boolean } | null)?.published === true) {
+        this.ctx.logger.warn(`knowledge: interrupted import recovery deferred for ${id}; previous metadata retained: ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+      this.ctx.logger.warn(`knowledge: interrupted import recovery failed (${processorErrorCode(error)})`)
+      // A settled recovery failure must not be selected again on every boot.
+      // Keep raw sources/chunks for a manual rebuild, but leave the row failed.
+      // Best-effort: the marker writes the same metadata unit that may have
+      // caused the recovery failure. Guard both lookup and write so another
+      // failure cannot escape the per-document recovery loop.
       try {
         const store = this.requireStore()
-        await this.processingGate.wait()
-        const doc = store.getDocument(id)
-        if (doc === undefined || doc.sourceType === 'directory') continue
-        // A live reindex/import already owns this document; recovery must not
-        // start a second generation for it.
-        if (this.indexing.has(id)) continue
-        if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
-          // The whole recovery path parses and indexes; reserve it before the
-          // first await so a second startup pass cannot claim the same document.
-          this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller: new AbortController() })
-          reserved = true
-          // Crash before the text was persisted: rebuild from the raw copy.
-          const bytes = await store.raw?.read(doc.rawFilePath)
-          if (bytes === null || bytes === undefined || bytes.byteLength === 0) {
-            this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
-            await store.deleteDocument(id)
-            continue
-          }
-          // Same processor chain as the import: a crash during a MinerU import
-          // is resumed through MinerU instead of failing on a local parser that
-          // cannot read the scanned source.
-          const processed = await this.extractDocumentText({
-            baseId: doc.baseId,
-            documentId: doc.id,
-            fileName: doc.fileName ?? doc.title,
-            ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
-            bytes,
-            resume: true,
-          })
-          const { text } = processed
-          if (text.trim().length === 0) throw new Error('parsed document is empty')
-          await this.ingestDocument({
-            baseId: doc.baseId,
-            title: doc.title,
-            sourceType: 'file',
-            ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
-            ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
-            ...(doc.parentDirectoryId !== undefined ? { parentDirectoryId: doc.parentDirectoryId } : {}),
-            placeholderId: doc.id,
-            ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-            rawFilePath: doc.rawFilePath,
-            text,
-            // A resumed import keeps the identity its placeholder was created
-            // with; recomputing from the extracted text would change the hash
-            // that dedupe and rescan rely on.
-            ...(processed.processing?.sourceHash !== undefined || doc.sourceHash !== undefined
-              ? { sourceHash: processed.processing?.sourceHash ?? doc.sourceHash }
-              : {}),
-            ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
-            ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
-            processed,
-          })
-        } else {
-          const staged = store.getStagedDocumentGeneration(id)
-          if (staged?.document.processing !== undefined) {
-            // Claim the document before loading artifacts as well: another
-            // reindex could otherwise start while recovery is still reading.
-            this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'embedding', total: 0, progress: 0, controller: new AbortController() })
-            reserved = true
-            const parsed = await this.artifacts.load(doc.baseId, id, staged.document.processing)
-            await this.finishRecoveredGeneration(doc, staged.document, { text: parsed.text, parsed, processing: staged.document.processing })
-          } else {
-            await this.processingGate.wait(doc.baseId)
-            await this.reindexDocument(id, { mode: doc.processing === undefined ? undefined : 'rechunk' })
-          }
+        const current = store.getDocument(id)
+        if (current !== undefined) {
+          await store.putDocument({ ...current, incomplete: false, embeddingError: processorErrorMessage(error),
+            errorCode: current.rawText === undefined ? 'parse_failed' : 'embedding_provider', updatedAt: Date.now() })
         }
-      } catch (error) {
-        // A storage failure says nothing about parsing/embedding. Preserve the
-        // resumable row and any published-generation journal for the next boot.
-        if (isMetadataWriteFailure(error) || (error as { published?: boolean } | null)?.published === true) {
-          this.ctx.logger.warn(`knowledge: interrupted import recovery deferred for ${id}; previous metadata retained: ${error instanceof Error ? error.message : String(error)}`)
-          continue
-        }
-        this.ctx.logger.warn(`knowledge: interrupted import recovery failed (${processorErrorCode(error)})`)
-        // A settled recovery failure must not be selected again on every boot.
-        // Keep raw sources/chunks for a manual rebuild, but leave the row failed.
-        // Best-effort: the marker writes the same metadata unit that may have
-        // caused the recovery failure. Guard both lookup and write so another
-        // failure cannot escape the per-document recovery loop.
-        try {
-          const store = this.requireStore()
-          const current = store.getDocument(id)
-          if (current !== undefined) {
-            await store.putDocument({ ...current, incomplete: false, embeddingError: processorErrorMessage(error),
-              errorCode: current.rawText === undefined ? 'parse_failed' : 'embedding_provider', updatedAt: Date.now() })
-          }
-        } catch (writeError) {
-          this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id}; previous metadata retained: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
-        }
-      } finally {
-        if (reserved) {
-          this.indexing.delete(id)
-          this.processingProgress.delete(id)
-        }
+      } catch (writeError) {
+        this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id}; previous metadata retained: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
+      }
+    } finally {
+      if (reserved) {
+        this.indexing.delete(id)
+        this.processingProgress.delete(id)
       }
     }
   }

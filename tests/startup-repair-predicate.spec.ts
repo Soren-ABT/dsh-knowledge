@@ -57,14 +57,14 @@ async function seeded(documents: Array<Record<string, unknown>>): Promise<Domain
   return domain
 }
 
-async function mount(domain: Domain<typeof knowledgeDomainSpec>): Promise<KnowledgeService> {
+async function mount(domain: Domain<typeof knowledgeDomainSpec>, overrides: Partial<Config> = {}): Promise<KnowledgeService> {
   const dir = await mkdtemp(join(tmpdir(), 'kb-startup-repair-'))
   dirs.push(dir)
   vi.stubEnv('DSH_HOME', dir)
   const ctx = new Context()
   ctx.provide('webServer', { host: '127.0.0.1', register: () => () => {} })
   ctx.provide('storageDomain', { open: async () => domain })
-  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, ...overrides, chunkStorePath: join(dir, 'chunks.sqlite') })
   fibers.push(fiber as unknown as { dispose(): Promise<void> })
   const service = ctx.get('knowledge') as KnowledgeService
   await service.whenReady()
@@ -107,8 +107,44 @@ describe('startup chunkless repair predicate', () => {
     const domain = await seeded([document('legacy', { rawText: 'legacy source text survives' })])
     const repair = vi.spyOn(KnowledgeService.prototype, 'startReindexBase')
       .mockResolvedValue({ jobId: 'job', total: 0 } as never)
-    await mount(domain)
-    await vi.waitFor(() => expect(repair).toHaveBeenCalledTimes(1))
-    expect(repair).toHaveBeenCalledWith('base')
+    const service = await mount(domain)
+    await vi.waitFor(() => expect(service.listDocuments('base')[0]?.chunkCount).toBeGreaterThan(0))
+    expect(repair).not.toHaveBeenCalled()
+  })
+
+  it('respects each base on one boot and never reindexes a healthy sibling', async () => {
+    const domain = await seeded([
+      document('enabled', { incomplete: true, rawText: 'one recovered row' }),
+      document('disabled', { baseId: 'off', incomplete: true, rawText: 'leave this row alone' }),
+      document('deferred1', { baseId: 'limited', incomplete: true, rawText: 'deferred row one' }),
+      document('deferred2', { baseId: 'limited', incomplete: true, rawText: 'deferred row two' }),
+      document('empty', { incomplete: false }),
+    ])
+    for (const [id, enabled, limit] of [['base', true, 1], ['off', false, 0], ['limited', true, 1]] as const) {
+      await domain.table('bases').put(id, {
+        id, name: id, description: '', createdAt: 1, updatedAt: 1,
+        config: { resumeInterruptedOnStartup: enabled, autoRepairMaxDocuments: limit },
+      })
+    }
+    const reindexed = vi.spyOn(KnowledgeService.prototype, 'reindexDocument')
+    const service = await mount(domain, { resumeInterruptedOnStartup: false, autoRepairMaxDocuments: 1 })
+    await vi.waitFor(() => expect(service.listDocuments('base').find(doc => doc.id === 'enabled')?.chunkCount).toBeGreaterThan(0))
+    expect(service.listDocuments('off')[0]?.errorCode).toBe('interrupted')
+    expect(service.listDocuments('limited').every(doc => doc.chunkCount === 0 && !doc.errorCode)).toBe(true)
+    expect(reindexed.mock.calls.map(call => call[0])).toEqual(['enabled'])
+  })
+
+  it('keeps the profile ceiling across individually eligible bases', async () => {
+    const domain = await seeded([
+      document('one', { incomplete: true, rawText: 'one recovered row' }),
+      document('two', { baseId: 'other', incomplete: true, rawText: 'another row' }),
+    ])
+    await domain.table('bases').put('other', { id: 'other', name: 'Other', description: '', createdAt: 1, updatedAt: 1 })
+    const reindexed = vi.spyOn(KnowledgeService.prototype, 'reindexDocument')
+    const service = await mount(domain, { autoRepairMaxDocuments: 1 })
+    await service.waitForIdle()
+    expect(reindexed).not.toHaveBeenCalled()
+    expect(service.listDocuments('base')[0]?.chunkCount).toBe(0)
+    expect(service.listDocuments('other')[0]?.chunkCount).toBe(0)
   })
 })

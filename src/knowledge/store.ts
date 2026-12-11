@@ -1391,6 +1391,7 @@ class MemoryStore implements Store {
       }
       if (doc.sourceType === 'directory') continue
       if (doc.errorCode === 'parse_failed') continue
+      if (doc.incomplete !== true && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
       if (doc.incomplete === true) {
         if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
         continue
