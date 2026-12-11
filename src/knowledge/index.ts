@@ -3523,7 +3523,7 @@ export class KnowledgeService extends Service {
           if (options.resumed === true && trackedId === undefined) {
             try {
               prefetched = await this.importSnapshot(job.baseId, file)
-              const existing = store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
+              const existing = this.pathHasOwnAccess(job.baseId, file) ? undefined : store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
               if (existing !== undefined) {
                 if (hasCompleteIndex(existing)) {
                   job.skipped += 1
@@ -3982,7 +3982,7 @@ export class KnowledgeService extends Service {
       const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, false, snapshot)
       return { imported: action === 'updated', title: name }
     }
-    const duplicate = store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
+    const duplicate = this.pathHasOwnAccess(baseId, sourcePath) ? undefined : store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
     if (duplicate && hasCompleteIndex(duplicate)) return { imported: false, title: name }
     const result = await this.ingestPathFile(baseId, sourcePath, name, undefined, snapshot, importedBy, quota)
     if (result.embeddingError) throw new Error(result.embeddingError)
@@ -4679,7 +4679,7 @@ export class KnowledgeService extends Service {
       if (rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined) {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
-          this.assertUniqueContent(document.baseId, contentHash, id)
+          if (!this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
           await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt })
         })
       } else {
@@ -5242,7 +5242,7 @@ export class KnowledgeService extends Service {
       const entry = entriesByName.get(this.sourcePathKey(candidate))
       const actualKind = entry?.isDirectory() === true ? 'directory' : entry?.isFile() === true ? 'file' : undefined
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
-      if (expectedKind === undefined || (actualKind === expectedKind) || actualKind === undefined && entry !== undefined) continue
+      if (expectedKind === undefined || actualKind === expectedKind) continue
       try {
         await this.deleteTrackedSyncSubtree(child, rootPath, items, childrenByParent)
         removed.add(child.id)
@@ -6496,7 +6496,7 @@ export class KnowledgeService extends Service {
     const { before, after, chunkId, quote } = options
     const adjacent = before !== undefined || after !== undefined
     const offset = before ?? after
-    const source = doc.rawText ?? ''
+    const source = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(documentId, undefined, 0, false))
     if ((adjacent || options.revision !== undefined) && options.revision !== revision) {
       throw new ConflictError('This source changed. Reload the citation.')
     }
@@ -7150,8 +7150,11 @@ export class KnowledgeService extends Service {
     // Ownership is a separate boundary from folder and item ACLs.
     const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
     if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
-    const visible = await this.accessibleBases(user, candidates.map(doc => doc.baseId))
-    return this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)))
+    const policies = new Map([...new Set(candidates.map(doc => doc.baseId))].map(id => [id, accessPolicy(store.getBase(id))]))
+    const visible = await this.accessibleBases(user, [...policies.keys()])
+    const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)))
+    return new Set(candidates.filter(doc => allowed.has(doc.id) && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
+      && samePublication(doc, store.getDocument(doc.id))).map(doc => doc.id))
   }
 
   private async accessibleBases(user: SessionUser | undefined, ids: readonly string[]): Promise<Set<string>> {
@@ -7682,6 +7685,10 @@ export class KnowledgeService extends Service {
     return run
   }
 
+  private pathHasOwnAccess(baseId: string, sourcePath?: string): boolean {
+    return !!sourcePath && !!this.requireStore().getBase(baseId)?.config?.smb
+  }
+
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {
     const duplicate = this.requireStore().findDocumentByContentHash(baseId, hash)
     if (duplicate !== undefined && duplicate.id !== exceptId) {
@@ -7763,7 +7770,7 @@ export class KnowledgeService extends Service {
       if (input.placeholderId !== undefined && store.getDocument(input.placeholderId) === undefined) {
         throw new Error('document no longer exists (deleted while indexing)')
       }
-      if (!input.sharePointItemId) this.assertUniqueContent(input.baseId, contentHash, input.placeholderId)
+      if (!input.sharePointItemId && !this.pathHasOwnAccess(input.baseId, input.sourcePath)) this.assertUniqueContent(input.baseId, contentHash, input.placeholderId)
       const docId = input.placeholderId ?? input.documentId ?? crypto.randomUUID()
       const prior = input.placeholderId !== undefined ? store.getDocument(docId) : undefined
       const createdAt = prior?.createdAt ?? Date.now()

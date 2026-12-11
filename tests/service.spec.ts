@@ -669,6 +669,19 @@ describe('KnowledgeService', () => {
     }
   })
 
+  it('opens a cited passage from a legacy row without stored raw text', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'legacy' })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'Notes', content: 'A unique paragraph for the citation.' })
+    const store = (service as unknown as { store: Store }).store
+    const previous = store.getDocument(doc.id)!
+    const [chunk] = store.listChunksByDoc(doc.id)
+    await store.putDocument({ ...previous, rawText: undefined })
+    const window = service.getCitationText(doc.id, { chunkId: chunk!.id, quote: 'unique paragraph' })
+    expect(window.text).toContain('unique paragraph')
+    expect(window.text.slice(window.focus!.start, window.focus!.end)).toBe('unique paragraph')
+  })
+
   it('reads a bounded context window by a stable chunk anchor', async () => {
     const service = await mountService()
     const base = await service.createBase({
