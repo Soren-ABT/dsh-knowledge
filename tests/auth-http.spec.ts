@@ -19,6 +19,7 @@ import { tokenFromCookie } from '../src/knowledge/auth/session.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { Config } from '../src/knowledge/config.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
+import { makeCompressedDocx } from './helpers/compressed-docs.js'
 import type { Store } from '../src/knowledge/store.js'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -511,6 +512,28 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(response.body.error?.code).toBe('storage_quota_exceeded')
     expect(service.importJobs().some(job => job.baseId === engineeringBaseId)).toBe(false)
   }, 30_000)
+
+  it('answers 413 when a compressed DOCX exceeds the limit at commit', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-quota-compressed-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const text = 'Compressed evidence sentence with enough words to survive extraction. '.repeat(3000)
+    const file = join(dir, 'compressed.docx')
+    await writeFile(file, await makeCompressedDocx(text))
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const dave = await login(root, 'dave', 'dave-pw')
+
+    // The pre-check sees a few kilobytes and passes; the commit sees 210k
+    // extracted characters plus vectors and must reject with 413.
+    const response = await call(root, 'POST', `/bases/${engineeringBaseId}/import-path`, {
+      cookie: dave,
+      body: { path: file },
+    })
+    expect(response.status, JSON.stringify(response.body)).toBe(413)
+    expect(response.body.error?.code).toBe('storage_quota_exceeded')
+    expect(service.listDocuments(engineeringBaseId).some(document => document.title === 'compressed.docx')).toBe(false)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+  }, 60_000)
 
   it('charges a path re-sync only for new files and attributes them to the importer', async () => {
     const { service, root, engineeringBaseId } = await adFixture()
