@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -155,7 +155,7 @@ async function bindSource(service: KnowledgeService, documentId: string, sourceP
   })
 }
 
-async function adFixture(): Promise<{
+async function adFixture(approvedRoot = '/srv/kb'): Promise<{
   service: KnowledgeService
   root: string
   engineeringBaseId: string
@@ -189,7 +189,7 @@ async function adFixture(): Promise<{
   })
   const engineering = await service.createBase({
     name: 'Engineering',
-    config: { smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: true } },
+    config: { smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'Engineering', localRoot: approvedRoot, verifyFiles: true } },
   })
   const hr = await service.createBase({
     name: 'HR',
@@ -465,8 +465,8 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   }, 30_000)
 
   it('hides the importing account from readers while administrators keep it', async () => {
-    const { service, root, engineeringBaseId } = await adFixture()
     const dir = await mkdtemp(join(tmpdir(), 'kb-attribution-redaction-'))
+    const { service, root, engineeringBaseId } = await adFixture(dir)
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'note.md'), '# note\n\nattribution body')
     const dave = await login(root, 'dave', 'dave-pw')
@@ -495,9 +495,32 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((adminStatus.body.value as { importedBy?: string }).importedBy).toBe('dave')
   }, 30_000)
 
+  it('rejects sync imports outside an approved mount, through symlinks or into a private copy', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-mount-policy-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const mount = join(dir, 'approved')
+    await mkdir(mount)
+    const secret = join(dir, 'secret.md')
+    await writeFile(secret, 'private host bytes')
+    await symlink(secret, join(mount, 'alias.md'))
+    const { root, service, engineeringBaseId } = await adFixture(mount)
+    const dave = await login(root, 'dave', 'dave-pw')
+    const privateBase = await service.createBase({ name: 'Copy', config: { shared: false, ownerId: 'dave' } })
+    const read = vi.spyOn(service, 'estimatePathImport')
+    for (const [id, path] of [[privateBase.id, secret], [engineeringBaseId, secret], [engineeringBaseId, join(mount, 'alias.md')]]) {
+      for (const operation of ['import-directory', 'import-directory-tree', 'import-path']) {
+        const result = await call(root, 'POST', `/bases/${id}/${operation}`, { cookie: dave, body: { path } })
+        expect(result.status).toBe(403)
+      }
+    }
+    expect(read).not.toHaveBeenCalled()
+    expect(service.listDocuments(privateBase.id)).toHaveLength(0)
+    expect(service.importJobs()).toHaveLength(0)
+  })
+
   it('applies a sync operator storage quota to server-side path imports', async () => {
-    const { service, root, engineeringBaseId } = await adFixture()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-path-'))
+    const { service, root, engineeringBaseId } = await adFixture(dir)
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'large.md'), `# large\n\n${'quota body '.repeat(600)}`)
     service.setUserControls('dave', { storageLimitBytes: 1024 })
@@ -514,8 +537,8 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   }, 30_000)
 
   it('answers 413 when a compressed DOCX exceeds the limit at commit', async () => {
-    const { service, root, engineeringBaseId } = await adFixture()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-compressed-'))
+    const { service, root, engineeringBaseId } = await adFixture(dir)
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const text = 'Compressed evidence sentence with enough words to survive extraction. '.repeat(3000)
     const file = join(dir, 'compressed.docx')
@@ -536,8 +559,8 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   }, 60_000)
 
   it('charges a path re-sync only for new files and attributes them to the importer', async () => {
-    const { service, root, engineeringBaseId } = await adFixture()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-cumulative-'))
+    const { service, root, engineeringBaseId } = await adFixture(dir)
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'small.md'), `# small\n\n${'quota body '.repeat(20)}`)
     // Enough for the first file, the no-op resync and one small addition, but

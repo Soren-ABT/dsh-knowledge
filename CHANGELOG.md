@@ -10,6 +10,9 @@
 
 ### Reading and access
 
+- Path imports by sync operators are confined to the configured SMB mount and checked with their own ticket. Arbitrary host paths require administrative access.
+- Changed Graph items publish new permissions, file content and passages together. A failed replacement stays inaccessible until a successful retry.
+
 - PDF citations open a continuous, scrollable document at the match. Page-local boxes move with the text while scrolling and resizing. **Return to citation** jumps back to the original evidence.
 - Samba AD resolves verified user and nested group SIDs. Restricted SharePoint sync maps synchronized Graph grants, refreshes old snapshots and clears stale grants on failed permission refresh. Ticketless tools exclude private and restricted sources.
 - The panel respects administrative permissions, scopes acknowledgement and automatic retrieval by base, and disables invocation when the last base is unchecked. Upload requests split at 90 MiB of raw files.

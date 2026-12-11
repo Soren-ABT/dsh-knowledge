@@ -274,6 +274,14 @@ Directory and Path are different operations:
 - Directory uploads the chosen folder's files as copies. It creates directory container documents and is useful for a one-time import from the browser.
 - Path reads an absolute path on the DSH server. A directory creates a bound source with a `sourcePath`, which enables Rescan directory and optional scheduled sync. A single file is imported once.
 
+Server path imports require `sync`. Administrators with `settings` may
+select any path the host can read. Other operators can import only from
+a restricted SMB base with an administrator-configured, canonical
+`smb.localRoot`. The service checks the target with the operator's ticket
+before the quota scan. Use a trusted mount with stable paths. Symlink
+aliases and paths outside that mount are rejected. Existing directory
+rescans require access to the bound source.
+
 To bind an existing uploaded directory to a server path later, open the directory row menu and choose Bind disk directory or Edit source path. Binding does not move bytes; it records the path used for later rescans and, in AD mode, for SMB path mapping.
 
 The DSH process must be able to read the path. A path import is not limited by the 90 MiB browser cap; it is still subject to parser limits and the document processor timeout.

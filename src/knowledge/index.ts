@@ -3566,6 +3566,35 @@ export class KnowledgeService extends Service {
     return { root, sourcePath, mode: 'created' }
   }
 
+  /** Only settings administrators can name arbitrary host files. A sync
+   * role may target a mapped share that an administrator attached to this
+   * base. Resolve once before quota scans and use only the approved spelling. */
+  async authorizedImportPath(user: SessionUser, baseId: string, path: string): Promise<string> {
+    if (user.permissions.includes('settings')) return path
+    const base = this.requireStore().getBase(baseId)
+    const root = base?.config?.smb?.localRoot
+    const denied = new AuthError(403, 'forbidden', 'Path imports require an authorized SMB source or settings permission')
+    const requested = path.trim()
+    if (!base || !root || !isAbsolute(root) || !isAbsolute(requested)
+      || base.config?.shared || base.config?.sharepoint || !user.permissions.includes('sync')) throw denied
+    try {
+      const approved = resolve(root)
+      if (resolve(requested) !== approved && !withinLocalRoot(approved, requested)) throw denied
+      const [canonicalRoot, canonical] = await Promise.all([realpath(approved), realpath(requested)])
+      // A path alias could bind a different object on a later rescan. The
+      // configured root must be the canonical, administrator-owned mount.
+      if (canonicalRoot !== approved || canonical !== resolve(requested)) throw denied
+      const rel = relative(approved, canonical)
+      if (sep !== '\\' && rel.includes('\\')) throw denied
+      const info = await stat(canonical)
+      if ((!info.isFile() && !info.isDirectory()) || !await this.access.canImportPath(user, base, rel, info.isDirectory())) throw denied
+      return canonical
+    } catch {
+      // Do not disclose existence/metadata for unauthorized host paths.
+      throw denied
+    }
+  }
+
   /** Import a single local file by its absolute path (server-side). */
   async importFileFromPath(baseId: string, filePath: string, importedBy?: string): Promise<{ imported: boolean; title: string }> {
     this.assertProcessingActive()
@@ -4623,6 +4652,9 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (root.sourceType !== 'directory') throw new Error('directory sync requires a directory source')
     const canonicalSource = await this.canonicalDirectoryPath(sourcePath)
+    if (root.sourcePath !== undefined && !this.sameSourcePath(root.sourcePath, canonicalSource)) {
+      throw new Error('directory source identity changed; rebind it before resuming sync')
+    }
     try {
       await readdir(canonicalSource, { withFileTypes: true })
     } catch (error) {

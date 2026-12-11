@@ -1602,6 +1602,14 @@ performance shortcut for a sensitive one.
 - The Node side batches 64 probes per worker invocation and has a 90 s default
   timeout; the worker output is capped at 1 MiB.
 
+Server path imports require `sync`. Administrators with `settings` may
+select any path the host can read. Other operators can import only from
+a restricted SMB base with an administrator-configured, canonical
+`smb.localRoot`. The service checks the target with the operator's ticket
+before the quota scan. Use a trusted mount with stable paths. Symlink
+aliases and paths outside that mount are rejected. Existing directory
+rescans require access to the bound source.
+
 ### 7.9 Deployment checklist
 
 - [ ] Linux host with `krb5-user`, `python3-samba`, working `krb5.conf`,

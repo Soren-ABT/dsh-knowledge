@@ -1478,6 +1478,8 @@ function KnowledgeWorkspace(props: {
   const ownsBase = (base: BaseSummary): boolean => !!auth.user && base.config?.ownerId === auth.user.id
   const canUpload = canManage || (selectedBase !== null && ownsBase(selectedBase))
   const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
+  const canImportPath = canSync && (canManage || (selectedBase?.config?.smb !== undefined
+    && !selectedBase.config.shared && !selectedBase.config.sharepoint))
   const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
   useEffect(() => {
     if (!hasScheduledSources || selectedBaseId === null) return
@@ -1651,7 +1653,7 @@ function KnowledgeWorkspace(props: {
     { key: 'path', label: t('tabPath'), onSelect: () => promptForPath() },
     { key: 'url', label: t('tabUrl'), onSelect: () => promptForUrl() },
     { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
-  ].filter(item => item.key === 'path' ? canSync : item.key === 'file' ? canUpload : canManage)
+  ].filter(item => item.key === 'path' ? canImportPath : item.key === 'file' ? canUpload : canManage)
 
   const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
     if (doc.sourceType === 'directory') {

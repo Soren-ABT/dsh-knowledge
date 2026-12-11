@@ -1190,7 +1190,7 @@ async function route(
         // account, so a sync operator cannot write into another user's private
         // base by guessing its id.
         if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
-        const path = typeof body.path === 'string' ? body.path : ''
+        const path = await service.authorizedImportPath(user, baseId, typeof body.path === 'string' ? body.path : '')
         const start = (): unknown => {
           // Persist the importer on every created document. usageOverview
           // charges their storage to this user, so repeated sync imports into

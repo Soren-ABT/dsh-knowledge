@@ -70,6 +70,14 @@ lists, citation/raw downloads; `settings` gates base/content administration;
 `sync` gates directory imports/rescans; `models` gates local model/processor
 management; `policy` gates the read-only policy endpoint.
 
+Server path imports require `sync`. Administrators with `settings` may
+select any path the host can read. Other operators can import only from
+a restricted SMB base with an administrator-configured, canonical
+`smb.localRoot`. The service checks the target with the operator's ticket
+before the quota scan. Use a trusted mount with stable paths. Symlink
+aliases and paths outside that mount are rejected. Existing directory
+rescans require access to the bound source.
+
 ## Per-user document ACLs
 
 A folder/directory base opts in by declaring SMB coordinates in its

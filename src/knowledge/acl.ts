@@ -133,6 +133,17 @@ export class AccessController {
     return results[0] === true
   }
 
+  /** Authorize a server-side sync against the actual share object before
+   * reading local bytes. Retrieval still verifies the resulting digest. */
+  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean): Promise<boolean> {
+    const smb = base.config?.smb
+    if (!smb || base.config?.shared || base.config?.sharepoint) return false
+    const prefix = splitParts(smb.prefix)
+    const path = splitParts(relativePath)
+    if (!prefix || !path || (!directory && !path.length)) return false
+    return (await this.check(user, [{ server: smb.server, share: smb.share, parts: [...prefix, ...path], directory }]))[0] === true
+  }
+
   /** Resolve which of `documentIds` the principal may read. Unknown documents
    *  and documents without an SMB identity are resolved individually. */
   async allowed(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
