@@ -68,6 +68,14 @@ export interface HttpFetchOptions {
 }
 
 /** fetch through the global (proxy-aware) dispatcher with timeout + one retry. */
+const sourceChecks = new AsyncLocalStorage<((signal?: AbortSignal) => Promise<void>) | undefined>()
+
+/** Only parser requests descended from a delegated source use this guard.
+ * Verification itself may need transport and must not recursively verify. */
+export function withSourceRequestGuard<T>(authorize: ((signal?: AbortSignal) => Promise<void>) | undefined, work: () => T): T {
+  return authorize ? sourceChecks.run(authorize, work) : work()
+}
+
 export async function httpFetch(url: string, options: HttpFetchOptions = {}): Promise<Response> {
   const { method, headers, body, redirect, signal, dispatcher } = options
   const timeoutMs = positiveDuration(options.timeoutMs, 30000)
@@ -82,6 +90,8 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
       lastError = new DOMException('The operation timed out', 'TimeoutError')
       break
     }
+    const checkSource = sourceChecks.getStore()
+    if (checkSource) await sourceChecks.run(undefined, () => checkSource(signal))
     const grant = options.beforeSend?.()
     if (grant) await grant
     throwIfAborted(signal)

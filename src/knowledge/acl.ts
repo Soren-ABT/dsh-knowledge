@@ -26,7 +26,7 @@ import type { SessionUser } from './auth/session.js'
 import type { Store } from './store.js'
 import type { AuthMode, KnowledgeBase, KnowledgeDocument } from './types.js'
 
-const CACHE_MS = 60_000
+export const SOURCE_GRANT_MS = 60_000
 
 export interface AclDeps {
   store: () => Store
@@ -146,7 +146,7 @@ export class AccessController {
   private readonly cacheMs: number
 
   constructor(private readonly deps: AclDeps) {
-    this.cacheMs = deps.cacheMs ?? CACHE_MS
+    this.cacheMs = deps.cacheMs ?? SOURCE_GRANT_MS
   }
 
   /** Drop every cached decision (base visibility/SMB coordinates changed). */
@@ -172,12 +172,12 @@ export class AccessController {
 
   /** Authorize a server-side sync against the actual share object before
    * reading local bytes. Retrieval still verifies the resulting digest. */
-  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean, digest?: string, signal?: AbortSignal): Promise<boolean> {
-    return (await this.canImportPaths(user, base, [{ relativePath, directory, digest }], signal))[0] === true
+  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean, digest?: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
+    return (await this.canImportPaths(user, base, [{ relativePath, directory, digest }], signal, fresh))[0] === true
   }
 
   async canImportPaths(user: SessionUser, base: KnowledgeBase,
-    entries: readonly { relativePath: string; directory: boolean; digest?: string }[], signal?: AbortSignal): Promise<boolean[]> {
+    entries: readonly { relativePath: string; directory: boolean; digest?: string }[], signal?: AbortSignal, fresh = false): Promise<boolean[]> {
     const smb = base.config?.smb
     const result = entries.map(() => false)
     if (!smb || base.config?.shared || base.config?.sharepoint) return result
@@ -192,7 +192,7 @@ export class AccessController {
         directory: entry.directory, ...(entry.digest ? { digest: entry.digest } : {}) })
       indexes.push(index)
     }
-    const decisions = await this.check(user, probes, true, signal)
+    const decisions = await this.check(user, probes, true, signal, fresh)
     for (const [i, index] of indexes.entries()) result[index] = decisions[i] === true
     return result
   }

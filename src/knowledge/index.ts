@@ -1,3 +1,5 @@
+import { namedSourceGrant, type SourceEvidence, type SourceGrant } from './source-grant.js'
+import { withSourceRequestGuard } from './net.js'
 /**
  * The host knowledge service (`ctx.knowledge`): durable bases/documents/chunks
  * over `ctx.storageDomain`, heading-aware chunking with context injection,
@@ -70,7 +72,7 @@ import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { graphPublicationPending, inheritedSmbGuard, AccessController } from './acl.js'
+import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
@@ -293,6 +295,7 @@ type PathIngest = { document: KnowledgeDocument; action: 'created' | 'updated' |
 type PathSnapshot = Awaited<ReturnType<typeof readPathSnapshot>>
 
 interface RebuiltSource {
+  grant?: SourceGrant
   replacementPath?: string
   fileSize?: number
   fileMtime?: number
@@ -556,6 +559,7 @@ export class KnowledgeService extends Service {
   /** Keep live Kerberos credentials out of durable jobs and public progress. */
   private readonly sourceActor = new AsyncLocalStorage<SessionUser>()
   private readonly delegatedEpochs = new Map<string, AbortController>()
+  private readonly snapshotEvidence = new WeakMap<PathSnapshot, SourceEvidence & { actor: SessionUser; baseId: string; path: string; hash: string }>()
   private readonly snapshotLifetime = new WeakMap<PathSnapshot, AbortSignal>()
   private readonly deferredDocuments = new Map<string, string>()
   private readonly waitingForSignIn = new Map<string, string>()
@@ -4354,13 +4358,26 @@ export class KnowledgeService extends Service {
     })
   }
 
-  private async verifyImportDigest(baseId: string, path: string, hash: string, signal: AbortSignal): Promise<void> {
+  private namedSource(baseId: string, path: string | undefined, hash: string | undefined,
+    lifetime: AbortSignal, snapshot?: PathSnapshot): SourceGrant | undefined {
     const actor = this.sourceActor.getStore()
+    if (!actor) return undefined
+    if (!path || !hash) throw new AuthError(403, 'forbidden', 'The named import source cannot be verified')
+    const policy = accessPolicy(this.requireStore().getBase(baseId))
+    const evidence = snapshot && this.snapshotEvidence.get(snapshot)
+    return namedSourceGrant(baseId, this.processingGate, lifetime, SOURCE_GRANT_MS,
+      owner => this.verifyImportDigest(baseId, path, hash, owner, true, actor),
+      () => this.authService.sessionActive(actor) && accessPolicy(this.requireStore().getBase(baseId)) === policy,
+      evidence?.actor === actor && evidence.baseId === baseId && evidence.path === path && evidence.hash === hash ? evidence : undefined)
+  }
+
+  private async verifyImportDigest(baseId: string, path: string, hash: string, signal: AbortSignal,
+    fresh = false, actor = this.sourceActor.getStore()): Promise<void> {
     if (!actor) return
     const base = this.requireStore().getBase(baseId)
     const root = base?.config?.smb?.localRoot
     if (!base || !this.ownerAllows(actor, base) || !root || !this.authService.sessionActive(actor) || !withinLocalRoot(root, path)
-      || !await this.access.canImportPath(actor, base, relative(root, path), false, hash, signal)) {
+      || !await this.access.canImportPath(actor, base, relative(root, path), false, hash, signal, fresh)) {
       throw new AuthError(403, 'forbidden', 'The import source is unavailable')
     }
     signal.throwIfAborted()
@@ -4378,9 +4395,12 @@ export class KnowledgeService extends Service {
         owned = undefined
         if (actor) await this.checkImportPath(actor, baseId, path, attempt)
         owned = await readPathSnapshot(path, attempt)
-        await this.verifyImportDigest(baseId, path, owned.sourceHash, attempt)
+        await this.verifyImportDigest(baseId, path, owned.sourceHash, attempt, true)
         attempt.throwIfAborted()
-        if (actor && signal) this.snapshotLifetime.set(owned, signal)
+        if (actor && signal) {
+          this.snapshotLifetime.set(owned, signal)
+          this.snapshotEvidence.set(owned, { actor, baseId, path, hash: owned.sourceHash, epoch: this.processingGate.signal, until: Date.now() + SOURCE_GRANT_MS })
+        }
         return owned
       })
     } catch (error) { owned?.release(); throw error }
@@ -5153,6 +5173,9 @@ export class KnowledgeService extends Service {
     let reservedBytes = 0
     let markerAt: number | undefined
     try {
+      const grant = rebuilt.grant ?? this.namedSource(document.baseId, rebuilt.replacementPath ?? document.sourcePath,
+        rebuilt.processed?.processing.sourceHash ?? document.sourceHash, signal)
+      if (grant) signal = AbortSignal.any([signal, grant.signal])
       if (document.quotaUserId && quota?.userId !== owner || !quota && (this.storageQuotaLedgers.has(owner) || this.storageLimitFor(owner) !== undefined)) {
         quota = await this.beginStorageQuota(owner)
       }
@@ -5161,7 +5184,8 @@ export class KnowledgeService extends Service {
       const config = this.getConfigFor(document.baseId)
       const account = this.sourceActor.getStore()?.id
       const provenance = account ? { processingAccountId: account } : {}
-      const current = await this.withProcessingPublication(document.baseId, signal, () => undefined, async () => {
+      const current = await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
+        grant?.validate()
         const current = store.getDocument(id)
         if (current === undefined || current.baseId !== document.baseId) throw new Error('document_generation_target_missing')
         if (current.updatedAt !== document.updatedAt) throw new Error('document_changed_during_reindex')
@@ -5172,7 +5196,7 @@ export class KnowledgeService extends Service {
         markerAt = Math.max(Date.now(), (current.updatedAt ?? 0) + 1)
         await store.putDocument({ ...current, ...provenance, incomplete: true, updatedAt: markerAt })
         return current
-      })
+      }, grant?.current)
       generationStarted = true
       const candidate: KnowledgeDocument = { ...current, ...provenance, rawText: rebuilt.text,
         ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
@@ -5185,7 +5209,7 @@ export class KnowledgeService extends Service {
       }
       const pieces = this.processingChunks(rebuilt.processed, config)
       await this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, []))
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision, grant?.authorize)
       signal.throwIfAborted()
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
       const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, processingAccountId: _account, contentHash: _staleHash, ...rest } = candidate
@@ -5246,11 +5270,12 @@ export class KnowledgeService extends Service {
         }
       }
       if (quotaMarker !== undefined) Object.assign(next, quotaMarker)
-      await this.withProcessingPublication(document.baseId, signal, () => undefined, async () => {
+      await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
+        grant?.validate()
         if ((rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined)
           && !this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
-        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => signal.throwIfAborted() })
-      })
+        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate() } })
+      }, grant?.current)
       candidateCommitted = true
       if (quota && quotaMarker) this.quotaLedgerOf(quota).baseline.delete(id)
       if (quota !== undefined && quotaCredit > 0) {
@@ -5324,6 +5349,7 @@ export class KnowledgeService extends Service {
     mimeType?: string
     bytes: Uint8Array
     signal?: AbortSignal
+    grant?: SourceGrant
     resume?: boolean
   }): Promise<ProcessedFile> {
     const controller = new AbortController()
@@ -5333,9 +5359,11 @@ export class KnowledgeService extends Service {
     const budget = processingBudget(config.documentProcessingTimeoutMs ?? 1_800_000, signal, this.processingGate)
     this.processingProgress.set(input.documentId, { stage: 'queued' })
     try {
-      const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => processDocumentFile({
-        ...input, config, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
-        onProgress: progress => { this.processingProgress.set(input.documentId, progress) },
+      const { grant, ...file } = input
+      const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(grant?.authorize, async () => {
+        await grant?.authorize(budget.signal)
+        return processDocumentFile({ ...file, config, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
+          onProgress: progress => { this.processingProgress.set(input.documentId, progress) } })
       }), budget.signal)
       await this.processingGate.wait(input.baseId, signal)
       return await this.withProcessorRetry(runOnce, budget.signal, input.documentId)
@@ -5388,6 +5416,9 @@ export class KnowledgeService extends Service {
    *  text and, when the raw copy was refreshed, its new base-relative path. */
   private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, snapshot?: PathSnapshot): Promise<RebuiltSource> {
     const store = this.requireStore()
+    if (this.sourceActor.getStore() && (!document.sourcePath || document.sourceType !== 'file')) {
+      throw new AuthError(403, 'forbidden', 'A named file is required to reprocess this source')
+    }
     const sourceFailures: string[] = []
     let failedLiveSourceHash: string | undefined
     let failedLiveSourceWasPdf = false
@@ -5399,6 +5430,9 @@ export class KnowledgeService extends Service {
       let owned: PathSnapshot | undefined
       try {
         const source = snapshot ?? (owned = await this.importSnapshot(document.baseId, document.sourcePath, signal))
+        const grant = this.namedSource(document.baseId, document.sourcePath, source.sourceHash,
+          this.delegatedLifetime(document.baseId, signal, source), source)
+        if (grant) signal = grant.signal
         const { bytes: buffer, fileSize, fileMtime } = source
         if ((strictSource || this.sourceActor.getStore()) && !buffer.length) throw new Error('live source is empty')
         if (buffer.byteLength > 0) {
@@ -5413,7 +5447,7 @@ export class KnowledgeService extends Service {
               documentId: document.id,
               fileName,
               bytes: buffer,
-              signal,
+              signal, grant,
             })
             processed = extracted
             text = extracted.text
@@ -5428,14 +5462,14 @@ export class KnowledgeService extends Service {
             // reference only after chunks and metadata commit successfully.
             const nextRaw = await store.raw.write(document.baseId, crypto.randomUUID(), safeRawExtension(fileName), buffer)
             return {
-              text,
+              text, grant,
               processed, fileSize, fileMtime,
               rawFilePath: nextRaw,
               candidateRawFilePath: nextRaw,
               ...(document.rawFilePath !== undefined ? { previousRawFilePath: document.rawFilePath } : {}),
             }
           }
-          return { text, processed, fileSize, fileMtime }
+          return { text, processed, fileSize, fileMtime, grant }
         }
       } catch (error) {
         signal?.throwIfAborted()
@@ -6068,12 +6102,15 @@ export class KnowledgeService extends Service {
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const controller = new AbortController()
-    const signal = this.delegatedLifetime(baseId, controller.signal, source)
+    const lifetime = this.delegatedLifetime(baseId, controller.signal, source)
+    const grant = this.namedSource(baseId, sourcePath, sourceHash, lifetime, source)
+    const signal = grant?.signal ?? lifetime
     const account = this.sourceActor.getStore()?.id
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), source.bytes)
     try {
       signal.throwIfAborted()
-      await this.withProcessingPublication(baseId, signal, () => undefined, async () => {
+      await this.withProcessingPublication(baseId, signal, () => grant?.authorize(signal), async () => {
+        grant?.validate()
         this.assertSourceSession()
         this.requireUploadParent(baseId, parentDirectoryId)
         if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
@@ -6083,12 +6120,12 @@ export class KnowledgeService extends Service {
           ...(importedBy !== undefined ? { importedBy } : {}),
           ...(account ? { processingAccountId: account } : {}),
           charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
-      })
+      }, grant?.current)
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
-      const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal })
+      const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal, grant })
       source.release()
       return await this.ingestDocument({
-        baseId,
+        baseId, authorize: grant?.authorize, validate: grant?.validate, current: grant?.current,
         title: fileName,
         sourceType: 'file',
         fileName,
@@ -8670,7 +8707,8 @@ export class KnowledgeService extends Service {
     urlTitleOverride?: boolean
     parentDirectoryId?: string
     text: string
-    authorize?: () => Promise<void>
+    authorize?: (signal?: AbortSignal) => Promise<void>
+    current?: () => boolean
     validate?: () => void
     documentId?: string
     processed?: ProcessedFile
@@ -8704,7 +8742,7 @@ export class KnowledgeService extends Service {
     // Dedup check + first persist run under the per-base write lock: concurrent
     // imports of identical content must not both pass the check (Cherry guards
     // the same read-then-write with its per-base mutation lock).
-    const half = await this.withProcessingPublication(input.baseId, signal ?? this.shutdown.signal, () => input.authorize?.(), async () => {
+    const half = await this.withProcessingPublication(input.baseId, signal ?? this.shutdown.signal, () => input.authorize?.(signal), async () => {
       input.validate?.()
       signal?.throwIfAborted()
       // Cherry's deleting-guard: a base deleted while a queued import waited
@@ -8795,7 +8833,7 @@ export class KnowledgeService extends Service {
         throw error
       }
       return halfDoc
-    })
+    }, input.current)
     this.indexingFailures.delete(half.id)
     // Chunking (regular or semantic) happens inside buildChunks; passing no
     // pieces lets the configured semanticChunk path run.
@@ -8856,7 +8894,7 @@ export class KnowledgeService extends Service {
       // publishing on top of a different source generation.
       let document: KnowledgeDocument
       try {
-        document = await this.withProcessingPublication(half.baseId, signal, () => input.authorize?.(), async () => {
+        document = await this.withProcessingPublication(half.baseId, signal, () => input.authorize?.(signal), async () => {
           input.validate?.()
           signal.throwIfAborted()
           const current = store.getDocument(half.id)
@@ -8875,7 +8913,7 @@ export class KnowledgeService extends Service {
           }
           await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
           return next
-        })
+        }, input.current)
       } catch (error) {
         if (input.quota && publicationCharge > 0 && (error as { published?: boolean } | null)?.published !== true) {
           await this.creditRemovedStorage(input.quota, publicationCharge, input.quota.userId)
@@ -8946,7 +8984,7 @@ export class KnowledgeService extends Service {
     onBatch?: (chunks: KnowledgeChunk[]) => Promise<void>,
     signal?: AbortSignal,
     processingRevision?: string,
-    authorize?: () => Promise<void>,
+    authorize?: (signal?: AbortSignal) => Promise<void>,
   ): Promise<{ chunks: KnowledgeChunk[]; embeddingError?: string; embeddingErrorCode?: 'dimension_mismatch' | 'embedding_provider' }> {
     await this.processingGate.wait(baseId, signal)
     let preparingError: unknown
@@ -9240,16 +9278,16 @@ export class KnowledgeService extends Service {
    * degrading a whole import to lexical-only. An external abort (delete)
    * interrupts the request chain immediately.
    */
-  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], assertEncoder: () => void, signal?: AbortSignal, authorize?: () => Promise<void>): Promise<number[][]> {
+  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], assertEncoder: () => void, signal?: AbortSignal, authorize?: (signal?: AbortSignal) => Promise<void>): Promise<number[][]> {
     let attempt = 1
     for (;;) {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
       try {
         const embed = async (owner: AbortSignal) => {
-          if (authorize && config.embeddingProvider === 'local') await authorize()
+          if (authorize && config.embeddingProvider === 'local') await authorize(owner)
           owner.throwIfAborted()
           assertEncoder()
-          const result = await this.embedTextsOnce(config, texts, owner, authorize)
+          const result = await this.embedTextsOnce(config, texts, owner, authorize ? () => authorize(owner) : undefined)
           assertEncoder()
           return result
         }

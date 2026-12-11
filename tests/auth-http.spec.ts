@@ -1039,6 +1039,40 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internals.store.findDocumentByFileName(base, 'allowed.md')).toBeUndefined()
   }, 15_000)
 
+  it.each(['import', 'reindex'] as const)('requires renewed SMB file evidence when a delegated %s resumes', async mode => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-resumed-grant-')), path = join(dir, 'allowed.md')
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(path, 'A file with a delegated processing grant')
+    const { root, service, engineeringBaseId: base } = await adFixture(dir)
+    const cookie = await login(root, 'dave', 'dave-pw'), user = service.auth.userForToken(tokenFromCookie(cookie)!)!
+    const target = service as unknown as { store: import('../src/knowledge/store.js').Store;
+      extractDocumentText(...args: unknown[]): Promise<unknown> }
+    if (mode === 'reindex') await service.withSourceAccess(user, () => service.importFileFromPath(base, path))
+    const id = target.store.findDocumentByFileName(base, 'allowed.md')?.id
+    let started!: () => void, release!: () => void
+    const seen = new Promise<void>(resolve => { started = resolve }), hold = new Promise<void>(resolve => { release = resolve })
+    const extract = target.extractDocumentText.bind(target)
+    vi.spyOn(target, 'extractDocumentText').mockImplementation(async (...args) => { started(); await hold; return extract(...args) })
+    const attempt = service.withSourceAccess(user, async () => {
+      if (id) return service.reindexDocument(id)
+      return service.importFileFromPath(base, path)
+    })
+    const rejected = expect(attempt).rejects.toMatchObject({ status: 403 })
+    await seen
+    const pending = service.auth.backend!.checkAccess.bind(service.auth.backend!)
+    const check = vi.spyOn(service.auth.backend!, 'checkAccess').mockImplementation(async (ticket, probes, signal) =>
+      probes.some(file => file.digest) ? probes.map(() => false) : pending(ticket, probes, signal))
+    try {
+      await service.pauseAllProcessing()
+      release()
+      await service.resumeAllProcessing()
+      await rejected
+      expect(check.mock.calls.some(([, probes]) => probes.some(file => file.digest))).toBe(true)
+      if (!id) expect(target.store.findDocumentByFileName(base, 'allowed.md')).toBeUndefined()
+      else expect(target.store.getDocument(id)?.rawText).toContain('delegated processing grant')
+    } finally { release(); check.mockRestore() }
+  }, 15_000)
+
   it('waits for the delegated account at startup and re-verifies the live source before recovery', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
