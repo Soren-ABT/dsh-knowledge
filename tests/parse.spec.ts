@@ -136,6 +136,10 @@ describe('parseDocumentBuffer — PDF', () => {
   it('does not publish only the selectable footer when the page body is outlined', async () => {
     const outlines = Array.from({ length: 36 }, (_, i) => `${50 + (i % 12) * 31} ${320 + Math.floor(i / 12) * 50} 12 17 re`).join(' ') + ' f'
     await expect(parseDocumentBuffer(makePdf('Page 2', false, 0, 1, outlines), 'outlined.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
+    const headers = ['Confidential report header text', 'Department reporting designation', 'Document reporting period line', 'Additional native document label'].join(') Tj 0 -30 Td (')
+    await expect(parseDocumentBuffer(makePdf(headers, false, 0, 1, outlines), 'outlined-with-headers.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
+    const rules = Array.from({ length: 12 }, (_, i) => '40 ' + (60+i*40) + ' 420 1 re f').join(' ')
+    await expect(parseDocumentBuffer(makePdf(headers, false, 0, 1, 'q .8 g 0 0 612 792 re f Q ' + rules), 'native-with-rules.pdf')).resolves.toContain('Confidential report header')
     const logo = await parseDocumentBuffer(makePdf('Short selectable page', false, 0, 1, '20 30 12 10 re f'), 'small-logo.pdf')
     expect(splitMarkedPages(logo)?.[0]?.text).toBe('Short selectable page')
   })

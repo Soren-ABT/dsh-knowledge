@@ -88,10 +88,40 @@ function sparseNative(text) {
 }
 
 // Outlined lettering appears as paths, frequently beside a selectable footer.
-// Inspect a sparse page until enough visible contours span meaningful space.
+// Inspect visible paths even when several headers or footers are selectable.
 // One small vector logo or one thin rule does not require page OCR.
+// Count glyph-sized contours across a page. Long table rules, a solid
+// stationery background and a compact logo should leave native prose alone.
+function lettering(bounds) {
+  const [x0,y0,x1,y1] = bounds
+  const w = x1-x0, h = y1-y0
+  let count = 0, left = x1, right = x0, top = y1, bottom = y0
+  return {
+    path(walk, [a,b,c,d,e,f]) {
+      let l, t, r, end
+      const point = (x,y) => {
+        const px = a*x+c*y+e, py = b*x+d*y+f
+        l = Math.min(l,px); t = Math.min(t,py); r = Math.max(r,px); end = Math.max(end,py)
+      }
+      const finish = () => {
+        const width = r-l, height = end-t
+        if (!(width >= .6 && height >= 1 && width <= .15*w && height <= .12*h
+          && width <= 10*height && height <= 20*width && r > x0 && l < x1 && end > y0 && t < y1)) return
+        count++; left = Math.min(left,l); right = Math.max(right,r); top = Math.min(top,t); bottom = Math.max(bottom,end)
+      }
+      walk({
+        moveTo(x,y) { finish(); l = t = Infinity; r = end = -Infinity; point(x,y) },
+        lineTo: point, curveTo(x,y,u,v,i,j) { point(x,y); point(u,v); point(i,j) },
+      })
+      finish()
+    },
+    present: () => count >= 8 && right-left >= .16*w && bottom-top >= .008*h,
+  }
+}
+
 function vectorInk(bounds, text) {
   const [x0, y0, x1, y1] = bounds
+  const dense = !sparseNative(text), letters = lettering(bounds)
   let contours = 0, left = x1, right = x0, top = y1, bottom = y0, required = false
   const draw = (path, stroke, ctm, space, color, alpha) => {
     if (required || !visibleInk(space, color, alpha)) return
@@ -99,6 +129,11 @@ function vectorInk(bounds, text) {
     const l = Math.max(a,x0), r = Math.min(c,x1), t = Math.max(b,y0), end = Math.min(d,y1)
     if (!(r > l && end > t)) return
     if (!text) { required = true; return }
+    if (dense) {
+      letters.path(walker => path.walk(walker), ctm)
+      required = letters.present()
+      return
+    }
     left = Math.min(left,l); right = Math.max(right,r); top = Math.min(top,t); bottom = Math.max(bottom,end)
     if (contours < 8) path.walk({ moveTo() { contours++ } })
     const width = (right - left)/(x1 - x0), height = (bottom - top)/(y1 - y0)
@@ -111,7 +146,7 @@ function vectorInk(bounds, text) {
       if (!(alpha > 0)) return
       if (!text) { required = true; return }
       const [l,t,r,b] = shade.getBounds()
-      if (Number.isFinite(l+t+r+b) && Math.abs((r-l)*(b-t)*(ctm[0]*ctm[3]-ctm[1]*ctm[2])) >= .55*(x1-x0)*(y1-y0)) required = true
+      if (!dense && Number.isFinite(l+t+r+b) && Math.abs((r-l)*(b-t)*(ctm[0]*ctm[3]-ctm[1]*ctm[2])) >= .55*(x1-x0)*(y1-y0)) required = true
     },
   }, requiresOcr: () => required }
 }
@@ -188,13 +223,13 @@ async function inspectPages(data) {
         let text
         try { text = structured.asText().trim() } finally { structured.destroy() }
         const coverage = rasterCoverage(page.getBounds())
-        const drawings = sparseNative(text) ? vectorInk(page.getBounds(), text) : undefined
+        const drawings = vectorInk(page.getBounds(), text)
         const device = new lib.Device({
           fillImage: coverage.image, fillImageMask: (image, ctm, space, color, alpha) => { if (visibleInk(space, color, alpha)) coverage.image(image, ctm, alpha) },
-          ...drawings?.fields,
+          ...drawings.fields,
         })
         try { page.run(device, lib.Matrix.identity); device.close() } finally { device.destroy() }
-        const scan = !!drawings?.requiresOcr() || (coverage.requiresOcr(text) && !blankRasterPage(lib, page, !!text && !sparseNative(text), !!text))
+        const scan = drawings.requiresOcr() || (coverage.requiresOcr(text) && !blankRasterPage(lib, page, !!text && !sparseNative(text), !!text))
         if (scan) scanned.push(i)
         pages.push({ text, scan })
       } finally { page.destroy() }
@@ -237,7 +272,8 @@ async function legacyPages(data) {
       const stack = []
       let fill = true, stroke = true
       let scan = false, contours = 0, currentContours = 0
-      const sparse = sparseNative(text)
+      const sparse = sparseNative(text), letters = lettering(page.view)
+      let shapes = []
       for (let i = 0; i < fnArray.length; i++) {
         const op = fnArray[i]
         if (op === 10) stack.push([ctm, fill, stroke])
@@ -254,12 +290,30 @@ async function legacyPages(data) {
           const [g, h, j, k, l, m] = argsArray[i]
           ctm = [a*g+c*h, b*g+d*h, a*j+c*k, b*j+d*k, a*l+c*m+e, b*l+d*m+f]
         } else if (op >= 82 && op <= 90) coverage.image(null, ctm)
-        else if (op === 91 && sparse) currentContours += Array.from(argsArray[i]?.[0] ?? []).filter(v => v === 13 || v === 19).length
-        else if (sparse && ((op <= 21 && op >= 20 && stroke) || (op >= 22 && op <= 23 && fill) || (op >= 24 && op <= 27 && (stroke || fill)) || op === 62)) {
-          contours += Math.max(1, currentContours)
-          scan ||= !text || contours >= 8
-          currentContours = 0
+        else if (op === 91) {
+          const [ops,coords] = argsArray[i] ?? []
+          if (sparse) currentContours += Array.from(ops ?? []).filter(v => v === 13 || v === 19).length
+          else if (!scan && ops && coords) shapes.push({ ops, coords, ctm })
         }
+        else if (((op <= 21 && op >= 20 && stroke) || (op >= 22 && op <= 23 && fill) || (op >= 24 && op <= 27 && (stroke || fill)) || op === 62)) {
+          contours += Math.max(1, currentContours)
+          if (sparse) scan ||= !text || contours >= 8
+          else if (!scan) {
+            for (const shape of shapes) letters.path(walker => {
+              let j = 0
+              for (const kind of shape.ops) {
+                const p = shape.coords
+                if (kind === 13) { walker.moveTo(p[j],p[j+1]); j += 2 }
+                else if (kind === 14) { walker.lineTo(p[j],p[j+1]); j += 2 }
+                else if (kind === 15) { walker.curveTo(...p.slice(j,j+6)); j += 6 }
+                else if (kind === 16 || kind === 17) { walker.lineTo(p[j],p[j+1]); walker.lineTo(p[j+2],p[j+3]); j += 4 }
+                else if (kind === 19) { walker.moveTo(p[j],p[j+1]); walker.lineTo(p[j]+p[j+2],p[j+1]+p[j+3]); j += 4 }
+              }
+            }, shape.ctm)
+            scan = letters.present()
+          }
+        }
+        if (op >= 20 && op <= 28) { currentContours = 0; shapes = [] }
       }
       pages[page.pageNumber - 1] = { text, scan: scan || coverage.requiresOcr(text) }
       return text
