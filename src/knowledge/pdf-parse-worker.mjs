@@ -39,21 +39,47 @@ process.on('unhandledRejection', reason => {
 
 // Count raster coverage in page space. A high-resolution logo may only
 // occupy a corner, while a scan can have an arbitrarily long watermark.
-function rasterCoverage(bounds) {
-  const [x0, y0, x1, y1] = bounds
-  let area = 0
+function rasterCoverage([x0, y0, x1, y1]) {
+  // Sample the union of painted, transformed image footprints in page space.
+  // Repainting one logo or drawing transparent images never inflates the area.
+  const n = 32
+  let mask, cells = 0, painted = false
   return {
-    image(_image, [a, b, c, d, e, f]) {
-      const left = Math.max(x0, Math.min(e, e + a, e + c, e + a + c))
-      const right = Math.min(x1, Math.max(e, e + a, e + c, e + a + c))
-      const top = Math.max(y0, Math.min(f, f + b, f + d, f + b + d))
-      const bottom = Math.min(y1, Math.max(f, f + b, f + d, f + b + d))
-      area += Math.min(Math.abs(a * d - b * c), Math.max(0, right - left) * Math.max(0, bottom - top))
+    image(_image, [a, b, c, d, e, f], alpha = 1) {
+      if (!(alpha > 0) || cells === n*n) return
+      const det = a*d - b*c, dx = (x1-x0)/n, dy = (y1-y0)/n
+      if (!det || !(dx > 0 && dy > 0)) return
+      const left = Math.max(x0, Math.min(e,e+a,e+c,e+a+c)), right = Math.min(x1, Math.max(e,e+a,e+c,e+a+c))
+      const top = Math.max(y0, Math.min(f,f+b,f+d,f+b+d)), bottom = Math.min(y1, Math.max(f,f+b,f+d,f+b+d))
+      if (!(right > left && bottom > top)) return
+      painted = true
+      mask ??= new Uint8Array(n*n)
+      for (let y = Math.floor((top-y0)/dy); y < Math.ceil((bottom-y0)/dy) && y < n; y++) {
+        for (let x = Math.floor((left-x0)/dx); x < Math.ceil((right-x0)/dx) && x < n; x++) {
+          if (mask[y*n+x]) continue
+          const px = x0 + (x+.5)*dx - e, py = y0 + (y+.5)*dy - f
+          const u = (d*px-c*py)/det, v = (a*py-b*px)/det
+          if (u >= 0 && v >= 0 && u <= 1 && v <= 1) { mask[y*n+x] = 1; cells++ }
+        }
+      }
     },
     requiresOcr(text) {
-      return area > 0 && (!text || area >= Math.abs((x1 - x0) * (y1 - y0)) * 0.2)
+      if (!painted || !text) return painted
+      if (cells < 0.20*n*n) return false
+      // A page-sized scan still needs OCR underneath a footer or watermark.
+      // A smaller illustration beside several distinct lines of native prose
+      // need not turn a readable page into a failed, empty OCR result.
+      const lines = new Set(text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length >= 20))
+      return cells >= 0.55*n*n || lines.size < 4
     },
   }
+}
+
+function visibleInk(space, color, alpha) {
+  if (!(alpha > 0)) return false
+  if (space?.isGray() || space?.isRGB()) return !color.every(channel => channel >= 1)
+  if (space?.isCMYK()) return !color.every(channel => channel <= 0)
+  return true
 }
 
 async function inspectPages(data) {
@@ -74,10 +100,10 @@ async function inspectPages(data) {
         try { text = structured.asText().trim() } finally { structured.destroy() }
         const coverage = rasterCoverage(page.getBounds())
         let drawings = false
-        const drawn = () => { drawings = true }
+        const drawn = (_path, _rule, _ctm, space, color, alpha) => { if (visibleInk(space, color, alpha)) drawings = true }
         const device = new lib.Device({
-          fillImage: coverage.image, fillImageMask: coverage.image,
-          ...(!text ? { fillPath: drawn, strokePath: drawn, fillShade: drawn } : {}),
+          fillImage: coverage.image, fillImageMask: (image, ctm, space, color, alpha) => { if (visibleInk(space, color, alpha)) coverage.image(image, ctm, alpha) },
+          ...(!text ? { fillPath: drawn, strokePath: drawn, fillShade: (_shade, _ctm, alpha) => { if (alpha > 0) drawings = true } } : {}),
         })
         try { page.run(device, lib.Matrix.identity); device.close() } finally { device.destroy() }
         const scan = drawings || coverage.requiresOcr(text)
@@ -121,17 +147,25 @@ async function legacyPages(data) {
       const coverage = rasterCoverage(page.view)
       let ctm = [1, 0, 0, 1, 0, 0]
       const stack = []
+      let fill = true, stroke = true
       let scan = false
       for (let i = 0; i < fnArray.length; i++) {
         const op = fnArray[i]
-        if (op === 10) stack.push(ctm)
-        else if (op === 11) ctm = stack.pop() ?? ctm
+        if (op === 10) stack.push([ctm, fill, stroke])
+        else if (op === 11) [ctm, fill, stroke] = stack.pop() ?? [ctm, fill, stroke]
+        else if (op >= 50 && op <= 55) { if ([50,52,53].includes(op)) stroke = true; else fill = true }
+        else if (op >= 56 && op <= 61) {
+          const components = Array.from(argsArray[i] ?? [])
+          // PDF.js output typically canonicalizes RGB to byte values.
+          const white = components.length > 0 && components.every(v => op >= 60 ? v <= 0 : v >= (op >= 58 ? 255 : 1))
+          if (op % 2) fill = !white; else stroke = !white
+        }
         else if (op === 12) {
           const [a, b, c, d, e, f] = ctm
           const [g, h, j, k, l, m] = argsArray[i]
           ctm = [a*g+c*h, b*g+d*h, a*j+c*k, b*j+d*k, a*l+c*m+e, b*l+d*m+f]
         } else if (op >= 82 && op <= 90) coverage.image(null, ctm)
-        else if (!text && op >= 20 && op <= 27) scan = true
+        else if (!text && ((op <= 21 && op >= 20 && stroke) || (op >= 22 && op <= 23 && fill) || (op >= 24 && op <= 27 && (stroke || fill)) || op === 62)) scan = true
       }
       pages[page.pageNumber - 1] = { text, scan: scan || coverage.requiresOcr(text) }
       return text

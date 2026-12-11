@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
-function makePdf(text: string, scan = false, imageSize = 0): Buffer {
+function makePdf(text: string, scan: boolean | string = false, imageSize = 0, repeats = 1): Buffer {
   const objects: string[] = []
   const add = (body: string): number => {
     objects.push(body)
@@ -12,13 +12,13 @@ function makePdf(text: string, scan = false, imageSize = 0): Buffer {
   }
   add('<< /Type /Catalog /Pages 2 0 R >>')
   add(scan ? '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>' : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
-  const stream = (imageSize ? `q ${imageSize} 0 0 ${imageSize} 0 0 cm /Im Do Q ` : '') + `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
+  const stream = (imageSize ? `q ${imageSize} 0 0 ${imageSize} 0 0 cm /Im Do Q `.repeat(repeats) : '') + `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
   add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> ${imageSize ? '/XObject << /Im 6 0 R >>' : ''} >> >>`)
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
   if (imageSize) add('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream')
   if (scan) {
-    const image = '12 20 60 60 re f'
+    const image = typeof scan === 'string' ? scan : '12 20 60 60 re f'
     add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Contents 7 0 R >>')
     add(`<< /Length ${image.length} >>\nstream\n${image}\nendstream`)
   }
@@ -118,6 +118,13 @@ describe('parseDocumentBuffer — PDF', () => {
     await expect(parseDocumentBuffer(makePdf(body, false, 600), 'overlay.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
     const native = await parseDocumentBuffer(makePdf('An invoice heading', false, 32), 'logo.pdf')
     expect(splitMarkedPages(native)).toMatchObject([{ pageIndex: 0, text: 'An invoice heading' }])
+  })
+
+  it('keeps white-painted separator pages and counts overlapping illustrations once', async () => {
+    const native = await parseDocumentBuffer(makePdf('Native page with evidence', '1 g 0 0 120 160 re f'), 'separator.pdf')
+    expect(splitMarkedPages(native)?.[0]?.text).toBe('Native page with evidence')
+    const logos = await parseDocumentBuffer(makePdf('Illustrated native page', false, 130, 12), 'logos.pdf')
+    expect(splitMarkedPages(logos)?.[0]?.text).toBe('Illustrated native page')
   })
 
   it('keeps exact page ids for repeated native text beyond the fallback scan window', async () => {
