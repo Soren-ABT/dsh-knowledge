@@ -10,6 +10,7 @@ import { EmbeddingChangedError, embeddingKey, encoderEndpoint, fingerprintRuntim
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { documentGrep } from './document-grep.js'
 import { migrateModelFiles } from './model-migration.js'
 import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -220,10 +221,6 @@ export const MODEL_SUGGESTIONS = {
 
 /** Max characters one deep-read slice returns (Cherry's CONCEPT_READ_MAX_CHARS). */
 const CONCEPT_READ_MAX_CHARS = 20_000
-/** Characters of context kept on each side of a grep match in its snippet (Cherry's pad). */
-const CONCEPT_GREP_SNIPPET_PAD = 60
-/** Max characters of any single line grep runs its pattern over (Cherry's catastrophic-backtracking guard). */
-const CONCEPT_GREP_MAX_LINE_CHARS = 2000
 /**
  * Hard cap for a caller-supplied `rawTextLimit`. The limit exists to bound a
  * document payload; without an upper bound a single request could ask for the
@@ -6909,61 +6906,14 @@ export class KnowledgeService extends Service {
   }
 
   /** Grep one document's source text for a regular expression (kb_read grep mode). */
-  grepDocument(id: string, pattern: string, maxMatches?: number, ignoreCase = true): {
-    id: string
-    baseId: string
-    title: string
-    totalMatches: number
-    matches: Array<{ line: number; charStart: number; charEnd: number; snippet: string }>
-  } {
+  async grepDocument(id: string, pattern: string, maxMatches?: number, ignoreCase = true) {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
     const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false))
-    let regex: RegExp
-    try {
-      regex = new RegExp(pattern, `g${ignoreCase ? 'i' : ''}`)
-    } catch (error) {
-      throw new Error(`invalid regex: ${error instanceof Error ? error.message : String(error)}`)
-    }
     const cap = clampInt(maxMatches ?? 50, 1, 200, 50)
-    // Cherry's scanConceptMatches: the pattern runs over ONE truncated line at
-    // a time (2000 chars), so a catastrophic-backtracking pattern ((a+)+$) can
-    // never freeze the host by spanning the whole document; `totalMatches`
-    // counts the whole text even past the returned-match cap.
-    const matches: Array<{ line: number; charStart: number; charEnd: number; snippet: string }> = []
-    let totalMatches = 0
-    let lineNumber = 0
-    let lineStart = 0
-    const SCAN_MATCH_LIMIT = 50_000
-    scan: while (lineStart <= text.length) {
-      lineNumber += 1
-      const newlineIndex = text.indexOf('\n', lineStart)
-      const lineEnd = newlineIndex === -1 ? text.length : newlineIndex
-      const line = text.slice(lineStart, snapSliceEnd(text, Math.min(lineEnd, lineStart + CONCEPT_GREP_MAX_LINE_CHARS)))
-      regex.lastIndex = 0
-      for (let match = regex.exec(line); match !== null; match = regex.exec(line)) {
-        totalMatches += 1
-        const matchLength = match[0].length
-        const matchStart = lineStart + match.index
-        const matchEnd = matchStart + matchLength
-        if (matches.length < cap) {
-          const snippetStart = snapSliceStart(text, Math.max(0, matchStart - CONCEPT_GREP_SNIPPET_PAD))
-          const snippetEnd = snapSliceEnd(text, Math.min(text.length, matchEnd + CONCEPT_GREP_SNIPPET_PAD))
-          matches.push({
-            line: lineNumber,
-            charStart: matchStart,
-            charEnd: matchEnd,
-            snippet: `${snippetStart > 0 ? '…' : ''}${text.slice(snippetStart, snippetEnd)}${snippetEnd < text.length ? '…' : ''}`,
-          })
-        }
-        // Zero-width match: advance past the same position so exec() moves on.
-        if (matchLength === 0) regex.lastIndex = match.index + 1
-        if (totalMatches >= SCAN_MATCH_LIMIT) break scan
-      }
-      lineStart = lineEnd + 1
-    }
-    return { id: doc.id, baseId: doc.baseId, title: doc.title, totalMatches, matches }
+    const scan = await documentGrep(text, pattern, ignoreCase, cap, this.shutdown.signal)
+    return { id: doc.id, baseId: doc.baseId, title: doc.title, ...scan }
   }
 
   // ── statistics ────────────────────────────────────────────────────────────

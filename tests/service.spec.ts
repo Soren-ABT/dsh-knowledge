@@ -1288,10 +1288,17 @@ describe('KnowledgeService', () => {
     expect(slice.truncated).toBe(true)
     expect(slice.totalChars).toBeGreaterThan(9)
 
-    const grep = service.grepDocument(doc.id, 'the')
+    const grep = await service.grepDocument(doc.id, 'the')
     expect(grep.totalMatches).toBe(2) // "the quick" + "the lazy"
     expect(grep.matches[0].line).toBe(1)
     expect(grep.matches[1].line).toBe(2)
+    await expect(service.grepDocument(doc.id, '(')).rejects.toThrow(/invalid regex/)
+    const slow = await service.addTextDocument({ baseId: doc.baseId, title: 'adversarial', content: 'a'.repeat(800) + '!' })
+    const result = service.grepDocument(slow.id, '^(a+)+$')
+    const tick = await Promise.race([result.then(() => false, () => false), new Promise(resolve => setTimeout(() => resolve(true), 25))])
+    expect(tick).toBe(true)
+    await expect(result).rejects.toThrow(/timed out/)
+    expect((await service.grepDocument(slow.id, 'a', 2)).totalMatches).toBe(800)
   })
 
   it('outlines a base tree with depths', async () => {
