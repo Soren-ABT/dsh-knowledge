@@ -7111,7 +7111,7 @@ export class KnowledgeService extends Service {
     const scope = request.baseId !== undefined ? [request.baseId] : request.baseIds ?? this.requireStore().listBases().map(base => base.id)
     const store = this.requireStore()
     const policies = new Map(scope.map(id => [id, accessPolicy(store.getBase(id))]))
-    const visible = await this.accessibleBases(user, scope)
+    const visible = await this.accessibleBases(user, scope, execution.signal)
     for (const id of visible) if (policies.get(id) !== accessPolicy(store.getBase(id))) visible.delete(id)
     if (request.baseId === undefined || !visible.has(request.baseId)) {
       request = { ...request, baseId: undefined, baseIds: scope.filter(id => visible.has(id)) }
@@ -7122,7 +7122,8 @@ export class KnowledgeService extends Service {
     // first and only checked hits afterwards, which sent forbidden text to the
     // cross-encoder and exposed passage titles in its score path.
     const documents = this.scopeDocuments(request)
-    const allowed = await this.access.allowedRows(user, documents)
+    const allowed = await this.access.allowedRows(user, documents, execution.signal)
+    execution.signal?.throwIfAborted()
     const revisions = new Map(documents.map(doc => [doc.id, doc]))
     const checked = revisions.size
     const accepts = (id: string) => {
@@ -7181,10 +7182,10 @@ export class KnowledgeService extends Service {
       && samePublication(doc, store.getDocument(doc.id))).map(doc => doc.id))
   }
 
-  private async accessibleBases(user: SessionUser | undefined, ids: readonly string[]): Promise<Set<string>> {
+  private async accessibleBases(user: SessionUser | undefined, ids: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
     const visible = new Set<string>()
     await Promise.all([...new Set(ids)].map(async id => {
-      if (user ? await this.canAccessBase(user, id) : this.baseVisibleToService(id)) visible.add(id)
+      if (user ? await this.canAccessBase(user, id, signal) : this.baseVisibleToService(id)) visible.add(id)
     }))
     return visible
   }
@@ -7195,6 +7196,15 @@ export class KnowledgeService extends Service {
     const owner = base?.config?.ownerId
     if (owner === undefined || owner === '') return true
     return base?.config?.shared === true || (user !== undefined && user.id === owner)
+  }
+
+  /** A protected asynchronous read is authorized for this publication only. */
+  documentReadGuard(id: string): () => boolean {
+    const store = this.requireStore()
+    const row = store.getDocument(id)
+    if (!row) return () => false
+    const policy = accessPolicy(store.getBase(row.baseId))
+    return () => policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, store.getDocument(id))
   }
 
   async canAccessDocument(user: SessionUser | undefined, documentId: string): Promise<boolean> {
@@ -7209,12 +7219,12 @@ export class KnowledgeService extends Service {
       && samePublication(document, store.getDocument(documentId))
   }
 
-  async canAccessBase(user: SessionUser | undefined, baseId: string): Promise<boolean> {
+  async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal): Promise<boolean> {
     const base = this.requireStore().getBase(baseId)
     if (base === undefined) return false
     if (!this.ownerAllows(user, base)) return false
     if (this.authMode !== 'ad') return true
-    return await this.access.baseVisible(user, base) && accessPolicy(base) === accessPolicy(this.requireStore().getBase(baseId))
+    return await this.access.baseVisible(user, base, signal) && accessPolicy(base) === accessPolicy(this.requireStore().getBase(baseId))
   }
 
   /** Best-effort in-app notification for long-running work. */

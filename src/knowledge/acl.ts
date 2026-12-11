@@ -122,7 +122,7 @@ export class AccessController {
   }
 
   /** True when the base itself is reachable by this principal. */
-  async baseVisible(user: SessionUser | undefined, base: KnowledgeBase): Promise<boolean> {
+  async baseVisible(user: SessionUser | undefined, base: KnowledgeBase, signal?: AbortSignal): Promise<boolean> {
     if (this.deps.authMode() !== 'ad') return true
     if (base.config?.shared === true) return true
     // A graph base is visible so the panel can show its sync status; its
@@ -133,7 +133,7 @@ export class AccessController {
     const parts = splitParts(smb.prefix)
     if (parts === undefined) return false
     const probe: Probe = { server: smb.server, share: smb.share, parts, directory: true }
-    const results = await this.check(user, [probe])
+    const results = await this.check(user, [probe], false, signal)
     return results[0] === true
   }
 
@@ -175,8 +175,9 @@ export class AccessController {
 
   /** Only accept rows from an authoritative store snapshot. Reusing them
    * avoids loading every full document again for AD prefiltering. */
-  async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[]): Promise<Set<string>> {
+  async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[], signal?: AbortSignal): Promise<Set<string>> {
     if (this.deps.authMode() !== 'ad') return new Set(rows.map(doc => doc.id))
+    signal?.throwIfAborted()
     const allowed = new Set<string>()
     const probes = new Map<string, { ids: string[]; probe: Probe }>()
     for (const doc of rows) {
@@ -206,7 +207,7 @@ export class AccessController {
     }
     if (probes.size > 0) {
       const entries = [...probes.values()]
-      const results = await this.check(user, entries.map(entry => entry.probe))
+      const results = await this.check(user, entries.map(entry => entry.probe), false, signal)
       results.forEach((granted, index) => {
         if (granted) for (const id of entries[index]!.ids) allowed.add(id)
       })
@@ -214,7 +215,8 @@ export class AccessController {
     return allowed
   }
 
-  private async check(user: SessionUser | undefined, probes: readonly Probe[], strict = false): Promise<boolean[]> {
+  private async check(user: SessionUser | undefined, probes: readonly Probe[], strict = false, signal?: AbortSignal): Promise<boolean[]> {
+    signal?.throwIfAborted()
     const ticket = user?.ticket
     const ad = this.deps.ad()
     // Even an unexpired allow from a previous sign-in must not authorize a
@@ -234,12 +236,15 @@ export class AccessController {
     // Preserve successful batches. A failed probe is not a denial, and
     // must never populate the negative cache or imply an empty source.
     for (let start = 0; start < missing.length; start += 64) {
+      signal?.throwIfAborted()
       const indexes = missing.slice(start, start + 64)
       let decisions: boolean[]
       try {
-        decisions = await ad.checkAccess(ticket, indexes.map(index => probes[index]!))
+        decisions = await ad.checkAccess(ticket, indexes.map(index => probes[index]!), signal)
+        signal?.throwIfAborted()
         if (decisions.length !== indexes.length || decisions.some(value => typeof value !== 'boolean')) throw unavailable()
       } catch {
+        signal?.throwIfAborted()
         if (strict) throw unavailable()
         break
       }

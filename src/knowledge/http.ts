@@ -156,6 +156,8 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const cancel = () => disconnect.abort()
     if (res.destroyed) return
     res.once('close', cancel)
+    const readGuard = method === 'GET' && segments[0] === 'documents' && segments[1] && authModeOf(service) !== 'none'
+      ? service.documentReadGuard?.(segments[1]) : undefined
     const verifySession = () => {
       const active = authenticate(service, req)
       if (!active || active.id !== current.id) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
@@ -168,6 +170,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       .finally(() => res.removeListener('close', cancel))
     if (res.destroyed) return
     verifySession()
+    if (readGuard && !readGuard()) throw new NotFoundError('document not found')
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
       return

@@ -6,7 +6,7 @@ export function sessionChanged(change: SessionChange): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(channel, { detail: change }))
   try {
-    window.localStorage.setItem(channel, change + ':' + crypto.randomUUID())
+    window.localStorage.setItem(channel, change + ':' + (globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2)))
   } catch { /* Same-window tabs are still notified in storage-restricted browsers. */ }
 }
 

@@ -635,6 +635,20 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(await response.text()).not.toContain('needle public alpha')
   })
 
+  it('withholds a download after the base policy changes during its storage read', async () => {
+    const { root, service, pubId, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const raw = service.getRawFile.bind(service)
+    vi.spyOn(service, 'getRawFile').mockImplementationOnce(async id => {
+      const result = await raw(id)
+      await service.renameBase(engineeringBaseId, { config: { smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'HR', localRoot: '/srv/hr' } } })
+      return result
+    })
+    const response = await fetch(root + '/documents/' + pubId + '/raw', { headers: { cookie } })
+    expect(response.status).toBe(404)
+    expect(await response.text()).not.toContain('needle public alpha')
+  })
+
   it('limits service-account directory schedules to settings administrators', async () => {
     const { root, service, engineeringBaseId } = await adFixture()
     const directory = await service.createDirectory(engineeringBaseId, 'Engineering', undefined, 'limited', undefined, '/srv/kb')

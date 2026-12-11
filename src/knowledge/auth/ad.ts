@@ -42,7 +42,7 @@ export interface AdBackend {
   groups(ticket: string): Promise<string[]>
   /** Every domain group the signed-in user belongs to, not only policy groups. */
   memberGroups?(ticket: string): Promise<string[]>
-  checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]>
+  checkAccess(ticket: string, probes: readonly Probe[], signal?: AbortSignal): Promise<boolean[]>
   dispose(ticket: string): Promise<void>
 }
 
@@ -134,12 +134,14 @@ export class SambaAdBackend implements AdBackend {
     return { userSid: parsed.userSid, groupSids: parsed.groupSids, groups: parsed.groups.filter(group => typeof group === 'string') }
   }
 
-  async checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]> {
+  async checkAccess(ticket: string, probes: readonly Probe[], signal?: AbortSignal): Promise<boolean[]> {
+    signal?.throwIfAborted()
     if (!probes.length) return []
     const results: boolean[] = []
     // The worker opens one SMB connection per (server, share) and batches
     // directory handles; 64 items keeps each invocation comfortably bounded.
     for (let offset = 0; offset < probes.length; offset += 64) {
+      signal?.throwIfAborted()
       const batch = probes.slice(offset, offset + 64)
       const output = await run(this.python(), [this.worker()], JSON.stringify({
         action: 'access',
@@ -150,7 +152,7 @@ export class SambaAdBackend implements AdBackend {
           directory: probe.directory,
           ...(probe.digest !== undefined ? { digest: probe.digest } : {}),
         })),
-      }), ticket, this.options.timeoutMs ?? 90_000)
+      }), ticket, this.options.timeoutMs ?? 90_000, signal)
       const parsed = JSON.parse(output) as { allowed?: unknown }
       if (!Array.isArray(parsed.allowed) || parsed.allowed.length !== batch.length || parsed.allowed.some(value => typeof value !== 'boolean')) {
         throw new Error('SMB access check returned an incomplete result')
@@ -215,7 +217,7 @@ export class MockAdBackend implements AdBackend {
     return this.groups(ticket)
   }
 
-  async checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]> {
+  async checkAccess(ticket: string, probes: readonly Probe[], signal?: AbortSignal): Promise<boolean[]> {
     const user = this.userFor(ticket)
     if (!user) return probes.map(() => false)
     return probes.map(probe => {
@@ -247,7 +249,8 @@ export function globMatch(pattern: string, path: string): boolean {
   return new RegExp(`^${escaped}$`, 'i').test(path)
 }
 
-function run(command: string, args: string[], input: string, ticket: string, timeout: number): Promise<string> {
+function run(command: string, args: string[], input: string, ticket: string, timeout: number, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const started = Date.now()
     const child = spawn(command, args, {
@@ -257,13 +260,16 @@ function run(command: string, args: string[], input: string, ticket: string, tim
     let output = ''
     let settled = false
     let timer: NodeJS.Timeout | undefined
+    const abort = () => { child.kill('SIGKILL'); finish(signal?.reason ?? new DOMException('Cancelled', 'AbortError')) }
     const finish = (error: Error | undefined, value?: string): void => {
       if (settled) return
       settled = true
+      signal?.removeEventListener('abort', abort)
       if (timer !== undefined) clearTimeout(timer)
       if (error !== undefined) reject(error)
       else resolve(value ?? '')
     }
+    signal?.addEventListener('abort', abort, { once: true })
     timer = setTimeout(() => {
       child.kill('SIGKILL')
       finish(new Error(`AD worker timed out after ${timeout}ms`))
