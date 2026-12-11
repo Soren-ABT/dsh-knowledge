@@ -254,6 +254,12 @@ decoder checked finite values as it copied each float. Both produced the
 same output bytes. The timings cover this step alone. End-to-end import
 rates include parsing, inference and storage.
 
+A second CPU test read 16,384 stored passage vectors per round from a
+4,096-vector SQLite sample. Copying the floats by index brought median CPU
+time from 1,825 ms to 111 ms across six alternating rounds. The decoded
+vectors were byte-identical. This helps checkpoint recovery and stored-vector
+reuse.
+
 ### Full export metadata
 
 A separate storage test copied 50,255 Markdown files (1,170,749,378 input

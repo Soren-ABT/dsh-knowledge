@@ -201,7 +201,10 @@ function encodeEmbedding(values: readonly number[]): Buffer {
 
 function decodeEmbedding(blob: Buffer | null | undefined): number[] | undefined {
   if (blob === undefined || blob === null || blob.byteLength === 0) return undefined
-  return Array.from(new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4))
+  const floats = new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
+  const values = new Array<number>(floats.length)
+  for (let i = 0; i < floats.length; i++) values[i] = floats[i]!
+  return values
 }
 
 /** Decode an embedding BLOB straight into a Float32Array (cache path). */
