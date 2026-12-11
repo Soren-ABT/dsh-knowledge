@@ -3195,6 +3195,8 @@ export class KnowledgeService extends Service {
           || old.sourceHash !== previous.sourceHash || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
         const contentHash = sha256(file.text)
         this.assertUniqueContent(baseId, contentHash, old.id)
+        const bypassCeiling = quota === undefined
+        quota ??= await this.beginStorageQuota(old.quotaUserId || old.importedBy || store.getBase(baseId)?.config?.ownerId || 'public')
         const credits = await this.captureQuotaCredits([old])
         const actual = storedDocumentBytes(rawFilePath ? bytes.byteLength : undefined, file.text.length, chunks.length)
         const paid = credits.find(credit => credit.userId === quota?.userId)?.bytes ?? 0
@@ -3205,9 +3207,9 @@ export class KnowledgeService extends Service {
           parentDirectoryId: request.parentDirectoryId, contentHash, sourceHash, rawText: file.text, processing: file.processing,
           charCount: file.text.length, tokenCount: estimateTokens(file.text), ...completedChunkState(chunks.length),
           createdAt: now, updatedAt: now,
-          ...(quota ? { quotaUserId: quota.userId, quotaChargedBytes: actual } : {}),
+          ...(quota ? { importedBy: quota.userId, quotaUserId: quota.userId, quotaChargedBytes: actual } : {}),
         }
-        if (quota) await this.chargeStorageQuota(quota, delta)
+        if (quota) await this.chargeStorageQuota(quota, delta, !bypassCeiling)
         try {
           signal.throwIfAborted()
           await this.publishGeneration(store, next, chunks, {

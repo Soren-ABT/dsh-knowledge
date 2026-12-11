@@ -240,7 +240,7 @@ describe('H1 exact quota markers', () => {
     expect(await usedOf(service, 'dave')).toBe(0)
   }, 60_000)
 
-  it('credits the old marker when an admin replace has no new reservation', async () => {
+  it('credits the difference when an administrator replaces a charged upload with a smaller one', async () => {
     const service = await mount()
     service.setUserControls('dave', { storageLimitBytes: 200_000 })
     const base = await service.createBase({ name: 'admin-replace', config: { ownerId: 'dave' } })
@@ -251,11 +251,8 @@ describe('H1 exact quota markers', () => {
     }, await service.beginStorageQuota('dave'))
     await service.waitForIdle(30_000)
     expect(storeOf(service).getDocument(first.id)!.quotaChargedBytes).toBeGreaterThan(0)
-    expect(await usedOf(service, 'dave')).toBeGreaterThan(0)
-
-    // Settings administrators are quota-exempt, but the OLD row was charged:
-    // replace must still return that marker, otherwise the ledger leaks bytes
-    // for a document that no longer exists.
+    const originalBytes = await usedOf(service, 'dave')
+    expect(originalBytes).toBeGreaterThan(0)
     const second = await service.addFileDocument({
       baseId: base.id,
       fileName: 'same.md',
@@ -263,8 +260,10 @@ describe('H1 exact quota markers', () => {
       conflict: 'replace',
     })
     await service.waitForIdle(30_000)
-    expect(storeOf(service).getDocument(second.id)!.quotaChargedBytes).toBeUndefined()
-    expect(await usedOf(service, 'dave')).toBe(0)
+    const actual = await usageOf(service, 'dave')
+    expect(actual).toBeLessThan(originalBytes)
+    expect(storeOf(service).getDocument(second.id)!.quotaChargedBytes).toBe(actual)
+    expect(await usedOf(service, 'dave')).toBe(actual)
   }, 60_000)
 
   it('keeps a charged marker through a corrupt rescan and enforces the limit for later valid files', async () => {
@@ -411,6 +410,21 @@ describe('F3 tree-sync file cap', () => {
 })
 
 describe('F4 concurrent marker credits', () => {
+  it('keeps the charged owner and accurate usage after an administrator replaces an upload', async () => {
+    const service = await mount()
+    const base = await service.createBase({ name: 'account replacement', config: { ownerId: 'dave' } })
+    const upload = (text: string) => ({ baseId: base.id, fileName: 'notes.txt', contentBase64: Buffer.from(text).toString('base64'), conflict: 'replace' as const })
+    await service.addFileDocument(upload('Before replacement.'), await service.beginStorageQuota('dave'))
+    await service.waitForIdle()
+    const before = await usedOf(service, 'dave')
+    service.setUserControls('dave', { storageLimitBytes: before })
+    const next = await service.addFileDocument(upload('A longer administrator replacement. '.repeat(40)))
+    expect(next.quotaUserId).toBe('dave')
+    expect(await usedOf(service, 'dave')).toBeGreaterThan(before)
+    expect(await usedOf(service, 'dave')).toBe(await usageOf(service, 'dave'))
+    await expect(service.addTextDocument({ baseId: base.id, title: 'another', content: 'new publication' }, await service.beginStorageQuota('dave'))).rejects.toThrow(/storage limit/i)
+  })
+
   it('credits once when delete races a replace on the same document', async () => {
     const service = await mount()
     service.setUserControls('dave', { storageLimitBytes: 300_000 })
@@ -446,6 +460,21 @@ describe('F4 concurrent marker credits', () => {
     // A double credit would leave the ledger below the dashboard total.
     expect(await usedOf(service, 'dave')).toBe(await usageOf(service, 'dave'))
   }, 60_000)
+
+  it('keeps the charged owner and accurate usage after an administrator replaces an upload', async () => {
+    const service = await mount()
+    const base = await service.createBase({ name: 'account replacement', config: { ownerId: 'dave' } })
+    const upload = (text: string) => ({ baseId: base.id, fileName: 'notes.txt', contentBase64: Buffer.from(text).toString('base64'), conflict: 'replace' as const })
+    await service.addFileDocument(upload('Before replacement.'), await service.beginStorageQuota('dave'))
+    await service.waitForIdle()
+    const before = await usedOf(service, 'dave')
+    service.setUserControls('dave', { storageLimitBytes: before })
+    const next = await service.addFileDocument(upload('A longer administrator replacement. '.repeat(40)))
+    expect(next.quotaUserId).toBe('dave')
+    expect(await usedOf(service, 'dave')).toBeGreaterThan(before)
+    expect(await usedOf(service, 'dave')).toBe(await usageOf(service, 'dave'))
+    await expect(service.addTextDocument({ baseId: base.id, title: 'another', content: 'new publication' }, await service.beginStorageQuota('dave'))).rejects.toThrow(/storage limit/i)
+  })
 
   it('credits once when a document delete races its base delete', async () => {
     const service = await mount()
