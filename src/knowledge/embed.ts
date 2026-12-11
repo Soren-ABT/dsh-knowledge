@@ -866,7 +866,8 @@ async function stopChildAndWait(worker: ChildProcess, initial: NodeJS.Signals): 
   await new Promise<void>((resolve, reject) => {
     const escalate = setTimeout(() => { try { worker.kill('SIGKILL') } catch { /* final timer reports failure */ } }, LOCAL_RELEASE_ACK_TIMEOUT_MS)
     const timeout = setTimeout(() => { cleanup(); reject(new Error('Local embedding worker did not exit')) }, LOCAL_RELEASE_ACK_TIMEOUT_MS * 2)
-    escalate.unref?.(); timeout.unref?.()
+    // Keep the final deadline referenced until the unrefed child actually exits.
+    escalate.unref?.()
     const cleanup = () => { clearTimeout(escalate); clearTimeout(timeout); worker.removeListener('exit', done) }
     const done = () => { cleanup(); resolve() }
     worker.once('exit', done)
@@ -883,7 +884,6 @@ function isRecoverableLocalProcessError(error: unknown): boolean {
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('local embedding operation timed out')), timeoutMs)
-    timer.unref?.()
     promise.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
   })
 }
