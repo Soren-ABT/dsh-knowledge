@@ -1142,9 +1142,10 @@ applies before search and again before any hit goes to a reranker.
 
 | Path | Deadline |
 |---|---|
-| Explicit `knowledge_search` or `POST /search` | No overall deadline. Remote rerank 60 s; local rerank `localRerankTimeoutMs`. |
+| Explicit `knowledge_search` model tool | No overall plugin deadline. Remote reranking has a 60-second limit. Local reranking uses `localRerankTimeoutMs`. |
+| `POST /knowledge/search` | 60 seconds overall, including access checks, retrieval and reranking. A timeout returns HTTP 504. |
 | Automatic retrieval | 4 s total, including optional remote rerank. |
-| SQL retrieval lanes | Accept an optional absolute deadline. Only automatic retrieval and internal callers pass one. |
+| SQL retrieval lanes | Accept an optional absolute deadline. HTTP search and automatic retrieval pass their overall deadline to SQLite. |
 | Query embedding | Provider or worker timeout; local worker 30 min for downloads and loads, 180 s for query worker requests. |
 | ACL probe | AD worker 90 s per batch of 64 probes. |
 

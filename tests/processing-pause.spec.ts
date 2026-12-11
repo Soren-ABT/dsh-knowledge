@@ -197,6 +197,11 @@ describe('processing pause (service)', () => {
     const paused = await service.pauseAllProcessing()
     expect(paused.paused).toBe(true)
     expect(service.processingStatus().paused).toBe(true)
+    for (const mode of ['vector', 'hybrid', undefined] as const) {
+      const result = await service.search({ baseId: base.id, query: 'seed', mode })
+      expect(result.retrieval).toMatchObject({ requestedMode: mode ?? 'auto', effectiveMode: 'lexical', vector: { attempted: false } })
+      expect(result.hits[0]?.docId).toBe(doc.id)
+    }
     await expect(service.addTextDocument({ baseId: base.id, title: 'blocked', content: 'blocked' })).rejects.toBeInstanceOf(ProcessingPausedError)
     await expect(service.addFileDocument({ baseId: base.id, fileName: 'x.md', contentBase64: Buffer.from('x').toString('base64') }))
       .rejects.toMatchObject({ code: 'processing_paused' })

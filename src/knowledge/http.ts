@@ -1524,12 +1524,22 @@ async function route(
     }
     optionalStringList(body.baseIds, 'baseIds')
     if (body.baseId !== undefined && typeof body.baseId !== 'string') throw new InvalidRequestError('baseId must be a string')
+    if (body.mode !== undefined && !['auto', 'lexical', 'vector', 'hybrid'].some(mode => mode === body.mode)) throw new InvalidRequestError('invalid search mode')
+    if (body.mmr !== undefined && typeof body.mmr !== 'boolean') throw new InvalidRequestError('mmr must be a boolean')
+    if (body.topK !== undefined && !Number.isSafeInteger(body.topK)) throw new InvalidRequestError('topK must be an integer')
+    if (body.threshold !== undefined && !Number.isFinite(body.threshold)) throw new InvalidRequestError('threshold must be a finite number')
     if (body.filter !== undefined) {
       if (typeof body.filter !== 'object' || body.filter === null || Array.isArray(body.filter)) {
         throw new InvalidRequestError('filter must be an object')
       }
       const filter = body.filter as Record<string, unknown>
-      for (const key of ['docIds', 'sourceTypes', 'excludeDocIds', 'titleExcludes']) optionalStringList(filter[key], `filter.${key}`)
+      for (const key of ['docIds', 'excludeDocIds', 'titleExcludes']) optionalStringList(filter[key], 'filter.' + key)
+      const sources = optionalStringList(filter.sourceTypes, 'filter.sourceTypes')
+      if (sources?.some(source => !['text', 'file', 'url', 'directory'].includes(source))) throw new InvalidRequestError('invalid filter.sourceTypes entry')
+      if (filter.titleIncludes !== undefined && typeof filter.titleIncludes !== 'string') throw new InvalidRequestError('filter.titleIncludes must be a string')
+      for (const key of ['updatedAfter', 'updatedBefore']) {
+        if (filter[key] !== undefined && !Number.isSafeInteger(filter[key])) throw new InvalidRequestError('filter.' + key + ' must be an epoch millisecond')
+      }
     }
     const timeout = 60_000
     const execution = { signal: AbortSignal.any([disconnect, AbortSignal.timeout(timeout)]), deadlineAt: Date.now() + timeout }

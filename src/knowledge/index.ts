@@ -7829,8 +7829,7 @@ export class KnowledgeService extends Service {
     const startedAt = Date.now()
     // Keep reading/searching available without reloading an inference process.
     if (this.processingGate.paused) {
-      request = { ...request, mode: 'lexical' }
-      execution = { ...execution, rerank: 'skip' }
+      execution = { ...execution, lexicalOnly: true, rerank: 'skip' }
     }
     const epoch = this.processingGate.signal
     if (!epoch.aborted) {

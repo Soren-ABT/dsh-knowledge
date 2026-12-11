@@ -1572,6 +1572,18 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       .toContain('/srv/kb/private-tree')
   }, 30_000)
 
+  it('validates scalar search options before executing a public query', async () => {
+    const { root } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    for (const fields of [{ mode: 'fuzzy' }, { topK: 1.5 }, { mmr: 0 }, { threshold: '0.4' },
+      { filter: { titleIncludes: 42 } }, { filter: { sourceTypes: ['other'] } }, { filter: { updatedAfter: 'yesterday' } },
+      { filter: { updatedBefore: null } }]) {
+      expect((await call(root, 'POST', '/search', { cookie, body: { query: 'fixture', ...fields } })).status).toBe(400)
+    }
+    expect((await call(root, 'POST', '/search', { cookie, body: { query: 'fixture', mode: 'lexical', topK: 51,
+      threshold: 0, mmr: false, filter: { titleIncludes: '', sourceTypes: ['text'], updatedAfter: 0 } } })).status).toBe(200)
+  })
+
   it('keeps authenticated responses private and reserves diagnostic details for operators', async () => {
     const { service, root } = await adFixture()
     const detail = 'Fixture model unavailable at /private/model-cache'

@@ -503,6 +503,25 @@ describe('KnowledgeService', () => {
     expect(multi.retrieval?.lexical).toMatchObject({ attempted: true, succeeded: true, returnedCount: 2 })
   })
 
+  it('keeps recently used query vectors when the per-service cache fills', async () => {
+    const service = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    onTestFinished(() => vi.unstubAllGlobals())
+    const base = await service.createBase({ name: 'vector cache', config: { embeddingProvider: 'openai',
+      embeddingBaseUrl: 'https://vector-cache.test', embeddingModel: 'fixture', searchMode: 'vector' } })
+    await service.addTextDocument({ baseId: base.id, title: 'fixture', content: 'cached evidence' })
+    const search = (n: number) => service.search({ baseId: base.id, query: 'query ' + n })
+    for (let n = 0; n < 256; n++) await search(n)
+    send.mockClear()
+    await search(0)
+    await search(256)
+    await search(0)
+    expect(send).toHaveBeenCalledTimes(1)
+    await search(1)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
   it('propagates owner cancellation through remote embedding without lexical fallback', async () => {
     const service = await mountService()
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
