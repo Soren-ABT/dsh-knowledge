@@ -155,6 +155,8 @@ export interface BaseConfig {
   imageCaptionBaseUrl?: string
   imageCaptionApiKey?: string
   autoRetrieve?: boolean
+  autoRetrieveMode?: 'first' | 'every' | 'manual'
+  acknowledgeFirst?: boolean
   injectUsagePrompt?: boolean
   autoRetrieveWeight?: number
   resumeInterruptedOnStartup?: boolean

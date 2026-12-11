@@ -63,10 +63,19 @@ export function registerToolAccess(ctx: Context): void {
       const bases = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.getConfigFor(base.id).injectUsagePrompt !== false)
       const visible = bases.filter(base => knowledge.baseVisibleToService(base.id))
       if (visible.length === 0) return ''
-      const names = visible.map(base => `${base.name} (${base.id})`).join(', ')
-      const acknowledge = knowledge.getConfig().acknowledgeFirst !== false
-        ? 'Before searching or answering, briefly tell the user what you understood and that you are going to look into it; then continue working. '
-        : ''
+      const acknowledgeIds = new Set(visible
+        .filter(base => knowledge.getConfigFor(base.id).acknowledgeFirst !== false)
+        .map(base => base.id))
+      const mixed = acknowledgeIds.size > 0 && acknowledgeIds.size < visible.length
+      const names = visible.map(base => {
+        const marker = mixed && acknowledgeIds.has(base.id) ? ' [acknowledge first]' : ''
+        return `${base.name} (${base.id})${marker}`
+      }).join(', ')
+      const acknowledge = mixed
+        ? 'Before searching a base marked [acknowledge first], briefly tell the user what you understood and that you are going to look into it. '
+        : acknowledgeIds.size > 0
+          ? 'Before searching or answering, briefly tell the user what you understood and that you are going to look into it. Then continue working. '
+          : ''
       return ensureWellFormed(
         acknowledge
         + 'Available internal knowledge bases: ' + names + '. '
@@ -80,7 +89,7 @@ export function registerToolAccess(ctx: Context): void {
         + 'and short bullets for lists. Never paraphrase inside a blockquote — blockquotes are ground truth. '
         + 'Citations are mandatory and proportional to the evidence: use as many citations as the answer needed sources for, and '
         + 'some sentences may carry more than one. Append each hit\'s own source link(s) exactly as supplied (the [title](…chunk=…) '
-        + 'link opens the highlighted passage in the sidebar; the [↗ original](…) link opens the file). Never quote without its link. '
+        + 'link opens the highlighted passage in the sidebar; the [↗ original](…) link opens the source, with a continuous highlighted view for supported PDFs). Never quote without its link. '
         + 'Avoid repeating the same source link after every bullet when several bullets come from one passage or section: cite that '
         + 'source once at the section heading or once at the end of the section instead. '
         + 'Exception: when the user asks for help producing, editing, converting or formatting a file/dataset rather than a factual '

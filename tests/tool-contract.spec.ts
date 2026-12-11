@@ -192,6 +192,26 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ acknowledgeFirst: true })
   })
 
+  it('honors acknowledgement overrides only for bases in the prompt', async () => {
+    const { ctx, knowledge, primaryBase, foreignBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const usage = async () => (await ctx.systemPrompt.assemble()).sections
+      .find(section => section.name === 'knowledge:usage')?.text ?? ''
+    await knowledge.setConfig({ acknowledgeFirst: false, injectUsagePrompt: true })
+    await knowledge.renameBase(primaryBase.id, { config: { acknowledgeFirst: true } })
+    const mixed = await usage()
+    expect(mixed).toContain('Before searching a base marked [acknowledge first]')
+    expect(mixed).toContain(`primary (${primaryBase.id}) [acknowledge first]`)
+    expect(mixed).not.toContain(`foreign (${foreignBase.id}) [acknowledge first]`)
+    await knowledge.setEnabledBaseIds([foreignBase.id])
+    expect(await usage()).not.toContain('[acknowledge first]')
+    await knowledge.setEnabledBaseIds([primaryBase.id])
+    expect(await usage()).toContain('Before searching or answering')
+    await knowledge.setConfig({ acknowledgeFirst: true })
+    await knowledge.renameBase(primaryBase.id, { config: { acknowledgeFirst: false } })
+    expect(await usage()).not.toContain('Before searching')
+  })
+
   it('repairs malformed metadata in registered tool text and usage prompts (#51)', async () => {
     const { ctx, knowledge } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())
