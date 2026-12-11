@@ -1,5 +1,6 @@
 /** Local embedding/reranker registry, downloads, health, and readiness records. */
 
+import { nativeState } from './native-scope.js'
 import { createHash } from 'node:crypto'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -85,9 +86,6 @@ const READY_FILE = '.dsh-rerank-ready.json'
 const RERANK_STATUS_STALE_MS = 2 * 60_000
 /** A cross-encoder ONNX below this size is a truncated download, not a model. */
 const MIN_RERANK_WEIGHTS_BYTES = 1_000_000
-const liveRerankStatus = new Map<string, LiveRerankStatus>()
-const cancelledRerankers = new Set<string>()
-const readinessCache = new Map<string, { cacheDir: string; record: ReadinessRecord }>()
 let registryWriteChain: Promise<void> = Promise.resolve()
 
 export const LOCAL_MODELS: readonly LocalModelDescriptor[] = [
@@ -103,7 +101,8 @@ export const LOCAL_MODELS: readonly LocalModelDescriptor[] = [
 ]
 
 setLocalRerankProgressListener(event => {
-  liveRerankStatus.set(event.modelId, {
+  const ownerState = nativeState(LocalModelInventory)
+  ownerState.liveRerankStatus.set(event.modelId, {
     status: event.status === 'ready' ? 'ready' : event.status,
     health: event.status === 'ready' ? 'healthy' : event.status === 'validating' ? 'checking' : event.status === 'error' ? 'unhealthy' : 'unchecked',
     progress: event.progress,
@@ -118,7 +117,8 @@ setLocalRerankProgressListener(event => {
 // "validating / checking / 100" and every search was refused with model_checking
 // for a model a self-test answers in milliseconds (issue #18).
 setLocalRerankChildGoneListener(modelId => {
-  liveRerankStatus.delete(modelId)
+  const ownerState = nativeState(LocalModelInventory)
+  ownerState.liveRerankStatus.delete(modelId)
 })
 
 export function validateHuggingFaceRepoId(id: string): string {
@@ -211,8 +211,9 @@ async function modelFingerprint(modelId: string, minWeightsBytes = 0): Promise<{
 }
 
 async function readReadiness(modelId: string, minWeightsBytes = 0): Promise<ReadinessRecord | undefined> {
+  const ownerState = nativeState(LocalModelInventory)
   const cacheDir = localModelCacheDir()
-  const cached = readinessCache.get(modelId)
+  const cached = ownerState.readinessCache.get(modelId)
   if (cached?.cacheDir === cacheDir) return cached.record
   try {
     const record = JSON.parse(await readFile(readinessPath(modelId), 'utf8')) as ReadinessRecord
@@ -220,12 +221,13 @@ async function readReadiness(modelId: string, minWeightsBytes = 0): Promise<Read
       || record.runtime?.transformers !== LOCAL_MODEL_RUNTIME.transformers || record.runtime?.onnxruntime !== LOCAL_MODEL_RUNTIME.onnxruntime) return undefined
     const current = await modelFingerprint(modelId, minWeightsBytes)
     if (!current.complete || current.fingerprint !== record.fingerprint) return undefined
-    readinessCache.set(modelId, { cacheDir, record })
+    ownerState.readinessCache.set(modelId, { cacheDir, record })
     return record
   } catch { return undefined }
 }
 
 async function writeReadiness(descriptor: LocalModelDescriptor, latencyMs: number): Promise<ReadinessRecord> {
+  const ownerState = nativeState(LocalModelInventory)
   const files = await modelFingerprint(descriptor.id, MIN_RERANK_WEIGHTS_BYTES)
   if (!files.complete) throw new Error('local rerank model cache is incomplete')
   const record: ReadinessRecord = {
@@ -234,11 +236,12 @@ async function writeReadiness(descriptor: LocalModelDescriptor, latencyMs: numbe
     runtime: LOCAL_MODEL_RUNTIME,
   }
   await writeJsonAtomic(readinessPath(descriptor.id), record)
-  readinessCache.set(descriptor.id, { cacheDir: localModelCacheDir(), record })
+  ownerState.readinessCache.set(descriptor.id, { cacheDir: localModelCacheDir(), record })
   return record
 }
 
 async function summarize(descriptor: LocalModelDescriptor): Promise<LocalModelSummary> {
+  const ownerState = nativeState(LocalModelInventory)
   if (descriptor.kind === 'embedding') {
     const live = getLocalModelStatus(descriptor.id)
     const runtimeDescriptor = { ...descriptor, runtimeState: live.runtimeState ?? 'unloaded', loadStartedAt: live.loadStartedAt,
@@ -261,7 +264,7 @@ async function summarize(descriptor: LocalModelDescriptor): Promise<LocalModelSu
     }
     return { ...runtimeDescriptor, status: 'ready', health: 'healthy', progress: 100, message: live.message, lastCheckedAt: ready.validatedAt }
   }
-  const live = liveRerankStatus.get(descriptor.id)
+  const live = ownerState.liveRerankStatus.get(descriptor.id)
   if (live !== undefined && live.status !== 'ready') return { ...descriptor, ...live }
   const files = await modelFingerprint(descriptor.id)
   if (!files.complete) return { ...descriptor, status: 'not_downloaded', health: 'unchecked', progress: 0, message: '' }
@@ -276,18 +279,20 @@ export async function listLocalModels(ids?: ReadonlySet<string>): Promise<LocalM
 }
 
 export function hasActiveLocalRerankDownload(): boolean {
-  for (const status of liveRerankStatus.values()) if (status.status === 'downloading' || status.status === 'validating') return true
+  const ownerState = nativeState(LocalModelInventory)
+  for (const status of ownerState.liveRerankStatus.values()) if (status.status === 'downloading' || status.status === 'validating') return true
   return false
 }
 
 async function validateReranker(descriptor: LocalModelDescriptor): Promise<LocalModelSummary> {
-  liveRerankStatus.set(descriptor.id, { status: 'validating', health: 'checking', progress: 100, message: '', statusChangedAt: Date.now() })
+  const ownerState = nativeState(LocalModelInventory)
+  ownerState.liveRerankStatus.set(descriptor.id, { status: 'validating', health: 'checking', progress: 100, message: '', statusChangedAt: Date.now() })
   try {
     const report = await selfTestLocalReranker(descriptor.id, localModelCacheDir(), getHfEndpoint())
     const record = await writeReadiness(descriptor, report.latencyMs)
-    liveRerankStatus.set(descriptor.id, { status: 'ready', health: 'healthy', progress: 100, message: '', lastCheckedAt: record.validatedAt, latencyMs: record.latencyMs, statusChangedAt: Date.now() })
+    ownerState.liveRerankStatus.set(descriptor.id, { status: 'ready', health: 'healthy', progress: 100, message: '', lastCheckedAt: record.validatedAt, latencyMs: record.latencyMs, statusChangedAt: Date.now() })
   } catch (error) {
-    liveRerankStatus.set(descriptor.id, { status: 'unhealthy', health: 'unhealthy', progress: 100, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
+    ownerState.liveRerankStatus.set(descriptor.id, { status: 'unhealthy', health: 'unhealthy', progress: 100, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
   }
   return summarize(descriptor)
 }
@@ -300,6 +305,7 @@ export async function selfTestLocalModel(id: string, signal?: AbortSignal): Prom
 }
 
 export async function downloadLocalModel(id: string, signal?: AbortSignal): Promise<LocalModelSummary> {
+  const ownerState = nativeState(LocalModelInventory)
   const descriptor = await findModel(id)
   signal?.throwIfAborted()
   if (descriptor.kind === 'embedding') {
@@ -312,22 +318,22 @@ export async function downloadLocalModel(id: string, signal?: AbortSignal): Prom
   // discard — which would have deleted the finished model).
   const cached = await modelFingerprint(id)
   signal?.throwIfAborted()
-  liveRerankStatus.set(id, {
+  ownerState.liveRerankStatus.set(id, {
     status: cached.complete ? 'validating' : 'downloading',
     health: cached.complete ? 'checking' : 'unchecked',
     progress: cached.complete ? 100 : 0,
     message: '',
     statusChangedAt: Date.now(),
   })
-  cancelledRerankers.delete(id)
+  ownerState.cancelledRerankers.delete(id)
   void loadLocalReranker(id, localModelCacheDir(), getHfEndpoint())
     .then(() => {
       signal?.throwIfAborted()
       return validateReranker(descriptor)
     })
     .catch((error: unknown) => {
-      if (cancelledRerankers.delete(id)) return
-      liveRerankStatus.set(id, { status: 'error', health: 'unhealthy', progress: 0, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
+      if (ownerState.cancelledRerankers.delete(id)) return
+      ownerState.liveRerankStatus.set(id, { status: 'error', health: 'unhealthy', progress: 0, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
     })
   return summarize(descriptor)
 }
@@ -341,6 +347,7 @@ export async function registerCustomLocalReranker(id: string, signal?: AbortSign
 }
 
 export async function cancelLocalModelDownload(id: string): Promise<LocalModelSummary> {
+  const ownerState = nativeState(LocalModelInventory)
   const descriptor = await findModel(id)
   if (descriptor.kind === 'embedding') await cancelLocalModel(id)
   else {
@@ -349,14 +356,14 @@ export async function cancelLocalModelDownload(id: string): Promise<LocalModelSu
     // the whole re-download (the reporter's ~585MB case) and the model was the
     // only way to clear a stuck worker. Cancel is a no-op once nothing is in
     // flight — use `deleteLocalModel` to remove a finished model.
-    const live = liveRerankStatus.get(id)
+    const live = ownerState.liveRerankStatus.get(id)
     if (live?.status !== 'downloading') {
       return { ...descriptor, status: 'ready', health: live?.health ?? 'unchecked', progress: 100, message: '' }
     }
-    cancelledRerankers.add(id)
+    ownerState.cancelledRerankers.add(id)
     await cancelLocalReranker(id)
-    liveRerankStatus.delete(id)
-    readinessCache.delete(id)
+    ownerState.liveRerankStatus.delete(id)
+    ownerState.readinessCache.delete(id)
     // The download was in flight, so whatever sits in the model directory is a
     // partial artifact by definition. A completed model never reaches here (it
     // reports `ready`, and the guard above returns early).
@@ -366,26 +373,28 @@ export async function cancelLocalModelDownload(id: string): Promise<LocalModelSu
 }
 
 export async function deleteLocalModel(id: string): Promise<LocalModelSummary> {
+  const ownerState = nativeState(LocalModelInventory)
   const descriptor = await findModel(id)
   if (descriptor.kind === 'embedding') await removeLocalModel(id)
   else {
     await releaseLocalReranker(id, localModelCacheDir(), getHfEndpoint())
     await rm(join(localModelCacheDir(), id), { recursive: true, force: true })
-    liveRerankStatus.delete(id)
-    cancelledRerankers.delete(id)
-    readinessCache.delete(id)
+    ownerState.liveRerankStatus.delete(id)
+    ownerState.cancelledRerankers.delete(id)
+    ownerState.readinessCache.delete(id)
     if (descriptor.support === 'experimental') await writeRegistry(registry => { registry.rerankers = registry.rerankers.filter(entry => entry.id !== id) })
   }
   return { ...descriptor, status: 'not_downloaded', health: 'unchecked', progress: 0, message: '' }
 }
 
 export async function assertLocalRerankerReady(modelId: string): Promise<void> {
+  const ownerState = nativeState(LocalModelInventory)
   let descriptor: LocalModelDescriptor
   try { descriptor = await findModel(modelId) } catch {
     throw new LocalRerankError('unsupported_model', '本地重排模型尚未登记，请在设置 → 本地模型中添加并验证', false)
   }
   if (descriptor.kind !== 'reranking') throw new LocalRerankError('unsupported_model', '所选本地模型不是重排模型', false)
-  const live = liveRerankStatus.get(modelId)
+  const live = ownerState.liveRerankStatus.get(modelId)
   // A `downloading`/`validating` flag is only trusted while it is fresh. Its
   // owner is the rerank child, and a child that died without publishing a final
   // status used to veto this gate forever — refusing the very search that would
@@ -406,4 +415,10 @@ export function localRerankActionFor(code: LocalRerankFailureCode): 'download_mo
   if (code === 'model_checking' || code === 'model_unhealthy') return 'run_self_test'
   if (code === 'unsupported_model') return 'check_config'
   return 'retry_later'
+}
+
+class LocalModelInventory {
+  readonly liveRerankStatus = new Map<string, LiveRerankStatus>()
+  readonly cancelledRerankers = new Set<string>()
+  readonly readinessCache = new Map<string, { cacheDir: string; record: ReadinessRecord }>()
 }

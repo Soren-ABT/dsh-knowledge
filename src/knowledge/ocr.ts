@@ -9,6 +9,7 @@
  * @module dsh-knowledge/knowledge/ocr
  */
 
+import { nativeState } from './native-scope.js'
 import { deflateSync } from 'node:zlib'
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -121,17 +122,15 @@ export function parseCharacterDict(yml: string): string[] {
 
 // ── status / download management (settings panel) ────────────────────────────
 
-let ocrStatus: OcrModelStatus = { status: 'idle', progress: 0, message: '' }
-let ocrDownloadInFlight: Promise<OcrModelStatus> | null = null
-
 export function getOcrModelStatus(): OcrModelStatus {
+  const ownerState = nativeState(OcrDownloads)
   // The managed OvisOCR3 pipeline is discovered on disk, not downloaded by
   // this module: `ocrStatus` is only written by the retired PaddleOCR
   // downloader, so returning it verbatim reported "idle" forever even when a
   // working Ovis install was present (and made /local-ocr and the onboarding
   // banner disagree with the parser's actual OCR readiness gate).
   if (isOcrReady()) return { status: 'ready', progress: 100, message: 'OvisOCR3 detected' }
-  return ocrStatus
+  return ownerState.ocrStatus
 }
 
 /**
@@ -143,7 +142,8 @@ export function isOcrReady(): boolean {
 }
 
 function setOcrStatus(status: OcrModelStatus): void {
-  ocrStatus = status
+  const ownerState = nativeState(OcrDownloads)
+  ownerState.ocrStatus = status
 }
 
 /**
@@ -204,7 +204,6 @@ interface PdfImage {
   /** RGBA pixel data (normalized from whatever pdfjs decoded). */
   data: Uint8ClampedArray
 }
-
 
 /** Resolve pdfjs-dist's wasm directory (image decoders) for fake-worker mode. */
 const pdfjsWasmUrl: string | undefined = (() => {
@@ -698,4 +697,9 @@ export async function listOcrLanguages(): Promise<Array<{ lang: string; ready: b
   }
   const onDisk = new Set(files)
   return PPOCR_FILES.map(file => ({ lang: file.fileName, ready: onDisk.has(file.fileName) }))
+}
+
+class OcrDownloads {
+  ocrStatus: OcrModelStatus = { status: 'idle', progress: 0, message: '' }
+  ocrDownloadInFlight: Promise<OcrModelStatus> | null = null
 }

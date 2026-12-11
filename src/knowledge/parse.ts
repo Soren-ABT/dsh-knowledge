@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
+import { keepNativeOwner, nativeState } from './native-scope.js'
 import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { createPageToken, pageMarker } from './page-markers.js'
 import { Worker } from 'node:worker_threads'
@@ -540,8 +541,6 @@ async function parseEpub(buffer: Uint8Array, signal?: AbortSignal): Promise<stri
   return pages.join('\n\n')
 }
 
-
-
 // ── lazy loaders ─────────────────────────────────────────────────────────────
 
 // ── pdf-parse worker client ──────────────────────────────────────────────────
@@ -569,32 +568,31 @@ interface PdfSlot { worker: Worker; current?: PdfTask }
 
 // One owner per thread. A timeout, cancellation or parser crash can retire
 // that thread without invalidating another document's result.
-const pdfSlots = new Set<PdfSlot>()
-const pdfWaiting = new Set<PdfTask>()
-const retiringPdfs = new Set<Promise<number>>()
-let pdfParseRequestSeq = 0
 
 function retirePdf(slot: PdfSlot, error: Error): void {
-  if (!pdfSlots.delete(slot)) return
+  const ownerState = nativeState(PdfWorkers)
+  if (!ownerState.pdfSlots.delete(slot)) return
   const stopped = slot.worker.terminate()
-  retiringPdfs.add(stopped)
-  const clear = () => { retiringPdfs.delete(stopped); dispatchPdfs() }
+  ownerState.retiringPdfs.add(stopped)
+  const clear = () => { ownerState.retiringPdfs.delete(stopped); dispatchPdfs() }
   void stopped.then(clear, clear)
   slot.current?.finish(error)
 }
 
 export async function disposePdfParseWorker(): Promise<void> {
+  const ownerState = nativeState(PdfWorkers)
   const error = new DOMException('PDF parser disposed', 'AbortError')
-  for (const task of pdfWaiting) task.finish(error)
-  for (const slot of pdfSlots) retirePdf(slot, error)
-  await Promise.all([...retiringPdfs])
+  for (const task of ownerState.pdfWaiting) task.finish(error)
+  for (const slot of ownerState.pdfSlots) retirePdf(slot, error)
+  await Promise.all([...ownerState.retiringPdfs])
 }
 
 function createPdfSlot(): PdfSlot {
+  const ownerState = nativeState(PdfWorkers)
   const worker = new Worker(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))
   const slot: PdfSlot = { worker }
-  pdfSlots.add(slot)
-  worker.on('message', (message: PdfParseResult & { id?: number; ok?: boolean; error?: string }) => {
+  ownerState.pdfSlots.add(slot)
+  worker.on('message', keepNativeOwner((message: PdfParseResult & { id?: number; ok?: boolean; error?: string }) => {
     const task = slot.current
     if (!task || message.id !== task.id) return
     slot.current = undefined
@@ -602,17 +600,18 @@ function createPdfSlot(): PdfSlot {
     if (message.ok) task.finish(undefined, message)
     else task.finish(new Error(message.error ?? 'PDF parser failed'))
     dispatchPdfs()
-  })
-  worker.on('error', error => retirePdf(slot, error instanceof Error ? error : new Error(String(error))))
-  worker.on('exit', () => retirePdf(slot, new Error('PDF worker exited')))
+  }))
+  worker.on('error', keepNativeOwner(error => retirePdf(slot, error instanceof Error ? error : new Error(String(error)))))
+  worker.on('exit', keepNativeOwner(() => retirePdf(slot, new Error('PDF worker exited'))))
   return slot
 }
 
 function dispatchPdfs(): void {
-  for (const task of pdfWaiting) {
-    let slot = [...pdfSlots].find(entry => !entry.current)
-    if (!slot && pdfSlots.size + retiringPdfs.size >= 2) return
-    pdfWaiting.delete(task)
+  const ownerState = nativeState(PdfWorkers)
+  for (const task of ownerState.pdfWaiting) {
+    let slot = [...ownerState.pdfSlots].find(entry => !entry.current)
+    if (!slot && ownerState.pdfSlots.size + ownerState.retiringPdfs.size >= 2) return
+    ownerState.pdfWaiting.delete(task)
     try {
       slot ??= createPdfSlot()
       slot.current = task
@@ -629,27 +628,28 @@ function dispatchPdfs(): void {
 }
 
 async function parsePdfInWorker(bytes: Uint8Array, signal?: AbortSignal): Promise<PdfParseResult> {
+  const ownerState = nativeState(PdfWorkers)
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const cancel = (error: Error) => {
-      const slot = [...pdfSlots].find(entry => entry.current === task)
+      const slot = [...ownerState.pdfSlots].find(entry => entry.current === task)
       if (slot) retirePdf(slot, error)
       else task.finish(error)
     }
-    const abort = () => cancel(signal?.reason ?? new DOMException('PDF cancelled', 'AbortError'))
+    const abort = keepNativeOwner(() => cancel(signal?.reason ?? new DOMException('PDF cancelled', 'AbortError')))
     let timer: ReturnType<typeof setTimeout> | undefined
     const task: PdfTask = {
       startTimer() { timer = setTimeout(() => cancel(new DOMException('PDF parsing timed out', 'TimeoutError')), PDF_PARSE_WORKER_TIMEOUT_MS) },
-      id: ++pdfParseRequestSeq, bytes,
+      id: ++ownerState.pdfParseRequestSeq, bytes,
       finish(error, result) {
-        pdfWaiting.delete(task)
+        ownerState.pdfWaiting.delete(task)
         signal?.removeEventListener('abort', abort)
         clearTimeout(timer)
         if (error) reject(error)
         else resolve(result!)
       },
     }
-    pdfWaiting.add(task)
+    ownerState.pdfWaiting.add(task)
     signal?.addEventListener('abort', abort, { once: true })
     dispatchPdfs()
   })
@@ -807,4 +807,11 @@ async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
     entry.bytes = async () => (await inflateZipEntry(source, 'uint8array', budget)) as Uint8Array
   }
   return zip
+}
+
+class PdfWorkers {
+  readonly pdfSlots = new Set<PdfSlot>()
+  readonly pdfWaiting = new Set<PdfTask>()
+  readonly retiringPdfs = new Set<Promise<number>>()
+  pdfParseRequestSeq = 0
 }

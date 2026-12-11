@@ -25,6 +25,7 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { ProcessingQueue } from './processing-queue.js'
+import { nativeOwner, scopeNativeMethods, withNativeOwner, type NativeOwner } from './native-scope.js'
 import { ProcessingGate, ProcessingPausedError } from './processing-gate.js'
 export { ProcessingPausedError } from './processing-gate.js'
 import { processingBudget } from './processor-transport.js'
@@ -513,6 +514,7 @@ export function isDamageCandidate(document: KnowledgeDocument | DocumentHeader):
 }
 
 export class KnowledgeService extends Service {
+  readonly [nativeOwner]: NativeOwner = new Map()
   static inject = ['webServer']
   static Config = Config
 
@@ -640,11 +642,11 @@ export class KnowledgeService extends Service {
       authMode: () => this.authMode,
       ad: () => this.authService.backend,
     })
-    setConfiguredOcr3Root(config.ocrInstallDir)
+    withNativeOwner(this[nativeOwner], () => setConfiguredOcr3Root(config.ocrInstallDir))
     this.ocr3Installer = new Ocr3Installer({
       root: () => this.ocrInstallRoot(),
       onInstalled: () => {
-        resetOvisInstallCache()
+        withNativeOwner(this[nativeOwner], resetOvisInstallCache)
         // Installing or removing the managed OCR pipeline can change which
         // native OCR tools are usable (the installer owns a private Python
         // environment; an operator may also provision system tesseract next to
@@ -715,7 +717,8 @@ export class KnowledgeService extends Service {
 
   /** Route local embeddings through the Intel iGPU (or the multi-lane pool). */
   private localEmbedder: IgpuEmbedder | MultiLaneEmbedder | undefined
-  private activeOcrRequests = 0
+  private hardwareOcrActive = false
+  private hardwareOcrResident = false
   private benchmarkProof?: string
 
   benchmarkIdentity() {
@@ -1003,7 +1006,7 @@ export class KnowledgeService extends Service {
     this.localEmbedder = embedder
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
-      if (this.activeOcrRequests > 0) embedder.setOcrActive(true)
+      if (this.hardwareOcrActive) embedder.setOcrActive(true, this.hardwareOcrResident)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }
     this.binding = {
@@ -1163,7 +1166,7 @@ export class KnowledgeService extends Service {
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
     // ~600MB model can never outlive the plugin (Cherry: lifecycle-managed worker).
-    this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeLocalModelWorker), 'knowledge: dispose local model worker')
     const resolved = this.getConfig()
     this.applyModelSettings(resolved)
     this.processingQueue = new ProcessingQueue(Math.min(8, resolved.importConcurrency ?? 2))
@@ -1186,9 +1189,10 @@ export class KnowledgeService extends Service {
       }
       this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
     }
-    const stopOcrListener = setOcrActivityListener((active, resident, refresh) => {
-      if (!refresh) this.activeOcrRequests = Math.max(0, this.activeOcrRequests + (active ? 1 : -1))
-      this.setEmbeddingOcrActive(this.activeOcrRequests > 0, resident)
+    const stopOcrListener = setOcrActivityListener((active, resident) => {
+      this.hardwareOcrActive = active
+      this.hardwareOcrResident = resident
+      this.setEmbeddingOcrActive(active, resident)
     })
     this.ctx.effect(() => stopOcrListener, 'knowledge: detach OCR activity listener')
     // A model request needs the discrete GPU and CPU cores immediately. Park
@@ -1206,15 +1210,15 @@ export class KnowledgeService extends Service {
     events.on('agent/status', ((payload: { agent?: { id?: string }; status?: string }) => {
       if (payload.status === 'idle') this.endInteractiveEmbedding(payload.agent?.id ?? 'service')
     }) as never)
-    this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
-    this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeLocalRerankProcess), 'knowledge: dispose local rerank process')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeOcrWorker), 'knowledge: dispose OCR worker')
     // OvisOCR3 runs as a managed Python worker and pdf-parse as a Worker
     // thread; both are lazy, so they only exist after the first scanned/PDF
     // import. Release them explicitly or a plugin reload leaks the process and
     // its model memory.
-    this.ctx.effect(() => () => disposeOvis(), 'knowledge: dispose Ovis OCR worker')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeOvis), 'knowledge: dispose Ovis OCR worker')
     this.ctx.effect(() => () => this.ocr3Installer.dispose(), 'knowledge: dispose OvisOCR3 installer')
-    this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF parse worker')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposePdfParseWorker), 'knowledge: dispose PDF parse worker')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
     // Sessions/tickets are process-local; disposing them removes every
     // Kerberos ticket cache this process created.
@@ -8914,5 +8918,7 @@ async function scanDirectory(root: string, checkpoint: () => Promise<void>, maxi
   await walk(root, 0)
   return { files, limits: [...limits] }
 }
+
+scopeNativeMethods(KnowledgeService.prototype)
 
 export default KnowledgeService

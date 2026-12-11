@@ -4,12 +4,17 @@
  * it; only a genuinely dead child may be replaced, and unaffected callers are
  * retried on the replacement.
  */
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { Context } from '@deepseek-ai/cordis'
+import { KnowledgeService } from '../src/knowledge/index.js'
+import type { Config } from '../src/knowledge/config.js'
+import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ocrPdfText } from '../src/knowledge/ocr.js'
-import { disposeOvis, ovisOcrPdfPages, resetOvisInstallCache } from '../src/knowledge/ovis.js'
+import { disposeOvis, ovisOcrPdfPages, resetOvisInstallCache, setOcrActivityListener } from '../src/knowledge/ovis.js'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -32,11 +37,18 @@ async function fakeOvisInstall(): Promise<string> {
   await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
   await writeFile(join(bin, 'fake-worker.mjs'), `
 import readline from 'node:readline'
+import { existsSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 const lines = readline.createInterface({ input: process.stdin })
 let request = 0
-lines.on('line', line => {
+lines.on('line', async line => {
   const message = JSON.parse(line)
   request += 1
+  const gate = process.env.OVIS_TEST_GATE
+  if (gate) {
+    writeFileSync(gate + '.started', String(process.pid))
+    while (!existsSync(gate + '.release')) await delay(10)
+  }
   if (process.env.OVIS_TEST_REPLY === 'hang') return
   if (process.env.OVIS_TEST_REPLY === 'null') { process.stdout.write('null\\n'); return }
   if (process.env.OVIS_TEST_REPLY) {
@@ -59,6 +71,87 @@ lines.on('line', line => {
 }
 
 describe('shared OvisOCR3 worker lifecycle', () => {
+  it.runIf(process.platform !== 'win32')('preserves an active scan and its CPU cache across another mount pausing and unloading', async () => {
+    const root = await fakeOvisInstall()
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'ok', pages: 1, page_results: [{ page: 1, text: 'kept running' }] }))
+    const gate = join(root, 'scan')
+    vi.stubEnv('OVIS_TEST_GATE', gate)
+    async function mount(id: string) {
+      const ctx = new Context()
+      ctx.provide('webServer', { register() { return () => {} } })
+      const fiber = await ctx.plugin(KnowledgeService, { embeddingProvider: 'none', embeddingModel: '', rerankModel: '',
+        chunkStorePath: join(root, id + '.sqlite'), localModelCacheDir: join(root, id), searchMode: 'auto' } as Config)
+      const service = ctx.get('knowledge') as unknown as KnowledgeService
+      await service.whenReady()
+      return { fiber, service }
+    }
+    const first = await mount('first')
+    const second = await mount('second')
+    const controller = new AbortController()
+    let closedFirst = false
+    const original = vi.fn()
+    const stopOriginal = setOcrActivityListener(original)
+    const recognition = withNativeOwner(second.service[nativeOwner], () => ovisOcrPdfPages(Buffer.from('scan'), controller.signal))
+    void recognition.catch(() => {})
+    const late = vi.fn()
+    let stopLate = () => {}
+    try {
+      await vi.waitFor(() => { expect(existsSync(gate + '.started')).toBe(true) }, { timeout: 4_000 })
+      expect(original).toHaveBeenLastCalledWith(true, false)
+      stopLate = setOcrActivityListener(late)
+      expect(late).toHaveBeenLastCalledWith(true, false)
+      const caches = await Promise.all([first.service.prepareLocalModelCacheDirectory(), second.service.prepareLocalModelCacheDirectory()])
+      expect(caches.map(item => item.path)).toEqual([join(root, 'first'), join(root, 'second')])
+      await first.service.pauseAllProcessing()
+      await first.fiber.dispose()
+      closedFirst = true
+      expect(original).toHaveBeenLastCalledWith(true, false)
+      await writeFile(gate + '.release', '')
+      await expect(recognition).resolves.toEqual([{ page: 1, text: 'kept running' }])
+      expect(original).toHaveBeenLastCalledWith(false, false)
+      expect(late).toHaveBeenLastCalledWith(false, false)
+      await second.service.pauseAllProcessing()
+    } finally {
+      controller.abort()
+      stopOriginal()
+      stopLate()
+      await recognition.catch(() => {})
+      if (!closedFirst) await first.fiber.dispose()
+      await second.fiber.dispose()
+    }
+  }, 15_000)
+
+  it.runIf(process.platform !== 'win32')('releases the resident model before another mount loads its engine on the same GPU', async () => {
+    const root = await fakeOvisInstall()
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'ok', pages: 1, page_results: [{ page: 1, text: 'complete' }] }))
+    const a = new Map(), b = new Map()
+    const first = join(root, 'first'), second = join(root, 'second')
+    const controller = new AbortController()
+    const recognize = (owner: Map<object, unknown>) => withNativeOwner(owner, () => ovisOcrPdfPages(Buffer.from('document'), controller.signal))
+    vi.stubEnv('OVIS_TEST_GATE', first)
+    const firstResult = recognize(a)
+    void firstResult.catch(() => {})
+    try {
+      await vi.waitFor(() => expect(existsSync(first + '.started')).toBe(true), { timeout: 4_000 })
+      const firstPid = Number(await readFile(first + '.started', 'utf8'))
+      vi.stubEnv('OVIS_TEST_GATE', second)
+      const secondResult = recognize(b)
+      void secondResult.catch(() => {})
+      expect(existsSync(second + '.started')).toBe(false)
+      await writeFile(first + '.release', '')
+      await expect(firstResult).resolves.toHaveLength(1)
+      await vi.waitFor(() => expect(existsSync(second + '.started')).toBe(true), { timeout: 4_000 })
+      expect(() => process.kill(firstPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+      await writeFile(second + '.release', '')
+      await expect(secondResult).resolves.toHaveLength(1)
+    } finally {
+      controller.abort()
+      await Promise.all([a, b].map(owner => withNativeOwner(owner, disposeOvis)))
+    }
+  }, 15_000)
+
   it('retires a hung active child on owner cancellation and lets a queued owner recover', async () => {
     if (process.platform === 'win32') return
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')

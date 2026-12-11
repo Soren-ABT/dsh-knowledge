@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
+import { nativeState } from './native-scope.js'
 import { errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
 import { readJsonResponse } from './response-body.js'
 
@@ -16,13 +17,6 @@ export interface OllamaPullStatus {
   message: string
 }
 
-/** Live pull state per model name (settings poller drives the UI). */
-const ollamaPullStatus = new Map<string, OllamaPullStatus>()
-/** One in-flight pull per model (concurrent callers share it). */
-const ollamaPullInFlight = new Map<string, Promise<void>>()
-/** Abort handles for in-flight pulls (cancel support). */
-const ollamaPullAborts = new Map<string, AbortController>()
-
 /** 6h ceiling for a slow full-model pull (no per-attempt timeout in practice). */
 const PULL_TIMEOUT_MS = 6 * 60 * 60_000
 /** A pull stream that produces no bytes for this long is abandoned. */
@@ -32,7 +26,8 @@ const PULL_IDLE_MS = (() => {
 })()
 
 export function getOllamaPullStatus(model: string): OllamaPullStatus {
-  return ollamaPullStatus.get(model) ?? { status: 'idle', progress: 0, message: '' }
+  const ownerState = nativeState(OllamaPulls)
+  return ownerState.ollamaPullStatus.get(model) ?? { status: 'idle', progress: 0, message: '' }
 }
 
 function ollamaBase(baseUrl: string): string {
@@ -79,12 +74,13 @@ export async function deleteOllamaModel(model: string, baseUrl: string): Promise
  * partial download stays in Ollama's store (it resumes on the next pull).
  */
 export async function pullOllamaModel(model: string, baseUrl: string): Promise<void> {
-  const existing = ollamaPullInFlight.get(model)
+  const ownerState = nativeState(OllamaPulls)
+  const existing = ownerState.ollamaPullInFlight.get(model)
   if (existing !== undefined) return existing
   const run = (async (): Promise<void> => {
-    ollamaPullStatus.set(model, { status: 'pulling', progress: 0, message: '' })
+    ownerState.ollamaPullStatus.set(model, { status: 'pulling', progress: 0, message: '' })
     const controller = new AbortController()
-    ollamaPullAborts.set(model, controller)
+    ownerState.ollamaPullAborts.set(model, controller)
     // Distinguish the watchdog abort from a user cancel: a timeout is a
     // failure, a cancel is a deliberate stop.
     let timedOut = false
@@ -130,12 +126,12 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
           try {
             const event = JSON.parse(line) as { status?: string; total?: number; completed?: number }
             if (event.status === 'success' || event.status === 'ready') {
-              ollamaPullStatus.set(model, { status: 'ready', progress: 100, message: '' })
+              ownerState.ollamaPullStatus.set(model, { status: 'ready', progress: 100, message: '' })
             } else if (typeof event.total === 'number' && event.total > 0) {
               const progress = Math.min(100, Math.round(((event.completed ?? 0) / event.total) * 100))
-              ollamaPullStatus.set(model, { status: 'pulling', progress, message: event.status ?? '' })
+              ownerState.ollamaPullStatus.set(model, { status: 'pulling', progress, message: event.status ?? '' })
             } else if (event.status !== undefined) {
-              ollamaPullStatus.set(model, { status: 'pulling', progress: 0, message: event.status })
+              ownerState.ollamaPullStatus.set(model, { status: 'pulling', progress: 0, message: event.status })
             }
           } catch {
             // malformed line — skip
@@ -147,13 +143,13 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
         clearTimeout(idle)
       }
       // Stream ended without a success event (some servers omit it on cached pulls).
-      const current = ollamaPullStatus.get(model)
+      const current = ownerState.ollamaPullStatus.get(model)
       if (current?.status !== 'ready') {
-        ollamaPullStatus.set(model, { status: 'ready', progress: 100, message: '' })
+        ownerState.ollamaPullStatus.set(model, { status: 'ready', progress: 100, message: '' })
       }
     } catch (error) {
       const aborted = controller.signal.aborted
-      ollamaPullStatus.set(model, {
+      ownerState.ollamaPullStatus.set(model, {
         status: timedOut ? 'error' : aborted ? 'idle' : 'error',
         progress: 0,
         message: timedOut ? 'pull timed out' : aborted ? '' : error instanceof Error ? error.message : String(error),
@@ -162,22 +158,23 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
       throw error
     } finally {
       clearTimeout(watchdog)
-      ollamaPullAborts.delete(model)
+      ownerState.ollamaPullAborts.delete(model)
     }
   })()
-  ollamaPullInFlight.set(model, run)
+  ownerState.ollamaPullInFlight.set(model, run)
   // The finally chain must not leak a rejection: `run.finally(...)` yields a
   // NEW promise that rejects when `run` rejects (e.g. the Ollama server went
   // away mid-pull) — leaving it `void` would trigger Node's
   // unhandledRejection and kill the whole DSH process.
-  void run.finally(() => { ollamaPullInFlight.delete(model) }).catch(() => {})
+  void run.finally(() => { ownerState.ollamaPullInFlight.delete(model) }).catch(() => {})
   return run
 }
 
 /** Abort an in-flight pull: the stream closes, the status resets to idle. */
 export function cancelOllamaPull(model: string): void {
-  const controller = ollamaPullAborts.get(model)
-  ollamaPullStatus.set(model, { status: 'idle', progress: 0, message: '' })
+  const ownerState = nativeState(OllamaPulls)
+  const controller = ownerState.ollamaPullAborts.get(model)
+  ownerState.ollamaPullStatus.set(model, { status: 'idle', progress: 0, message: '' })
   controller?.abort()
 }
 
@@ -187,9 +184,19 @@ export function cancelOllamaPull(model: string): void {
  * pull itself lives here in the service and survives panel close).
  */
 export function activeOllamaPulls(): Array<{ model: string; status: OllamaPullStatus['status']; progress: number; message: string }> {
+  const ownerState = nativeState(OllamaPulls)
   const pulls: Array<{ model: string; status: OllamaPullStatus['status']; progress: number; message: string }> = []
-  for (const [model, status] of ollamaPullStatus) {
+  for (const [model, status] of ownerState.ollamaPullStatus) {
     if (status.status === 'pulling') pulls.push({ model, ...status })
   }
   return pulls
+}
+
+class OllamaPulls {
+  /** Live pull state per model name (settings poller drives the UI). */
+  readonly ollamaPullStatus = new Map<string, OllamaPullStatus>()
+  /** One in-flight pull per model (concurrent callers share it). */
+  readonly ollamaPullInFlight = new Map<string, Promise<void>>()
+  /** Abort handles for in-flight pulls (cancel support). */
+  readonly ollamaPullAborts = new Map<string, AbortController>()
 }

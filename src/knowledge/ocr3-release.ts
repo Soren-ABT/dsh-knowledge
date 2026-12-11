@@ -15,6 +15,7 @@
  * @module dsh-knowledge/knowledge/ocr3-release
  */
 
+import { nativeState } from './native-scope.js'
 import { existsSync, realpathSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
@@ -106,19 +107,18 @@ export function legacyOcr3Root(): string {
   return join(dshHome(), 'storages', 'knowledge-markdown-v1', 'ocr', 'ocr3')
 }
 
-let configuredRoot: string | undefined
-let rootGeneration = 0
-
 /** Remember the `ocrInstallDir` setting for discovery (empty = default). */
 export function setConfiguredOcr3Root(value: string | undefined): void {
+  const ownerState = nativeState(OcrInstallSettings)
   const trimmed = value?.trim()
-  configuredRoot = trimmed === undefined || trimmed === '' ? undefined : trimmed
-  rootGeneration += 1
+  ownerState.configuredRoot = trimmed === undefined || trimmed === '' ? undefined : trimmed
+  ownerState.rootGeneration += 1
 }
 
 /** Bumped whenever the configured root changes (discovery cache key). */
 export function ocr3RootGeneration(): number {
-  return rootGeneration
+  const ownerState = nativeState(OcrInstallSettings)
+  return ownerState.rootGeneration
 }
 
 function expandHome(value: string): string {
@@ -132,7 +132,7 @@ function expandHome(value: string): string {
  * value uses the default; a relative path is rejected (the installer must not
  * guess a working directory), and unsafe roots are rejected before any write.
  */
-export function resolveOcr3Root(value: string | undefined = configuredRoot): string {
+export function resolveOcr3Root(value: string | undefined = nativeState(OcrInstallSettings).configuredRoot): string {
   const raw = value?.trim() ?? ''
   if (raw === '') return assertManagedOcr3Root(defaultOcr3Root())
   const expanded = expandHome(raw)
@@ -460,4 +460,9 @@ export function validateOcr3Manifest(manifest: Partial<Ocr3ModelManifest>): asse
       !files.every(file => typeof file.path === 'string' && file.path !== '' && !file.path.startsWith('/') && !file.path.split('/').includes('..') && Number.isSafeInteger(file.bytes) && file.bytes >= 0 && /^[0-9a-f]{64}$/.test(file.sha256))) {
     throw new OcrInstallError('invalid_manifest', 'The OCR3 worker and model pins differ.', 500)
   }
+}
+
+class OcrInstallSettings {
+  configuredRoot: string | undefined
+  rootGeneration = 0
 }

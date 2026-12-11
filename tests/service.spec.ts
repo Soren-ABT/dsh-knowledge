@@ -1,3 +1,4 @@
+import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
 import { embeddingKey } from '../src/knowledge/embedding-runtime.js'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -1867,7 +1868,6 @@ describe('KnowledgeService', () => {
     const configured = join(tmp, 'configured')
     mkdirSync(join(configured, 'fake-model'), { recursive: true })
     writeFileSync(join(configured, 'fake-model', 'model.onnx'), 'fake weights')
-    const { setLocalModelCacheDir } = await import('../src/knowledge/embed.js')
     await service.setConfig({ localModelCacheDir: configured })
     const save = vi.spyOn(service, 'setConfig')
     const migrate = vi.spyOn(service, 'migrateLocalModels')
@@ -1894,7 +1894,6 @@ describe('KnowledgeService', () => {
     } finally {
       save.mockRestore()
       migrate.mockRestore()
-      setLocalModelCacheDir(undefined)
       await rm(tmp, { recursive: true, force: true })
     }
   })
@@ -1946,7 +1945,7 @@ describe('KnowledgeService', () => {
   })
 
   it('migrates local models to a new cache directory and switches the config', async () => {
-    const service = await mountService()
+
     const tmp = await mkdtemp(join(tmpdir(), 'kb-migrate-'))
     const from = join(tmp, 'from')
     const to = join(tmp, 'to')
@@ -1954,8 +1953,7 @@ describe('KnowledgeService', () => {
     writeFileSync(join(from, 'fake-model', 'model.onnx'), 'fake weights')
     mkdirSync(join(from, 'ocr'), { recursive: true })
     writeFileSync(join(from, 'ocr', 'ppocrv5_dict.txt'), 'a')
-    const { setLocalModelCacheDir } = await import('../src/knowledge/embed.js')
-    setLocalModelCacheDir(from)
+    const service = await mountService(new Context(), { localModelCacheDir: from })
     try {
       const result = await service.migrateLocalModels(to)
       expect(result.moved).toBe(2)
@@ -1965,26 +1963,25 @@ describe('KnowledgeService', () => {
       expect(service.getConfig().localModelCacheDir).toBe(resolve(to))
     } finally {
       await rm(tmp, { recursive: true, force: true })
-      setLocalModelCacheDir(undefined)
+
     }
   })
 
   it('migrate to the same directory is a no-op', async () => {
-    const service = await mountService()
+
     const tmp = await mkdtemp(join(tmpdir(), 'kb-migrate-same-'))
-    const { setLocalModelCacheDir } = await import('../src/knowledge/embed.js')
-    setLocalModelCacheDir(tmp)
+    const service = await mountService(new Context(), { localModelCacheDir: tmp })
     try {
       const result = await service.migrateLocalModels(tmp)
       expect(result.moved).toBe(0)
     } finally {
       await rm(tmp, { recursive: true, force: true })
-      setLocalModelCacheDir(undefined)
+
     }
   })
 
   it('migrates the real transformers.js layout (namespaced dirs + nested onnx/) and keeps models discoverable', async () => {
-    const service = await mountService()
+
     const tmp = await mkdtemp(join(tmpdir(), 'kb-migrate-real-'))
     const from = join(tmp, 'from')
     const to = join(tmp, 'to')
@@ -2002,15 +1999,16 @@ describe('KnowledgeService', () => {
     writeFileSync(join(from, 'Xenova', 'bge-small-zh-v1.5', 'tokenizer.json'), '{}')
     mkdirSync(join(from, 'ocr'), { recursive: true })
     writeFileSync(join(from, 'ocr', 'ppocrv5_det.onnx'), 'x')
-    const { setLocalModelCacheDir, isLocalModelDownloaded } = await import('../src/knowledge/embed.js')
-    setLocalModelCacheDir(from)
+    const service = await mountService(new Context(), { localModelCacheDir: from })
+    const { isLocalModelDownloaded } = await import('../src/knowledge/embed.js')
+    const present = (model: string) => withNativeOwner(service[nativeOwner], () => isLocalModelDownloaded(model))
     try {
-      expect(await isLocalModelDownloaded('onnx-community/Qwen3-Embedding-0.6B-ONNX')).toBe(true)
+      expect(await present('onnx-community/Qwen3-Embedding-0.6B-ONNX')).toBe(true)
       const result = await service.migrateLocalModels(to)
       expect(result.moved).toBe(3)
       // Discoverability follows the new cache dir: same check, new location.
-      expect(await isLocalModelDownloaded('onnx-community/Qwen3-Embedding-0.6B-ONNX')).toBe(true)
-      expect(await isLocalModelDownloaded('Xenova/bge-small-zh-v1.5')).toBe(true)
+      expect(await present('onnx-community/Qwen3-Embedding-0.6B-ONNX')).toBe(true)
+      expect(await present('Xenova/bge-small-zh-v1.5')).toBe(true)
       expect(existsSync(join(to, 'onnx-community', 'Qwen3-Embedding-0.6B-ONNX', 'onnx', 'model_quantized.onnx'))).toBe(true)
       expect(existsSync(join(to, 'Xenova', 'bge-small-zh-v1.5', 'onnx', 'model_quantized.onnx'))).toBe(true)
       expect(existsSync(join(to, 'ocr', 'ppocrv5_det.onnx'))).toBe(true)
@@ -2020,7 +2018,7 @@ describe('KnowledgeService', () => {
       expect(service.getConfig().localModelCacheDir).toBe(resolve(to))
     } finally {
       await rm(tmp, { recursive: true, force: true })
-      setLocalModelCacheDir(undefined)
+
     }
   })
 
@@ -2028,15 +2026,14 @@ describe('KnowledgeService', () => {
     // from = parent, target = parent/target: the target directory appears as
     // an entry of `from` and must be skipped — copying a directory into
     // itself is a hard EINVAL on every platform.
-    const service = await mountService()
+
     const tmp = await mkdtemp(join(tmpdir(), 'kb-migrate-nested-'))
     const from = join(tmp, 'models')
     const to = join(from, '.dsh_native')
     mkdirSync(join(from, 'fake-model'), { recursive: true })
     writeFileSync(join(from, 'fake-model', 'model.onnx'), 'fake weights')
     mkdirSync(join(from, '.ollama'), { recursive: true })
-    const { setLocalModelCacheDir } = await import('../src/knowledge/embed.js')
-    setLocalModelCacheDir(from)
+    const service = await mountService(new Context(), { localModelCacheDir: from })
     try {
       const result = await service.migrateLocalModels(to)
       // Only the real model directory moves; the target itself and the
@@ -2048,12 +2045,12 @@ describe('KnowledgeService', () => {
       expect(service.getConfig().localModelCacheDir).toBe(resolve(to))
     } finally {
       await rm(tmp, { recursive: true, force: true })
-      setLocalModelCacheDir(undefined)
+
     }
   })
 
   it('round-trips a subdir cache target (sub → parent → sub) without loss', async () => {
-    const service = await mountService()
+
     const tmp = await mkdtemp(join(tmpdir(), 'kb-migrate-roundtrip-'))
     const parent = join(tmp, 'models')
     const sub = join(parent, '.dsh_native')
@@ -2061,8 +2058,7 @@ describe('KnowledgeService', () => {
     writeFileSync(join(sub, 'fake-model', 'model.onnx'), 'fake weights')
     mkdirSync(join(sub, 'ocr'), { recursive: true })
     writeFileSync(join(sub, 'ocr', 'ppocrv5_det.onnx'), 'x')
-    const { setLocalModelCacheDir } = await import('../src/knowledge/embed.js')
-    setLocalModelCacheDir(sub)
+    const service = await mountService(new Context(), { localModelCacheDir: sub })
     try {
       // sub → parent (target dir empties, models land in the parent)
       const up = await service.migrateLocalModels(parent)
@@ -2082,14 +2078,14 @@ describe('KnowledgeService', () => {
       expect(service.getConfig().localModelCacheDir).toBe(resolve(sub))
     } finally {
       await rm(tmp, { recursive: true, force: true })
-      setLocalModelCacheDir(undefined)
+
     }
   })
 
   it.skipIf(process.platform !== 'win32')(
     'guards a case-mismatched target inside the source (win32 only)',
     async () => {
-      const service = await mountService()
+
       const tmp = await mkdtemp(join(tmpdir(), 'kb-migrate-case-'))
       // Config path casing differs from the target's parent — the SAME
       // directory on Windows, but path.relative is case-sensitive string
@@ -2100,8 +2096,7 @@ describe('KnowledgeService', () => {
       mkdirSync(join(from, 'fake-model'), { recursive: true })
       writeFileSync(join(from, 'fake-model', 'model.onnx'), 'fake weights')
       mkdirSync(join(from, 'models2'), { recursive: true })
-      const { setLocalModelCacheDir } = await import('../src/knowledge/embed.js')
-      setLocalModelCacheDir(from)
+      const service = await mountService(new Context(), { localModelCacheDir: from })
       try {
         const result = await service.migrateLocalModels(to)
         // The target dir itself (models2 — which IS `from`'s child on
@@ -2113,7 +2108,7 @@ describe('KnowledgeService', () => {
         expect(existsSync(join(from, 'fake-model'))).toBe(false)
       } finally {
         await rm(tmp, { recursive: true, force: true })
-        setLocalModelCacheDir(undefined)
+
       }
     },
   )

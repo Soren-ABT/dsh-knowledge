@@ -1,3 +1,4 @@
+import { withNativeOwner } from '../src/knowledge/native-scope.js'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -161,6 +162,27 @@ describe('local embedding process lifecycle', () => {
     setLocalModelCacheDir(undefined)
     await rm(root, { recursive: true, force: true })
     vi.useRealTimers()
+  })
+
+  it('isolates CPU index and query subprocesses across owners', async () => {
+    const first = new Map(), second = new Map()
+    try {
+      for (const scope of [first, second]) {
+        await withNativeOwner(scope, async () => {
+          setLocalModelCacheDir(root)
+          await embedTexts('local', '', 'test/model', '', ['document'])
+          await embedQueryTexts('test/model', ['question'])
+        })
+      }
+      expect(processState.instances).toHaveLength(4)
+      await withNativeOwner(first, disposeLocalModelWorker)
+      expect(processState.instances.map(child => child.killed)).toEqual([true, true, false, false])
+      await expect(withNativeOwner(second, () => embedQueryTexts('test/model', ['again']))).resolves.toEqual([[1, 0]])
+      expect(processState.instances).toHaveLength(4)
+    } finally {
+      await Promise.all([first, second].map(scope => withNativeOwner(scope, disposeLocalModelWorker)))
+    }
+    expect(processState.instances.every(child => child.killed)).toBe(true)
   })
 
   it('releases an idle model without restarting the embedding process', async () => {

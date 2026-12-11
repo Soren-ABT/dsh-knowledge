@@ -5,12 +5,13 @@
  * where a page has a text layer.
  * @module dsh-knowledge/knowledge/ovis
  */
+import { keepNativeOwner, nativeState } from './native-scope.js'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ChildShutdown } from './child-shutdown.js'
-import { untilAbort } from './shared-work.js'
+import { Capacity, untilAbort } from './shared-work.js'
 import { WorkerLines } from './worker-lines.js'
 import { ocrError } from './ocr-protocol.js'
 import { findLegacyOcr3Install, findManagedOcr3Install, ocr3RootGeneration, type OcrInstall } from './ocr3-release.js'
@@ -29,8 +30,6 @@ export interface OvisResult {
 }
 
 const CACHE_MS = 30_000
-let cached: { at: number; install?: OvisInstall } | undefined
-let cachedKey = ''
 
 /**
  * Locate an OvisOCR3 install. A ready managed release (this plugin's installer)
@@ -39,9 +38,10 @@ let cachedKey = ''
  * effect immediately.
  */
 export function findOvisInstall(): OvisInstall | undefined {
+  const ownerState = nativeState(OvisWorkers)
   const now = Date.now()
   const key = (process.env.DSH_HOME ?? '') + '|' + ocr3RootGeneration()
-  if (cached !== undefined && now - cached.at < CACHE_MS && cachedKey === key) return cached.install
+  if (ownerState.cached !== undefined && now - ownerState.cached.at < CACHE_MS && ownerState.cachedKey === key) return ownerState.cached.install
   let install: OvisInstall | undefined
   try {
     install = findManagedOcr3Install()
@@ -50,15 +50,16 @@ export function findOvisInstall(): OvisInstall | undefined {
     install = undefined
   }
   install ??= findLegacyOcr3Install()
-  cached = { at: now, install }
-  cachedKey = key
+  ownerState.cached = { at: now, install }
+  ownerState.cachedKey = key
   return install
 }
 
 /** Drop the 30 s discovery cache (tests that install a fixture mid-run). */
 export function resetOvisInstallCache(): void {
-  cached = undefined
-  cachedKey = ''
+  const ownerState = nativeState(OvisWorkers)
+  ownerState.cached = undefined
+  ownerState.cachedKey = ''
 }
 
 export function isOvisAvailable(): boolean {
@@ -266,24 +267,20 @@ class OvisWorker {
   }
 }
 
-let worker: OvisWorker | undefined
-const retiringOcr = new Set<OvisWorker>()
 function reportOcrStopError(error: unknown): void { console.warn('knowledge: OCR shutdown failed', error) }
 function retire(current: OvisWorker): Promise<void> {
-  if (worker === current) worker = undefined
-  retiringOcr.add(current)
-  return current.dispose().then(() => { retiringOcr.delete(current) })
+  const ownerState = nativeState(OvisWorkers)
+  if (ownerState.worker === current) ownerState.worker = undefined
+  ownerState.retiringOcr.add(current)
+  return current.dispose().then(() => { ownerState.retiringOcr.delete(current) })
 }
 async function drainOcr(): Promise<void> {
-  const results = await Promise.allSettled([...retiringOcr].map(retire))
+  const ownerState = nativeState(OvisWorkers)
+  const results = await Promise.allSettled([...ownerState.retiringOcr].map(retire))
   for (const result of results) if (result.status === 'rejected') throw result.reason
 }
 // Disposing while another caller probes memory or waits for the shared worker
 // invalidates that caller even if a new request has since started.
-let generation = 0
-let pendingAdmission: Promise<number | undefined> | undefined
-let activeRequests = 0
-let idleRelease: ReturnType<typeof setTimeout> | undefined
 
 /** The OCR worker needs the discrete GPU; leave room for interactive models. */
 const OCR_MIN_FREE_GPU_MIB_DEFAULT = 4096
@@ -325,12 +322,24 @@ function gpuFreeMiB(device: string): Promise<number | undefined> {
   })
 }
 
-let ocrActivityListener: ((active: boolean, resident: boolean, refresh?: boolean) => void) | undefined
-
-/** Lets the host park GPU bulk lanes while an OCR request runs. */
-export function setOcrActivityListener(listener: ((active: boolean, resident: boolean, refresh?: boolean) => void) | undefined): () => void {
-  ocrActivityListener = listener
-  return () => { if (ocrActivityListener === listener) ocrActivityListener = undefined }
+type ActivityListener = (active: boolean, resident: boolean) => void
+// The process selects one CUDA device. Its resident OCR model can occupy most
+// of VRAM. Transfer that allocation only between documents and after exit of
+// the previous mount's child. Requests from a single mount keep a warm model.
+const gpuSlot = new Capacity(1)
+let gpuEngine: { owner: OvisWorkers; release(): Promise<void> } | undefined
+const ocrListeners = new Set<ActivityListener>()
+let gpuActive = false
+let gpuResident = false
+function publishActivity(active: boolean, resident: boolean): void {
+  gpuActive = active
+  gpuResident = resident
+  for (const listener of ocrListeners) listener(active, resident)
+}
+export function setOcrActivityListener(listener: ActivityListener): () => void {
+  ocrListeners.add(listener)
+  listener(gpuActive, gpuResident)
+  return () => { ocrListeners.delete(listener) }
 }
 
 async function checkFreeMemory(limit: number): Promise<number | undefined> {
@@ -343,19 +352,25 @@ async function checkFreeMemory(limit: number): Promise<number | undefined> {
 }
 
 export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, required: ReadonlySet<number> = new Set(), force = false): Promise<OvisPage[]> {
+  const ownerState = nativeState(OvisWorkers)
   signal?.throwIfAborted()
-  const started = generation
+  signal = signal ? AbortSignal.any([signal, ownerState.lifetime.signal]) : ownerState.lifetime.signal
+  const started = ownerState.generation
   const install = findOvisInstall()
   if (install === undefined) {
     throw ocrError('ocr_unavailable', 'OvisOCR3 is not installed for this Harness')
   }
-  clearTimeout(idleRelease)
-  activeRequests++
-  // Balance the same listener even if the host reloads during a request.
-  const notifyActivity = ocrActivityListener
+  clearTimeout(ownerState.idleRelease)
+  ownerState.activeRequests++
+  let releaseSlot: (() => void) | undefined
   try {
-    notifyActivity?.(true, worker?.resident === true)
-    const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, notifyActivity)
+    releaseSlot = await gpuSlot.acquire(1, signal)
+    signal.throwIfAborted()
+    if (gpuEngine && gpuEngine.owner !== ownerState) await gpuEngine.release()
+    signal.throwIfAborted()
+    gpuEngine ??= { owner: ownerState, release: keepNativeOwner(releaseResidentEngine) }
+    publishActivity(true, ownerState.worker?.resident === true)
+    const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, () => publishActivity(true, false))
     // Keep certified blank pages until the parser checks the source page count.
     return result.pages.map(({ page, text }) => ({ page, text: text.trim() })).sort((a, b) => a.page - b.page)
   } catch (error) {
@@ -367,24 +382,37 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
       ? error
       : ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
   } finally {
-    notifyActivity?.(false, worker?.resident === true)
-    activeRequests--
-    if (activeRequests === 0 && worker) {
+    if (releaseSlot) {
+      if (gpuEngine?.owner === ownerState && !ownerState.worker && !ownerState.retiringOcr.size) gpuEngine = undefined
+      try { publishActivity(false, false) } finally { releaseSlot() }
+    }
+    ownerState.activeRequests--
+    if (ownerState.activeRequests === 0 && ownerState.worker) {
       // Keep the same rolling page pool between adjacent scans, but release
       // its model server for embedding after the scan queue drains.
-      idleRelease = setTimeout(() => { void disposeOvis().catch(reportOcrStopError) }, 30_000)
-      idleRelease.unref()
+      ownerState.idleRelease = setTimeout(() => { void disposeOvis().catch(reportOcrStopError) }, 30_000)
+      ownerState.idleRelease.unref()
     }
   }
 }
 
 export async function disposeOvis(): Promise<void> {
-  generation++
-  clearTimeout(idleRelease)
-  pendingAdmission = undefined
-  const current = worker
+  const ownerState = nativeState(OvisWorkers)
+  ownerState.generation++
+  ownerState.lifetime.abort(new DOMException('OCR worker disposed', 'AbortError'))
+  ownerState.lifetime = new AbortController()
+  await releaseResidentEngine()
+}
+
+async function releaseResidentEngine(): Promise<void> {
+  const ownerState = nativeState(OvisWorkers)
+  const lease = gpuEngine
+  clearTimeout(ownerState.idleRelease)
+  ownerState.pendingAdmission = undefined
+  const current = ownerState.worker
   if (current) await retire(current)
   await drainOcr()
+  if (lease?.owner === ownerState && gpuEngine === lease && !ownerState.worker) gpuEngine = undefined
 }
 
 /**
@@ -396,22 +424,23 @@ export async function disposeOvis(): Promise<void> {
  */
 async function recognizeOnSharedWorker(
   install: OvisInstall, bytes: Uint8Array, started: number, signal: AbortSignal | undefined,
-  required: ReadonlySet<number>, force: boolean, notify: typeof ocrActivityListener,
+  required: ReadonlySet<number>, force: boolean, notifyCold: () => void,
 ): Promise<OvisResult> {
+  const ownerState = nativeState(OvisWorkers)
   let lastError: unknown
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (retiringOcr.size) await untilAbort(drainOcr(), signal)
+    if (ownerState.retiringOcr.size) await untilAbort(drainOcr(), signal)
     signal?.throwIfAborted()
-    if (started !== generation) throw new Error('OvisOCR3 worker disposed')
+    if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
     // A warm child may have died while this request was queued. Refresh
     // the same activity ticket before every replacement allocation.
-    if (!worker) notify?.(true, false, true)
+    if (!ownerState.worker) notifyCold()
     // The startup reserve applies to a cold engine. A warm engine already
     // owns its allocation and must not be denied by its own VRAM usage.
     const limit = ocrMinFreeGpuMiB()
-    if (limit > 0 && !worker) {
-      const admission = pendingAdmission ??= checkFreeMemory(limit)
-      const free = await admission.finally(() => { if (pendingAdmission === admission) pendingAdmission = undefined })
+    if (limit > 0 && !ownerState.worker) {
+      const admission = ownerState.pendingAdmission ??= checkFreeMemory(limit)
+      const free = await admission.finally(() => { if (ownerState.pendingAdmission === admission) ownerState.pendingAdmission = undefined })
       signal?.throwIfAborted()
       if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
       if (free < limit) {
@@ -419,8 +448,8 @@ async function recognizeOnSharedWorker(
       }
     }
     signal?.throwIfAborted()
-    if (started !== generation) throw new Error('OvisOCR3 worker disposed')
-    const current = worker ??= new OvisWorker(install)
+    if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
+    const current = ownerState.worker ??= new OvisWorker(install)
     try {
       return await current.recognize(bytes, required, force, signal)
     } catch (error) {
@@ -430,9 +459,21 @@ async function recognizeOnSharedWorker(
       signal?.throwIfAborted()
       // This caller's own deadline (or a teardown) is not retried; every other
       // queued caller is requeued on a fresh worker.
-      if (error instanceof OvisTimeoutError || (error as { code?: string })?.code === 'ocr_incomplete' || started !== generation) throw error
+      if (error instanceof OvisTimeoutError || (error as { code?: string })?.code === 'ocr_incomplete' || started !== ownerState.generation) throw error
       // OvisWorkerGoneError and transport errors are retried once below.
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError))
+}
+
+class OvisWorkers {
+  lifetime = new AbortController()
+  cached: { at: number; install?: OvisInstall } | undefined
+  cachedKey = ''
+  worker: OvisWorker | undefined
+  readonly retiringOcr = new Set<OvisWorker>()
+  generation = 0
+  pendingAdmission: Promise<number | undefined> | undefined
+  activeRequests = 0
+  idleRelease: ReturnType<typeof setTimeout> | undefined
 }
