@@ -380,10 +380,8 @@ export class ChunkDatabase implements RetrievalLane {
     this.db.exec('PRAGMA busy_timeout = 5000')
     // Check existing contents before WAL changes, schema migrations or cleanup.
     // Preserve the original database for the operator when validation fails.
-    try {
-      const row = this.db.prepare('PRAGMA quick_check').get()
-      if (row?.quick_check !== 'ok') throw new Error('SQLite quick_check failed. Preserve this database and restore a verified backup or run an offline integrity check.')
-    } catch (error) { this.db.close(); throw error }
+    const row = this.db.prepare('PRAGMA quick_check').get()
+    if (row?.quick_check !== 'ok') throw new Error('SQLite quick_check failed. Preserve this database and restore a verified backup or run an offline integrity check.')
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec('PRAGMA foreign_keys = OFF')
@@ -2234,7 +2232,7 @@ export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase
     if (alreadyStored.has(docId)) continue
     if (authoritativeDocuments) {
       const current = db.getDocumentHeaderRow(docId)
-      if (!current || (current.chunkCount === 0 && !current.incomplete)) continue
+      if (!current || (current.chunkCount === 0 && current.incomplete === false)) continue
     }
     const byId = new Map<string, KnowledgeChunk>()
     for (const chunk of list) byId.set(chunk.id, chunk)
