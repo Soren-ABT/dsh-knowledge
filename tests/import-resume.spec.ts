@@ -464,6 +464,34 @@ describe('directory import resume', () => {
     expect(row.quotaChargedBytes).toBe((await second.service.beginStorageQuota('importer'))?.usedBytes)
   })
 
+  it('checks AD resume eligibility before probing sources and counts a missing mount', async () => {
+    const source = join(home, 'signed-out')
+    await writeSourceFile(source, 'first.md', 'never imported')
+    const users = { anna: { password: 'user-pw', groups: ['Sync'], paths: ['Engineering', 'Engineering/**'] } }
+    const adMockFile = await writeSourceFile(home, 'users.json', JSON.stringify({ users }))
+    const adGroupPolicyFile = await writeSourceFile(home, 'policy.json', JSON.stringify({ sync: ['Sync'] }))
+    const { service } = await mountService({ authMode: 'ad', adBackend: 'mock', adMockFile, adGroupPolicyFile })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'share', config: {
+      smb: { server: 'server.example', share: 'data', prefix: 'Engineering', localRoot: source, verifyFiles: true },
+    } })
+    const { user } = await service.login('anna', 'user-pw')
+    const disabled = await service.createBase({ name: 'disabled', config: { resumeInterruptedOnStartup: false } })
+    const save = (jobId: string, baseId: string, attempts = 0) => records().remember({
+      jobId, baseId, kind: 'flat', path: join(source, 'offline'), importedBy: user.id, attempts,
+    })
+    await save('disabled', disabled.id)
+    await save('deleted', 'deleted')
+    await save('exhausted', base.id, MAX_RESUME_ATTEMPTS)
+    await save('eligible', base.id)
+    const internal = service as unknown as { queueResumePass(): Promise<void> }
+    const check = vi.spyOn(service, 'authorizedImportPath')
+    await internal.queueResumePass()
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(Object.fromEntries((await records().list()).map(record => [record.jobId, record.attempts])))
+      .toEqual({ disabled: 0, exhausted: MAX_RESUME_ATTEMPTS, eligible: 1 })
+  })
+
   it('cancels an AD resume before the original operator signs back in', async () => {
     const source = join(home, 'signed-out')
     await writeSourceFile(source, 'first.md', 'never imported')

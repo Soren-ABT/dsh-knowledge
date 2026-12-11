@@ -1526,6 +1526,10 @@ export class KnowledgeService extends Service {
           || this.waitingForSignIn.get(record.jobId) !== account)) continue
         try {
           this.recoveringJobs.add(record.jobId)
+          if (!await this.eligibleResume(record)) {
+            this.waitingForSignIn.delete(record.jobId)
+            continue
+          }
           await this.processingGate.wait(record.baseId)
           if (this.jobs.get(record.jobId)?.explicitCancel) continue
           if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
@@ -1533,7 +1537,14 @@ export class KnowledgeService extends Service {
             this.waitingForSignIn.set(record.jobId, record.importedBy)
             if (!actor || !actor.permissions.includes('sync') || !await this.canAccessBase(actor, record.baseId)) continue
             await this.withSourceAccess(actor, async () => {
-              await this.authorizedImportPath(actor, record.baseId, record.path)
+              try {
+                await this.authorizedImportPath(actor, record.baseId, record.path)
+              } catch (error) {
+                if (this.authService.sessionActive(actor) && !this.shutdown.signal.aborted) {
+                  await this.recordResumeFailure(record, error)
+                }
+                throw error
+              }
               this.waitingForSignIn.delete(record.jobId)
               try {
                 await this.resumeDirectoryImport(record)
@@ -1559,12 +1570,12 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Gate, validate, then re-enter the flat or tree import path for one record. */
-  private async resumeDirectoryImport(record: ResumeRecord): Promise<void> {
-    if (this.jobs.get(record.jobId)?.explicitCancel) return
+  /** Apply the journal policy before checking a directory identity or probing a mount. */
+  private async eligibleResume(record: ResumeRecord): Promise<boolean> {
+    if (this.jobs.get(record.jobId)?.explicitCancel) return false
     if (!this.resumeStore.matchesIdentity(record)) {
       this.ctx.logger.info(`knowledge: leaving import resume record ${record.jobId} for another store/profile`)
-      return
+      return false
     }
     const store = this.requireStore()
     if (store.getBase(record.baseId) === undefined) {
@@ -1572,17 +1583,24 @@ export class KnowledgeService extends Service {
       // import, and never delete another store's record (checked above).
       this.ctx.logger.warn(`knowledge: dropping a persisted import for a base that no longer exists: ${record.baseId}`)
       await this.forgetResumeJob(record.jobId)
-      return
+      return false
     }
     const config = this.getConfigFor(record.baseId)
     if (!config.resumeInterruptedOnStartup) {
       this.ctx.logger.info(`knowledge: skipping interrupted import resume for ${record.path}: auto-resume is disabled for this base (record retained)`)
-      return
+      return false
     }
     if (record.attempts >= MAX_RESUME_ATTEMPTS) {
       this.ctx.logger.warn(`knowledge: interrupted import resume for ${record.path} has used ${record.attempts} attempt(s); not retrying automatically (record retained for manual action)`)
-      return
+      return false
     }
+
+    return true
+  }
+
+  private async resumeDirectoryImport(record: ResumeRecord): Promise<void> {
+    if (this.jobs.get(record.jobId)?.explicitCancel) return
+    const store = this.requireStore()
     if (record.kind === 'reindex' && record.plan) {
       if (this.jobs.get(record.jobId)?.done === false) return
       const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
