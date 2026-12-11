@@ -190,9 +190,22 @@ describe('MultiLaneEmbedder', () => {
     ])
   })
 
+  it('keeps a single ingestion chunk parked and drops its queued work on abort', async () => {
+    const { pool, log } = await poolFor('cpu:1')
+    pool.setSearchActive(true)
+    const controller = new AbortController()
+    const ingest = pool.embed(['one import'], 'bulk', controller.signal)
+    await pool.embed(['interactive'], 'query')
+    controller.abort()
+    await expect(ingest).rejects.toMatchObject({ name: 'AbortError' })
+    pool.setSearchActive(false)
+    await pool.embed(['after'])
+    expect(recordedTexts(log).flatMap(row => row.texts)).not.toContain('one import')
+  })
+
   it('prefers the NPU for a single-text query and leaves the other lanes idle', async () => {
     const { pool, log } = await poolFor('igpu,npu,cpu:1')
-    const [vector] = await pool.embed(['text-42'])
+    const [vector] = await pool.embed(['text-42'], 'query')
     expect(vector?.[0]).toBe(43)
 
     const status = pool.status()
@@ -401,6 +414,10 @@ describe('MultiLaneEmbedder', () => {
     pool.resumeMainGpu()
     status = pool.status()
     expect(status.mainGpuAllowed).toBe(true)
+    // The operator switch releases VRAM. A cold lane must requalify before
+    // claiming another vector, even if the CPU drains the first wake.
+    await pool.embed(['wake'])
+    await vi.waitFor(() => expect(pool.status().lanes.find(lane => lane.device === 'GPU.1')?.calibrated).toBe(true))
     await pool.embed(Array.from({ length: 16 }, (_, index) => `text-${index}`))
     expect(pool.status().lanes.find(lane => lane.device === 'GPU.1')?.completed).toBeGreaterThan(before)
   }, 15_000)
@@ -422,24 +439,24 @@ describe('MultiLaneEmbedder', () => {
   it('resubmits an oversized query intact without disabling the short NPU', async () => {
     const { pool, log } = await poolFor('cpu:1,npu')
     const text = 'text-8__long__' + '多言語'.repeat(220)
-    expect((await pool.embed([text]))[0]?.[0]).toBe(9)
+    expect((await pool.embed([text], 'query'))[0]?.[0]).toBe(9)
     const attempts = recordedTexts(log).filter(row => row.texts[0] === text)
     expect(attempts.map(row => row.device)).toEqual(['npu', 'cpu'])
-    expect((await pool.embed(['text-9']))[0]?.[0]).toBe(10)
+    expect((await pool.embed(['text-9'], 'query'))[0]?.[0]).toBe(10)
     expect(pool.status().lanes.find(l => l.device === 'NPU')).toMatchObject({ enabled: true, completed: 1 })
   })
 
   it('recovers full-width NPU inference if the companion lane fails', async () => {
     const { pool, log } = await poolFor('igpu,npu')
     const text = 'text-8__long____fail_igpu__'
-    expect((await pool.embed([text]))[0]?.[0]).toBe(9)
+    expect((await pool.embed([text], 'query'))[0]?.[0]).toBe(9)
     expect(recordedTexts(log).map(row => row.device)).toEqual(['npu', 'igpu', 'npu'])
     expect(pool.status().lanes.find(l => l.device === 'NPU')).toMatchObject({ enabled: true, completed: 1 })
   }, 15_000)
 
   it('keeps a standalone NPU at full length', async () => {
     const { pool } = await poolFor('npu')
-    expect((await pool.embed(['text-0__long__']))[0]?.[0]).toBe(1)
+    expect((await pool.embed(['text-0__long__'], 'query'))[0]?.[0]).toBe(1)
   })
 
   it('uses an explicitly configured CUDA worker and rejects untrusted relative paths', async () => {
@@ -706,7 +723,7 @@ describe('MultiLaneEmbedder', () => {
     const { pool } = await poolFor('cpu:1', { timeoutMs: 10_000 })
     pool.preemptForInteractive()
     expect(pool.status().interactivePaused).toBe(true)
-    const vectors = await pool.embed(['7'])
+    const vectors = await pool.embed(['7'], 'query')
     expect(vectors[0]?.[0]).toBe(8)
     expect(pool.status().interactivePaused).toBe(true)
     let bulkSettled = false

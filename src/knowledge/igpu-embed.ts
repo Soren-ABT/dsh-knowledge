@@ -45,6 +45,13 @@ export class IgpuEmbedder {
   private readonly pending = new Map<number, Pending>()
   private lastDevice: string | undefined
   private sequence = 0
+  private incarnation = 0
+  private readonly retiring = new Set<Promise<void>>()
+
+  /** A calibration belongs to one live child, never to its replacement. */
+  get generation(): number | undefined {
+    return this.child && this.child.exitCode === null && this.child.signalCode === null ? this.incarnation : undefined
+  }
   private buffer = ''
   private disposed = false
   private readonly closed = new WeakSet<ChildProcess>()
@@ -114,6 +121,8 @@ export class IgpuEmbedder {
     })
     child.once('close', () => { this.closed.add(child) })
     this.child = child
+    this.incarnation++
+    this.lastDevice = undefined
     return child
   }
 
@@ -160,7 +169,8 @@ export class IgpuEmbedder {
     this.pending.clear()
   }
 
-  async embed(texts: readonly string[]): Promise<number[][]> {
+  async embed(texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+    signal?.throwIfAborted()
     if (texts.length === 0) return []
     const child = this.ensure()
     const id = ++this.sequence
@@ -173,9 +183,18 @@ export class IgpuEmbedder {
       timer.unref()
       this.pending.set(id, { rows: texts.length, resolve, reject, timer })
     })
+    const abort = () => {
+      const task = this.pending.get(id)
+      if (!task) return
+      clearTimeout(task.timer)
+      this.pending.delete(id)
+      task.reject(signal?.reason)
+      if (!this.pending.size && this.child === child) this.interrupt('embedding request cancelled')
+    }
+    signal?.addEventListener('abort', abort, { once: true })
     if (child.stdin === null) throw new Error('iGPU worker stdin unavailable')
     child.stdin.write(JSON.stringify({ id, texts, format: 'f32le' }) + '\n')
-    return response
+    try { return await response } finally { signal?.removeEventListener('abort', abort) }
   }
 
   status(): { modelDir: string; device: string | undefined; lastDevice: string | undefined } {
@@ -192,11 +211,15 @@ export class IgpuEmbedder {
     const child = this.child
     this.child = undefined
     if (child === undefined || this.closed.has(child) || child.exitCode !== null || child.signalCode !== null) return
+    const closed = new Promise<void>(resolve => { child.once('close', () => resolve()) })
+    this.retiring.add(closed)
+    void closed.then(() => this.retiring.delete(closed))
     try { child.kill('SIGKILL') } catch { /* already gone */ }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
+    if (this.retiring.size) await Promise.all(this.retiring)
     this.failAll(new Error('iGPU embedder disposed'))
     const child = this.child
     this.child = undefined

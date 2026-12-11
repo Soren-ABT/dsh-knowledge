@@ -231,6 +231,8 @@ function takeSimilar(queue: Job[], count: number): Job[] {
 
 interface Lane extends EmbeddingLaneDescriptor {
   worker: IgpuEmbedder
+  generation?: number
+  activeBatch?: readonly Job[]
   cuda: boolean
   shortNpu: boolean
   reducedBatch?: boolean
@@ -692,11 +694,13 @@ export class MultiLaneEmbedder {
     return this.mainPaused || this.interactiveMainPaused || this.ocrPaused
   }
 
-  /** Park (false) or resume (true) the GPU.1 lane; an in-flight batch finishes. */
+  /** Park (false) or resume (true) the GPU.1 lane; its unfinished jobs return to the queue. */
   setMainGpuAllowed(allowed: boolean): void {
     const paused = !allowed
     if (this.mainPaused === paused) return
     this.mainPaused = paused
+    if (paused) this.releaseMainGpu('embedding lane disabled by operator')
+    else this.mainAdmission.invalidate()
     // Wake the main loop so a paused lane stops pulling and a resumed one
     // starts pulling immediately; the other lanes need no wake-up.
     this.notify()
@@ -731,6 +735,17 @@ export class MultiLaneEmbedder {
     this.notify()
   }
 
+  private invalidate(lane: Lane): void {
+    lane.qualified = false
+    lane.calibrated = false
+    lane.cosine = undefined
+    lane.generation = undefined
+  }
+
+  private current(lane: Lane): boolean {
+    return lane.qualified && lane.generation !== undefined && lane.generation === lane.worker.generation
+  }
+
   /** Even an idle or still compiling worker owns VRAM. Requalify on return. */
   private releaseMainGpu(reason: string): void {
     this.mainGeneration++
@@ -738,9 +753,7 @@ export class MultiLaneEmbedder {
     for (const lane of this.lanes) {
       if (lane.kind !== 'main' || !lane.enabled) continue
       if (lane.busy) lane.preempted = true
-      lane.qualified = false
-      lane.calibrated = false
-      lane.cosine = undefined
+      this.invalidate(lane)
       lane.worker.interrupt(reason)
     }
   }
@@ -759,6 +772,7 @@ export class MultiLaneEmbedder {
         if (lane.kind !== 'cpu' || !lane.busy || lane.preempted === true) continue
         if (lane.currentPriority === 'query') continue
         lane.preempted = true
+        this.invalidate(lane)
         lane.worker.interrupt('embedding lane preempted for a search rerank')
       }
     }
@@ -783,6 +797,7 @@ export class MultiLaneEmbedder {
       // result, and dropping it would only delay the turn.
       if (lane.currentPriority === 'query') continue
       lane.preempted = true
+      this.invalidate(lane)
       lane.worker.interrupt('embedding lane preempted for an interactive model')
     }
     this.notify()
@@ -815,8 +830,8 @@ export class MultiLaneEmbedder {
           device: lane.device,
           backend: lane.cuda ? 'cuda' : 'openvino',
           enabled: lane.enabled,
-          qualified: lane.qualified,
-          calibrated: lane.calibrated,
+          qualified: this.current(lane),
+          calibrated: this.current(lane) && lane.calibrated,
           ...(lane.cosine !== undefined ? { cosine: lane.cosine } : {}),
           pending: lane.pending,
           completed: lane.completed,
@@ -839,10 +854,12 @@ export class MultiLaneEmbedder {
     }
   }
 
-  async embed(texts: readonly string[]): Promise<number[][]> {
+  async embed(texts: readonly string[], priority: 'bulk' | 'query' = 'bulk', signal?: AbortSignal): Promise<number[][]> {
+    signal?.throwIfAborted()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (texts.length === 0) return []
     await this.ensureReady()
+    signal?.throwIfAborted()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (this.liveFailure !== undefined) throw this.liveFailure
     if (!this.lanes.some(lane => lane.enabled)) {
@@ -867,7 +884,21 @@ export class MultiLaneEmbedder {
     // keep searchActive set and block every later import. Bulk embedding is
     // bounded by each worker call's own timeout and is deliberately not given
     // a 5-minute total: a large document batch can legitimately exceed it.
-    const priority = texts.length === 1 ? 'query' : 'bulk'
+    const cancel = () => {
+      this.fail(call, signal?.reason)
+      for (const queue of [this.queryQueue, this.bulkQueue]) {
+        for (let i = queue.length - 1; i >= 0; i--) if (queue[i]!.call === call) queue.splice(i, 1)
+      }
+      // Never interrupt a shared batch that still has a live consumer.
+      for (const lane of this.lanes) {
+        if (!lane.activeBatch?.some(job => job.call === call) || !lane.activeBatch.every(job => job.call.settled)) continue
+        lane.preempted = true
+        this.invalidate(lane)
+        lane.worker.interrupt('embedding request cancelled')
+      }
+      this.notify()
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
     if (priority === 'query') {
       call.deadline = setTimeout(() => this.fail(call, new Error('embedding request timed out')), 300_000)
       call.deadline.unref?.()
@@ -876,7 +907,7 @@ export class MultiLaneEmbedder {
     if (priority === 'query') this.queryQueue.push(...jobs)
     else this.bulkQueue.push(...jobs)
     this.notify()
-    return promise
+    try { return await promise } finally { signal?.removeEventListener('abort', cancel) }
   }
 
   async dispose(): Promise<void> {
@@ -1021,10 +1052,14 @@ export class MultiLaneEmbedder {
   }
 
   private async warmLane(lane: Lane): Promise<void> {
+    const epoch = this.mainGeneration
     const [vector] = await lane.worker.embed([WARMUP_TEXT])
+    if (lane.kind === 'main' && epoch !== this.mainGeneration) return
     if (this.disposed || (lane.kind === 'main' && this.mainParked())) return
     if (!validVector(vector)) throw new Error('worker returned an invalid warmup vector')
     if (lane.worker.status().lastDevice !== lane.device) throw new Error('worker returned the wrong embedding device')
+    lane.generation = lane.worker.generation
+    if (lane.generation === undefined) throw new Error('embedding worker exited during warmup')
     lane.qualified = true
     lane.lastError = undefined
     this.lastDevice = lane.worker.status().lastDevice ?? lane.device
@@ -1048,6 +1083,7 @@ export class MultiLaneEmbedder {
     for (const lane of cpus) {
       try {
         const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
+        if (!this.current(lane) || lane.worker.status().lastDevice !== lane.device) throw new Error('CPU worker changed during calibration')
         if (!validVector(vector)) throw new Error('worker returned an invalid calibration vector')
         reference = vector
         referenceLane = lane
@@ -1061,10 +1097,8 @@ export class MultiLaneEmbedder {
       return
     }
     this.cpuReference = reference
-    for (const lane of cpus) {
-      if (lane.enabled && lane.qualified) lane.calibrated = true
-    }
-    await Promise.all(this.lanes.filter(lane => lane.kind !== 'cpu' && lane.enabled && lane.qualified)
+    referenceLane.calibrated = true
+    await Promise.all(this.lanes.filter(lane => lane !== referenceLane && lane.enabled && lane.qualified)
       .map(lane => this.calibrateLane(lane)))
   }
 
@@ -1086,6 +1120,8 @@ export class MultiLaneEmbedder {
     }
     try {
       const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
+      if (!this.current(lane)) return
+      if (lane.worker.status().lastDevice !== lane.device) throw new Error('embedding device changed during calibration')
       if (!validVector(vector)) throw new Error('worker returned an invalid calibration vector')
       const cosine = cosineSimilarity(this.cpuReference, vector)
       if (Number.isFinite(cosine)) lane.cosine = cosine
@@ -1133,6 +1169,7 @@ export class MultiLaneEmbedder {
         await this.waitForWork(1_000, lane.kind === 'main')
         continue
       }
+      if (!this.current(lane)) this.invalidate(lane)
       if (lane.kind === 'main') {
         if (this.mainPaused || this.interactiveMainPaused || this.ocrPaused) {
           await this.waitForWork(1_000)
@@ -1158,8 +1195,8 @@ export class MultiLaneEmbedder {
           await this.waitForWork(1_000)
           continue
         }
-        if (!lane.qualified) {
-          await this.qualify(lane)
+        if (!lane.qualified || (this.cpuReference && !lane.calibrated)) {
+          if (!lane.qualified) await this.qualify(lane)
           if (this.disposed) return
           if (lane.qualified) {
             await this.calibrateLane(lane)
@@ -1172,6 +1209,12 @@ export class MultiLaneEmbedder {
           // Recheck the reserve after the model has allocated its weights.
           continue
         }
+      }
+      if (!this.current(lane) || (this.cpuReference && !lane.calibrated)) {
+        if (!this.current(lane)) await this.qualify(lane)
+        if (this.current(lane)) await this.calibrateLane(lane)
+        if (!lane.enabled && !this.lanes.some(other => other.enabled)) this.failQueued(new Error(lane.lastError ?? 'no live embedding lanes'))
+        continue
       }
       // Some Intel drivers cannot keep two static graphs resident. If the
       // other full-width workers fail, replace the short graph in place
@@ -1198,13 +1241,20 @@ export class MultiLaneEmbedder {
       lane.busy = true
       lane.pending += batch.length
       lane.currentPriority = batch[0]?.priority
+      lane.activeBatch = batch
       try {
         const vectors = await lane.worker.embed(batch.map(job => job.text))
         if (this.disposed) {
           for (const job of batch) this.fail(job.call, new Error('multi-lane embedder disposed'))
           continue
         }
-        lane.preempted = false
+        if (lane.preempted || !this.current(lane)) {
+          lane.preempted = false
+          this.invalidate(lane)
+          for (const job of batch) if (!job.call.settled) this.enqueue(job)
+          continue
+        }
+        if (lane.worker.status().lastDevice !== lane.device) throw new Error('embedding device changed during inference')
         this.completeBatch(lane, batch, vectors)
       } catch (error) {
         if (lane.preempted === true) {
@@ -1225,6 +1275,7 @@ export class MultiLaneEmbedder {
         lane.pending -= batch.length
         lane.busy = false
         lane.currentPriority = undefined
+        lane.activeBatch = undefined
         this.notify()
       }
     }
@@ -1237,7 +1288,8 @@ export class MultiLaneEmbedder {
    */
   private takeBatch(lane: Lane): Job[] {
     // A parked or freshly preempted GPU must qualify before claiming work.
-    if (lane.kind === 'main' && (this.mainParked() || !lane.qualified)) return []
+    if (!this.current(lane) || (this.cpuReference && !lane.calibrated)) return []
+    if (lane.kind === 'main' && this.mainParked()) return []
     if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) return []
     // While a search holds the CPU lanes, they still serve the query embedding
     // that search is waiting on; only bulk work waits for the rerank.
