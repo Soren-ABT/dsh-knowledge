@@ -18,7 +18,7 @@ import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const pdfState = vi.hoisted(() => ({ fail: false, pages: 1 }))
-const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined }))
+const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[] }))
 
 vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-pdf.js')>()
@@ -38,7 +38,8 @@ vi.mock('../src/knowledge/citation-ocr.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-ocr.js')>()
   return {
     ...actual,
-    ocrPageWords: async () => {
+    ocrPageWords: async (_png: Uint8Array, quotedText = '') => {
+      ocrState.calls.push(quotedText)
       if (ocrState.error !== undefined) throw ocrState.error
       // Delay so two citation views actually overlap on the pending promise.
       await new Promise(resolve => setTimeout(resolve, 50))
@@ -175,7 +176,7 @@ describe('citation view resilience', () => {
       height: 100,
       words: words.map((text, index) => ({
         text,
-        line: 1,
+        line: index + 1,
         x: Math.min(0.9, 0.01 + index * 0.005),
         y: 0.1,
         w: 0.004,
@@ -201,6 +202,31 @@ describe('citation view resilience', () => {
       ocrState.page = undefined
     }
   })
+  it('re-runs OCR when a later quote selects a different script set', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const original = knowledge.getDocumentPageImage.bind(knowledge)
+    knowledge.getDocumentPageImage = async () => ({ width: 100, height: 100, png: new Uint8Array([1]), pageCount: 1 })
+    const internals = knowledge as unknown as {
+      ocrCitationBoxes(id: string, page: number, revision: string, text: string): Promise<unknown>
+    }
+    ocrState.page = { width: 100, height: 100, words: [] }
+    ocrState.calls.length = 0
+    try {
+      // The first recognition fills the page cache for the English script set.
+      await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
+      await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
+      expect(ocrState.calls).toHaveLength(1)
+      // The CJK quote requests eng+chi_sim. The old page-keyed cache reused the
+      // English-only result and never recognized the CJK glyphs.
+      await internals.ocrCitationBoxes(docId, 0, 'revision', '这是中文测试内容')
+      expect(ocrState.calls).toHaveLength(2)
+      expect(ocrState.calls[1]).toContain('中文测试')
+    } finally {
+      knowledge.getDocumentPageImage = original
+      ocrState.page = undefined
+    }
+  })
+
   it('maps OCR capacity pressure to HTTP 429 instead of a generic 500', async () => {
     const { knowledge, docId } = await serviceFixture()
     const chunk = knowledge.listChunks(docId)[0]

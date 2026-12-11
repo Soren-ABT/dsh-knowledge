@@ -65,7 +65,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { matchOcrCitation, OcrCapacityError, ocrPageWords, type OcrPage } from './citation-ocr.js'
+import { matchOcrCitation, OcrCapacityError, ocrLanguageKey, ocrPageWords, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
   matchCitation,
@@ -5502,7 +5502,10 @@ export class KnowledgeService extends Service {
     revision: string,
     chunkText: string,
   ): Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined> {
-    const key = `${documentId}:${revision}:${page}`
+    // The selected tesseract language set depends on the quoted script. A page
+    // cached from an English quote is unusable for a later CJK quote on the
+    // same page, so the script set is part of the cache identity.
+    const key = `${documentId}:${revision}:${page}:${ocrLanguageKey(chunkText)}`
     const cached = this.citationOcr.get(key)
     if (cached !== undefined) {
       cached.at = Date.now()

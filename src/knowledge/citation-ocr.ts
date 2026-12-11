@@ -134,15 +134,31 @@ function characterMatching(text: string): boolean {
   return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text.normalize('NFKC'))
 }
 
-/** Pick the installed traineddata that match the quoted script. */
-export function selectTesseractLanguages(text: string, available: readonly string[]): string[] {
-  const installed = new Set(available.map(language => language.trim().toLowerCase()).filter(Boolean))
+/** Traineddata the quoted script needs, before checking which are installed. */
+function requestedTesseractLanguages(text: string): string[] {
   const requested: string[] = ['eng']
   if (/[\p{Script=Han}]/u.test(text)) requested.push('chi_sim')
   if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) requested.push('jpn')
   if (/[\p{Script=Hangul}]/u.test(text)) requested.push('kor')
-  const usable = requested.filter(language => installed.has(language))
+  return requested
+}
+
+/** Pick the installed traineddata that match the quoted script. */
+export function selectTesseractLanguages(text: string, available: readonly string[]): string[] {
+  const installed = new Set(available.map(language => language.trim().toLowerCase()).filter(Boolean))
+  const usable = requestedTesseractLanguages(text).filter(language => installed.has(language))
   return usable.length > 0 ? usable : ['eng']
+}
+
+/**
+ * Cache discriminator for OCR results. The recognition is script-dependent, so
+ * a page recognized with `eng` alone cannot serve a later CJK quote: the CJK
+ * glyphs were never in the selected language set. Include the requested script
+ * set in the key so the second quote runs its own recognition (the installed
+ * language subset is resolved inside `ocrPageWords`).
+ */
+export function ocrLanguageKey(text: string): string {
+  return requestedTesseractLanguages(text).join('+')
 }
 
 function normalizedCharacters(text: string): string[] {

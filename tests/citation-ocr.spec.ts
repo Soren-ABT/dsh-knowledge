@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { matchOcrCitation, ocrPageWords, parseOcrTsv, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
+import { matchOcrCitation, ocrLanguageKey, ocrPageWords, parseOcrTsv, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
   return ['5', '1', '1', String(line), '1', '95', String(left), String(top), String(width), String(height), '90', text].join('\t')
@@ -35,6 +35,17 @@ async function fakeTesseract(body: string): Promise<{ dir: string; bin: string }
   await chmod(path, 0o755)
   return { dir, bin }
 }
+
+describe('OCR cache language key', () => {
+  it('separates English from CJK script sets so a cached page is not reused across scripts', () => {
+    expect(ocrLanguageKey('plain english quote')).toBe('eng')
+    expect(ocrLanguageKey('中文测试')).toBe('eng+chi_sim')
+    expect(ocrLanguageKey('日本語のテスト')).toBe('eng+chi_sim+jpn')
+    expect(ocrLanguageKey('한국어 테스트')).toBe('eng+kor')
+    // A bilingual quote requests the union, which is a third cache entry.
+    expect(ocrLanguageKey('English 中文')).toBe('eng+chi_sim')
+  })
+})
 
 describe('citation OCR boxes', () => {
   it('parses normalized word boxes from tesseract TSV', () => {
