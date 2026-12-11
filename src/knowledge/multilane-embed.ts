@@ -657,7 +657,7 @@ export class MultiLaneEmbedder {
       workerPath: runtime.workerPath,
       device: descriptor.workerDevice,
       timeoutMs: this.timeoutMs,
-      ...(cuda ? { deviceEnvironment: (env: NodeJS.ProcessEnv) => this.mainDevice.workerEnv(env) } : {}),
+      ...(descriptor.kind === 'main' ? { deviceEnvironment: (env: NodeJS.ProcessEnv) => this.mainDevice.workerEnv(env) } : {}),
       env: { ...laneEnvironment(this.options, descriptor), DSH_KNOWLEDGE_SHORT_NPU: shortNpu ? '1' : '0' },
       affinity: descriptor.affinity,
     })

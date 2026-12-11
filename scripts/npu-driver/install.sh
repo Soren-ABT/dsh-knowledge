@@ -43,10 +43,12 @@ if (( verify )); then exit 0; fi
 # Dependencies (including libtbb12) are the system administrator's decision.
 dpkg --install "${pinned[@]}"
 
-if [ -e /dev/accel0 ]; then
-  echo "NPU device node present: /dev/accel0"
+if [ -e /dev/accel/accel0 ]; then
+  echo "NPU device node found at /dev/accel/accel0"
+elif [ -e /dev/accel0 ]; then
+  echo "NPU device node found at /dev/accel0"
 else
-  echo "warning: /dev/accel0 is missing; check 'dmesg | grep -i intel_vpu'" >&2
+  echo "No NPU found at /dev/accel/accel0 or /dev/accel0. Check 'dmesg | grep -i intel_vpu'" >&2
 fi
 echo "check OpenVINO devices with:"
 echo "  <venv>/bin/python -c \"import openvino as ov; print(ov.Core().available_devices)\""

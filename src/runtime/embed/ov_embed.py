@@ -49,6 +49,7 @@ if affinity and len(sys.argv) > 2 and sys.argv[2].lower() == 'cpu' and hasattr(o
 import numpy as np
 import openvino as ov
 from transformers import AutoTokenizer
+from ov_adapter import verified_main
 
 MODEL_DIR = sys.argv[1]
 REQUESTED = (sys.argv[2] if len(sys.argv) > 2 else 'auto').strip().lower()
@@ -87,7 +88,7 @@ def usable(device: str) -> bool:
         return False
     if device == 'GPU.0' and 'NVIDIA' in full_name(device).upper():
         return False
-    if device == 'GPU.1' and not main_gpu_allowed():
+    if device == 'GPU.1' and (not main_gpu_allowed() or not verified_main(core, device)):
         return False
     return True
 

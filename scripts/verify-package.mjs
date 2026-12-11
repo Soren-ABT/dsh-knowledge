@@ -47,6 +47,7 @@ const REQUIRED_FILES = [
   'lib/knowledge/vector-sql.mjs',
   'lib/runtime/ad/check_access.py',
   'lib/runtime/embed/ov_embed.py',
+  'lib/runtime/embed/ov_adapter.py',
   'lib/runtime/embed/cuda_embed.py',
   'lib/runtime/embed/cuda_qwen.py',
   'lib/runtime/ocr3/release.json',
