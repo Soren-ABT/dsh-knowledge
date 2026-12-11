@@ -7385,18 +7385,12 @@ export class KnowledgeService extends Service {
   }
 
   /**
-   * Seed the shared per-account actual-storage ledger and return a reservation
-   * handle for one importer. Returns `undefined` when the account has no limit
-   * (or no identity is known), which keeps unlimited imports on the existing
-   * fast path. `seedBytes` lets a caller reuse a `usageOverview` read it already
-   * performed; otherwise the current attribution total is read here — exactly
-   * once per account, no matter how many jobs start together. A later job for
-   * the same account reuses the entry and sees every byte charged since.
+   * Every attributed import keeps a handle to the account's live ceiling.
+   * Enabling or lowering a limit applies to outstanding publication charges.
+   * The account's existing bytes are read once, then updated incrementally.
    */
   async beginStorageQuota(userId: string | undefined, seedBytes?: number): Promise<ImportQuota | undefined> {
     if (userId === undefined || userId === '') return undefined
-    const limit = this.storageLimitFor(userId)
-    if (limit === undefined && !this.storageQuotaLedgers.has(userId)) return undefined
     const ledger = this.storageQuotaLedger(userId)
     await this.seedStorageQuotaLedger(ledger, userId, seedBytes)
     const service = this

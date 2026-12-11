@@ -1594,15 +1594,11 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
   importing user even when the base has no owner, so repeated imports
   accumulate; readers never receive `importedBy` in document or job DTOs. URL
   imports and SharePoint sync are not quota-checked.
-- A successful actual-byte charge records its exact account and amount on the
-  document (`quotaUserId`/`quotaChargedBytes`). Deleting a document, a selected
-  batch, or a whole base credits only that recorded marker before a later
-  import is checked; rows that never charged (administrator/URL/legacy rows,
-  failed placeholders) and incomplete placeholders credit nothing. Replacing a
-  same-name document under `conflict: "replace"` uses the old marker to reserve
-  only additional bytes and keeps the old row until the atomic swap, and a SharePoint delta removal credits
-  the same marker. Marker capture and credit share the per-base write lock, so
-  a delete racing a replace or base delete cannot credit twice.
+- Successful charges record the account and amount on the document. Deletion
+  returns the recorded charge or the document’s opening balance when the
+  account enabled limits. Replacement reserves the increase and keeps the old
+  row until publication. Deletions and replacements serialize their credits.
+  A new ceiling also applies to work already queued for that account.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map

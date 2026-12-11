@@ -1221,6 +1221,7 @@ async function route(
               return add(quota)
             })
           }
+          return add(await service.beginStorageQuota(user.id))
         }
         return add()
       }

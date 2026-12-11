@@ -81,6 +81,20 @@ async function usedOf(service: KnowledgeService, userId: string): Promise<number
 }
 
 describe('H1 exact quota markers', () => {
+  it('enforces the first ceiling imposed after an upload was admitted', async () => {
+    const service = await mount()
+    const { id: baseId } = await service.createBase({ name: 'changing quota', config: { ownerId: 'dave' } })
+    const quota = (await service.beginStorageQuota('dave'))!
+    expect(quota.limit).toBe(Infinity)
+    // The accepted raw source fits. Its text and vectors must also fit the
+    // policy current at publication, even if there was no limit at admission.
+    await service.addFileDocument({ baseId, fileName: 'note.md', contentBase64: Buffer.from('one sentence').toString('base64') }, quota)
+    service.setUserControls('dave', { storageLimitBytes: 600 })
+    await service.waitForIdle()
+    expect(service.listDocuments(baseId)).toHaveLength(0)
+    expect(quota.usedBytes).toBe(0)
+  })
+
   it('honors live policy changes and releases only historical rows counted at seed', async () => {
     const service = await mount()
     const { id: baseId } = await service.createBase({ name: 'live policy', config: { ownerId: 'dave' } })
