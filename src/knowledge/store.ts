@@ -15,11 +15,10 @@
  */
 
 import { createHash } from 'node:crypto'
-import { openOriginalStream, type OriginalStream } from './original-stream.js'
-import { open as openRaw } from 'node:fs/promises'
+import { openOriginalStream, openStoredOriginal, type OriginalStream } from './original-stream.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
@@ -84,6 +83,7 @@ export interface RawFileStore {
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
   read(relativePath: string, signal?: AbortSignal, expectedSize?: number): Promise<Uint8Array | null>
+  prefix(path: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; size: number } | null>
   openDownload?(path: string, size: number, digest: string | undefined, mime: string, signal?: AbortSignal): Promise<OriginalStream | undefined>
   /** Stream the digest without materializing a second source buffer. */
   digest?(relativePath: string, signal?: AbortSignal): Promise<string | null>
@@ -129,11 +129,11 @@ export class RawFileStorage implements RawFileStore {
 
   async read(relativePath: string, signal?: AbortSignal, expectedSize?: number): Promise<Uint8Array | null> {
     try {
-      if (expectedSize === undefined) return await readFile(this.pathOf(relativePath), { signal })
       signal?.throwIfAborted()
-      const handle = await openRaw(this.pathOf(relativePath), 'r')
+      const handle = await openStoredOriginal(this.pathOf(relativePath))
       try {
         const before = await handle.stat()
+        expectedSize ??= before.size
         if (!before.isFile() || before.size !== expectedSize) throw new Error('stored source changed before reading')
         const bytes = Buffer.allocUnsafe(expectedSize)
         for (let at = 0; at < expectedSize;) {
@@ -153,6 +153,28 @@ export class RawFileStorage implements RawFileStore {
     }
   }
 
+  async prefix(path: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; size: number } | null> {
+    signal?.throwIfAborted()
+    let handle
+    try { handle = await openStoredOriginal(this.pathOf(path)) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    try {
+      const info = await handle.stat()
+      if (!info.isFile()) return null
+      const bytes = Buffer.allocUnsafe(Math.min(info.size, 1024))
+      let at = 0
+      while (at < bytes.length) {
+        signal?.throwIfAborted()
+        const chunk = await handle.read(bytes, at, bytes.length - at, at)
+        if (!chunk.bytesRead) return null
+        at += chunk.bytesRead
+      }
+      return { bytes, size: info.size }
+    } finally { await handle.close() }
+  }
+
   openDownload(path: string, size: number, digest: string | undefined, mime: string, signal?: AbortSignal) {
     return openOriginalStream(this.pathOf(path), size, digest, mime, signal)
   }
@@ -160,7 +182,7 @@ export class RawFileStorage implements RawFileStore {
   async digest(relativePath: string, signal?: AbortSignal): Promise<string | null> {
     signal?.throwIfAborted()
     let handle
-    try { handle = await openRaw(this.pathOf(relativePath), 'r') } catch (error) {
+    try { handle = await openStoredOriginal(this.pathOf(relativePath)) } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
     }
@@ -174,7 +196,7 @@ export class RawFileStorage implements RawFileStore {
         if (!bytesRead) return null
         hash.update(block.subarray(0, bytesRead)); at += bytesRead
       }
-      const after = await stat(this.pathOf(relativePath))
+      const after = await lstat(this.pathOf(relativePath))
       signal?.throwIfAborted()
       if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) return null
       return hash.digest('hex')
@@ -183,7 +205,8 @@ export class RawFileStorage implements RawFileStore {
 
   async size(relativePath: string): Promise<number | null> {
     try {
-      return (await stat(this.pathOf(relativePath))).size
+      const info = await lstat(this.pathOf(relativePath))
+      return info.isFile() ? info.size : null
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error

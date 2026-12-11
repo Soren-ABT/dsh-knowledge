@@ -6945,14 +6945,21 @@ export class KnowledgeService extends Service {
     const prune = () => pruneBoundedCache(this.recentCitationSources, entry => entry.bytes.byteLength,
       { maxEntries: 2, maxBytes: 32 * 1024 * 1024, ttlMs: 20_000 })
     return this.citationSources.with(key, signal, async owner => {
-      const release = await this.rawReadSlots.acquire(1, owner)
+      const releaseSlot = await this.rawReadSlots.acquire(1, owner)
+      let releaseBytes: (() => void) | undefined
+      const release = () => { releaseBytes?.(); releaseSlot() }
       try {
         owner.throwIfAborted()
         this.assertCitationRevision(id, revision)
         prune()
         const cached = this.recentCitationSources.get(key)
         if (cached) { cached.at = Date.now(); return { value: cached, release } }
-        const raw = await this.getRawFile(id, owner)
+        const store = this.requireStore(), header = documentHeaderById(store, id)
+        const prefix = header?.rawFilePath && store.raw ? await store.raw.prefix(header.rawFilePath, owner) : undefined
+        if (!prefix || !isPdfBytes(prefix.bytes) || prefix.size > sourceBufferBudget.limit) return { value: undefined, release }
+        releaseBytes = await sourceBufferBudget.acquire(prefix.size, owner)
+        this.assertCitationRevision(id, revision)
+        const raw = await this.getRawFile(id, owner, prefix.size)
         owner.throwIfAborted()
         if (!raw || !isPdfBytes(raw.bytes)) return { value: undefined, release }
         let pageCount: number

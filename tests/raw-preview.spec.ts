@@ -196,6 +196,19 @@ describe('raw file MIME (issue #85)', () => {
     expect(Buffer.from(raw!.bytes).subarray(0, 4).toString()).toBe('%PDF')
   })
 
+  it('inspects only the signature of a large non-PDF before opening the scrolling viewer', async () => {
+    const service = await mountService(), base = await service.createBase({ name: 'large source' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const path = await store.raw!.write(base.id, 'plain', '.pdf', Buffer.alloc(3 * 1024 * 1024, 65))
+    await store.putDocument({ id: 'plain', baseId: base.id, title: 'plain.pdf', fileName: 'plain.pdf', sourceType: 'file', rawFilePath: path,
+      charCount: 1, chunkCount: 0, createdAt: Date.now() })
+    const read = vi.spyOn(store.raw!, 'read')
+    const probe = await store.raw!.prefix(path)
+    expect(probe?.bytes.length).toBe(1024)
+    expect(await service.getCitationView('plain')).toMatchObject({ kind: 'unsupported', boxes: [] })
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('bounds simultaneous downloads and verifies each large block before transmitting', async () => {
     const service = await mountService(), base = await service.createBase({ name: 'large originals' })
     const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store

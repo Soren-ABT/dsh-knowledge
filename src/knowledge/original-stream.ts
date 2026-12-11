@@ -1,6 +1,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { originalContentSniffer } from './text-encoding.js'
+
+export function openStoredOriginal(path: string) {
+  return open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+}
 
 const BLOCK = 256 * 1024
 export const downloadStreamCost = (size: number) => 3 * 1024 * 1024 + 32 * Math.ceil(size / BLOCK)
@@ -17,7 +22,7 @@ export interface OriginalStream {
 export async function openOriginalStream(path: string, size: number, digest: string | undefined, mime: string, signal?: AbortSignal): Promise<OriginalStream | undefined> {
   signal?.throwIfAborted()
   let handle
-  try { handle = await open(path, 'r') } catch (error) {
+  try { handle = await openStoredOriginal(path) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
