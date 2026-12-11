@@ -235,7 +235,7 @@ function toChunkRow(chunk: KnowledgeChunk): ChunkRow {
  * identical hash guarantees an identical vector.
  */
 export function hashEmbeddingText(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex')
+  return createHash('sha256').update('direct-v2\0').update(text, 'utf8').digest('hex')
 }
 
 // ── the store ────────────────────────────────────────────────────────────────
@@ -480,6 +480,7 @@ export class ChunkDatabase implements RetrievalLane {
         embedding_text_hash TEXT, embedding_model TEXT, embedding BLOB,
         PRIMARY KEY (doc_id, chunk_id)
       );
+      CREATE INDEX IF NOT EXISTS generation_emb_width_idx ON document_generation_chunk(embedding_model) WHERE embedding IS NOT NULL;
       CREATE INDEX IF NOT EXISTS generation_embedding_hash ON document_generation_chunk(embedding_text_hash, embedding_model);
       CREATE TABLE IF NOT EXISTS document_generation_commit (
         doc_id TEXT PRIMARY KEY, base_id TEXT NOT NULL, previous_created_at INTEGER NOT NULL, next_document TEXT NOT NULL
@@ -689,6 +690,7 @@ export class ChunkDatabase implements RetrievalLane {
     if (!columns.some(column => column.name === 'embedding_text_hash')) {
       this.db.exec('ALTER TABLE chunk ADD COLUMN embedding_text_hash TEXT')
     }
+    this.db.exec('CREATE INDEX IF NOT EXISTS chunk_emb_width_idx ON chunk(embedding_model) WHERE embedding IS NOT NULL')
     this.db.exec('CREATE INDEX IF NOT EXISTS chunk_emb_hash_idx ON chunk(embedding_text_hash, embedding_model)')
     const missing = this.db.prepare(
       'SELECT chunk_id, search_text FROM chunk WHERE embedding IS NOT NULL AND embedding_text_hash IS NULL',
@@ -1469,6 +1471,15 @@ export class ChunkDatabase implements RetrievalLane {
       }
     }
     return vectors
+  }
+
+  embeddingWidthFor(model: string): number | undefined {
+    for (const table of ['chunk', 'document_generation_chunk']) {
+      const row = this.db.prepare(`SELECT length(embedding) / 4 AS width FROM ${table}
+        WHERE embedding_model = ? AND embedding IS NOT NULL LIMIT 1`).get(model) as { width: number } | undefined
+      if (row) return row.width
+    }
+    return undefined
   }
 
   /** Per-doc chunk presence + embedding coverage in one grouped pass (listDocuments). */

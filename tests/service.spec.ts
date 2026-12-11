@@ -854,7 +854,7 @@ describe('KnowledgeService', () => {
       await service.waitForIdle()
       const doc = service.listDocuments(base.id)[0]
       const chunks = service.listChunks(doc.id)
-      expect(requests.flat()).toEqual(segments)
+      expect(requests.flat()).toEqual([...segments, 'semantic doc\n' + segments.join('\n')])
       expect(chunks.map(chunk => chunk.text)).toEqual([segments.join('\n')])
     } finally {
       vi.unstubAllGlobals()

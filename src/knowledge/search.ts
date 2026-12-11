@@ -78,7 +78,7 @@ export class KnowledgeSearch {
     for (const id of scope) {
       if (!store.getBase(id)) continue
       const encoder = requestedMode === 'lexical' ? config : this.getConfigFor(id)
-      const key = requestedMode === 'lexical' ? undefined : embeddingKey(encoder, this.runtimeFor?.(encoder))
+      const key = requestedMode === 'lexical' ? undefined : this.queryKey(encoder)
       if (requestedMode === 'vector' && !key) continue
       const group = groups.get(key) ?? { ids: [], encoder }
       group.ids.push(id)
@@ -136,7 +136,7 @@ export class KnowledgeSearch {
     }
 
     const threshold = request.threshold ?? config.similarityThreshold
-    const key = requestedMode === 'lexical' ? undefined : embeddingKey(encoder, this.runtimeFor?.(encoder))
+    const key = requestedMode === 'lexical' ? undefined : this.queryKey(encoder)
 
     // Both retrieval paths apply the same document selection before their
     // candidate limits, so excluded rows cannot consume retrieval seats.
@@ -175,7 +175,7 @@ export class KnowledgeSearch {
       let ranked: RankedHit[] = []
       const byId = new Map<string, KnowledgeChunk>()
       let total = 0
-      let vectorAttempted = false
+      let vectorAttempted = requestedMode !== 'lexical' && key !== undefined
       let vectorSucceeded = false
       let vectorReturned = 0
       let vectorError: string | undefined
@@ -194,8 +194,9 @@ export class KnowledgeSearch {
           total = Math.max(total, vec.total)
           for (const hit of vec.hits) byId.set(hit.id, hit)
         } catch (error) {
+          throwIfAborted(signal)
           vectorError = retrievalErrorCode(error)
-          this.warn(`vector retrieval failed, using lexical retrieval: ${safeErrorMessage(error)}`)
+          this.warn(`vector retrieval failed: ${safeErrorMessage(error)}`)
         }
       } else if (requestedMode !== 'lexical' && key !== undefined && queryVector === undefined) {
         vectorError = 'embedding_unavailable'
@@ -299,10 +300,11 @@ export class KnowledgeSearch {
     throwIfAborted(signal)
     const retrieval = retrievalStatus(
       requestedMode,
-      { attempted: true, succeeded: true, returnedCount: ranked.filter(hit => hit.lexicalScore !== undefined).length },
+      { attempted: requestedMode !== 'vector', succeeded: requestedMode !== 'vector', returnedCount: ranked.filter(hit => hit.lexicalScore !== undefined).length },
       {
         attempted: requestedMode !== 'lexical' && key !== undefined,
         succeeded: queryVector !== undefined,
+        ...(key && !queryVector ? { errorCode: 'embedding_unavailable' } : {}),
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
@@ -424,19 +426,28 @@ export class KnowledgeSearch {
     }
   }
 
+  private queryKey(config: KnowledgeConfig): string | undefined {
+    try { return embeddingKey(config, this.runtimeFor?.(config)) } catch {
+      // Keep an invalidated runtime in its own group. embedQuery reports
+      // the failure without suppressing lexical hits or healthy encoders.
+      return 'unavailable:changed-local-runtime'
+    }
+  }
+
   private async embedQuery(config: KnowledgeConfig, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
-    const runtime = this.runtimeFor?.(config)
-    if (runtime && !runtime.unchanged()) throw new Error('Local embedding files changed. Reopen the runtime before searching.')
-    const identity = embeddingKey(config, runtime)
-    const cacheKey = JSON.stringify([identity, query])
-    const cached = queryVectorCache.get(cacheKey)
-    if (cached !== undefined) return [...cached]
     try {
+      const runtime = this.runtimeFor?.(config)
+      const identity = embeddingKey(config, runtime)
+      const cacheKey = JSON.stringify([identity, query])
+      const cached = queryVectorCache.get(cacheKey)
+      if (cached !== undefined) return [...cached]
       const [vector] = await embedTexts(
         config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal, undefined, runtime, 'query',
       )
       throwIfAborted(signal)
       if (identity !== embeddingKey(config, this.runtimeFor?.(config))) throw new EmbeddingChangedError()
+      const width = identity && this.getStore().embeddingWidthFor(identity)
+      if (width && vector.length !== width) throw new Error('Query dimensions differ from the indexed encoder')
       cacheQueryVector(cacheKey, vector)
       return vector
     } catch (error) {
@@ -444,9 +455,10 @@ export class KnowledgeSearch {
       if (config.embeddingProvider === 'local') {
         const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
         const onDisk = await isLocalModelDownloaded(model).catch(() => false)
-        throw new Error(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))
+        this.warn(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))
+        return undefined
       }
-      this.warn(`embedding failed, using lexical retrieval: ${safeErrorMessage(error)}`)
+      this.warn(`embedding failed: ${safeErrorMessage(error)}`)
       return undefined
     }
   }
@@ -523,7 +535,7 @@ function retrievalStatus(
 ): RetrievalStatus {
   const effectiveMode: SearchMode = lexical.succeeded && vector.succeeded
     ? 'hybrid'
-    : vector.succeeded
+    : vector.succeeded || requestedMode === 'vector'
       ? 'vector'
       : 'lexical'
   return { requestedMode, effectiveMode, lexical, vector }

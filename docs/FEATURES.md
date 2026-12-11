@@ -495,7 +495,7 @@ characters, so Chinese and Latin text produce comparable token-sized chunks.
 |---|---|
 | `smartChunk: true` (default) | Split into heading/section blocks, merge short paragraphs within a section, window oversized blocks at sentence and paragraph boundaries. Each chunk records its heading path. |
 | `smartChunk: false` | Split at `chunkSeparator` only, then window oversized pieces. |
-| `semanticChunk: true` | Embed paragraph-level segments, merge adjacent segments whose cosine is at least `semanticChunkThreshold` and whose combined size fits, and use the length-weighted mean vector. |
+| `semanticChunk: true` | Embed paragraph-level segments, merge adjacent segments whose cosine is at least `semanticChunkThreshold` and whose combined size fits, and encode the final title and body directly. The mean vector only guides merging. |
 | Structured MinerU result | `chunkParsedDocument` keeps table, heading, equation, image, and caption boundaries and maps source spans. |
 | `chunkTokenLimit > 0` | Oversized chunks are split again at preferred boundaries. |
 

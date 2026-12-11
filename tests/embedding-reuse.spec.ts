@@ -187,6 +187,62 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(embedTextsMock.mock.calls.every(call => call[4].length <= 2)).toBe(true)
   })
 
+  it('preserves lexical and healthy remote matches when a local model becomes unavailable', async () => {
+    const service = await mountService()
+    const local = await service.createBase({ name: 'local', config: { embeddingProvider: 'local', embeddingModel: 'test/unavailable' } })
+    const remote = await service.createBase({ name: 'remote', config: { embeddingProvider: 'openai', embeddingModel: 'active', embeddingBaseUrl: 'http://x' } })
+    for (const base of [local, remote]) await service.addTextDocument({ baseId: base.id, title: base.name, content: 'mountain ridge' })
+    embedTextsMock.mockImplementation(async (...args) => {
+      if (args[0] === 'local') throw new Error('local worker stopped')
+      return normalEmbedding(...args)
+    })
+    onTestFinished(() => { embedTextsMock.mockImplementation(normalEmbedding) })
+    const result = await service.search({ query: 'mountain', baseIds: [local.id, remote.id], threshold: 0, mode: 'hybrid' })
+    expect(new Set(result.hits.map(hit => hit.baseId))).toEqual(new Set([local.id, remote.id]))
+    const vector = await service.search({ query: 'mountain', baseId: local.id, mode: 'vector' })
+    expect(vector.hits).toHaveLength(0)
+    expect(vector.retrieval).toMatchObject({ effectiveMode: 'vector', lexical: { attempted: false, succeeded: false },
+      vector: { succeeded: false, errorCode: 'embedding_unavailable' } })
+  })
+
+  it('checks encoder width even for a new document with no overlapping chunks', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'dimensions', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'resize',
+    } })
+    await service.addTextDocument({ baseId, title: 'one', content: 'first body' })
+    embedTextsMock.mockResolvedValueOnce([[1, 0]])
+    const next = await service.addTextDocument({ baseId, title: 'two', content: 'unrelated body' })
+    expect(next.errorCode).toBe('dimension_mismatch')
+    expect(service.listChunks(next.id)[0]?.embedding).toBeUndefined()
+  })
+
+  it('uses segment means only for boundaries and embeds the final semantic context', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'semantic', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'semantic', semanticChunk: true,
+    } })
+    embedTextsMock.mockClear()
+    await service.addTextDocument({ baseId, title: 'Distinct title', content: 'A paragraph of evidence.\n\nSecond paragraph.' })
+    expect(embedTextsMock.mock.calls.flatMap(call => call[4]).some(text => text.includes('Distinct title'))).toBe(true)
+  })
+
+  it('rebuilds identical bound leaves under new chunk settings on a full reindex', async () => {
+    const path = await mkdtemp(join(tmpdir(), 'kb-rebuild-'))
+    onTestFinished(() => rm(path, { recursive: true, force: true }))
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'tree', config: { chunkSize: 800, chunkOverlap: 0 } })
+    await writeFile(join(path, 'note.md'), 'longer article about geography '.repeat(200))
+    const first = await service.importDirectoryTree(baseId, path)
+    const leaf = service.listDocuments(baseId).find(doc => doc.fileName === 'note.md')!
+    await service.renameBase(baseId, { config: { chunkSize: 100 } })
+    expect((await service.reindexDocument(first.sourceId)).sync?.unchanged).toBe(1)
+    const { jobId } = await service.startReindexBase(baseId)
+    await vi.waitFor(() => expect(service.reindexJobStatus(jobId)?.done).toBe(true))
+    expect(service.reindexJobStatus(jobId)?.errors).toEqual([])
+    expect(service.getDocument(leaf.id).chunkCount).toBeGreaterThan(leaf.chunkCount)
+  })
+
   it('reports newly imported files with failed embeddings as partial sync and retries unchanged bytes', async () => {
     const path = await mkdtemp(join(tmpdir(), 'kb-embedding-sync-'))
     onTestFinished(() => rm(path, { recursive: true, force: true }))

@@ -9,7 +9,7 @@ GPU. The explicit `cpu` setting uses the Node ONNX worker.
 ## Binding models to workers
 
 The service binds the accelerator pool to its configured default Qwen3 model,
-weights, tokenizer, device settings and CPU layout. Local requests with a
+weights and tokenizer. Changing the CPU budget or free-memory threshold reopens workers without invalidating stored vectors. Local requests with a
 different model or device configuration use the Node ONNX path. Saving new
 global worker settings reopens the pool. Changing the launch environment
 requires a new process. After changing weights or tokenization, use a full

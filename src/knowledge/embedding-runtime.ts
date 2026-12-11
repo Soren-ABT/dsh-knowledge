@@ -17,7 +17,7 @@ export function runtimeSettings(config: KnowledgeConfig): string {
     config.embeddingProvider, config.embeddingModel.trim(), config.localEmbeddingDevice,
     config.localEmbeddingLanes, config.localEmbeddingCpuInstances, config.localEmbeddingCpuThreads,
     config.localEmbeddingCpuReserve, config.localEmbeddingMainGpu, config.localEmbeddingMainGpuMinFreeMiB,
-    config.ovModelDir, config.ovPython, config.localModelCacheDir,
+    config.ovModelDir, config.ovPython,
   ])
 }
 
@@ -45,7 +45,9 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
   const files = inventory(roots)
   const revision = JSON.stringify(files)
   const unchanged = () => JSON.stringify(inventory(roots)) === revision
-  const hash = createHash('sha256').update(settings)
+  // Worker topology controls scheduling, not the meaning of an embedding.
+  // Bind the encoder to the model, tokenizer and exact inference artifacts.
+  const hash = createHash('sha256').update(JSON.stringify([config.embeddingProvider, config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL]))
   for (const { path, stamp } of files) {
     let digest = digests.get(stamp)
     if (!digest) {

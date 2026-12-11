@@ -135,8 +135,10 @@ describe('remote embedding batch caps (issue #62)', () => {
     const doc = await service.addTextDocument({ baseId: base.id, title: 'semantic', content: paragraphs(30) })
     await service.waitForIdle()
 
-    expect(calls.map(call => call.inputs.length)).toEqual([30, 15, 15])
-    expect(calls.filter(call => call.ok).flatMap(call => call.inputs)).toEqual(paragraphs(30).split('\n\n'))
+    expect(calls.slice(0, 3).map(call => call.inputs.length)).toEqual([30, 15, 15])
+    expect(calls.slice(1, 3).flatMap(call => call.inputs)).toEqual(paragraphs(30).split('\n\n'))
+    expect(calls.slice(3).filter(call => call.ok).flatMap(call => call.inputs))
+      .toEqual(storeOf(service).listChunksByDoc(doc.id).map(chunk => 'semantic\n' + chunk.text))
     expect(storeOf(service).getDocument(doc.id)?.embeddingError).toBeUndefined()
     expect(storeOf(service).listChunksByDoc(doc.id).every(chunk => chunk.embedding !== undefined)).toBe(true)
   })

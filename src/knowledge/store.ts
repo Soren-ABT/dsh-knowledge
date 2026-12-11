@@ -232,6 +232,7 @@ export interface Store {
    * decision A4). The caller embeds only the hashes missing from the result,
    * so re-embedding unchanged chunk text reuses the stored vector.
    */
+  embeddingWidthFor(model: string): number | undefined
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]>
   /** Actual chunk count per document, for reconciling stale document metadata. */
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number>
@@ -811,6 +812,8 @@ class DomainStore implements Store {
     await this.chunkDb.deleteChunksByBase(baseId)
   }
 
+  embeddingWidthFor(model: string): number | undefined { return this.chunkDb.embeddingWidthFor(model) }
+
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {
     return this.chunkDb.listEmbeddingVectorsByHashes(hashes, embeddingModel)
   }
@@ -1355,6 +1358,14 @@ class MemoryStore implements Store {
     for (const [id, chunk] of this.chunks) {
       if (chunk.baseId === baseId) this.chunks.delete(id)
     }
+  }
+
+  embeddingWidthFor(model: string): number | undefined {
+    for (const chunk of this.chunks.values()) if (chunk.embeddingModel === model && chunk.embedding) return chunk.embedding.length
+    for (const row of this.staged.values()) {
+      for (const chunk of row.chunks) if (chunk.embeddingModel === model && chunk.embedding) return chunk.embedding.length
+    }
+    return undefined
   }
 
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {

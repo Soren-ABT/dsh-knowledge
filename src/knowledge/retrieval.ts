@@ -201,11 +201,14 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   if (options.mode === 'vector' || options.mode === 'hybrid') mode = options.mode
   else if (options.mode === 'lexical') mode = 'lexical'
   else mode = vectorAvailable ? 'hybrid' : 'lexical'
+  if (mode === 'vector' && !vectorAvailable) return []
   if (mode !== 'lexical' && !vectorAvailable) mode = 'lexical'
 
-  const scorer = buildBm25(candidates)
   const lexical = new Map<string, number>()
-  for (const candidate of candidates) lexical.set(candidate.id, normalizeBm25(scorer.score(candidate.id, queryTokens)))
+  if (mode !== 'vector') {
+    const scorer = buildBm25(candidates)
+    for (const candidate of candidates) lexical.set(candidate.id, normalizeBm25(scorer.score(candidate.id, queryTokens)))
+  }
 
   const vector = new Map<string, number>()
   if (options.queryVector !== undefined) {

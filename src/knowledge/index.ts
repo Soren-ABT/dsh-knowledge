@@ -702,6 +702,7 @@ export class KnowledgeService extends Service {
   private localEmbedder: IgpuEmbedder | MultiLaneEmbedder | undefined
   private activeOcrRequests = 0
   private binding?: EmbeddingRuntime
+  private readonly encoderWidths = new Map<string, number>()
 
   private runtimeFor(config: KnowledgeConfig): EmbeddingRuntime | undefined {
     if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL) return undefined
@@ -4453,7 +4454,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const document = store.getDocument(id)
@@ -4469,7 +4470,12 @@ export class KnowledgeService extends Service {
       // everything else is re-chunked/re-embedded. Legacy containers without
       // a source path fall back to re-indexing the existing children only.
       if (document.sourcePath !== undefined && options.mode === undefined) {
-        return this.rescanDirectory(document).result
+        if (options.rebuildTree) {
+          // An already-running differential scan cannot satisfy a full rebuild.
+          const pending = this.directoryScans.get(id)
+          if (pending) await pending.result
+        }
+        return this.rescanDirectory(document, undefined, options.rebuildTree).result
       }
       // One bad leaf must not abort the rest of the subtree (Cherry's
       // reindex-subtree job keeps going; failing leaves are surfaced, not
@@ -4901,7 +4907,7 @@ export class KnowledgeService extends Service {
 
   /** Reindexing a tracked directory is the same operation as re-importing its
    * source: one source identity, one diff engine, and one truthful result. */
-  private rescanDirectory(document: KnowledgeDocument, runId: string = crypto.randomUUID()): DirectoryScan {
+  private rescanDirectory(document: KnowledgeDocument, runId: string = crypto.randomUUID(), rebuildTree = false): DirectoryScan {
     const pending = this.directoryScans.get(document.id)
     if (pending !== undefined) return pending
     const items: DirectorySyncItem[] = []
@@ -4910,7 +4916,7 @@ export class KnowledgeService extends Service {
       if (source === undefined) throw new NotFoundError('directory source no longer exists')
       // New files discovered by a rescan keep the source root's importer so a
       // scheduled tree sync cannot move their storage back to the owner row.
-      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId, source.importedBy)
+      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId, source.importedBy, undefined, rebuildTree)
       const current = this.requireStore().getDocument(source.id) ?? source
       return { ...current, sync }
     })
@@ -4991,6 +4997,7 @@ export class KnowledgeService extends Service {
     runId?: string,
     importedBy?: string,
     quota?: ImportQuota,
+    rebuildTree = false,
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
     // A manual tree import and the scheduled resync share this entry point.
@@ -5002,7 +5009,7 @@ export class KnowledgeService extends Service {
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
     }
     try {
-      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota)
+      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, rebuildTree)
       const { items: _items, sourceId: _sourceId, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
@@ -5024,6 +5031,7 @@ export class KnowledgeService extends Service {
     items: DirectorySyncItem[],
     importedBy?: string,
     quota?: ImportQuota,
+    rebuildTree = false,
   ): Promise<DirectorySyncResult> {
     const store = this.requireStore()
     if (root.sourceType !== 'directory') throw new Error('directory sync requires a directory source')
@@ -5064,6 +5072,7 @@ export class KnowledgeService extends Service {
         childrenByParent,
         items,
         budget: { files: 0, capReached: false },
+        rebuildTree,
         missingVectors: this.getConfigFor(root.baseId).embeddingProvider === 'none'
           ? undefined : store.docChunkStatus(root.baseId).missingEmbedding,
         ...(importedBy !== undefined ? { importedBy } : {}),
@@ -5145,6 +5154,7 @@ export class KnowledgeService extends Service {
     directory: KnowledgeDocument
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
+    rebuildTree?: boolean
     missingVectors?: ReadonlySet<string>
     items: DirectorySyncItem[]
     /** Shared file ceiling for the whole tree pass. */
@@ -5252,10 +5262,18 @@ export class KnowledgeService extends Service {
           budget.files += 1
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot, args.missingVectors?.has(document.id))
-          if (action === 'updated') {
-            budget.files += 1
-            document = this.requireStore().getDocument(document.id) ?? document
+          if (action === 'updated') budget.files += 1
+          else if (args.rebuildTree) {
+            // Replay the stored evidence on byte-identical leaves without
+            // repeating OCR or consuming the changed-file scan budget.
+            await this.processingGate.wait(directory.baseId)
+            const owner = document.quotaUserId ?? document.importedBy
+            const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
+            const result = await this.reindexDocument(document.id, { mode: 'rechunk', quota: account })
+            if (result.embeddingError) throw new Error(result.embeddingError)
+            action = 'updated'
           }
+          if (action === 'updated') document = this.requireStore().getDocument(document.id) ?? document
         }
         return document.embeddingError !== undefined
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
@@ -5350,7 +5368,7 @@ export class KnowledgeService extends Service {
         const bound = await this.bindDocumentSourcePath(child, fullPath)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
@@ -5667,7 +5685,7 @@ export class KnowledgeService extends Service {
         const id = roots[cursor++]
         if (id === undefined) return
         const doc = store.getDocument(id)
-        if (!doc || doc.baseId !== baseId || this.indexing.has(id)
+        if (!doc || doc.baseId !== baseId || (this.indexing.has(id) && !(plan.mode === 'full' && this.directoryScans.has(id)))
           || (doc.sourceType === 'directory' && (doc.sourcePath === undefined || plan.mode !== 'full'))
           || (plan.mode === 'damaged' && !isDamageCandidate(doc))) {
           job.skipped++
@@ -5676,7 +5694,7 @@ export class KnowledgeService extends Service {
         }
         job.current = doc.title
         try {
-          const result = await this.reindexDocument(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : {})
+          const result = await this.reindexDocument(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : { rebuildTree: plan.mode === 'full' })
           if (result.sync && result.sync.failed > 0) {
             job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
           } else if (result.embeddingError) {
@@ -7978,7 +7996,8 @@ export class KnowledgeService extends Service {
       slices = pieces
     } else if (config.semanticChunk) {
       // Semantic chunking: embed paragraph-level segments, merge adjacent
-      // similar ones (length-weighted mean vector — no extra embedding pass).
+      // similar ones. The means determine boundaries only. Retrieval always
+      // embeds the final context and body directly under the reuse hash.
       // Segment embedding is best-effort: any failure falls back to the
       // regular chunker and the normal embedding flow below still runs.
       const segments = splitSemanticSegments(text, { separator: config.chunkSeparator })
@@ -8044,7 +8063,6 @@ export class KnowledgeService extends Service {
       ...(piece.sourceSpans !== undefined ? { sourceSpans: piece.sourceSpans } : {}),
       ...(processingRevision !== undefined ? { processingRevision } : {}),
       ...(piece.heading !== undefined ? { heading: piece.heading } : {}),
-      ...(piece.embedding !== undefined ? { embedding: piece.embedding } : {}),
       context: piece.heading !== undefined ? `${title} > ${piece.heading}` : title,
     }))
     let embeddingError: string | undefined
@@ -8067,20 +8085,15 @@ export class KnowledgeService extends Service {
         // Cherry's `assertEmbeddingVectors`: one consistent width per batch and
         // it must match the width already stored under this model — a switched
         // model/维度 would silently corrupt every downstream cosine search.
-        let storedDimension = [...stored.values()][0]?.length
+        let storedDimension = key ? this.encoderWidths.get(key) ?? this.requireStore().embeddingWidthFor(key) : undefined
+        if (key && storedDimension) this.encoderWidths.set(key, storedDimension)
         const pendingHashes = new Map<string, number>()
         const duplicateOf = new Map<number, number[]>()
         const need: number[] = []
         const needTexts: string[] = []
         for (let i = 0; i < chunks.length; i += 1) {
-          // Semantic merging already produced this chunk's vector (mean of its
-          // segments) — tag the model and skip the API call.
-          if (chunks[i].embedding !== undefined && key !== undefined) {
-            chunks[i] = { ...chunks[i], embeddingModel: key }
-            continue
-          }
           const cached = stored.get(hashes[i])
-          if (cached !== undefined) {
+          if (cached !== undefined && cached.length === storedDimension) {
             chunks[i] = { ...chunks[i], embedding: cached, ...(key !== undefined ? { embeddingModel: key } : {}) }
           } else {
             const original = pendingHashes.get(hashes[i]!)
@@ -8132,12 +8145,17 @@ export class KnowledgeService extends Service {
             throw new Error(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
           }
           const width = vectors[0]?.length ?? 0
-          if (width === 0) throw new Error('embedding returned empty vectors')
+          if (width === 0 || vectors.some(vector => !vector.some(value => value !== 0) || vector.some(value => !Number.isFinite(value)))) {
+            throw new Error('embedding returned empty or invalid vectors')
+          }
+          // Another job can finish the first batch while this one awaits inference.
+          if (key) storedDimension ??= this.encoderWidths.get(key)
           if (storedDimension !== undefined && storedDimension !== width) {
             embeddingErrorCode = 'dimension_mismatch'
             throw new Error(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
           }
           storedDimension ??= width
+          if (key) this.encoderWidths.set(key, width)
           const done: KnowledgeChunk[] = []
           for (let j = 0; j < batch.length; j += 1) {
             const index = batch[j]

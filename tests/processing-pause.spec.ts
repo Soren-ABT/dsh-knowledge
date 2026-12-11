@@ -492,13 +492,16 @@ describe('processing pause (service)', () => {
     const config = service.getConfig()
     const binding = owner.runtimeFor(config)!
     expect(binding.unchanged()).toBe(true)
+    await service.setConfig({ localEmbeddingCpuReserve: 3, localEmbeddingCpuInstances: 2, localEmbeddingMainGpuMinFreeMiB: 4000 })
+    expect(owner.runtimeFor(service.getConfig())?.identity).toBe(binding.identity)
+    expect(owner.runtimeFor({ ...service.getConfig(), localModelCacheDir: 'new-cache' })?.identity).toBe(binding.identity)
     expect(owner.runtimeFor({ ...config, embeddingModel: 'another/model' })).toBeUndefined()
     expect(owner.runtimeFor({ ...config, localEmbeddingDevice: 'cpu' })).toBeUndefined()
     await writeFile(join(dir, 'openvino_model.bin'), 'b')
     expect(binding.unchanged()).toBe(false)
     await service.pauseAllProcessing()
     await service.resumeAllProcessing()
-    const weights = owner.runtimeFor(config)!
+    const weights = owner.runtimeFor(service.getConfig())!
     expect(weights.identity).not.toEqual(binding.identity)
     await writeFile(join(dir, 'tokenizer.json'), '{}')
     expect(weights.unchanged()).toBe(false)
