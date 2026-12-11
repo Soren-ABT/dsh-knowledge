@@ -1,6 +1,6 @@
 import { WorkerLines } from './worker-lines.js'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { endianness, homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -280,13 +280,25 @@ function managedIgpuRoot(): string {
   return join(home, 'storages', 'knowledge-igpu')
 }
 
-export function resolveIgpuModelDir(configured: string): string | undefined {
-  const candidates: string[] = []
-  if (configured !== '') candidates.push(configured)
-  candidates.push(join(managedIgpuRoot(), 'model'))
-  for (const directory of candidates) {
-    if (existsSync(join(directory, 'openvino_model.xml'))) return directory
+export function completeIgpuModel(directory: string): boolean {
+  const present = (file: string) => {
+    try { const info = statSync(join(directory, file)); return info.isFile() && info.size > 0 } catch { return false }
   }
+  if (!['openvino_model.xml', 'openvino_model.bin', 'tokenizer_config.json'].every(present)
+    || !(present('tokenizer.json') || (present('vocab.json') && present('merges.txt')))) return false
+  // An exported IR already describes the network. Many working exports
+  // name their tokenizer class directly and have no Transformers config.
+  try {
+    const tokenizer = JSON.parse(readFileSync(join(directory, 'tokenizer_config.json'), 'utf8')) as { tokenizer_class?: string }
+    return !!tokenizer.tokenizer_class || present('config.json')
+  } catch { return false }
+}
+
+export function resolveIgpuModelDir(configured: string): string | undefined {
+  const selected = configured.trim()
+  const directory = selected || join(managedIgpuRoot(), 'model')
+  if (completeIgpuModel(directory)) return directory
+  if (selected) throw new Error('The configured OpenVINO model is incomplete. Run the local embedding setup or select a complete model directory.')
   return undefined
 }
 

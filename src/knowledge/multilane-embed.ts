@@ -35,7 +35,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import { IgpuEmbedder, NeedsFullLength } from './igpu-embed.js'
+import { completeIgpuModel, IgpuEmbedder, NeedsFullLength } from './igpu-embed.js'
 
 export type EmbeddingLaneKind = 'igpu' | 'npu' | 'cpu' | 'main'
 
@@ -690,7 +690,7 @@ export class MultiLaneEmbedder {
     candidates.delete(modelDir)
     return [
       ...(lane.cuda ? [modelDir] : []),
-      ...[...candidates].filter(path => existsSync(join(path, 'openvino_model.xml'))),
+      ...[...candidates].filter(completeIgpuModel),
     ]
   }
 

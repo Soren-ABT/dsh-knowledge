@@ -357,6 +357,8 @@ describe('MultiLaneEmbedder', () => {
     await mkdir(configured, { recursive: true })
     await mkdir(int8, { recursive: true })
     await writeFile(join(int8, 'openvino_model.xml'), '<net/>')
+    for (const file of ['config.json', 'tokenizer_config.json', 'tokenizer.json']) await writeFile(join(int8, file), '{ "fixture": true }')
+    await writeFile(join(int8, 'openvino_model.bin'), 'weights')
     const warnings: string[] = []
     const { pool, log } = await poolFor('main,cpu:1', {
       modelDir: configured,

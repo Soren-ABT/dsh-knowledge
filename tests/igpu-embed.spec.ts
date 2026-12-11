@@ -1,11 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { WorkerLines } from '../src/knowledge/worker-lines.js'
-import { IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { completeIgpuModel, IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
 
 const worker = fileURLToPath(new URL('./fixtures/fake-igpu-worker.mjs', import.meta.url))
 
 describe('IgpuEmbedder child generations', () => {
+  it('distinguishes partial exports from working standalone IR and tokenizer pairs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ir-inventory-'))
+    try {
+      await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+      expect(completeIgpuModel(dir)).toBe(false)
+      await Promise.all([writeFile(join(dir, 'openvino_model.bin'), 'weights'), writeFile(join(dir, 'tokenizer.json'), '{}'),
+        writeFile(join(dir, 'tokenizer_config.json'), JSON.stringify({ tokenizer_class: 'Qwen2Tokenizer' }))])
+      expect(completeIgpuModel(dir)).toBe(true)
+      await writeFile(join(dir, 'tokenizer_config.json'), '{')
+      expect(completeIgpuModel(dir)).toBe(false)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('caps fragmented protocol lines by UTF-8 byte count', () => {
     const reader = new WorkerLines(5)
     const result: string[] = []

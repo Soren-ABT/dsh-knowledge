@@ -468,6 +468,7 @@ describe('processing pause (service)', () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-pinned-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    for (const file of ['config.json', 'tokenizer_config.json', 'tokenizer.json']) await writeFile(join(dir, file), '{ "fixture": true }')
     await writeFile(join(dir, 'openvino_model.bin'), 'first')
     const service = await mountService({ embeddingProvider: 'local', localEmbeddingDevice: 'auto',
       localEmbeddingLanes: 'cpu:1', ovModelDir: dir, ovPython: process.execPath, embeddingBatchSize: 2, chunkSize: 128 })
@@ -526,6 +527,7 @@ describe('processing pause (service)', () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    for (const file of ['config.json', 'tokenizer_config.json', 'tokenizer.json']) await writeFile(join(dir, file), '{ "fixture": true }')
     await writeFile(join(dir, 'openvino_model.bin'), 'a')
     const service = await mountService({
       embeddingProvider: 'local', localEmbeddingDevice: 'auto', localEmbeddingLanes: 'cpu:1',
@@ -560,6 +562,8 @@ describe('processing pause (service)', () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-pause-model-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
     await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    for (const file of ['config.json', 'tokenizer_config.json', 'tokenizer.json']) await writeFile(join(dir, file), '{ "fixture": true }')
+    await writeFile(join(dir, 'openvino_model.bin'), 'weights')
     const service = await mountService({
       embeddingProvider: 'local',
       localEmbeddingDevice: 'auto',

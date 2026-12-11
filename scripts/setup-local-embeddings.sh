@@ -48,22 +48,59 @@ fi
 "$venv/bin/pip" install --upgrade pip >/dev/null
 "$venv/bin/pip" install --progress-bar off openvino transformers numpy
 
-if [ ! -f "$model/openvino_model.xml" ]; then
-  echo "exporting Qwen3-Embedding-0.6B to OpenVINO IR at $model"
-  echo "the model is about 1.2 GB; the first run downloads it from Hugging Face"
+validate_model() {
+  "$venv/bin/python" - "$1" <<'MODEL_CHECK'
+import pathlib, sys
+from openvino import Core
+from transformers import AutoTokenizer
+root = pathlib.Path(sys.argv[1])
+for name in ('openvino_model.xml', 'openvino_model.bin', 'tokenizer_config.json'):
+    if not (root / name).is_file() or not (root / name).stat().st_size:
+        sys.exit(1)
+if not ((root / 'tokenizer.json').is_file() or all((root / n).is_file() for n in ('vocab.json', 'merges.txt'))):
+    sys.exit(1)
+Core().read_model(str(root / 'openvino_model.xml'))
+AutoTokenizer.from_pretrained(str(root), local_files_only=True, trust_remote_code=False)
+MODEL_CHECK
+}
+
+if ! validate_model "$model"; then
+  mkdir -p -- "$(dirname -- "$model")"
+  stage="$(mktemp -d -- "$(dirname -- "$model")/.kb-model.XXXXXXXX")"
+  trap 'rm -rf -- "$stage"' EXIT
+  echo "exporting Qwen3-Embedding-0.6B to a staging directory"
   "$venv/bin/pip" install --progress-bar off "optimum[openvino]"
-  mkdir -p "$model"
-  "$venv/bin/optimum-cli" export openvino \
-    --model Qwen/Qwen3-Embedding-0.6B \
-    --task feature-extraction \
-    "$model"
+  "$venv/bin/optimum-cli" export openvino --model Qwen/Qwen3-Embedding-0.6B --task feature-extraction "$stage/model"
+  validate_model "$stage/model"
+  "$venv/bin/python" - "$stage" "$model" <<'PUBLISH_MODEL'
+import fcntl, os, pathlib, sys, tempfile
+stage, target = map(pathlib.Path, sys.argv[1:])
+# Reject a destination containing unrelated files. Never move the profile,
+# a symlink, a home directory, or another application out of the way.
+with (stage.parent / '.kb-model-install.lock').open('a') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    backup = None
+    if target.exists() or target.is_symlink():
+        known = ('openvino_', 'tokenizer', 'config.', 'special_tokens_', 'merges.', 'vocab.', 'added_tokens.', 'generation_config.')
+        if target.is_symlink() or not target.is_dir() or any(not f.is_file() or not f.name.startswith(known) for f in target.iterdir()):
+            sys.exit('The model destination contains other data. Select an empty directory with --model-dir.')
+        backup = pathlib.Path(tempfile.mkdtemp(prefix=target.name+'.previous-', dir=stage.parent)) / 'model'
+        os.rename(target, backup)
+    try:
+        os.rename(stage / 'model', target)
+    except BaseException:
+        if backup is not None: os.rename(backup, target)
+        raise
+    if backup is not None: print('Preserved the previous model at', backup)
+PUBLISH_MODEL
 fi
 
 echo
 echo "runtime: $venv/bin/python"
 echo "model:   $model"
 echo
-echo "The worker tries NPU, then the Intel iGPU, then CPU; the discrete GPU is never used."
+echo "Auto scheduling can use the CPU, Intel GPU, NPU and a qualified discrete GPU in parallel."
+echo "Set localEmbeddingMainGpu to false to keep the discrete GPU out of embedding work."
 echo "Set these in the plugin config if auto-discovery does not find the runtime:"
 echo "  localEmbeddingDevice: auto"
 echo "  ovPython: $venv/bin/python"
