@@ -104,6 +104,7 @@ export interface MultiLaneEmbedderOptions {
 }
 
 export interface MultiLaneLaneStatus {
+  readonly runtime?: IgpuEmbedder['runtime']
   readonly device: string
   readonly backend: 'cuda' | 'openvino'
   readonly enabled: boolean
@@ -834,6 +835,7 @@ export class MultiLaneEmbedder {
         return {
           device: lane.device,
           backend: lane.cuda ? 'cuda' : 'openvino',
+          ...(lane.worker.runtime ? { runtime: lane.worker.runtime } : {}),
           enabled: lane.enabled,
           qualified: this.current(lane),
           calibrated: this.current(lane) && lane.calibrated,

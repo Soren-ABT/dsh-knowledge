@@ -167,6 +167,17 @@ def pick(count: int) -> tuple:
     return name, backends[name]
 
 
+# Only the disposable hardware gate requests runtime provenance. Collect
+# actual affinity inside the worker, including when taskset is unavailable.
+benchmark_runtime = None
+if os.environ.get('DSH_KNOWLEDGE_BENCHMARK_NONCE'):
+    import transformers
+    benchmark_runtime = {
+        'versions': {'python': sys.version.split()[0], 'transformers': transformers.__version__, 'openvino': ov.__version__, 'numpy': np.__version__},
+        'affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else [],
+    }
+
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -178,6 +189,9 @@ for line in sys.stdin:
         name, backend = pick(len(texts))
         vectors = backend.embed(texts)
         reply = {'id': request.get('id'), 'dims': int(vectors.shape[1]), 'device': backend.device}
+        if benchmark_runtime is not None:
+            reply['runtime'] = benchmark_runtime
+            benchmark_runtime = None
         if request.get('format') == 'f32le':
             reply['vectorsF32'] = base64.b64encode(vectors.astype('<f4', copy=False).tobytes()).decode('ascii')
         else:

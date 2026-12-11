@@ -7,7 +7,8 @@ import { readdir, realpath } from 'node:fs/promises'
 import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const [directory, baseId, explicitDatabase, width = '1024'] = process.argv.slice(2)
+const [directory, baseId, explicitDatabase, width = '1024', encoder = process.env.DSH_KNOWLEDGE_EXPECTED_ENCODER] = process.argv.slice(2)
+if (!encoder?.trim()) throw new Error('Supply the expected encoder key after the vector width or set DSH_KNOWLEDGE_EXPECTED_ENCODER')
 const dimensions = Number(width)
 if (!Number.isSafeInteger(dimensions) || dimensions <= 0) throw new Error('Invalid vector width')
 const home = process.env.DSH_HOME?.trim()
@@ -37,6 +38,7 @@ const unexpected = new Set()
 let malformed = 0
 const db = new DatabaseSync(database, { readOnly: true })
 const indexed = new Map()
+let wrongEncoder = 0
 const checked = new Set()
 const duplicates = new Set()
 try {
@@ -71,9 +73,10 @@ try {
   }
   // Scanning vectors by document ID avoids reparsing a large raw body for
   // every chunk. Walk the embeddings once and discard each row immediately.
-  const vectors = db.prepare('SELECT doc_id, embedding FROM chunk WHERE base_id = ? AND embedding IS NOT NULL')
-  for (const { doc_id, embedding } of vectors.iterate(baseId)) {
+  const vectors = db.prepare('SELECT doc_id, embedding, embedding_model FROM chunk WHERE base_id = ? AND embedding IS NOT NULL')
+  for (const { doc_id, embedding, embedding_model } of vectors.iterate(baseId)) {
     if (!checked.has(doc_id)) continue
+    if (embedding_model !== encoder) wrongEncoder++
     if (!(embedding instanceof Uint8Array) || embedding.byteLength !== dimensions * 4) { malformed++; continue }
     const data = new DataView(embedding.buffer, embedding.byteOffset, embedding.byteLength)
     let square = 0
@@ -101,7 +104,7 @@ const report = {
   files: expected.size,
   staleSources: stale.size,
   unexpectedSources: unexpected.size,
-  malformedVectors: malformed,
+  malformedVectors: malformed, wrongEncoder,
   dimensions,
   staleSample: [...stale].slice(0, 5),
   unexpectedSample: [...unexpected].slice(0, 5),
@@ -120,5 +123,5 @@ const report = {
   unembeddedSample: unembedded.slice(0, 5),
 }
 console.log(JSON.stringify(report, null, 2))
-if (!expected.size || stale.size || unexpected.size || malformed || missing.length || duplicates.size || noChunks.length ||
+if (!expected.size || stale.size || unexpected.size || wrongEncoder || malformed || missing.length || duplicates.size || noChunks.length ||
     mismatched.length || unfinished.length || unembedded.length) process.exitCode = 1

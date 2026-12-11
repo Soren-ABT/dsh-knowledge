@@ -705,6 +705,15 @@ export class KnowledgeService extends Service {
   /** Route local embeddings through the Intel iGPU (or the multi-lane pool). */
   private localEmbedder: IgpuEmbedder | MultiLaneEmbedder | undefined
   private activeOcrRequests = 0
+  private benchmarkProof?: string
+
+  benchmarkIdentity() {
+    if (!this.benchmarkProof || this.authMode !== 'none') return undefined
+    const runtime = this.runtimeFor(this.getConfig())
+    return { proof: this.benchmarkProof, commonModelDigest: runtime?.sharedIdentity,
+      encoder: embeddingKey(this.getConfig(), runtime), node: process.versions.node }
+  }
+
   private binding?: EmbeddingRuntime
   private readonly encoderWidths = new Map<string, number>()
 
@@ -1078,6 +1087,12 @@ export class KnowledgeService extends Service {
       this.ctx.logger.error(`knowledge: ${this.storageError.message}`)
     }
     const store = this.store
+    const nonce = process.env.DSH_KNOWLEDGE_BENCHMARK_NONCE
+    if (store?.raw && nonce && /^[0-9a-f]{64}$/.test(nonce)) {
+      const database = await realpath(resolveChunkStorePath(this.baseConfig.chunkStorePath))
+      const info = await stat(database, { bigint: true })
+      this.benchmarkProof = createHash('sha256').update(JSON.stringify([nonce, database, String(info.dev), String(info.ino)])).digest('hex')
+    }
     // Teardown is registered unconditionally: without a store the plugin still
     // answers status/model calls, so a local model worker it started must not
     // outlive it.

@@ -45,6 +45,7 @@ export class IgpuEmbedder {
   private child: ChildProcess | undefined
   private readonly pending = new Map<number, Pending>()
   private lastDevice: string | undefined
+  runtime?: { versions: Record<string, string>; affinity: number[] }
   private sequence = 0
   private incarnation = 0
   private readonly retiring = new Set<Promise<void>>()
@@ -122,6 +123,7 @@ export class IgpuEmbedder {
     })
     child.once('close', () => { this.closed.add(child) })
     this.child = child
+    this.runtime = undefined
     this.incarnation++
     this.lastDevice = undefined
     return child
@@ -129,6 +131,7 @@ export class IgpuEmbedder {
 
   private onLine(line: string): void {
     const message = JSON.parse(line) as {
+      runtime?: IgpuEmbedder['runtime']
       id?: number; needsFullLength?: boolean; vectors?: number[][]; vectorsF32?: string; dims?: number; error?: string; device?: string
     }
     if (!message || !Number.isSafeInteger(message.id)) throw new Error('Invalid embedding worker envelope')
@@ -149,6 +152,7 @@ export class IgpuEmbedder {
         if (message.device !== this.lastDevice) console.error(`[kb-embed] worker device ${message.device}`)
         this.lastDevice = message.device
       }
+      if (message.runtime && process.env.DSH_KNOWLEDGE_BENCHMARK_NONCE) this.runtime = message.runtime
       pending.resolve(vectors)
     }
     clearTimeout(pending.timer)

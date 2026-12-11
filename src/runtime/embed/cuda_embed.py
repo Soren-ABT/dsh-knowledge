@@ -185,6 +185,17 @@ def infer(texts):
     return embed(texts)
 
 
+# Only the disposable hardware gate requests runtime provenance. Collect
+# actual affinity inside the worker, including when taskset is unavailable.
+benchmark_runtime = None
+if os.environ.get('DSH_KNOWLEDGE_BENCHMARK_NONCE'):
+    import transformers
+    benchmark_runtime = {
+        'versions': {'python': sys.version.split()[0], 'transformers': transformers.__version__, 'torch': str(torch.__version__), 'cuda': str(torch.version.cuda), 'device': torch.cuda.get_device_name(0)},
+        'affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else [],
+    }
+
+
 for line in sys.stdin:
     request = {}
     try:
@@ -192,6 +203,9 @@ for line in sys.stdin:
         texts = request["texts"]
         vectors = infer(texts) if texts else []
         reply = {"id": request["id"], "dims": 1024, "device": "GPU.1"}
+        if benchmark_runtime is not None:
+            reply['runtime'] = benchmark_runtime
+            benchmark_runtime = None
         if texts and request.get("format") == "f32le":
             reply["vectorsF32"] = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
         else:

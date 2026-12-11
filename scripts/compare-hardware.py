@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare the two private snapshots and reports from benchmark-hardware.mjs."""
+from collections import Counter
 import argparse
 import hashlib
 import json
@@ -60,11 +61,42 @@ def vectors(arm, report, snapshot):
     return matrix / norms[:, None], keys, model
 
 
+def common_workers(report):
+    workers = report["workers"]
+    devices = ["CPU"] * 5 + ["GPU.0", "NPU"] + (["GPU.1"] if report["arm"] == "A" else [])
+    require(Counter(w["device"] for w in workers) == Counter(devices), "Incorrect worker inventory")
+    cores, shared, counts = [], [], Counter()
+    for worker in workers:
+        device = worker["device"]
+        runtime = worker["runtime"]
+        versions = runtime["versions"]
+        require(worker["texts"] > 0 and versions["python"] and versions["transformers"], "Missing worker contribution or versions")
+        counts[device] += worker["texts"]
+        if device == "GPU.1":
+            require(worker["backend"] == "cuda" and versions["cuda"] and versions["torch"] and versions["device"], "Invalid CUDA worker")
+            continue
+        require(worker["backend"] == "openvino" and versions["openvino"] and versions["numpy"], "Invalid OpenVINO worker")
+        if device == "CPU":
+            ids = runtime["affinity"]
+            require(worker["threads"] == len(ids) == 4 and all(type(n) is int and n >= 0 for n in ids), "Invalid CPU allocation")
+            cores.extend(ids)
+        shared.append((device, runtime))
+    require(len(set(cores)) == 20, "Overlapping CPU affinity")
+    require(counts == report["byDevice"] and sum(counts.values()) == report["texts"], "Worker totals disagree")
+    require(abs(counts["GPU.1"] * 100 / report["texts"] - report["gpu1Percent"]) < 1e-8, "Invalid GPU share")
+    require(report["seconds"] > 0 and max(report["allProgressed"], report["sharedWindows"]) > 0, "No simultaneous progress")
+    for field, rate in [("documents", "documentsPerMinute"), ("chunks", "chunksPerMinute")]:
+        require(abs(report[field] * 60 / report["seconds"] - report[rate]) < 1e-7, "Incorrect throughput")
+    return shared
+
+
 def compare(args):
     a, b = [json.loads(path.read_text(encoding="utf8")) for path in [args.report_a, args.report_b]]
     require(a["manifest"] == b["manifest"] and a["bytes"] == b["bytes"], "Corpora differ")
-    for x, y, field in [(a, b, "buildDigest"), (a, b, "settingsDigest"), (a["quality"], b["quality"], "labelsDigest")]:
+    for x, y, field in [(a, b, "commonModelDigest"), (a, b, "buildDigest"), (a, b, "settingsDigest"), (a["quality"], b["quality"], "labelsDigest")]:
         require(re.fullmatch(r"[0-9a-f]{64}", x.get(field) or "") and x[field] == y.get(field), "Missing or unequal " + field)
+    require(a["nodeVersion"] and a["nodeVersion"] == b["nodeVersion"], "Node versions differ")
+    require(common_workers(a) == common_workers(b), "Worker versions or process CPU affinities differ")
     left, keys, model_a = vectors("A", a, args.snapshot_a)
     right, other, model_b = vectors("B", b, args.snapshot_b)
     require(model_a.rsplit("@", 1)[0] == model_b.rsplit("@", 1)[0], "Logical embedding models differ")
@@ -89,6 +121,7 @@ def compare(args):
     require(len({r["id"] for r in first["rows"]}) == len(first["rows"]) == 40, "Duplicate or missing labels")
     for quality in (first, second):
         rows = quality["rows"]
+        require(all(r["vectorCandidates"] > 0 for r in rows), "Hybrid labels lack vector candidates")
         require(sum(bool(r["rank"]) for r in rows) == quality["hitAt3"] == 40, "Hybrid top-three miss")
         require(abs(sum(1 / r["rank"] for r in rows) / len(rows) - quality["mrr"]) < 1e-10, "Bad MRR")
         require(abs(sum(r["relevant"] for r in rows) / sum(r["expected"] for r in rows) - quality["recallAt3"]) < 1e-10,

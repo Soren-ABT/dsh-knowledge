@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { DEFAULT_LOCAL_MODEL } from './embed.js'
 import type { KnowledgeConfig } from './types.js'
 
 /** Keep the inference binding on the service which owns these workers. */
 export interface EmbeddingRuntime {
   readonly identity: string
+  readonly sharedIdentity?: string
   readonly settings: string
   readonly unchanged: () => boolean
   readonly embed: (texts: readonly string[], priority: 'query' | 'bulk', signal?: AbortSignal) => Promise<number[][]>
@@ -48,6 +49,7 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
   // Worker topology controls scheduling, not the meaning of an embedding.
   // Bind the encoder to the model, tokenizer and exact inference artifacts.
   const hash = createHash('sha256').update(JSON.stringify([config.embeddingProvider, config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL]))
+  const shared = hash.copy()
   for (const { path, stamp } of files) {
     let digest = digests.get(stamp)
     if (!digest) {
@@ -58,9 +60,12 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
       digests.set(stamp, digest)
     }
     hash.update(JSON.stringify([path, digest]))
+    // The primary OpenVINO model and tokenizer must be identical even
+    // when only one benchmark arm also has alternative CUDA weights.
+    if (roots[0] && join(roots[0], basename(path)) === path) shared.update(JSON.stringify([basename(path), digest]))
   }
   if (!unchanged()) throw new Error('Embedding files changed while the local runtime was opening')
-  return { identity: hash.digest('hex'), settings, unchanged }
+  return { identity: hash.digest('hex'), sharedIdentity: shared.digest('hex'), settings, unchanged }
 }
 
 /** Canonicalize the public endpoint. Never persist credentials with a chunk. */

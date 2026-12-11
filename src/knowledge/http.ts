@@ -142,6 +142,10 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       (segments[0] === 'bases' && ['files-batch', 'documents', 'import-directory', 'import-directory-tree', 'import-path', 'source-path', 'reindex'].includes(segments[2] ?? '')))) {
       service.assertProcessingActive?.()
     }
+    const proof = req.headers['x-dsh-benchmark-profile']
+    if (proof !== undefined && proof !== service.benchmarkIdentity?.()?.proof) {
+      throw new AuthError(403, 'forbidden', 'Benchmark profile changed')
+    }
     const body = method === 'GET' ? undefined : await readJson(req, bodyLimitFor(segments))
     // The sender controls the duration of an upload. A revoked session
     // cannot retain authority by keeping a request body open.
@@ -680,9 +684,12 @@ async function route(
   if (segments[0] === 'embeddings' && segments[1] === 'status' && method === 'GET') {
     const status = service.embeddingStatus()
     // Worker stderr, paths and probe diagnostics can contain local paths.
-    if (user.permissions.includes('settings')) return status
+    if (user.permissions.includes('settings')) {
+      if (query.get('benchmark') === '1') return { ...status, benchmark: service.benchmarkIdentity?.() }
+      return status
+    }
     return { ...status, modelDir: undefined, lanes: status.lanes?.map(
-      ({ modelDir: _path, lastError: _error, blockedReason: _reason, ...publicLane }) => publicLane,
+      ({ modelDir: _path, runtime: _runtime, lastError: _error, blockedReason: _reason, ...publicLane }) => publicLane,
     ) }
   }
   // Park/resume the discrete-GPU embedding lane while interactive OCR/models

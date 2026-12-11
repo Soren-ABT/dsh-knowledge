@@ -41,6 +41,10 @@ const temp = await realpath(tmpdir())
 assert(process.env.DSH_HOME && home.startsWith(temp + sep), 'DSH_HOME must be a dedicated disposable home under the temporary directory')
 const database = await realpath(join(home, 'storages', 'knowledge-chunks.sqlite'))
 assert(database.startsWith(home + sep), 'SQLite must be inside the disposable home')
+const nonce = process.env.DSH_KNOWLEDGE_BENCHMARK_NONCE
+if (!/^[0-9a-f]{64}$/.test(nonce ?? '')) throw new Error('Start the disposable server and this client with the same fresh 32-byte benchmark nonce')
+const info = await stat(database, { bigint: true })
+const proof = sha(JSON.stringify([nonce, database, String(info.dev), String(info.ino)]))
 if (snapshot) {
   assert(isAbsolute(snapshot), 'Supply an absolute path to a new private SQLite snapshot')
   await (await open(snapshot, 'wx', 0o600)).close()
@@ -49,7 +53,7 @@ const db = new DatabaseSync(database, { readOnly: true })
 const rpc = async (path, method = 'GET', body) => {
   const response = await fetch('http://127.0.0.1:3098/knowledge' + path, {
     method, redirect: 'error', signal: AbortSignal.timeout(480_000),
-    headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
+    headers: { 'content-type': 'application/json', 'x-dsh-benchmark-profile': proof, 'x-dsh-knowledge-management': '1' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const result = await response.json()
@@ -65,15 +69,22 @@ const create = async suffix => {
   bases.set(id, label)
   return encodeURIComponent(id)
 }
-const status = () => rpc('/embeddings/status')
+const status = async () => {
+  const result = await rpc('/embeddings/status?benchmark=1')
+  if (result.benchmark?.proof !== proof) throw new Error('Server does not own the selected scratch database')
+  return result
+}
 // Bind this run to the installed plugin and to the actual effective configuration.
 async function provenance() {
+  const { benchmark } = await status()
+  assert.match(benchmark.commonModelDigest, /^[a-f0-9]{64}$/, 'Missing common embedding artifacts')
+  assert.equal(benchmark.node, process.versions.node, 'Run the server and driver with the same Node version')
   const plugin = await realpath(fileURLToPath(new URL('../', import.meta.url)))
   const profiles = join(home, 'profiles')
   const installed = await Promise.all((await readdir(profiles)).map(name =>
     realpath(join(profiles, name, 'node_modules', 'dsh-knowledge')).catch(() => null)))
   assert.deepEqual(installed.filter(Boolean), [plugin], 'Use the benchmark script of the only installed knowledge plugin')
-  const files = ['knowledge/index.js', 'knowledge/embed-process.mjs', 'runtime/embed/ov_embed.py',
+  const files = ['knowledge/index.js', 'knowledge/embed-process.mjs', 'knowledge/lexical-worker.mjs', 'runtime/embed/ov_embed.py',
     'runtime/embed/cuda_embed.py', 'runtime/embed/cuda_qwen.py']
   const hashes = await Promise.all(files.map(async file => sha(await readFile(join(plugin, 'lib', file)))))
   const config = await rpc('/config')
@@ -82,7 +93,7 @@ async function provenance() {
   // Hash only. Never echo credentials, user paths or other configuration values.
   const settings = Object.keys(config).sort().filter(key => key !== 'localEmbeddingMainGpu')
     .map(key => [key, config[key]])
-  return { buildDigest: sha(JSON.stringify(hashes)), settingsDigest: sha(JSON.stringify(settings)) }
+  return { commonModelDigest: benchmark.commonModelDigest, nodeVersion: benchmark.node, buildDigest: sha(JSON.stringify(hashes)), settingsDigest: sha(JSON.stringify(settings)) }
 }
 const elapsed = start => (performance.now() - start) / 1000
 function topology({ lanes, modelDir: defaultDir }) {
@@ -93,7 +104,15 @@ function topology({ lanes, modelDir: defaultDir }) {
   for (const device of ['NPU', 'GPU.0']) assert.equal(lanes.filter(l => l.device === device && l.backend === 'openvino').length, 1)
   assert.equal(lanes.filter(l => l.device === 'GPU.1' && l.backend === 'cuda').length, arm === 'A' ? 1 : 0, 'Expected native Blackwell CUDA in A only')
   assert(lanes.every(l => l.enabled && l.qualified && l.calibrated), 'Worker offline or uncalibrated')
-  return lanes.map(({ device, backend, threads, modelDir }) => [device, backend, threads, modelDir ?? defaultDir])
+  const cpus = lanes.filter(l => l.device === 'CPU').map(l => l.runtime?.affinity)
+  assert(cpus.every(ids => ids?.length === 4 && ids.every(id => Number.isSafeInteger(id) && id >= 0))
+    && new Set(cpus.flat()).size === 20, 'CPU workers must report 20 distinct cores from the running processes')
+  for (const lane of lanes) {
+    const versions = lane.runtime?.versions
+    assert(versions?.python && versions.transformers &&
+      (lane.backend === 'cuda' ? versions.torch && versions.cuda && versions.device : versions.openvino && versions.numpy), 'Missing worker provenance')
+  }
+  return lanes.map(({ device, backend, threads, modelDir, runtime }) => [device, backend, threads, modelDir ?? defaultDir, runtime])
 }
 
 // A labeled search exercises the actual hybrid engine on each hardware arm.
@@ -115,8 +134,10 @@ async function labeledSearch() {
   for (const { id, query, expected } of questions) {
     const result = await rpc('/search', 'POST', { baseId: decodeURIComponent(base), query, mode: 'hybrid', topK: 3 })
     assert(result.retrieval?.vector.succeeded && result.retrieval?.lexical.succeeded, 'Hybrid retrieval degraded for ' + id)
+    const vectorCandidates = result.retrieval.vector.returnedCount
+    assert(vectorCandidates > 0, 'Hybrid query received no vector candidates for ' + id)
     const titles = result.hits.map(hit => hit.documentTitle)
-    rows.push({ id, rank: titles.findIndex(title => expected.includes(title)) + 1,
+    rows.push({ id, vectorCandidates, rank: titles.findIndex(title => expected.includes(title)) + 1,
       relevant: expected.filter(title => titles.includes(title)).length, expected: expected.length })
   }
   return { labelsDigest, questions: rows.length, hitAt3: rows.filter(row => row.rank).length,
@@ -125,6 +146,7 @@ async function labeledSearch() {
 }
 
 try {
+  await status() // Read-only challenge before the first mutation, even against an older server.
   assert.equal((await rpc('/auth/status')).mode, 'none', 'This benchmark requires an isolated trusted-local profile')
   assert.equal((await rpc('/bases')).length, 0, 'Use a fresh empty scratch profile')
   assert.equal(db.prepare('SELECT count(*) AS n FROM document').get().n, 0)
@@ -147,9 +169,11 @@ try {
     return rows[0].embedding_model
   }
   const embeddingModel = model(warm)
+  assert.equal(embeddingModel, (await status()).benchmark.encoder, 'Wrong encoder at warmup')
   const quality = await labeledSearch()
   console.error(JSON.stringify({ hitAt3: quality.hitAt3, questions: quality.questions, mrr: quality.mrr }))
   const initial = await status()
+  assert.equal(initial.benchmark.encoder, embeddingModel)
   assert.deepEqual(topology(initial), signature)
   const base = await create('corpus')
   const start = performance.now()
@@ -159,6 +183,9 @@ try {
   let sampleAt = 0
   let samples = 0
   let allProgressed = 0
+  let sharedWindows = 0
+  let windowStart = 0
+  let anchor = initial.lanes.map(lane => lane.completed)
   let previous = initial.lanes.map(lane => lane.completed)
   do {
     current = await rpc('/import-directory/' + encodeURIComponent(job.jobId))
@@ -170,6 +197,13 @@ try {
       assert.deepEqual(topology(sample), signature, 'Worker pool changed during the run')
       assert(lanes.every((lane, i) => lane.completed >= previous[i]), 'A worker counter reset')
       if (lanes.every((lane, i) => lane.completed > previous[i])) allProgressed++
+      // A CPU forward pass can outlast a two-second sample in the
+      // main-disabled arm. Also count non-overlapping 30-second windows.
+      if (elapsed(start) - windowStart >= 30) {
+        if (lanes.every((lane, i) => lane.completed > anchor[i])) sharedWindows++
+        windowStart = elapsed(start)
+        anchor = lanes.map(lane => lane.completed)
+      }
       previous = lanes.map(lane => lane.completed)
       samples++
       sampleAt = elapsed(start) + 1.8
@@ -191,6 +225,7 @@ try {
   assert.deepEqual(await inventory(), manifest, 'Corpus changed during the run')
   assert.deepEqual(await provenance(), identity, 'Build or configuration changed')
   assert.deepEqual(topology(final), signature)
+  assert.equal(final.benchmark.encoder, embeddingModel)
   assert.equal(model(base), embeddingModel, 'Embedding identity changed after warm-up')
   assert(final.lanes.every((lane, i) => lane.completed >= previous[i]), 'A worker counter reset')
   const byDevice = {}
@@ -200,16 +235,17 @@ try {
     const texts = lane.completed - old.completed
     assert(texts > 0, 'Worker did not contribute: ' + lane.device)
     byDevice[lane.device] = (byDevice[lane.device] ?? 0) + texts
-    return { device: lane.device, backend: lane.backend, threads: lane.threads, texts, cosine: lane.cosine }
+    return { device: lane.device, backend: lane.backend, runtime: lane.runtime, threads: lane.threads, texts, cosine: lane.cosine }
   })
   const total = Object.values(byDevice).reduce((sum, n) => sum + n, 0)
   if (snapshot) await backup(db, snapshot)
   console.log(JSON.stringify({ arm, baseId: decodeURIComponent(base), quality, ...identity, ...manifest, ...counts, seconds, documentsPerMinute: counts.documents * 60 / seconds,
     chunksPerMinute: counts.chunks * 60 / seconds, gpu1Percent: (byDevice['GPU.1'] ?? 0) * 100 / total,
-    embeddingModel, texts: total, samples, allProgressed, byDevice, workers }, null, 2))
+    embeddingModel, texts: total, samples, allProgressed, sharedWindows, byDevice, workers }, null, 2))
 } finally {
   db.close()
   if (bases.size) {
+    await status()
     for (const { id, name: label } of await rpc('/bases')) {
       if (bases.get(id) === label) await rpc('/bases/' + encodeURIComponent(id), 'DELETE')
     }
