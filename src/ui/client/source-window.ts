@@ -77,3 +77,38 @@ export function pageAtOffset(offsets: readonly number[], marker: number): number
   }
   return low
 }
+
+/** Include every visible page, even when a narrow pane fits many landscape
+ * pages, plus a small overscan for wheel and keyboard scrolling. */
+export function visiblePages(layout: PageStripLayout, top: number, height: number): { start: number; end: number } {
+  const first = pageAtOffset(layout.offsets, top)
+  const last = pageAtOffset(layout.offsets, top + Math.max(0, height))
+  return {
+    start: Math.max(0, first - PAGE_WINDOW_RADIUS),
+    end: Math.min(layout.offsets.length - 1, last + PAGE_WINDOW_RADIUS),
+  }
+}
+
+/** Keep the same point of the same page under the reading marker after a
+ * sidebar resize or learning the dimensions of a preceding page. */
+export function restorePageMarker(before: PageStripLayout, after: PageStripLayout, marker: number): number {
+  const page = pageAtOffset(before.offsets, marker)
+  const within = marker - before.offsets[page]!
+  const oldHeight = Math.max(1, before.heights[page]! - PAGE_GAP)
+  const newHeight = after.heights[page]! - PAGE_GAP
+  return after.offsets[page]! + Math.min(1, within / oldHeight) * newHeight + Math.max(0, within - oldHeight)
+}
+
+/** Center a short highlight. For a long highlight keep its beginning visible. */
+export function citationTop(layout: PageStripLayout, page: number, height: number, boxes: readonly { y: number; h: number }[]): number {
+  const top = layout.offsets[clampPage(page, layout.offsets.length)]!
+  if (boxes.length === 0) return top
+  const scale = layout.heights[clampPage(page, layout.offsets.length)]! - PAGE_GAP
+  let start = 1
+  let end = 0
+  for (const box of boxes) {
+    start = Math.min(start, box.y)
+    end = Math.max(end, box.y + box.h)
+  }
+  return Math.max(0, top + start * scale - Math.max(12, (height - (end - start) * scale) / 2))
+}

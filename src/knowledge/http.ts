@@ -1318,8 +1318,10 @@ async function route(
         // Bound the page: an unbounded limit asks SQLite for every chunk at once.
         const limit = strictIntQuery(query, 'limit', 1, 10_000) ?? 2_000
         const offset = strictIntQuery(query, 'offset', 0, 10_000_000) ?? 0
+        const chunkId = query.get('chunkId') ?? undefined
+        if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
         return service
-          .listChunks(documentId, limit, offset)
+          .listChunks(documentId, limit, offset, chunkId)
           .map(chunk => withEmbeddings ? chunk : (({ embedding: _embedding, ...rest }) => rest)(chunk))
       }
       if (segments[2] === 'reindex' && method === 'POST') {

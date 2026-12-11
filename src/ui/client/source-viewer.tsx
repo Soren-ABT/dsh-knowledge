@@ -5,7 +5,7 @@
  * chunk list routes that already exist.
  * @module dsh-knowledge/client/source-viewer
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 const TAB_ID = 'dsh-knowledge-source'
@@ -28,11 +28,11 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-setup-banner button:disabled{opacity:.6;cursor:default}
 .kb-original-page{position:relative;margin:0 auto 14px;background:#fff;box-shadow:0 1px 4px #0002;overflow:hidden}
 .kb-original-page img{position:absolute;inset:0;display:block;width:100%;height:100%}
-.kb-original-scroll{overflow-y:auto;height:calc(100vh - 150px);min-height:320px;padding:12px 12px 24px;background:#f4f4f5}
+.kb-original-scroll{overflow:auto;flex:1;min-height:0;padding:12px 12px 24px;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable;background:#f4f4f5}
 .kb-original-placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;font:12px/1.6 system-ui,sans-serif;background:#fff}
-.kb-original-box{position:absolute;background:#f5cb5566;border:1px solid #ce9b13;pointer-events:none}
+.kb-original-box{position:absolute;box-sizing:border-box;background:#f5cb5566;border:1px solid #ce9b13;pointer-events:none}
 .kb-original-note{margin:10px 14px;padding:8px 10px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font:12px/1.6 system-ui,sans-serif}
-.kb-original-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;font:12px/1.6 system-ui,sans-serif;border-bottom:1px solid #8882}
+.kb-original-bar{display:flex;flex-wrap:wrap;flex:none;align-items:center;gap:8px;padding:8px 14px;font:12px/1.6 system-ui,sans-serif;border-bottom:1px solid #8882}
 .kb-original-bar button{padding:2px 8px;border:1px solid #8884;border-radius:4px;background:#8881;cursor:pointer}
 .kb-original-bar button:disabled{opacity:.5;cursor:default}
 .kb-line-badge{position:absolute;left:-44px;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
@@ -108,7 +108,7 @@ export function locateChunk(text: string, chunkText: string): { start: number; e
 
 import { renderMarkdown } from './source-markdown.js'
 import { quoteBefore } from './citation-quote.js'
-import { clampPage, pageAtOffset, pageStripLayout, pageWindow } from './source-window.js'
+import { citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 
 export function KnowledgeSource(props: SourceProps): React.ReactElement {
   const info = props.useTabInfo()
@@ -127,8 +127,11 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
     let cancelled = false
     void (async () => {
       try {
-        const document = await fetchJson<DocumentResponse>(`/knowledge/documents/${encodeURIComponent(target.docId)}?includeChunks=false&rawTextLimit=5000000`)
-        const chunks = await fetchJson<ChunkResponse[]>(`/knowledge/documents/${encodeURIComponent(target.docId)}/chunks?includeEmbeddings=false&limit=2000`)
+        const path = `/knowledge/documents/${encodeURIComponent(target.docId)}`
+        const [document, chunks] = await Promise.all([
+          fetchJson<DocumentResponse>(`${path}?includeChunks=false&rawTextLimit=5000000`),
+          target.chunkId === undefined ? [] : fetchJson<ChunkResponse[]>(`${path}/chunks?includeEmbeddings=false&chunkId=${encodeURIComponent(target.chunkId)}`),
+        ])
         if (cancelled) return
         setDoc(document)
         setChunk(chunks.find(entry => entry.id === target.chunkId))
@@ -170,7 +173,7 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
     <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <header style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid #8883' }}>
         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</strong>
-        {view !== undefined && <small style={{ opacity: .65 }}>Lines {view.lineStart}–{view.lineEnd}</small>}
+        {view?.located && <small style={{ opacity: .65 }}>Lines {view.lineStart}–{view.lineEnd}</small>}
         <a href={href} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto', fontSize: 12 }}>Open original</a>
       </header>
       {error !== undefined && <p style={{ padding: 12, color: '#b91c1c' }}>{error}</p>}
@@ -179,7 +182,7 @@ export function KnowledgeSource(props: SourceProps): React.ReactElement {
       {view !== undefined && (
         <div style={{ overflow: 'auto', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif', color: '#111' }}>
           {view.blocks.map((block, index) => {
-            const cited = block.end >= view.lineStart && block.start <= view.lineEnd
+            const cited = view.located && block.end >= view.lineStart && block.start <= view.lineEnd
             const first = cited && (index === 0 || !(view.blocks[index - 1]!.end >= view.lineStart && view.blocks[index - 1]!.start <= view.lineEnd))
             return (
               <div
@@ -265,12 +268,18 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, active, box
 export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
   const info = useTabInfo()
   const params = (info.tab.navigation.params ?? {}) as OriginalParams
+  return <CitationDocument key={JSON.stringify([params.href, params.page, params.chunkId])} params={params} />
+}
+
+function CitationDocument({ params }: { params: OriginalParams }): React.ReactElement {
   const target = params.href === undefined ? undefined : parseTarget(params.href)
   const docId = target?.docId
   const requestedPage = params.page ?? target?.page
   const chunkId = params.chunkId ?? target?.chunkId
   const [view, setView] = useState<CitationViewResponse | undefined>()
   const [displayPage, setDisplayPageState] = useState(0)
+  const [mounted, setMounted] = useState({ start: 0, end: 0 })
+  const [showText, setShowText] = useState(false)
   const [ratios, setRatios] = useState<Record<number, number>>({})
   const [pageWidth, setPageWidth] = useState(0)
   const [error, setError] = useState<string | undefined>()
@@ -296,6 +305,7 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
         setView(next)
         displayPageRef.current = next.page
         setDisplayPageState(next.page)
+        setMounted(pageWindow(next.page, next.pageCount))
         pendingScrollPage.current = next.page
       })
       .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
@@ -309,14 +319,27 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
     [pageCount, pageWidth, ratios, fallbackRatio],
   )
   const layoutRef = useRef(layout)
-  layoutRef.current = layout
+  const onScroll = useCallback((): void => {
+    const container = scroller.current
+    if (container === null) return
+    const top = container.scrollTop - 12 // strip padding
+    const height = container.clientHeight
+    const current = layoutRef.current
+    const range = visiblePages(current, top, height)
+    setMounted(old => old.start === range.start && old.end === range.end ? old : range)
+    const next = pageAtOffset(current.offsets, top + height * 0.35)
+    if (next === displayPageRef.current) return
+    displayPageRef.current = next
+    setDisplayPageState(next)
+  }, [])
 
-  // Re-measure the strip when the side panel is resized. The page wrappers use
-  // CSS aspect-ratio, so only the scroll offsets depend on this width.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = scroller.current
     if (container === null || view === undefined) return
-    const measure = (): void => { setPageWidth(Math.max(0, container.clientWidth - 24)) }
+    const measure = (): void => {
+      setPageWidth(Math.max(0, container.clientWidth - 24))
+      if (pageWidth > 0) onScroll()
+    }
     measure()
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', measure)
@@ -325,73 +348,72 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
     const observer = new ResizeObserver(measure)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [view])
+  }, [view, pageWidth, onScroll, showText])
 
-  const applyDisplayPage = useCallback((next: number): void => {
-    if (next === displayPageRef.current) return
-    displayPageRef.current = next
-    setDisplayPageState(next)
-  }, [])
-
-  const scrollToPage = useCallback((index: number): void => {
+  const toCitation = useCallback((): void => {
     const container = scroller.current
-    if (container === null) return
-    const offset = layoutRef.current.offsets[index] ?? 0
-    container.scrollTop = Math.max(0, offset - 8)
-  }, [])
+    if (container === null || view === undefined) return
+    container.scrollTop = citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0)
+    onScroll()
+  }, [view, onScroll])
 
-  useEffect(() => {
-    if (view === undefined || pageWidth <= 0 || pendingScrollPage.current === undefined) return
-    const targetPage = pendingScrollPage.current
-    pendingScrollPage.current = undefined
-    scrollToPage(targetPage)
-  }, [view, pageWidth, scrollToPage])
+  useLayoutEffect(() => {
+    const container = scroller.current
+    if (container === null || view === undefined || pageWidth <= 0) return
+    const previous = layoutRef.current
+    layoutRef.current = layout
+    if (pendingScrollPage.current !== undefined) {
+      pendingScrollPage.current = undefined
+      toCitation()
+    } else if (previous !== layout) {
+      const marker = container.clientHeight * 0.35 - 12
+      if (container.scrollTop > 0) {
+        container.scrollTop = restorePageMarker(previous, layout, container.scrollTop + marker) - marker
+      }
+      onScroll()
+    }
+  }, [layout, view, pageWidth, toCitation, onScroll, showText])
 
   const onRatio = useCallback((page: number, ratio: number): void => {
     if (!Number.isFinite(ratio) || ratio <= 0) return
     setRatios(current => current[page] === ratio ? current : { ...current, [page]: ratio })
   }, [])
 
-  const goTo = (next: number): void => {
-    if (view === undefined) return
-    const bounded = clampPage(next, view.pageCount)
-    applyDisplayPage(bounded)
-    scrollToPage(bounded)
-  }
-  const onScroll = (): void => {
-    const container = scroller.current
-    if (container === null || view === undefined) return
-    const marker = container.scrollTop + container.clientHeight * 0.35
-    applyDisplayPage(pageAtOffset(layoutRef.current.offsets, marker))
-  }
   if (error !== undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p></section>
   }
   if (view === undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>Loading original page…</section>
   }
-  const mounted = pageWindow(displayPage, pageCount)
+  if (view.kind === 'unsupported' || view.imageUrl === undefined || showText) {
+    const url = new URL(params.href!, window.location.origin)
+    if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
+    return (
+      <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        {showText && <div className="kb-original-bar"><button type="button" onClick={() => {
+          pendingScrollPage.current = view.page
+          setShowText(false)
+        }}>Back to original</button></div>}
+        <KnowledgeSource useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
+      </section>
+    )
+  }
   const topSpacer = layout.offsets[mounted.start] ?? 0
   const mountedEnd = (layout.offsets[mounted.end] ?? 0) + (layout.heights[mounted.end] ?? 0)
   const bottomSpacer = Math.max(0, layout.total - mountedEnd)
   return (
-    <section style={{ minHeight: '100%' }}>
+    <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div className="kb-original-bar">
-        <span style={{ fontWeight: 600 }}>{(params.title ?? 'Original').replace(/,\s*p\.\s*\d+$/i, '')}</span>
+        <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{(params.title ?? 'Original').replace(/,\s*p\.\s*\d+$/i, '')}</span>
         <span style={{ opacity: .7 }}>Page {displayPage + 1} of {Math.max(1, view.pageCount)}</span>
-        <button type="button" disabled={displayPage <= 0} onClick={() => goTo(displayPage - 1)}>Prev</button>
-        <button type="button" disabled={displayPage + 1 >= view.pageCount} onClick={() => goTo(displayPage + 1)}>Next</button>
+        <button type="button" onClick={toCitation}>Return to citation</button>
+        <button type="button" onClick={() => setShowText(true)}>Extracted text</button>
         {target !== undefined && <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
       </div>
-      {(view.kind === 'scan' || view.kind === 'no-match' || view.kind === 'unsupported') && view.reason !== undefined && (
+      {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
         <p className="kb-original-note">{view.reason}</p>
       )}
-      {view.kind === 'unsupported' || view.imageUrl === undefined ? (
-        <p style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .75 }}>
-          This format has no page image. Use the cited source link to read the extracted text.
-        </p>
-      ) : (
-        <div ref={scroller} className="kb-original-scroll" onScroll={onScroll}>
+      <div ref={scroller} className="kb-original-scroll" role="region" aria-label="Original document" tabIndex={0} onScroll={onScroll}>
           {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden />}
           {Array.from({ length: mounted.end - mounted.start + 1 }, (_, offset) => {
             const page = mounted.start + offset
@@ -416,8 +438,7 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
             )
           })}
           {bottomSpacer > 0 && <div style={{ height: bottomSpacer }} aria-hidden />}
-        </div>
-      )}
+      </div>
     </section>
   )
 }
@@ -448,12 +469,13 @@ export function installKnowledgeSource(ctx: Context): void {
           // cited passage can be highlighted on the original page.
           const previous = anchor.previousElementSibling
           const chunkAnchor = previous instanceof HTMLAnchorElement ? previous.closest('a[href*="chunk="]') : null
-          const chunkTarget = chunkAnchor === null ? undefined : parseTarget(chunkAnchor.getAttribute('href') ?? '')
+          const adjacent = chunkAnchor === null ? undefined : parseTarget(chunkAnchor.getAttribute('href') ?? '')
+          const chunkTarget = adjacent?.docId === target.docId ? adjacent : undefined
           try {
             sidebar.openTab(ORIGINAL_TAB_ID, {
               params: {
                 href: target.href,
-                title: (chunkAnchor?.textContent ?? anchor.textContent ?? 'Original').trim() || 'Original',
+                title: ((chunkTarget && chunkAnchor?.textContent) ?? anchor.textContent ?? 'Original').trim() || 'Original',
                 ...(chunkTarget?.chunkId !== undefined ? { chunkId: chunkTarget.chunkId } : {}),
                 ...(target.page !== undefined ? { page: target.page } : {}),
               },
@@ -466,7 +488,10 @@ export function installKnowledgeSource(ctx: Context): void {
           return
         }
         try {
-          sidebar.openTab(TAB_ID, { params: { href: target.href, title: anchor.textContent ?? 'Knowledge source' } })
+          const href = new URL(target.href)
+          const quote = target.quote ?? quoteBefore(anchor as HTMLAnchorElement)
+          if (quote !== undefined) href.searchParams.set('quote', quote)
+          sidebar.openTab(ORIGINAL_TAB_ID, { params: { href: href.href, title: anchor.textContent ?? 'Knowledge source' } })
         } catch {
           window.open(target.href, '_blank', 'noopener,noreferrer')
         }
@@ -484,7 +509,9 @@ export function installKnowledgeSource(ctx: Context): void {
       const ensureOriginalLinks = (): void => {
         for (const anchor of document.querySelectorAll('a[href*="/knowledge/documents/"][href*="chunk="]')) {
           try {
+            if (anchor.hasAttribute('data-knowledge-source-external')) continue
             const url = new URL((anchor as HTMLAnchorElement).href)
+            if (parseTarget(url.href) === undefined) continue
             url.searchParams.delete('chunk')
             const plain = url.toString()
             const quote = quoteBefore(anchor as HTMLAnchorElement)

@@ -144,6 +144,10 @@ describe('OCR page boundaries -> citation page', () => {
     expect(pageTwo!.text).not.toContain('<!-- page')
     expect(knowledge.getDocument(doc.id).rawText ?? '').not.toContain('<!-- page')
 
+    // A direct lookup must work past any preview pagination limit and
+    // cannot be used with a visible document to obtain another file's chunk.
+    expect(knowledge.listChunks(doc.id, 1, 0, pageTwo!.id)).toEqual([pageTwo])
+    expect(knowledge.listChunks('other-file', 1, 0, pageTwo!.id)).toEqual([])
     const view = await knowledge.getCitationView(doc.id, pageTwo!.id)
     expect(view.page).toBe(1)
     expect(view.pageCount).toBe(2)

@@ -5555,7 +5555,11 @@ export class KnowledgeService extends Service {
     return { moved, from, to: target }
   }
 
-  listChunks(documentId: string, limit?: number, offset?: number): KnowledgeChunk[] {
+  listChunks(documentId: string, limit?: number, offset?: number, chunkId?: string): KnowledgeChunk[] {
+    if (chunkId !== undefined) {
+      const chunk = this.requireStore().getChunk(chunkId)
+      return chunk?.docId === documentId ? [chunk] : []
+    }
     // Bounded SQL read (LIMIT/OFFSET) on the SQLite-backed store.
     const start = clampInt(offset ?? 0, 0, Number.MAX_SAFE_INTEGER, 0)
     const count = limit === undefined ? undefined : clampInt(limit, 0, Number.MAX_SAFE_INTEGER, 0)
@@ -5749,7 +5753,7 @@ export class KnowledgeService extends Service {
     // can recover it. Matching that sentence is far more precise than matching
     // the page-sized chunk that also contains unrelated table rows.
     const wanted = quote !== undefined && quote.trim() !== '' ? quote.trim().slice(0, 2_000) : chunkText
-    const spanPage = chunk?.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex
+    const spanPage = chunk?.docId === documentId ? chunk.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex : undefined
     const requested = pageIndex ?? spanPage ?? 0
     await this.acquireRawRead()
     let raw: Awaited<ReturnType<KnowledgeService['getRawFile']>>
@@ -5817,7 +5821,7 @@ export class KnowledgeService extends Service {
     let page = Math.max(0, Math.min(first.pageCount - 1, requested))
     let match: CitationMatch = matchCitation(first, wanted)
     // Only an initial citation click (no explicit page) searches other pages.
-    // Prev/Next pass a page and must show that page, never snap back to a match.
+    // Explicit page links should never snap back to a different match.
     if (pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
       // Search outward from the cited page in both directions, nearest page
       // first, under one total budget (the current page counts toward it).

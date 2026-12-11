@@ -1,7 +1,7 @@
 /**
  * The continuous Original viewer windows its page strip instead of mounting
  * every page image. These tests pin the geometry that keeps the scrollbar and
- * Prev/Next landing on the right page, plus the source contract that the strip
+ * citation landing on the right passage, plus the source contract that the strip
  * is windowed and memoized.
  */
 import { readFile } from 'node:fs/promises'
@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PAGE_GAP,
   PAGE_WINDOW_RADIUS,
-  clampPage,
+  clampPage, citationTop, restorePageMarker, visiblePages,
   pageAtOffset,
   pageHeight,
   pageStripLayout,
@@ -49,6 +49,21 @@ describe('original page strip geometry', () => {
     expect(pageAtOffset([], 100)).toBe(0)
   })
 
+  it('covers the entire viewport on a tall narrow display, including the last page', () => {
+    const layout = pageStripLayout(50, 200, () => 4)
+    expect(visiblePages(layout, 640, 960)).toEqual({ start: 8, end: 27 })
+    expect(visiblePages(layout, layout.total - 120, 120)).toEqual({ start: 46, end: 49 })
+  })
+
+  it('keeps a highlight in place across late image loads and a resize', () => {
+    const initial = pageStripLayout(10, 200, () => 1)
+    const actual = pageStripLayout(10, 400, page => page === 0 ? 2 : 1)
+    expect(restorePageMarker(initial, actual, 428 + 160)).toBe(628 + 320)
+    expect(citationTop(actual, 2, 200, [{ y: 0.75, h: 0.1 }])).toBe(628 + 220)
+    expect(citationTop(actual, 2, 100, [{ y: 0.25, h: 0.6 }])).toBe(628 + 88)
+    expect(citationTop(actual, 2, 100, [])).toBe(628)
+  })
+
   it('keeps a sane height for missing or invalid image dimensions', () => {
     expect(pageHeight(0, 2)).toBe(PAGE_GAP)
     expect(pageHeight(100, 0)).toBe(100 + PAGE_GAP)
@@ -60,7 +75,7 @@ describe('original viewer source contract', () => {
   it('windows, unmounts off-window pages, memoizes pages and dedupes setDisplayPage', async () => {
     const source = await readFile(new URL('../src/ui/client/source-viewer.tsx', import.meta.url), 'utf8')
     expect(source).toContain('const OriginalPage = React.memo(')
-    expect(source).toContain('const mounted = pageWindow(displayPage, pageCount)')
+    expect(source).toContain('visiblePages(current, top, height)')
     expect(source).toContain('topSpacer')
     expect(source).toContain('bottomSpacer')
     expect(source).toContain('if (next === displayPageRef.current) return')
