@@ -326,7 +326,7 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
   return (
     <section style={{ minHeight: '100%' }}>
       <div className="kb-original-bar">
-        <span style={{ fontWeight: 600 }}>{params.title ?? 'Original'}</span>
+        <span style={{ fontWeight: 600 }}>{(params.title ?? 'Original').replace(/,\s*p\.\s*\d+$/i, '')}</span>
         <span style={{ opacity: .7 }}>Page {displayPage + 1} of {Math.max(1, view.pageCount)}</span>
         <button type="button" disabled={displayPage <= 0} onClick={() => goTo(displayPage - 1)}>Prev</button>
         <button type="button" disabled={displayPage + 1 >= view.pageCount} onClick={() => goTo(displayPage + 1)}>Next</button>
