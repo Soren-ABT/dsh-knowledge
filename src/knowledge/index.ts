@@ -7244,19 +7244,15 @@ export class KnowledgeService extends Service {
 
   /**
    * Load the account's existing storage into the ledger once. A caller-supplied
-   * `seedBytes` avoids the `usageOverview` scan and is the value that was just
-   * read from that same view; `Math.max` keeps it from lowering a total that a
-   * concurrent job already charged.
+   * seed is a startup snapshot only. Later usage scans include unfinished
+   * placeholders whose full bytes will be reserved at commit. Merging those
+   * scans into a live or initializing ledger charges the same bytes twice.
    */
   private async seedStorageQuotaLedger(ledger: StorageQuotaLedger, userId: string, seedBytes?: number): Promise<void> {
-    if (seedBytes !== undefined) ledger.usedBytes = Math.max(ledger.usedBytes, seedBytes)
     if (ledger.seeded) return
-    if (ledger.seed !== undefined) {
-      await ledger.seed
-      if (seedBytes !== undefined) ledger.usedBytes = Math.max(ledger.usedBytes, seedBytes)
-      return
-    }
+    if (ledger.seed !== undefined) return ledger.seed
     if (seedBytes !== undefined) {
+      ledger.usedBytes = Math.max(ledger.usedBytes, seedBytes)
       ledger.seeded = true
       return
     }
@@ -7671,10 +7667,7 @@ export class KnowledgeService extends Service {
       }
       // Record exactly what this committed generation paid, so a later delete or
       // replace credits the ledger without recomputing bytes that were never
-      // charged. Only a successful charge writes the marker; a failed commit
-      // after a successful reservation leaves the bytes charged (conservative:
-      // the account is never over-admitted, only temporarily short-changed
-      // until the next restart reseeds from storage).
+      // charged. Only a successful charge writes the marker.
       quotaMarker = { quotaUserId: input.quota.userId, quotaChargedBytes: actualBytes }
     }
     // `half` carries the crash-resumable `incomplete` marker written before
@@ -7693,7 +7686,14 @@ export class KnowledgeService extends Service {
         : {}),
       updatedAt: Date.now(),
     }
-    await store.commitDocumentGeneration(document, chunks)
+    try {
+      await store.commitDocumentGeneration(document, chunks)
+    } catch (error) {
+      if (input.quota && quotaMarker?.quotaChargedBytes && (error as { published?: boolean } | null)?.published !== true) {
+        await this.creditRemovedStorage(input.quota, quotaMarker.quotaChargedBytes, input.quota.userId)
+      }
+      throw error
+    }
     this.indexing.delete(half.id)
     await this.touchBase(input.baseId)
     return document

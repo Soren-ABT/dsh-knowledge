@@ -81,6 +81,16 @@ async function usedOf(service: KnowledgeService, userId: string): Promise<number
 }
 
 describe('H1 exact quota markers', () => {
+  it('does not merge a second upload’s partial storage snapshot into a live ledger', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'overlap', config: { ownerId: 'dave' } })
+    const first = await service.beginStorageQuota('dave', 0)
+    const later = await service.beginStorageQuota('dave', 4_096)
+    await service.addTextDocument({ baseId: base.id, title: 'first', content: 'body '.repeat(100) }, first)
+    expect(later?.usedBytes).toBe(await usageOf(service, 'dave'))
+  })
+
   it('does not credit a failed path import that never charged', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-failed-import-'))
