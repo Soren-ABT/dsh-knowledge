@@ -116,6 +116,47 @@ function vectorInk(bounds, text) {
   }, requiresOcr: () => required }
 }
 
+// Only certify a blank raster after inspecting its full samples. A small
+// grayscale render cheaply rejects ordinary scans. A mark too fine for that
+// thumbnail still prevents the full-size image from being certified blank.
+function blankRasterPage(lib, page, denseNative = false) {
+  const [l,t,r,b] = page.getBounds()
+  const scale = 192 / Math.max(r-l,b-t)
+  if (!Number.isFinite(scale) || scale <= 0) return false
+  let thumb, device
+  try {
+    if (!denseNative) {
+      thumb = page.toPixmap(lib.Matrix.scale(scale, scale), lib.ColorSpace.DeviceGray, false)
+      if (!thumb.getPixels().every(sample => sample === 255)) return false
+    }
+    let remaining = 64 * 1024 * 1024, proved = true, seen = false
+    device = new lib.Device({
+      fillImage(image, _ctm, alpha) {
+        if (!proved || !(alpha > 0)) return
+        const samples = image.getWidth() * image.getHeight() * image.getNumberOfComponents()
+        if (!(samples > 0 && samples <= remaining)) { proved = false; return }
+        remaining -= samples
+        const pixmap = image.toPixmap()
+        try {
+          const space = pixmap.getColorSpace()
+          try {
+            seen = true
+            const bytes = pixmap.getPixels()
+            const channels = pixmap.getNumberOfComponents()
+            if ((!space?.isGray() && !space?.isRGB()) || channels <= 0
+              || !bytes.every((sample, i) => sample === (denseNative ? bytes[i % channels] : 255))) proved = false
+          } finally { space?.destroy() }
+        } finally { pixmap.destroy() }
+      },
+      fillImageMask() { proved = false },
+    })
+    page.run(device, lib.Matrix.identity)
+    device.close()
+    return proved && seen
+  } catch { return false }
+  finally { device?.destroy(); thumb?.destroy() }
+}
+
 async function inspectPages(data) {
   if (!hasPdfHeader(data)) throw new Error('Invalid PDF')
   const lib = await import('mupdf')
@@ -139,7 +180,7 @@ async function inspectPages(data) {
           ...drawings?.fields,
         })
         try { page.run(device, lib.Matrix.identity); device.close() } finally { device.destroy() }
-        const scan = !!drawings?.requiresOcr() || coverage.requiresOcr(text)
+        const scan = !!drawings?.requiresOcr() || (coverage.requiresOcr(text) && ((!!text && sparseNative(text)) || !blankRasterPage(lib, page, !!text)))
         if (scan) scanned.push(i)
         pages.push({ text, scan })
       } finally { page.destroy() }

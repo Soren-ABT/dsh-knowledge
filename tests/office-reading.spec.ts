@@ -19,6 +19,12 @@ describe('document reading order', () => {
     const strings = sharedCellStrings('<sst><si><r><t>Cell</t></r><r><t> C</t></r></si></sst>')
     expect(worksheetText('<sheet><row r="1"><c r="A1"><v>7</v></c><c r="B1"/><c t="s" r="C1"><v>0</v></c></row><row r="3"><c r="B3"><v>11</v></c></row></sheet>', strings, 100)).toBe('7\t\tCell C\n\n\t11')
   })
+  it('counts cell values, intervening columns and blank rows against the exact remaining text budget', () => {
+    const xml = '<sheet><row r="2"><c r="B2" t="s"><v>0</v></c><c r="D2" t="s"><v>0</v></c></row></sheet>'
+    const expected = '\n\tParis\t\tParis'
+    expect(worksheetText(xml, ['Paris'], expected.length)).toBe(expected)
+    expect(() => worksheetText(xml, ['Paris'], expected.length - 1)).toThrow('Spreadsheet exceeds the text limit')
+  })
   it('reads EPUB chapters in spine order including chapters whose names contain cover', async () => {
     const zip = archive({'META-INF/container.xml': '<c><rootfile full-path="OPS/package.opf"/></c>',
       'OPS/package.opf': '<package><manifest><item id="a" href="end.xhtml" media-type="application/xhtml+xml"/><item id="b" href="discoveries.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>',

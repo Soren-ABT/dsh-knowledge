@@ -18,9 +18,11 @@ function makePdf(text: string, scan: boolean | string = false, imageSize = 0, re
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
   if (imageSize) add('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream')
   if (scan) {
-    const image = typeof scan === 'string' ? scan : '12 20 60 60 re f'
-    add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Contents 7 0 R >>')
+    const raster = scan === 'white raster' || scan === 'ink raster'
+    const image = raster ? 'q 120 0 0 160 0 0 cm /Separator Do Q' : typeof scan === 'string' ? scan : '12 20 60 60 re f'
+    add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Contents 7 0 R' + (raster ? ' /Resources << /XObject << /Separator 8 0 R >> >>' : '') + ' >>')
     add(`<< /Length ${image.length} >>\nstream\n${image}\nendstream`)
+    if (raster) add('<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 5 >>\nstream\n' + (scan === 'white raster' ? 'FFFF>' : 'FF00>') + '\nendstream')
   }
   const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n')]
   const offsets: number[] = []
@@ -120,6 +122,13 @@ describe('parseDocumentBuffer — PDF', () => {
     expect(splitMarkedPages(native)).toMatchObject([{ pageIndex: 0, text: 'An invoice heading' }])
   })
 
+  it('keeps several distinct lines of selectable prose over a solid raster background', async () => {
+    const lines = ['Four distinct lines of selectable prose', 'The second native line remains readable', 'Another independent statement in the document', 'A final native line on colored stationery']
+    const text = lines.join(') Tj 0 -30 Td (')
+    const native = await parseDocumentBuffer(makePdf(text, false, 790), 'stationery.pdf')
+    for (const line of lines) expect(native).toContain(line)
+  })
+
   it('does not publish only the selectable footer when the page body is outlined', async () => {
     const outlines = Array.from({ length: 36 }, (_, i) => `${50 + (i % 12) * 31} ${320 + Math.floor(i / 12) * 50} 12 17 re`).join(' ') + ' f'
     await expect(parseDocumentBuffer(makePdf('Page 2', false, 0, 1, outlines), 'outlined.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
@@ -132,6 +141,12 @@ describe('parseDocumentBuffer — PDF', () => {
     expect(splitMarkedPages(native)?.[0]?.text).toBe('Native page with evidence')
     const logos = await parseDocumentBuffer(makePdf('Illustrated native page', false, 130, 12), 'logos.pdf')
     expect(splitMarkedPages(logos)?.[0]?.text).toBe('Illustrated native page')
+  })
+
+  it('recognizes a strictly white duplex scan and still requires OCR for visible raster ink', async () => {
+    const native = await parseDocumentBuffer(makePdf('Native front', 'white raster'), 'duplex.pdf')
+    expect(splitMarkedPages(native)).toMatchObject([{ pageIndex: 0, text: 'Native front' }])
+    await expect(parseDocumentBuffer(makePdf('Native front', 'ink raster'), 'ink.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
   })
 
   it('keeps exact page ids for repeated native text beyond the fallback scan window', async () => {

@@ -489,9 +489,10 @@ async function parseXlsx(buffer: Uint8Array, signal?: AbortSignal): Promise<stri
   let remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES
   for (const name of await officeOrder(zip, false)) {
     signal?.throwIfAborted()
-    const text = worksheetText(await zip.files[name]!.async('string'), strings, remaining)
-    remaining -= text.length + 2
+    if (sheets.length) remaining -= 2
     if (remaining < 0) throw new Error('Spreadsheet exceeds the text limit')
+    const text = worksheetText(await zip.files[name]!.async('string'), strings, remaining)
+    remaining -= text.length
     sheets.push(text)
   }
   if (!sheets.some(text => text.trim())) throw new Error('XLSX contains no extractable cells')

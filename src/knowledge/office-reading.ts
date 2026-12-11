@@ -78,13 +78,19 @@ export function sharedCellStrings(xml: string): string[] {
 export function worksheetText(xml: string, strings: string[], limit: number): string {
   const lines: string[] = []
   let cells: string[] = [], column = 0, type = '', value = '', capture = false, inCell = false, used = 0, row = 0
+  // Account for each cell and separator before expanding it into a row.
+  const reserve = (length: number) => {
+    if (length > limit - used) throw new Error('Spreadsheet exceeds the text limit')
+    used += length
+  }
   readXml(xml, {
     open(name, attrs) {
       if (name === 'row') {
         const number = Number(attrs.r ?? row + 1)
         if (!Number.isSafeInteger(number) || number <= row || number > 1_048_576) throw new Error('Invalid spreadsheet row')
         const skip = number - row - 1
-        if (skip) { if ((used += skip) > limit) throw new Error('Spreadsheet exceeds the text limit'); lines.push('\n'.repeat(skip - 1)) }
+        reserve(skip + (row ? 1 : 0))
+        if (skip) lines.push('\n'.repeat(skip - 1))
         cells = []; row = number
       }
       if (name === 'c') {
@@ -95,22 +101,25 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
           column = [...match[1]!.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
         }
         if (column < cells.length || column >= 16384) throw new Error('Invalid spreadsheet column')
+        reserve(column - Math.max(0, cells.length - 1))
         type = attrs.t ?? ''; value = ''; inCell = true
       }
       if (inCell && (name === 'v' || name === 't' && type === 'inlineStr')) capture = true
     },
-    text(part) { if (capture) value += part },
+    text(part) {
+      if (!capture) return
+      if (type !== 's' && part.length > limit - used - value.length) throw new Error('Spreadsheet exceeds the text limit')
+      value += part
+    },
     close(name) {
       if (name === 'v' || name === 't') capture = false
       if (name === 'c') {
-        cells[column] = type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
+        const cell = type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
+        reserve(cell.length)
+        cells[column] = cell
         inCell = false
       }
-      if (name === 'row') {
-        const line = cells.join('\t')
-        if ((used += line.length + 1) > limit) throw new Error('Spreadsheet exceeds the text limit')
-        lines.push(line)
-      }
+      if (name === 'row') lines.push(cells.join('\t'))
     },
   })
   return lines.join('\n')
