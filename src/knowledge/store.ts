@@ -702,9 +702,9 @@ class DomainStore implements Store {
    * retried, and the caller sees a {@link MetadataWriteError} that means
    * "previous metadata retained".
    */
-  private async writeDocumentRow(doc: KnowledgeDocument): Promise<void> {
+  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false): Promise<void> {
     try {
-      await this.metadata.run(() => this.chunkDb.putDocumentRow(doc))
+      await this.metadata.run(() => this.chunkDb.putDocumentRow(doc, acknowledge))
     } catch (error) {
       if (isMetadataWriteFailure(error)) throw error
       throw new MetadataWriteError(error)
@@ -726,8 +726,7 @@ class DomainStore implements Store {
       if (pending !== undefined && doc.processing?.revision !== pending.document.processing?.revision) {
         throw new Error('stale_document_generation')
       }
-      await this.writeDocumentRow(doc)
-      if (pending !== undefined) this.chunkDb.acknowledgeDocumentGeneration(doc.id)
+      await this.writeDocumentRow(doc, pending !== undefined)
     })
   }
 
@@ -835,8 +834,7 @@ class DomainStore implements Store {
           this.chunkDb.discardPublishedGeneration(doc)
           continue
         }
-        await this.writeDocumentRow(doc)
-        this.chunkDb.acknowledgeDocumentGeneration(doc.id)
+        await this.writeDocumentRow(doc, true)
         recovered += 1
       }
       for (const staged of this.chunkDb.stagedDocumentHeaders()) {

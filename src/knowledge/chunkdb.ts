@@ -901,9 +901,19 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Insert/replace one document row (single O(1) SQLite statement). */
-  putDocumentRow(doc: KnowledgeDocument): void {
+  putDocumentRow(doc: KnowledgeDocument, acknowledge = false): void {
     this.syncDocumentCache()
-    this.runDocumentUpsert(doc)
+    if (acknowledge) {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const pending = this.pendingDocumentHeader(doc.id)
+        if (!pending || pending.document.baseId !== doc.baseId || pending.previousCreatedAt !== doc.createdAt
+          || pending.document.processing?.revision !== doc.processing?.revision) throw new Error('stale_document_generation')
+        this.runDocumentUpsert(doc)
+        this.acknowledgeDocumentGeneration(doc.id)
+        this.db.exec('COMMIT')
+      } catch (error) { this.db.exec('ROLLBACK'); throw error }
+    } else this.runDocumentUpsert(doc)
     this.cacheDocument(doc)
   }
 

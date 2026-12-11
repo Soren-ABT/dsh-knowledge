@@ -83,6 +83,32 @@ describe('deleting a base collects its documents', () => {
 })
 
 describe('startup recovery never resumes documents of a removed base', () => {
+  it('saves a permission change with its prior journal acknowledgement in one transaction', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-atomic-grant-')), domain = fakeDomain()
+    let store = await domainStore(dir, domain)
+    try {
+      await store.putBase(base('b'))
+      const old = doc('d', 'b', { acl: [{ kind: 'user', principal: 'a', permission: 'read' }], chunkCount: 1 })
+      await store.putDocument(old)
+      const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
+      const ack = vi.spyOn(db, 'acknowledgeDocumentGeneration')
+      ack.mockImplementationOnce(() => { throw new Error('previous publication awaiting acknowledgement') })
+      await expect(store.commitDocumentGeneration(old, [chunk('c', 'd', 'b')])).rejects.toMatchObject({ published: true })
+      const revoked = { ...old, acl: [], updatedAt: 9 }
+      ack.mockImplementationOnce(() => { throw new Error('interrupted') })
+      await expect(store.putDocument(revoked)).rejects.toThrow()
+      expect(db.getDocumentRow('d')?.acl).toEqual(old.acl)
+      expect(db.pendingDocumentGeneration('d')).toBeDefined()
+      await store.putDocument(revoked)
+      expect(db.getDocumentRow('d')?.acl).toEqual([])
+      expect(db.pendingDocumentGeneration('d')).toBeUndefined()
+      await store.close()
+      store = await domainStore(dir, domain)
+      await store.recoverDocumentGenerations()
+      expect(store.getDocument('d')?.acl).toEqual([])
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('collects an orphan even when its published generation awaits metadata acknowledgement', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-kb-orphan-generation-'))
     const domain = fakeDomain()
