@@ -565,13 +565,28 @@ function crc32(buffer: Buffer): number {
  * limit. Partial text is never returned as a successful import (issues #17
  * and #37).
  */
-export async function ocrPdfText(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+export async function ocrPdfText(
+  bytes: Uint8Array, signal?: AbortSignal, native?: readonly { text: string; scan: boolean }[],
+): Promise<string> {
   const pages = await ovisOcrPdfPages(bytes, signal)
-  // Mark each recognized page so ingestion can attach pageIndex to its parsed
-  // blocks and chunks. The token keeps the marker unforgeable by document text;
-  // it is stripped before any text is stored.
+  signal?.throwIfAborted()
+  const expected = native?.length ?? await (await import('./citation-pdf.js')).pdfPageCount(bytes)
+  if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {
+    throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
+  }
   const token = createPageToken()
-  return pages.map(page => `${pageMarker(page.page, token)}\n${page.text}`).join('\n\n')
+  const output = pages.map(({ page, text }, i) => {
+    const original = native?.[i]
+    if (original?.scan && !text.trim()) throw ocrError('ocr_incomplete', 'Missing scan text')
+    // Preserve native prose. When a scan also has a sparse text layer, keep
+    // its footer if it was absent from the recognized text.
+    if (original?.text) {
+      if (!original.scan) text = original.text
+      else if (!text.replace(/\s/g, '').includes(original.text.replace(/\s/g, ''))) text += '\n' + original.text
+    }
+    return text.trim() ? `${pageMarker(page, token)}\n${text}` : ''
+  })
+  return output.filter(Boolean).join('\n\n')
 }
 
 /** Nearest-neighbour 2x upscale for low-resolution rasters (pure JS). */

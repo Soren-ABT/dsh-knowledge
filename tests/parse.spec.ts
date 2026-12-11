@@ -3,18 +3,23 @@ import { describe, expect, it } from 'vitest'
 import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
-function makePdf(text: string): Buffer {
+function makePdf(text: string, scan = false): Buffer {
   const objects: string[] = []
   const add = (body: string): number => {
     objects.push(body)
     return objects.length
   }
   add('<< /Type /Catalog /Pages 2 0 R >>')
-  add('<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+  add(scan ? '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>' : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
   const stream = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
   add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`)
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  if (scan) {
+    const image = '12 20 60 60 re f'
+    add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Contents 7 0 R >>')
+    add(`<< /Length ${image.length} >>\nstream\n${image}\nendstream`)
+  }
   const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n')]
   const offsets: number[] = []
   objects.forEach((body, index) => {
@@ -109,6 +114,10 @@ describe('parseDocumentBuffer — PDF', () => {
   it('rejects a corrupt PDF with a clear error', async () => {
     await expect(parseDocumentBuffer(Buffer.from('this is not a pdf at all %%%'), 'broken.pdf', 'application/pdf'))
       .rejects.toThrow(/PDF parsing failed/)
+  })
+
+  it.each(['ordinary native text', 'a'])('refuses to publish a mixed scan without OCR for %s', async text => {
+    await expect(parseDocumentBuffer(makePdf(text, true), 'mixed.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
   })
 
   it('flags a textless PDF (scanned/image-only) instead of importing garbage', async () => {

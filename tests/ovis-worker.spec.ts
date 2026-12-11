@@ -8,6 +8,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ocrPdfText } from '../src/knowledge/ocr.js'
 import { disposeOvis, ovisOcrPdfPages, resetOvisInstallCache } from '../src/knowledge/ovis.js'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -110,6 +111,21 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify(reply))
     await fakeOvisInstall()
     await expect(ovisOcrPdfPages(Buffer.from('scan'))).rejects.toMatchObject({ code: 'ocr_incomplete' })
+  })
+
+  it('checks the report against the PDF and preserves all native prose next to a scan', async () => {
+    if (process.platform === 'win32') return
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 2, page_results: [
+      { page: 2, text: 'scan result' }, { page: 1, text: 'abbreviated' },
+    ] }))
+    await fakeOvisInstall()
+    const pdf = Buffer.from('mixed')
+    const native = [{ text: 'unaltered native paragraph', scan: false }, { text: 'footer', scan: true }]
+    await expect(ocrPdfText(pdf, undefined, [...native, native[1]])).rejects.toMatchObject({ code: 'ocr_incomplete' })
+    const text = await ocrPdfText(pdf, undefined, native)
+    expect(text).toContain('unaltered native paragraph')
+    expect(text).toContain('scan result\nfooter')
   })
 
   it('distinguishes an explicitly blank native page from a failed scan', async () => {

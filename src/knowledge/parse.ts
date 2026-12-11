@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
-import { stripPageMarkers } from './page-markers.js'
+import { ocrError } from './ocr-protocol.js'
 
 /**
  * The formats a knowledge import accepts (Cherry's `knowledgeSupportedFileExts`
@@ -317,39 +317,36 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
   // indexed. Only when both engines fail does the import fail.
   let primaryError: Error | null = null
   let text = ''
-  let pageLengths: number[] | undefined
+  let pages: PdfParseResult['pages']
   try {
     const parsed = await parsePdfInWorker(buffer)
     text = parsed.text
-    pageLengths = parsed.pages
+    pages = parsed.pages
   } catch (error) {
     primaryError = error instanceof Error ? error : new Error(String(error))
   }
   signal?.throwIfAborted()
-  if (text.trim().length > 0) {
-    // A text layer exists — decide whether it is usable:
-    // - healthy lines (avg ≥ 5 chars): keep it;
-    // - per-glyph math layout: reassemble true lines from glyph coordinates;
-    // - corrupt encoding (reassembly still yields junk): render + OCR.
-    const avgLine = averageLineLength(text)
-    if (avgLine >= 5) {
-      // A single extraction can mix native-text pages with scanned inserts.
-      // Those inserts have no text layer, so keep the text only for the pages
-      // that produced it and let Ovis fill the empty pages (it reuses native
-      // text page by page). Pure text documents skip OCR entirely.
-      if (pageLengths !== undefined && pageLengths.some(length => length < 20)) {
-        // A partial response is a retryable failure. Publishing the native
-        // subset as complete would permanently hide the missing scan pages.
-        const recognized = await ocrFallback(buffer, signal)
-        if (recognized) {
-          if (stripPageMarkers(recognized).trim().length < text.trim().length * 0.8) {
-            throw Object.assign(new Error('OCR lost native page text'), { code: 'ocr_incomplete' })
-          }
-          return recognized
-        }
-      }
-      return text
+  // Both native layout paths must account for scanned inserts. Recover
+  // failed extractions before reassembling glyphs or accepting native text.
+  // Aggregate parsers cannot prove page coverage. If both page readers
+  // rejected a multi-page document, require a complete OCR recovery.
+  if (primaryError) {
+    const count = await (await import('./citation-pdf.js')).pdfPageCount(buffer).catch(() => 0)
+    if (!count) throw new Error(`PDF parsing failed: ${primaryError.message}`)
+    if (count > 1) {
+      const recovered = await ocrFallback(buffer, signal)
+      if (!recovered) throw ocrError('ocr_incomplete', 'Cannot verify all PDF pages')
+      return recovered
     }
+  }
+  if (pages?.some(page => page.scan)) {
+    const { isOcrReady, ocrPdfText } = await import('./ocr.js')
+    signal?.throwIfAborted()
+    if (!isOcrReady()) throw ocrError('ocr_incomplete', 'PDF contains pages with no extractable text. Install OCR or use MinerU.')
+    return ocrPdfText(buffer, signal, pages)
+  }
+  if (text.trim().length > 0) {
+    if (averageLineLength(text) >= 5) return text
     let reassembled = ''
     try {
       reassembled = await extractTextWithLayout(buffer, signal)
@@ -362,7 +359,7 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
       recognized = await ocrFallback(buffer, signal)
     } catch (error) {
       signal?.throwIfAborted()
-      if ((error as { code?: string })?.code === 'ocr_incomplete') throw error
+      if (['ocr_incomplete', 'ocr_gpu_busy', 'ocr_busy'].includes((error as { code?: string })?.code ?? '')) throw error
       // continue to anydoc
     }
     if (recognized.trim().length > 0) return recognized
@@ -618,7 +615,7 @@ function ensurePdfParseWorker(): Worker {
   if (pdfParseWorker !== null) return pdfParseWorker
   const worker = new Worker(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))
   worker.unref()
-  worker.on('message', (message: { id?: number; ok?: boolean; text?: string; pages?: number[]; error?: string }): void => {
+  worker.on('message', (message: { id?: number; ok?: boolean; text?: string; pages?: Array<{ text: string; scan: boolean }>; error?: string }): void => {
     if (message.id === undefined) return
     const pending = pdfParsePending.get(message.id)
     if (pending === undefined) return
@@ -639,7 +636,7 @@ function ensurePdfParseWorker(): Worker {
 
 interface PdfParseResult {
   text: string
-  pages?: number[]
+  pages?: Array<{ text: string; scan: boolean }>
 }
 
 function postPdfParseRequest(bytes: Uint8Array): Promise<PdfParseResult> {
@@ -674,8 +671,20 @@ function postPdfParseRequest(bytes: Uint8Array): Promise<PdfParseResult> {
  *  pdf-parse's stray rejection is no longer contained. */
 async function parsePdfInProcess(bytes: Uint8Array): Promise<PdfParseResult> {
   const mod = await import('pdf-parse')
-  const result = await mod.default(Buffer.from(bytes))
-  return { text: typeof result?.text === 'string' ? result.text : '' }
+  const pages = new Map<number, { text: string; scan: boolean }>()
+  const result = await mod.default(Buffer.from(bytes), {
+    pagerender: async (page: {
+      pageNumber: number; getTextContent(): Promise<{ items: { str: string }[] }>; getOperatorList(): Promise<{ fnArray: number[] }>
+    }) => {
+      const text = (await page.getTextContent()).items.map(item => item.str).join(' ').trim()
+      const scan = text.length < 128 && (await page.getOperatorList()).fnArray.some(op =>
+        (op >= 82 && op <= 90) || (!text && op >= 20 && op <= 27))
+      pages.set(page.pageNumber, { text, scan })
+      return text
+    },
+  })
+  return { text: result.text ?? '', pages: Array.from({ length: result.numpages }, (_, i) =>
+    pages.get(i + 1) ?? { text: '', scan: true }) }
 }
 
 async function parsePdfInWorker(bytes: Uint8Array): Promise<PdfParseResult> {

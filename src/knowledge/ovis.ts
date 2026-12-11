@@ -114,10 +114,7 @@ class OvisWorker {
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk))
     this.child.stderr.setEncoding('utf8')
     this.child.stderr.on('data', (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-4000) })
-    this.child.stdin.on('error', (error: Error) => {
-      this.failed ??= error
-      this.failAll(error)
-    })
+    this.child.stdin.on('error', error => this.writeFailed(error))
     this.child.on('exit', () => {
       const error = new Error('OvisOCR3 worker exited')
       this.failed ??= error
@@ -127,6 +124,11 @@ class OvisWorker {
       this.failed ??= error
       this.failAll(error)
     })
+  }
+
+  private writeFailed(cause: Error): void {
+    this.failed ??= new Error('OvisOCR3 worker exited or closed its input', { cause })
+    this.failAll(this.failed)
   }
 
   /** True once the child is unusable (exited, write error, or timed out). */
@@ -180,8 +182,7 @@ class OvisWorker {
           JSON.stringify({ version: 1, id, input, ocr_only: false, dpi: 200 }) + '\n',
           error => {
             if (error == null) return
-            this.failed ??= error
-            this.pending.get(id)?.reject(error)
+            this.writeFailed(error)
           },
         )
       })
