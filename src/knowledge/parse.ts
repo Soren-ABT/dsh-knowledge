@@ -608,6 +608,7 @@ interface PdfParseResult {
 }
 
 interface PdfTask {
+  startTimer: () => void
   id: number
   bytes: Uint8Array
   finish: (error?: Error, value?: PdfParseResult) => void
@@ -663,6 +664,7 @@ function dispatchPdfs(): void {
     try {
       slot ??= createPdfSlot()
       slot.current = task
+      task.startTimer()
       slot.worker.ref()
       const data = Uint8Array.from(task.bytes)
       slot.worker.postMessage({ id: task.id, data }, [data.buffer])
@@ -683,8 +685,9 @@ async function parsePdfInWorker(bytes: Uint8Array, signal?: AbortSignal): Promis
       else task.finish(error)
     }
     const abort = () => cancel(signal?.reason ?? new DOMException('PDF cancelled', 'AbortError'))
-    const timer = setTimeout(() => cancel(new DOMException('PDF parsing timed out', 'TimeoutError')), PDF_PARSE_WORKER_TIMEOUT_MS)
+    let timer: ReturnType<typeof setTimeout> | undefined
     const task: PdfTask = {
+      startTimer() { timer = setTimeout(() => cancel(new DOMException('PDF parsing timed out', 'TimeoutError')), PDF_PARSE_WORKER_TIMEOUT_MS) },
       id: ++pdfParseRequestSeq, bytes,
       finish(error, result) {
         pdfWaiting.delete(task)
