@@ -25,6 +25,7 @@ vi.mock('../src/knowledge/embed.js', () => ({
   ),
   getLocalModelStatus: vi.fn(() => ({ model: '', status: 'idle', progress: 0, message: '' })),
   markLocalModelError: vi.fn(),
+  disposeLocalModelWorker: vi.fn(async () => {}),
   isLocalModelDownloaded: vi.fn(async () => false),
   loadLocalModel: vi.fn(async () => {}),
   removeLocalModel: vi.fn(async () => {}),
@@ -240,6 +241,26 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const doc = service.listDocuments(base.id)[0]
     const chunk = service.listChunks(doc.id)[0]
     expect(chunk.embeddingModel).toBe('openai:m9')
+  })
+
+  it('rejects paused backfill before persistence and embeds the stored leaves of an offline tree', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'offline tree' })
+    const dir = await mkdtemp(join(tmpdir(), 'kb-backfill-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'article.md'), 'offline text')
+    await service.importDirectoryTree(base.id, dir)
+    const doc = service.listDocuments(base.id).find(row => row.sourceType === 'file')!
+    const patch = { embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'm9' } as const
+    await service.pauseAllProcessing()
+    await expect(service.renameBase(base.id, { config: patch })).rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.setConfig(patch)).rejects.toMatchObject({ code: 'processing_paused' })
+    expect(service.getConfigFor(base.id).embeddingProvider).toBe('none')
+    await rm(dir, { recursive: true, force: true })
+    await service.resumeAllProcessing()
+    await service.renameBase(base.id, { config: patch })
+    await service.waitForIdle()
+    expect(service.listChunks(doc.id)[0]?.embeddingModel).toBe('openai:m9')
   })
 
   it('reuses vectors across documents with identical chunk text', async () => {

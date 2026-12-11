@@ -28,7 +28,7 @@ import { clampInt } from './bounds.js'
 import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
-import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
+import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ReindexPlan, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
 import { dshHome } from './ocr3-release.js'
 import { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
 import { webhookSinks, type NotificationSink } from './notify.js'
@@ -536,6 +536,7 @@ export class KnowledgeService extends Service {
   // Cherry Studio parity: per-base worker pool (Cherry's knowledge jobs run at
   // defaultConcurrency 5 on a per-base queue). Rows are created up front and
   // flip status as the queued parse+ingest tasks run in the background.
+  private readonly backgroundTasks = new Set<Promise<unknown>>()
   private readonly ingestQueues = new Map<string, { pending: Array<() => Promise<void>>; running: number }>()
   // Per-base write chain guarding dedup-check + first persist (read-then-write),
   // so two concurrent imports of identical content cannot both pass the check.
@@ -1018,7 +1019,14 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => clearInterval(checkpointTimer), 'knowledge: checkpoint timer')
     this.ctx.effect(() => async () => {
       this.shutdown.abort()
-      await Promise.allSettled(this.urlTasks.values())
+      for (const controller of this.processingControllers.values()) controller.abort()
+      for (const active of this.indexing.values()) active.controller?.abort()
+      await Promise.allSettled([...this.urlTasks.values(), ...this.sharePointSyncChains.values()])
+      // Finishing a queued upload can schedule the next one. Drain until no
+      // writer can run against the closed SQLite connection.
+      while (this.backgroundTasks.size || this.directorySyncChains.size) {
+        await Promise.allSettled([...this.backgroundTasks, ...this.directorySyncChains.values()])
+      }
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
@@ -1159,9 +1167,9 @@ export class KnowledgeService extends Service {
     // recovery pass above to settle first: both paths parse and ingest files,
     // and a resumed tree sync must not race a per-document re-parse. Scheduled
     // after init so the server can answer status calls while the scan runs.
-    void recoveryDone.then(() => this.resumePersistedDirectoryImports()).catch(error => {
+    this.runBackground('startup recovery', recoveryDone.then(() => this.resumePersistedDirectoryImports()).catch(error => {
       this.ctx.logger.warn(`knowledge: interrupted-import resume failed: ${error instanceof Error ? error.message : String(error)}`)
-    }).finally(() => { this.newJobsDuringRecovery = undefined })
+    }).finally(() => { this.newJobsDuringRecovery = undefined }))
   }
 
   // ── scheduled URL refresh (Cherry's snapshot + manual refresh, automated) ──
@@ -1312,6 +1320,12 @@ export class KnowledgeService extends Service {
     }
     if (record.attempts >= MAX_RESUME_ATTEMPTS) {
       this.ctx.logger.warn(`knowledge: interrupted import resume for ${record.path} has used ${record.attempts} attempt(s); not retrying automatically (record retained for manual action)`)
+      return
+    }
+    if (record.kind === 'reindex' && record.plan) {
+      if (this.jobs.has(record.jobId)) return
+      const next = await this.resumeStore.incrementAttempt(record)
+      if (next) await this.launchReindex(record.baseId, record.plan, next)
       return
     }
     if ([...this.jobs.values()].some(job => job.kind === 'directory' && !job.done && job.baseId === record.baseId)) {
@@ -1640,9 +1654,10 @@ export class KnowledgeService extends Service {
    * another handle holds the file); such a failure must degrade to a warning.
    */
   private runBackground(label: string, task: Promise<unknown>): void {
+    this.backgroundTasks.add(task)
     void task.catch(error => {
-      this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+      if (!this.shutdown.signal.aborted) this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
+    }).finally(() => this.backgroundTasks.delete(task))
   }
 
   /**
@@ -1747,7 +1762,7 @@ export class KnowledgeService extends Service {
     setLocalModelCacheDir(resolved.localModelCacheDir)
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    for (const baseId of backfill) this.runBackground('in-place embedding backfill', this.reindexBase(baseId))
+    for (const baseId of backfill) await this.scheduleBackfill(baseId)
     return resolved
   }
 
@@ -1760,6 +1775,7 @@ export class KnowledgeService extends Service {
     if (before.embeddingProvider !== 'none' && before.embeddingModel.trim() !== '') {
       throw new Error(`知识库「${base.name}」切换嵌入模型会使已有向量全部失效——请使用「重建知识库」以新模型重建（Cherry Studio 语义）`)
     }
+    this.assertProcessingActive()
     if (this.indexing.size > 0) {
       throw new Error('有文档正在处理中——请等待导入/重建完成后再启用嵌入模型（Cherry Studio 语义）')
     }
@@ -2183,7 +2199,7 @@ export class KnowledgeService extends Service {
       const newConfig = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), next.config)
       if (this.checkEmbeddingModelChange(existing, oldConfig, newConfig)) {
         await store.putBase(next)
-        this.runBackground('in-place embedding backfill', this.reindexBase(id))
+        await this.scheduleBackfill(id)
         return next
       }
     }
@@ -2812,6 +2828,7 @@ export class KnowledgeService extends Service {
       } catch (error) {
         this.indexing.delete(docId)
         taskController.abort()
+        if (this.shutdown.signal.aborted) return
         if (isMetadataWriteFailure(error)) {
           this.ctx.logger.warn(`knowledge: import metadata write deferred for ${docId}; saved sources retained: ${error instanceof Error ? error.message : String(error)}`)
           return
@@ -3003,7 +3020,9 @@ export class KnowledgeService extends Service {
     for (const [id, task] of this.indexing) {
       if (task.baseId === baseId) progress.set(id, { stage: task.phase, progress: task.progress })
     }
-    for (const [id, stage] of this.processingProgress) progress.set(id, stage)
+    for (const [id, stage] of this.processingProgress) {
+      if (progress.get(id)?.stage !== 'embedding') progress.set(id, stage)
+    }
     const byId = new Map(docs.map(doc => [doc.id, doc]))
     if (totals !== undefined) {
       for (const id of progress.keys()) {
@@ -3280,6 +3299,7 @@ export class KnowledgeService extends Service {
           try {
             prefetched ??= await readPathSnapshot(file)
             const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
+            if (ingested.embeddingError !== undefined) throw new Error(ingested.embeddingError)
             known.set(this.sourcePathKey(file), { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
             job.imported += 1
             failedByIndex[index] = undefined
@@ -3371,6 +3391,7 @@ export class KnowledgeService extends Service {
     parentDirectoryId?: string,
     importedBy?: string,
     quota?: ImportQuota,
+    sourcePath?: string,
   ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     if (quota !== undefined) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
@@ -3379,6 +3400,7 @@ export class KnowledgeService extends Service {
       baseId,
       title: title.trim() || 'directory',
       sourceType: 'directory',
+      ...(sourcePath !== undefined ? { sourcePath } : {}),
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
       ...(importedBy !== undefined ? { importedBy } : {}),
       // The 512-byte row is a real quota charge: record the exact marker so a
@@ -3435,6 +3457,7 @@ export class KnowledgeService extends Service {
     })
     try {
       const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
+      this.shutdown.signal.throwIfAborted()
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
@@ -3565,7 +3588,7 @@ export class KnowledgeService extends Service {
       }
       return { root: existing, sourcePath, mode: 'synced' }
     }
-    const root = await this.createDirectory(baseId, basename(sourcePath), parentDirectoryId, importedBy, quota)
+    const root = await this.createDirectory(baseId, basename(sourcePath), parentDirectoryId, importedBy, quota, sourcePath)
     return { root, sourcePath, mode: 'created' }
   }
 
@@ -3975,7 +3998,8 @@ export class KnowledgeService extends Service {
     const existing = store.getDocument(id)
     if (existing === undefined) throw new Error(`document not found: ${id}`)
     this.assertDeleteImpacts([id], options?.recursive === true)
-    await this.withDirectorySyncLock(existing.baseId, async () => {
+    await this.withDirectoryDeleteLock(existing.baseId, async () => {
+      if (!store.getDocument(id)) return
       this.assertDeleteImpacts([id], options?.recursive === true)
       // Serialize the row lookup + marker credit with `conflict: 'replace'` and
       // a base delete. Without this lock both operations could capture the same
@@ -4391,7 +4415,10 @@ export class KnowledgeService extends Service {
       throw error
     } finally {
       budget.dispose()
-      if (this.processingControllers.get(input.documentId) === controller) this.processingControllers.delete(input.documentId)
+      if (this.processingControllers.get(input.documentId) === controller) {
+        this.processingControllers.delete(input.documentId)
+        this.processingProgress.delete(input.documentId)
+      }
     }
   }
 
@@ -4576,12 +4603,16 @@ export class KnowledgeService extends Service {
     return this.getDirectoryRescan(sourceId)
   }
 
+  private withDirectoryDeleteLock<T>(baseId: string, task: () => Promise<T>): Promise<T> {
+    return this.processingGate.deletingDocument(baseId, () => this.withDirectorySyncLock(baseId, task))
+  }
+
   /** Separate from the short metadata write lock: a scan itself performs writes. */
   private withDirectorySyncLock<T>(baseId: string, task: () => Promise<T>): Promise<T> {
     const previous = this.directorySyncChains.get(baseId) ?? Promise.resolve()
     const execute = (): Promise<T> => {
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
-      return task()
+      return this.processingGate.withDirectory(baseId, task)
     }
     const run = previous.then(execute, execute)
     this.directorySyncChains.set(baseId, run)
@@ -4689,6 +4720,8 @@ export class KnowledgeService extends Service {
         childrenByParent,
         items,
         budget: { files: 0, capReached: false },
+        missingVectors: this.getConfigFor(root.baseId).embeddingProvider === 'none'
+          ? undefined : store.docChunkStatus(root.baseId).missingEmbedding,
         ...(importedBy !== undefined ? { importedBy } : {}),
         ...(quota !== undefined ? { quota } : {}),
       })
@@ -4765,6 +4798,7 @@ export class KnowledgeService extends Service {
     directory: KnowledgeDocument
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
+    missingVectors?: ReadonlySet<string>
     items: DirectorySyncItem[]
     /** Shared file ceiling for the whole tree pass. */
     budget: DirectorySyncBudget
@@ -4863,7 +4897,7 @@ export class KnowledgeService extends Service {
           action = 'created'
           budget.files += 1
         } else {
-          action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot)
+          action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot, args.missingVectors?.has(document.id))
           if (action === 'updated') {
             budget.files += 1
             document = this.requireStore().getDocument(document.id) ?? document
@@ -4873,6 +4907,7 @@ export class KnowledgeService extends Service {
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
           : { relativePath, kind: 'file', documentId: document.id, action }
       } catch (error) {
+        if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         return { relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) }
       }
     }
@@ -4961,8 +4996,9 @@ export class KnowledgeService extends Service {
         const bound = await this.bindDocumentSourcePath(child, fullPath)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
+        if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
       }
     }
@@ -5028,7 +5064,7 @@ export class KnowledgeService extends Service {
     } catch (error) {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
-      if (!isMetadataWriteFailure(error) && (error as { published?: boolean }).published !== true) {
+      if (!this.shutdown.signal.aborted && !isMetadataWriteFailure(error) && (error as { published?: boolean }).published !== true) {
         if (store.getDocument(documentId) !== undefined) await this.deleteDocumentRecursive(documentId)
         else if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath)
       }
@@ -5045,6 +5081,7 @@ export class KnowledgeService extends Service {
     sourcePath: string,
     quota?: ImportQuota,
     beforeRebuild?: () => void,
+    missingVectors = false,
   ): Promise<'updated' | 'unchanged'> {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
@@ -5059,7 +5096,7 @@ export class KnowledgeService extends Service {
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a
     // retry. Only a complete row may take the unchanged shortcut.
-    if (unchanged && hasCompleteIndex(bound)) return bound === document ? 'unchanged' : 'updated'
+    if (unchanged && !missingVectors && hasCompleteIndex(bound)) return bound === document ? 'unchanged' : 'updated'
     // Only a changed row consumes a tree-sync file slot; the caller's check
     // throws `max_files` before the rebuild when the budget is exhausted.
     if (bound === document) beforeRebuild?.()
@@ -5166,22 +5203,65 @@ export class KnowledgeService extends Service {
     // children, which are independent work items in the background pool.
     const roots = damagedOnly ? ids : this.outermostSelectedIds(ids, documents, true)
     const jobId = crypto.randomUUID()
-    this.pruneJobs()
-    this.jobs.set(jobId, {
-      baseId,
-      kind: 'reindex',
-      cancelled: false,
-      imported: 0,
-      skipped: 0,
-      total: roots.length,
-      current: '',
-      errors: [],
-      done: false,
-      startedAt: Date.now(),
-      ...(damagedOnly ? { damagedOnly: true } : {}),
-    })
-    this.runBackground('reindex job', this.runReindexJob(jobId, baseId, roots))
+    const startedAt = Date.now()
+    const plan: ReindexPlan = { roots, mode: damagedOnly ? 'damaged' : 'full' }
+    await this.persistReindex(jobId, baseId, plan, startedAt, 0)
+    this.runBackground('reindex job', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0 }))
     return { jobId, total: roots.length, documentTotal: documents.length }
+  }
+
+  /** Backfill the stored leaves. Rescanning an unchanged directory cannot
+   * repair its lexical-only rows, and an offline mount must not block them. */
+  private async scheduleBackfill(baseId: string): Promise<void> {
+    const roots = documentHeaders(this.requireStore(), baseId).filter(doc => doc.sourceType !== 'directory').map(doc => doc.id)
+    const plan: ReindexPlan = { roots, mode: 'backfill' }
+    const jobId = crypto.randomUUID()
+    const startedAt = Date.now()
+    await this.persistReindex(jobId, baseId, plan, startedAt, 0)
+    this.runBackground('in-place embedding backfill', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0 }))
+  }
+
+  private readonly reindexWrites = new Map<string, Promise<void>>()
+
+  private async persistReindex(jobId: string, baseId: string, plan: ReindexPlan, startedAt: number, attempts: number): Promise<void> {
+    if (!this.store?.raw || this.jobs.get(jobId)?.explicitCancel) return
+    // The record is already scoped to this store. It carries only document
+    // IDs, never a path to reopen from an untrusted job manifest.
+    const write = (this.reindexWrites.get(jobId) ?? Promise.resolve()).then(() => this.rememberResumeJob({
+      kind: 'reindex', jobId, baseId, plan, path: resolveChunkStorePath(this.baseConfig.chunkStorePath), startedAt, attempts,
+    }))
+    this.reindexWrites.set(jobId, write)
+    try { await write } finally { if (this.reindexWrites.get(jobId) === write) this.reindexWrites.delete(jobId) }
+  }
+
+  private async launchReindex(baseId: string, plan: ReindexPlan, record: Pick<ResumeRecord, 'jobId' | 'startedAt' | 'attempts'>): Promise<void> {
+    const { jobId, startedAt, attempts } = record
+    this.pruneJobs()
+    const job: BackgroundJob = {
+      baseId, kind: 'reindex', cancelled: false, imported: 0, skipped: 0,
+      total: plan.roots.length, current: '', errors: [], done: false, startedAt,
+      ...(plan.mode === 'damaged' ? { damagedOnly: true } : {}),
+    }
+    this.jobs.set(jobId, job)
+    const pending = new Set(plan.roots)
+    // Bound write amplification on a large plan. A hard kill can replay one
+    // checkpoint interval. Running roots stay pending even out of order.
+    const every = Math.max(128, Math.ceil(plan.roots.length / 64))
+    const snapshot = () => this.persistReindex(jobId, baseId, { ...plan, roots: [...pending] }, startedAt, attempts)
+    try {
+      await this.runReindexJob(job, plan, async id => {
+        if (this.shutdown.signal.aborted || job.cancelled) return
+        pending.delete(id)
+        if (pending.size > 0 && pending.size % every === 0) await snapshot()
+      })
+    } finally {
+      if (this.store?.raw) {
+        if (job.explicitCancel || !pending.size) await this.forgetResumeJob(jobId)
+        else await snapshot()
+      }
+      job.done = true
+      job.current = ''
+    }
   }
 
   /** Progress snapshot of an active (or just-finished) reindex job. A
@@ -5191,18 +5271,21 @@ export class KnowledgeService extends Service {
     return job?.kind === 'reindex' ? job : undefined
   }
 
-  cancelReindexJob(jobId: string): void {
+  async cancelReindexJob(jobId: string): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job?.kind === 'reindex' && !job.done) {
       job.cancelled = true
+      job.explicitCancel = true
       job.stopInFlight = this.processingGate.paused || job.stopInFlight
       this.processingGate.wake()
+      await this.reindexWrites.get(jobId)
+      if (this.store?.raw) await this.forgetResumeJob(jobId)
     }
   }
 
-  private async runReindexJob(jobId: string, baseId: string, roots: readonly string[]): Promise<void> {
-    const job = this.jobs.get(jobId)
-    if (job === undefined) return
+  private async runReindexJob(job: BackgroundJob, plan: ReindexPlan, settled: (id: string) => Promise<void>): Promise<void> {
+    const { baseId } = job
+    const { roots } = plan
     const store = this.requireStore()
     // Reindexing is I/O-and-parse bound more than embed bound on repaired
     // files; overlap independent roots the same way directory import does.
@@ -5210,42 +5293,35 @@ export class KnowledgeService extends Service {
     let cursor = 0
     const worker = async (): Promise<void> => {
       for (;;) {
-        if (job.cancelled) return
+        if (job.cancelled || this.shutdown.signal.aborted) return
         if (this.processingGate.paused && !await this.waitForJobResume(job)) return
-        const index = cursor
-        cursor += 1
-        const id = roots[index]
+        const id = roots[cursor++]
         if (id === undefined) return
         const doc = store.getDocument(id)
-        if (doc === undefined || doc.baseId !== baseId) {
+        if (!doc || doc.baseId !== baseId || this.indexing.has(id)
+          || (doc.sourceType === 'directory' && (doc.sourcePath === undefined || plan.mode !== 'full'))
+          || (plan.mode === 'damaged' && !isDamageCandidate(doc))) {
           job.skipped++
+          await settled(id)
           continue
         }
         job.current = doc.title
-        // Manually-created folders have no live source identity. They remain
-        // organizational containers, not background-sync roots.
-        if (doc.sourceType === 'directory' && doc.sourcePath === undefined) {
-          job.skipped += 1
-          continue
-        }
-        if (this.indexing.has(doc.id)) {
-          job.skipped += 1
-          continue
-        }
         try {
-          const result = await this.reindexDocument(doc.id)
+          const result = await this.reindexDocument(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : {})
           if (result.sync && result.sync.failed > 0) {
             job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
+          } else if (result.embeddingError) {
+            job.errors.push({ file: doc.title, error: result.embeddingError })
           } else job.imported += 1
         } catch (error) {
-          if (job.cancelled) return
+          if (job.cancelled || this.shutdown.signal.aborted) return
           job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
         }
+        await settled(id)
       }
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, roots.length) }, () => this.processingGate.withJob(job, worker)))
-    job.done = true
-    job.current = ''
+    if (this.shutdown.signal.aborted) return
     try {
       const base = this.requireStore().getBase(job.baseId)
       this.notify(
@@ -5321,7 +5397,7 @@ export class KnowledgeService extends Service {
     for (const id of roots) {
       const document = store.getDocument(id)
       if (document === undefined) continue
-      await this.withDirectorySyncLock(document.baseId, async () => {
+      await this.withDirectoryDeleteLock(document.baseId, async () => {
         if (store.getDocument(id) === undefined) return
         this.assertDeleteImpacts([id], options?.recursive === true)
         const impact = this.getDeleteImpact(id)
@@ -7134,15 +7210,10 @@ export class KnowledgeService extends Service {
       const task = entry.pending.shift()
       if (task === undefined) break
       entry.running += 1
-      // Swallow the finally chain's rejection: a task that throws (e.g. an
-      // unexpected store error) would otherwise become an unhandledRejection
-      // and kill the whole DSH process.
-      void task().finally(() => {
+      this.runBackground('ingest task', task().finally(() => {
         entry.running -= 1
         this.pumpIngestQueue(baseId)
-      }).catch((error: unknown) => {
-        this.ctx.logger.warn(`knowledge: ingest task failed: ${error instanceof Error ? error.message : String(error)}`)
-      })
+      }))
     }
     if (entry.running === 0 && entry.pending.length === 0) this.ingestQueues.delete(baseId)
   }
@@ -7176,7 +7247,7 @@ export class KnowledgeService extends Service {
     const deadline = Date.now() + timeoutMs
     await new Promise(resolve => setTimeout(resolve, 25))
     const busy = (): boolean =>
-      this.indexing.size > 0
+      this.indexing.size > 0 || [...this.jobs.values()].some(job => job.kind === 'reindex' && !job.done)
       || [...this.ingestQueues.values()].some(entry => entry.running > 0 || entry.pending.length > 0)
     while (busy()) {
       if (Date.now() > deadline) throw new Error('knowledge: ingest tasks did not settle in time')

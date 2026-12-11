@@ -919,7 +919,7 @@ async function route(
       return { ...progress, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
-      service.cancelReindexJob(jobId)
+      await service.cancelReindexJob(jobId)
       return { cancelled: true }
     }
     return undefined

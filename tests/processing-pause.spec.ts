@@ -253,6 +253,20 @@ describe('processing pause (service)', () => {
     expect(await waitForJob(service, started.jobId)).toMatchObject({ imported: 12, errors: 0, done: true })
   })
 
+  it('allows individual deletion behind a parked tree scan without unpausing other work', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'tree' })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'leaf', content: 'individual deletion' })
+    const path = await makeFiles(20)
+    const scan = service.importDirectoryTree(base.id, path).catch(error => error)
+    await service.pauseAllProcessing()
+    await service.deleteDocument(doc.id)
+    expect(service.processingStatus().paused).toBe(true)
+    expect(service.listDocuments(base.id).some(row => row.id === doc.id)).toBe(false)
+    await service.resumeAllProcessing()
+    await scan
+  }, 10_000)
+
   it('does not wake a cancelled import or deadlock a base delete while paused', async () => {
     const service = await mountService({ importConcurrency: 2 })
     const dir = await makeFiles(24)

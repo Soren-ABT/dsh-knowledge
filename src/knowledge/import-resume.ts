@@ -26,7 +26,12 @@ import { hostname } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
 /** Flat `importDirectory` job or a nested `importDirectoryTree`/`importFromPath` sync. */
-export type DirectoryImportKind = 'flat' | 'tree'
+export type DirectoryImportKind = 'flat' | 'tree' | 'reindex'
+
+export interface ReindexPlan {
+  readonly roots: readonly string[]
+  readonly mode: 'full' | 'damaged' | 'backfill'
+}
 
 /** Stable identity of the store/profile that wrote a record. */
 export interface ResumeStoreIdentity {
@@ -38,6 +43,7 @@ export interface ResumeRecord {
   readonly version: 1
   readonly jobId: string
   readonly kind: DirectoryImportKind
+  readonly plan?: ReindexPlan
   readonly baseId: string
   readonly path: string
   /** Tree root container id; absent for a flat job. */
@@ -57,6 +63,7 @@ export interface ResumeRecord {
 export interface ResumeRecordInput {
   readonly jobId: string
   readonly kind: DirectoryImportKind
+  readonly plan?: ReindexPlan
   readonly baseId: string
   readonly path: string
   readonly sourceId?: string
@@ -116,7 +123,7 @@ function normalizedIdentity(identity: ResumeStoreIdentity): ResumeStoreIdentity 
 }
 
 function isKind(value: unknown): value is DirectoryImportKind {
-  return value === 'flat' || value === 'tree'
+  return value === 'flat' || value === 'tree' || value === 'reindex'
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -128,6 +135,12 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   const record = value as Partial<ResumeRecord>
   if (record.version !== 1 || typeof record.jobId !== 'string' || !JOB_ID.test(record.jobId)) return undefined
   if (!isKind(record.kind)) return undefined
+  if (record.kind === 'reindex') {
+    const plan = record.plan
+    if (!plan || !Array.isArray(plan.roots) || !['damaged', 'full', 'backfill'].includes(plan.mode)
+      || plan.roots.some(id => typeof id !== 'string' || !JOB_ID.test(id))
+      || new Set(plan.roots).size !== plan.roots.length) return undefined
+  }
   if (typeof record.baseId !== 'string' || record.baseId.trim() === '') return undefined
   if (typeof record.path !== 'string' || record.path.trim() === '') return undefined
   if (typeof record.store !== 'object' || record.store === null
@@ -146,6 +159,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     kind: record.kind,
     baseId: record.baseId,
     path: record.path,
+    ...(record.kind === 'reindex' ? { plan: record.plan } : {}),
     ...(record.sourceId !== undefined ? { sourceId: record.sourceId } : {}),
     ...(record.parentDirectoryId !== undefined ? { parentDirectoryId: record.parentDirectoryId } : {}),
     ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}),
@@ -211,6 +225,7 @@ export class DirectoryImportResumeStore {
       kind: input.kind,
       baseId: input.baseId,
       path: input.path,
+      ...(input.kind === 'reindex' ? { plan: input.plan } : {}),
       ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
       ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
       ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : {}),

@@ -1099,7 +1099,13 @@ curl -sS http://127.0.0.1:3095/knowledge/imports
 curl -sS 'http://127.0.0.1:3095/knowledge/pipeline?baseId=<base-id>'
 ```
 
-The import job list is in memory. It is empty after a restart; the recovered documents still appear in the base and are visible in the pipeline's document counts. The durable evidence is the document row, its raw source, and its chunks.
+Completed job history is process-local. The durable store saves unfinished
+whole-base reindex plans, including damaged-only repairs and in-place vector
+backfills. A restart resumes pending roots under the same job ID when the
+base permits startup recovery. Explicit cancellation removes the plan.
+A hard stop may replay work since the last checkpoint. A normal shutdown
+drains active writers and saves the pending roots. A paused server starts
+unpaused after a restart.
 
 If recovery was skipped because of the ceiling, raise the ceiling in config and restart, or reindex the affected documents manually. Reindexing a document with a stored raw copy does not require the original source path.
 

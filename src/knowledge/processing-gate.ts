@@ -19,6 +19,8 @@ export class ProcessingGate {
   private epoch = new AbortController()
   private readonly waiters = new Set<() => void>()
   private readonly timers = new Set<(paused: boolean) => void>()
+  private readonly directory = new AsyncLocalStorage<string>()
+  private readonly deletes = new Map<string, number>()
   private readonly owner = new AsyncLocalStorage<JobOwner>()
   private transition: Promise<unknown> = Promise.resolve()
   private since?: number
@@ -62,6 +64,22 @@ export class ProcessingGate {
     return this.owner.run(job, work)
   }
 
+  withDirectory<T>(baseId: string, work: () => Promise<T>): Promise<T> {
+    return this.directory.run(baseId, work)
+  }
+
+  /** A delete queued behind a scan must be able to take the directory
+   * lock even if a pause begins after the delete was submitted. */
+  async deletingDocument<T>(baseId: string, work: () => Promise<T>): Promise<T> {
+    this.deletes.set(baseId, (this.deletes.get(baseId) ?? 0) + 1)
+    this.wake()
+    try { return await work() } finally {
+      const remaining = (this.deletes.get(baseId) ?? 1) - 1
+      if (remaining) this.deletes.set(baseId, remaining)
+      else this.deletes.delete(baseId)
+    }
+  }
+
   wake(): void {
     for (const wake of this.waiters) wake()
   }
@@ -75,6 +93,7 @@ export class ProcessingGate {
       // A running tree sync owns the directory lock. Outside a pause its
       // current file must finish before the queued delete takes the lock.
       if (((parked || this.paused || job !== undefined) && this.deleting.has(baseId ?? job?.baseId ?? ''))
+        || ((parked || this.paused) && this.deletes.has(this.directory.getStore() ?? ''))
         || (job?.cancelled && (parked || this.paused || job.stopInFlight))) {
         throw new DOMException('Processing cancelled.', 'AbortError')
       }

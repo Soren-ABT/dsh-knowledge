@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
@@ -154,6 +154,50 @@ async function writeSourceFile(root: string, name: string, body: string): Promis
 }
 
 describe('directory import resume', () => {
+  it('restores a paused reindex plan, honors explicit cancellation and skips deleted roots', async () => {
+    const first = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'reindex' })
+    const docs = await Promise.all(Array.from({ length: 8 }, (_, i) => first.service.addTextDocument({
+      baseId: base.id, title: `item ${i}`, content: `payload ${i}`,
+    })))
+    const { jobId } = await first.service.startReindexBase(base.id)
+    await first.service.pauseAllProcessing()
+    await first.service.deleteDocument(docs.at(-1)!.id)
+    await first.fiber.dispose()
+    const plan = (await records().list()).find(item => item.jobId === jobId)
+    expect(plan?.kind).toBe('reindex')
+    expect(plan?.plan?.roots).toContain(docs[5]!.id)
+    const second = await mountService()
+    await waitFor(() => second.service.reindexJobStatus(jobId)?.done === true)
+    expect(second.service.reindexJobStatus(jobId)).toMatchObject({ skipped: 1, errors: [] })
+    expect(await pendingRecords()).not.toContain(`${jobId}.json`)
+    const abandoned = await second.service.startReindexBase(base.id)
+    await second.service.pauseAllProcessing()
+    await second.service.cancelReindexJob(abandoned.jobId)
+    await second.fiber.dispose()
+    expect(await pendingRecords()).toEqual([])
+  })
+
+  it('drains paused uploads during shutdown without turning them into settled parser failures', async () => {
+    const first = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'queued' })
+    const original = first.service.pauseAllProcessing.bind(first.service)
+    const internal = first.service as unknown as { enqueueIngest(baseId: string, task: () => Promise<void>): void }
+    const enqueue = internal.enqueueIngest.bind(internal)
+    vi.spyOn(internal, 'enqueueIngest').mockImplementationOnce((id, task) => {
+      void original()
+      enqueue(id, task)
+    })
+    const doc = await first.service.addFileDocument({ baseId: base.id, fileName: 'queued.md', contentBase64: Buffer.from('works on restart').toString('base64') })
+    await waitFor(() => first.service.processingStatus().paused)
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitFor(() => second.service.listChunks(doc.id).length > 0)
+    expect(second.service.getDocument(doc.id).rawText).toContain('works on restart')
+  })
+
   it('resumes a flat import through a fresh service mount and removes its record', async () => {
     const source = join(home, 'flat-source')
     await writeSourceFile(source, 'a.md', '# A\n\nfirst article')
