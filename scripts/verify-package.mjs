@@ -28,6 +28,11 @@ const REQUIRED_FILES = [
   'lib/knowledge/embed-process.mjs',
   'lib/knowledge/rerank-process.mjs',
   'lib/knowledge/pdf-parse-worker.mjs',
+  'lib/runtime/ad/check_access.py',
+  'lib/runtime/embed/ov_embed.py',
+  'lib/runtime/embed/cuda_embed.py',
+  'lib/runtime/ocr3/release.json',
+  'lib/runtime/ocr3/bootstrap.json',
   'lib/tool-knowledge/index.js',
   'lib/client.js',
 ]

@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+/** Run against an empty scratch profile, one arm at a time. No server lifecycle or configuration changes. */
+import { createHash, randomUUID } from 'node:crypto'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as sleep } from 'node:timers/promises'
+import assert from 'node:assert/strict'
+
+const [arm, directory] = process.argv.slice(2)
+assert(['A', 'B', 'manifest'].includes(arm) && directory && isAbsolute(directory), 'Usage: node scripts/benchmark-hardware.mjs A|B|manifest /absolute/corpus-directory')
+const corpus = await realpath(directory)
+const sha = value => createHash('sha256').update(value).digest('hex')
+async function inventory() {
+  const files = []
+  let bytes = 0
+  const entries = await readdir(corpus, { withFileTypes: true })
+  for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    assert(entry.isFile() && /\.md$/i.test(entry.name), 'Provide a flat directory containing only regular Markdown files')
+    const path = join(corpus, entry.name)
+    const expected = (await stat(path)).size
+    bytes += expected
+    assert(bytes <= 50 * 1024 ** 2, 'Corpus exceeds 50 MiB')
+    const data = await readFile(path)
+    assert.equal(data.length, expected, 'File changed during inventory')
+    files.push([entry.name, data.length, sha(data)])
+  }
+  assert(bytes >= 20 * 1024 ** 2, 'Corpus is below 20 MiB')
+  return { files: files.length, bytes, manifest: sha(JSON.stringify(files) + '\n') }
+}
+const manifest = await inventory()
+if (arm === 'manifest') {
+  console.log(JSON.stringify(manifest))
+  process.exit(0)
+}
+
+const home = await realpath(process.env.DSH_HOME || '')
+const temp = await realpath(tmpdir())
+assert(process.env.DSH_HOME && home.startsWith(temp + sep), 'DSH_HOME must be a dedicated disposable home under the temporary directory')
+const database = await realpath(join(home, 'storages', 'knowledge-chunks.sqlite'))
+assert(database.startsWith(home + sep), 'SQLite must be inside the disposable home')
+const db = new DatabaseSync(database, { readOnly: true })
+const rpc = async (path, method = 'GET', body) => {
+  const response = await fetch('http://127.0.0.1:3098/knowledge' + path, {
+    method, redirect: 'error', signal: AbortSignal.timeout(480_000),
+    headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const result = await response.json()
+  if (!response.ok || !result.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${result.error?.code ?? 'failed'}`)
+  return result.value
+}
+const name = 'hardware-' + arm + '-' + randomUUID()
+const bases = new Map()
+const create = async suffix => {
+  const label = name + '-' + suffix
+  const { id } = await rpc('/bases', 'POST', { name: label })
+  assert(id && typeof id === 'string')
+  bases.set(id, label)
+  return encodeURIComponent(id)
+}
+const status = () => rpc('/embeddings/status')
+const elapsed = start => (performance.now() - start) / 1000
+try {
+  assert.equal((await rpc('/auth/status')).mode, 'none', 'This benchmark requires an isolated trusted-local profile')
+  assert.equal((await rpc('/bases')).length, 0, 'Use a fresh empty scratch profile')
+  assert.equal(db.prepare('SELECT count(*) AS n FROM document').get().n, 0)
+  const warm = await create('warm')
+  const text = Array.from({ length: 96 }, (_, i) =>
+    '\n\n## Topic ' + i + '\n\n' + 'A lighthouse helped sailors avoid shoals and reefs during this expedition to the coast. '.repeat(8) + i).join('')
+  const warmup = performance.now()
+  await rpc('/bases/' + warm + '/documents', 'POST', { title: 'warmup', content: text })
+  while ((await rpc('/processing')).active.documents || !(await status()).texts) {
+    assert(elapsed(warmup) < 480, 'Embedding warmup timed out')
+    await sleep(250)
+  }
+  assert(db.prepare('SELECT 1 FROM chunk WHERE base_id = ? AND embedding IS NOT NULL LIMIT 1').get(decodeURIComponent(warm)), 'Profile is using a different database')
+  const initial = await status()
+  assert(initial.lanes?.every(lane => lane.enabled && lane.calibrated), 'A lane failed calibration')
+  const devices = new Set(initial.lanes.map(lane => lane.device))
+  for (const device of ['CPU', 'NPU', 'GPU.0']) assert(devices.has(device), 'Missing ' + device)
+  assert.equal(devices.has('GPU.1'), arm === 'A', 'Incorrect main GPU setting')
+  const base = await create('corpus')
+  const start = performance.now()
+  const job = await rpc('/bases/' + base + '/import-directory', 'POST', { path: corpus })
+  let current
+  let logAt = 0
+  let sampleAt = 0
+  let samples = 0
+  let allProgressed = 0
+  let previous = initial.lanes.map(lane => lane.completed)
+  do {
+    current = await rpc('/import-directory/' + encodeURIComponent(job.jobId))
+    if (current.done) break
+    assert(elapsed(start) < 14400, 'Import timed out')
+    if (elapsed(start) >= sampleAt) {
+      const { lanes } = await status()
+      assert.equal(lanes.length, previous.length, 'Worker pool changed during the run')
+      if (lanes.every((lane, i) => lane.completed > previous[i])) allProgressed++
+      previous = lanes.map(lane => lane.completed)
+      samples++
+      sampleAt = elapsed(start) + 1.8
+      if (elapsed(start) >= logAt) {
+        console.error(JSON.stringify({ seconds: Math.round(elapsed(start)), documents: current.imported,
+          workers: lanes.map(lane => [lane.device, lane.completed, lane.pending]) }))
+        logAt = elapsed(start) + 15
+      }
+    }
+    await sleep(500)
+  } while (true)
+  const seconds = elapsed(start)
+  const final = await status()
+  assert(!current.cancelled && !current.errors.length && current.imported === manifest.files)
+  const counts = db.prepare(`SELECT count(DISTINCT doc_id) AS documents, count(*) AS chunks,
+    count(embedding) AS embedded, min(length(embedding)) AS smallest, max(length(embedding)) AS largest
+    FROM chunk WHERE base_id = ?`).get(decodeURIComponent(base))
+  assert(counts.documents === manifest.files && counts.chunks === counts.embedded && counts.smallest === 4096 && counts.largest === 4096)
+  assert.deepEqual(await inventory(), manifest, 'Corpus changed during the run')
+  assert.equal(final.lanes.length, initial.lanes.length)
+  const byDevice = {}
+  const workers = final.lanes.map((lane, i) => {
+    const old = initial.lanes[i]
+    assert(lane.device === old.device && lane.backend === old.backend && lane.enabled && lane.calibrated)
+    const texts = lane.completed - old.completed
+    assert(texts > 0, 'Worker did not contribute: ' + lane.device)
+    byDevice[lane.device] = (byDevice[lane.device] ?? 0) + texts
+    return { device: lane.device, backend: lane.backend, threads: lane.threads, texts, cosine: lane.cosine }
+  })
+  const total = Object.values(byDevice).reduce((sum, n) => sum + n, 0)
+  console.log(JSON.stringify({ arm, ...manifest, ...counts, seconds, documentsPerMinute: counts.documents * 60 / seconds,
+    chunksPerMinute: counts.chunks * 60 / seconds, gpu1Percent: (byDevice['GPU.1'] ?? 0) * 100 / total,
+    texts: total, samples, allProgressed, byDevice, workers }, null, 2))
+} finally {
+  db.close()
+  if (bases.size) {
+    for (const { id, name: label } of await rpc('/bases')) {
+      if (bases.get(id) === label) await rpc('/bases/' + encodeURIComponent(id), 'DELETE')
+    }
+  }
+}
