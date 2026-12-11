@@ -10,7 +10,8 @@ import { EmbeddingChangedError, embeddingKey, encoderEndpoint, fingerprintRuntim
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { cp, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { migrateModelFiles } from './model-migration.js'
+import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { sourceDirectory, readPathSnapshot } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
@@ -1056,7 +1057,7 @@ export class KnowledgeService extends Service {
         const entry = models.find(model => model.id === id)
         if (entry === undefined || entry.status === 'ready') continue
         this.ctx.logger.info(`knowledge: provisioning local model ${id}`)
-        await this.processingGate.run(undefined, this.shutdown.signal, signal => downloadLocalModel(id, signal))
+        await this.processingGate.run(undefined, this.shutdown.signal, signal => { this.assertCacheAvailable(); return downloadLocalModel(id, signal) })
       }
     } catch (error) {
       this.ctx.logger.warn(`knowledge: local model provisioning failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -6169,16 +6170,19 @@ export class KnowledgeService extends Service {
   }
 
   async downloadLocalModel(id: string): Promise<LocalModelSummary> {
+    this.assertCacheAvailable()
     this.assertProcessingActive()
     return downloadLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
   }
 
   async registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
+    this.assertCacheAvailable()
     this.assertProcessingActive()
     return registerCustomLocalReranker(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
   }
 
   async selfTestLocalModel(id: string): Promise<LocalModelSummary> {
+    this.assertCacheAvailable()
     this.assertProcessingActive()
     return selfTestLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
   }
@@ -6188,6 +6192,7 @@ export class KnowledgeService extends Service {
   }
 
   deleteLocalModel(id: string): Promise<LocalModelSummary> {
+    this.assertCacheAvailable()
     return deleteLocalModel(id)
   }
 
@@ -6282,14 +6287,20 @@ export class KnowledgeService extends Service {
     return { path: target }
   }
 
-  /**
-   * Migrate downloaded local models (and OCR files) from the current cache
-   * directory to `to`, then point the config there. Loaded models are
-   * released first so file locks (Windows) cannot block the move; moves fall
-   * back to copy+delete across drives. The directory may be empty — the
-   * config still switches, so future downloads land in the new location.
-   */
+  private movingModels = false
+
+  private assertCacheAvailable(): void {
+    if (this.movingModels) throw new ConflictError('Local model cache migration in progress')
+  }
+
   async migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {
+    this.assertCacheAvailable()
+    this.movingModels = true
+    try { return await this.processingGate.change(() => this.moveModelCache(to)) }
+    finally { this.movingModels = false }
+  }
+
+  private async moveModelCache(to: string): Promise<{ moved: number; from: string; to: string }> {
     const store = this.requireStore()
     const target = resolve(expandHomePath(to.trim() === '' ? '~/.dsh/cache/dsh-knowledge/local-models' : to.trim()))
     const from = localModelCacheDir()
@@ -6312,7 +6323,7 @@ export class KnowledgeService extends Service {
     // A download in flight writes into the current cache directory; moving
     // its half-written files out from under the worker would corrupt the
     // model. Refuse instead of silently breaking the download.
-    if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload()) {
+    if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || this.indexing.size > 0) {
       throw new Error('模型正在下载，请先等待下载完成或取消后再迁移')
     }
     // Release loaded models (up to ~600MB each) and the OCR worker BEFORE
@@ -6322,49 +6333,13 @@ export class KnowledgeService extends Service {
     await disposeLocalModelWorker()
     await disposeLocalRerankProcess()
     await disposeOcrWorker()
-    const entries = await readdir(from).catch(() => [] as string[])
-    let moved = 0
-    await mkdir(target, { recursive: true })
-    // Custom reranker registrations live beside the model directories. Keep
-    // this hidden registry during migration without counting it as a model.
-    await cp(join(from, '.dsh-rerank-models.json'), join(target, '.dsh-rerank-models.json'), { force: true }).catch(() => {})
-    for (const entry of entries) {
-      // Hidden entries (dot-prefixed) are never models: when the configured
-      // cache dir is a parent of the target (e.g. from=/data/models,
-      // target=/data/models/.local-models), the target itself shows up as an
-      // entry — copying a directory into itself is a hard EINVAL. The same
-      // guard protects unrelated dot-dirs (e.g. .ollama) from being dragged
-      // into the migration.
-      if (entry.startsWith('.')) continue
-      const source = join(from, entry)
-      const dest = join(target, entry)
-      const info = await stat(source).catch(() => null)
-      if (info === null || !info.isDirectory()) continue
-      // Defense in depth: never move/copy a directory into itself or one of
-      // its descendants, whatever the entry name looks like. The relation is
-      // computed case-normalized on win32: `path.relative` is case-SENSITIVE
-      // string math, so `C:\Models` vs `c:\models` (the same directory on
-      // Windows) would produce a long `..\..\` detour and defeat the guard —
-      // a case-mismatched config path could then copy the target into itself
-      // again (the EINVAL we fixed once already).
-      const src = process.platform === 'win32' ? source.toLowerCase() : source
-      const dst = process.platform === 'win32' ? dest.toLowerCase() : dest
-      const rel = relative(src, dst)
-      if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) continue
-      // A destination entry that already exists is left untouched: a partial
-      // previous migration (or a pre-existing model) must not be overwritten.
-      if (await stat(dest).then(() => true).catch(() => false)) continue
-      try {
-        await rename(source, dest)
-      } catch {
-        // Cross-device or locked rename — copy then remove.
-        await cp(source, dest, { recursive: true })
-        await rm(source, { recursive: true, force: true })
+    const moved = await migrateModelFiles(from, target, async () => {
+      if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || this.indexing.size) {
+        throw new ConflictError('Wait for local model and indexing work to finish')
       }
-      moved += 1
-    }
-    await store.setConfigOverrides({ localModelCacheDir: target })
-    setLocalModelCacheDir(target)
+      await store.setConfigOverrides({ localModelCacheDir: target })
+      setLocalModelCacheDir(target)
+    }, message => this.warn(message))
     return { moved, from, to: target }
   }
 
