@@ -21,6 +21,8 @@ When a tracked subfolder disappears, the rescan retains manually added
 files, folders and notes under the nearest surviving parent. This lets you
 continue reading them using their existing document IDs.
 
+During a processing pause, you can still search existing passages by their words. Search details show the mode you requested and the mode that ran. If a shared drive file changes, its earlier revision can disappear temporarily while the plugin verifies the update. It returns after a successful sync.
+
 ## Verification status
 
 [Performance measurements](performance.md) cover a fixed Wikipedia import,

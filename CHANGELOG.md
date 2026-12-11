@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Reader responses keep administrator diagnostics and drive configuration private. A source update withholds the previous drive revision through verification, including in shared bases. HTTP search validates its options and reports both the requested and effective mode during a pause.
+- Model pulls have separate jobs for each server and model. A completed stream or an installed-model check confirms success. Validated public endpoints retain their approved addresses even on a host configured with a forward proxy.
+- Legacy SQLite upgrades backfill hashes and migrate bundles in bounded transactions. The package includes the reader and IT guides and checks their links after installation.
+
 - Bind delegated source processing, upload replacement, and model dispatch to the current permission grant. Verify interrupted delegated work with a new sign-in from the original account.
 - Read quoted rows from their stored table-block offsets and keep vector ranking consistent when a document is reindexed mid-search.
 - Add a [plain-English search guide](docs/search-guide.md) and an [IT operations runbook](docs/it-runbook.md) covering deployment, AD, the API and audit limits.
