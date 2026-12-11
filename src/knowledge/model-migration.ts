@@ -36,7 +36,7 @@ export async function migrateModelFiles(from: string, to: string, commit: () => 
     const dir = await info(path)
     if (dir && !dir.isDirectory()) throw new Error('Cache roots must be real directories')
   }
-  await mkdir(to, { recursive: true })
+  const firstCreated = await mkdir(to, { recursive: true })
   if (!await info(from)) { await commit(); return 0 }
   const [root, target] = await Promise.all([realpath(from), realpath(to)])
   if (!relative(root, target)) { await commit(); return 0 }
@@ -69,7 +69,7 @@ export async function migrateModelFiles(from: string, to: string, commit: () => 
     }
   }
   groups.sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-  const durable = await copyModelGroups(root, target, groups, commit)
+  const durable = await copyModelGroups(root, target, groups, commit, firstCreated ? await realpath(dirname(firstCreated)) : target)
   if (!durable) {
     warn('Active model cache moved. The destination cannot confirm durable directory writes, so the original files were retained.')
     return groups.filter(group => group.directory).length

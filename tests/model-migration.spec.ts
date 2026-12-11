@@ -51,6 +51,31 @@ describe('managed model migrations', () => {
     } finally { spy.mockRestore() }
   })
 
+  it('reuses an unfinished stage after a flush failure and only syncs affected ancestors', async () => {
+    const { src, dst, model, run } = await fixture()
+    const { open, readdir, stat } = await import('node:fs/promises')
+    const handle = await open(join(src, model, 'model.onnx'), 'r')
+    const proto = Object.getPrototypeOf(handle), sync = proto.sync
+    await handle.close()
+    const untouched = await stat(tmpdir())
+    let fail = true
+    const spy = vi.spyOn(proto, 'sync').mockImplementation(async function (this: typeof handle) {
+      const entry = await this.stat()
+      if (entry.dev === untouched.dev && entry.ino === untouched.ino) throw new Error('synced an unaffected ancestor')
+      if (fail && entry.isDirectory()) throw Object.assign(new Error('directory I/O failure'), { code: 'EIO' })
+      return sync.call(this)
+    })
+    try {
+      await expect(run()).rejects.toThrow(/I\/O/)
+      await expect(run()).rejects.toThrow(/I\/O/)
+      const stages = await readdir(join(dst, '.dsh-model-migrations'), { withFileTypes: true })
+      expect(stages.filter(entry => entry.isDirectory())).toHaveLength(1)
+      fail = false
+      expect(await run()).toBe(1)
+      expect(await readFile(join(dst, model, 'model.onnx'), 'utf8')).toBe('weights')
+    } finally { spy.mockRestore() }
+  })
+
   it('refuses existing destinations, and rolls back when the durable write fails', async () => {
     const { src, dst, model, run, commit } = await fixture()
     await mkdir(join(dst, model), { recursive: true })

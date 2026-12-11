@@ -1,7 +1,7 @@
 import { modelArtifactFingerprint } from './model-fingerprint.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { copyFile, link, lstat, mkdir, open, readFile, realpath, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -52,7 +52,7 @@ async function syncPath(path: string, directory: boolean): Promise<boolean> {
     return true
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (directory && (['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code ?? '')
+    if (directory && (['EACCES', 'EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code ?? '')
       || (process.platform === 'win32' && ['EISDIR', 'EPERM', 'EACCES'].includes(code ?? '')))) return false
     throw error
   }
@@ -61,7 +61,7 @@ async function syncPath(path: string, directory: boolean): Promise<boolean> {
 /** Stage on the destination volume. SQLite's write lock is released by the OS
  * on process death. A durable plan identifies the exact inode of each staged
  * model, including one renamed into its destination just before a crash. */
-export async function copyModelGroups(root: string, target: string, groups: ModelGroup[], commit: () => Promise<void>): Promise<boolean> {
+export async function copyModelGroups(root: string, target: string, groups: ModelGroup[], commit: () => Promise<void>, ancestor: string): Promise<boolean> {
   if (!groups.length) { await commit(); return true }
   const directory = join(target, '.dsh-model-migrations')
   await childDir(target, directory)
@@ -79,7 +79,7 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
   const registerParents = (dir: string) => {
     while (!directories.has(dir)) {
       directories.add(dir)
-      if (dirname(dir) === dir) break
+      if (dir === ancestor || dirname(dir) === dir) break
       dir = dirname(dir)
     }
   }
@@ -97,37 +97,50 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
       db.exec('PRAGMA application_id=1262636365; CREATE TABLE plan(source TEXT PRIMARY KEY, token TEXT NOT NULL, signature TEXT NOT NULL, handles TEXT NOT NULL)')
     }
     const signature = createHash('sha256').update(JSON.stringify(groups)).digest('hex')
-    const prior = db.prepare('SELECT token, signature, handles FROM plan WHERE source=?').get(root)
-    if (prior) {
-      if (prior.signature !== signature || typeof prior.token !== 'string' || !/^[0-9a-f-]{36}$/.test(prior.token)) {
-        throw new Error('The source changed after an interrupted migration. Its original files have been retained.')
-      }
-      stage = join(directory, prior.token)
-      handles = JSON.parse(String(prior.handles))
-      if (!Array.isArray(handles) || handles.length !== groups.length || !handles.every(id => typeof id === 'string' && /^\d+\/\d+$/.test(id))) throw new Error('Invalid migration journal')
-    } else {
+    const lookup = db.prepare('SELECT token, signature, handles FROM plan WHERE source=?')
+    let prior = lookup.get(root)
+    if (!prior) {
       for (const group of groups) {
         await childDir(target, dirname(join(target, group.name)))
         if (await info(join(target, group.name))) throw new Error('Model destination already exists: ' + group.name)
       }
+      // Reserve one private path durably before creating anything beneath it.
+      // A failure during initialization reuses the same empty stage on retry.
       const token = randomUUID()
-      stage = join(directory, token)
-      await mkdir(stage, { mode: 0o700 })
+      db.prepare('INSERT INTO plan VALUES (?,?,?,?)').run(root, token, signature, '[]')
+      db.exec('COMMIT; BEGIN IMMEDIATE')
+      prior = lookup.get(root)
+      if (prior?.token !== token) throw new Error('Concurrent model migration')
+    }
+    if (prior.signature !== signature || typeof prior.token !== 'string' || !/^[0-9a-f-]{36}$/.test(prior.token)) {
+      throw new Error('The source changed after an interrupted migration. Its original files have been retained.')
+    }
+    const token = prior.token
+    stage = join(directory, token)
+    handles = JSON.parse(String(prior.handles))
+    if (!Array.isArray(handles) || (handles.length && handles.length !== groups.length)
+      || !handles.every(id => typeof id === 'string' && /^\d+\/\d+$/.test(id))) throw new Error('Invalid migration journal')
+    if (!handles.length) {
+      await mkdir(stage, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
+      if (!(await info(stage))?.isDirectory() || await realpath(stage) !== stage) throw new Error('Unsafe migration staging directory')
+      const expected = new Set(groups.map((_, i) => String(i)))
+      if ((await readdir(stage)).some(name => !expected.has(name))) throw new Error('Unrecognized staged content')
       for (const [i, group] of groups.entries()) {
-        if (group.directory) await mkdir(parts(i), { mode: 0o700 })
-        else await writeFile(parts(i), '', { flag: 'wx', mode: 0o600 })
-        handles.push(identity(await info(parts(i)))!)
+        const path = parts(i)
+        if (group.directory) await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
+        else await writeFile(path, '', { flag: 'wx', mode: 0o600 }).catch(error => { if (error.code !== 'EEXIST') throw error })
+        const file = await info(path)
+        if (await realpath(path) !== path || (group.directory ? !file?.isDirectory() || (await readdir(path)).length > 0
+          : !file?.isFile() || file.size !== 0n || file.nlink !== 1n)) throw new Error('Unsafe incomplete migration stage')
+        handles.push(identity(file)!)
+        if (group.directory) registerParents(path)
+        else await syncPath(path, false)
       }
       registerParents(stage)
-      for (const [i, group] of groups.entries()) {
-        if (group.directory) registerParents(parts(i))
-        else await syncPath(parts(i), false)
-      }
       await flushDirectories()
-      db.prepare('INSERT INTO plan VALUES (?,?,?,?)').run(root, token, signature, JSON.stringify(handles))
-      // No destination data exists until its ownership is durable.
+      db.prepare('UPDATE plan SET handles=? WHERE source=? AND token=?').run(JSON.stringify(handles), root, token)
       db.exec('COMMIT; BEGIN IMMEDIATE')
-      if (db.prepare('SELECT token FROM plan WHERE source=?').get(root)?.token !== token) throw new Error('Concurrent model migration')
+      if (lookup.get(root)?.token !== token) throw new Error('Concurrent model migration')
     }
     if (!(await info(stage))?.isDirectory() || await realpath(stage) !== stage) throw new Error('Unsafe migration staging directory')
     for (const [i, group] of groups.entries()) {
