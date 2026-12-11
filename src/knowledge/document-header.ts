@@ -22,3 +22,11 @@ export function documentHeaderById(store: Store, id: string): DocumentHeader | u
   const doc = store.getDocument(id)
   return doc && documentHeader(doc)
 }
+
+export function documentHeadersByIds(store: Store, ids: readonly string[]): DocumentHeader[] {
+  const unique = [...new Set(ids)]
+  return store.getDocumentHeadersByIds?.(unique) ?? unique.flatMap(id => {
+    const row = documentHeaderById(store, id)
+    return row ? [row] : []
+  })
+}

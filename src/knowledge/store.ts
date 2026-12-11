@@ -241,6 +241,7 @@ export interface Store {
   childDocumentIds?(baseId: string, parentId: string): string[]
   headerGeneration?(): string
   documentPageIds?(baseId: string, offset: number, limit: number): { totalItems: number; ids: string[] }
+  getDocumentHeadersByIds?(ids: readonly string[]): DocumentHeader[]
   listDocumentHeaders?(baseId?: string): DocumentHeader[]
   getDocumentHeader?(id: string): DocumentHeader | undefined
   vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number }
@@ -652,6 +653,19 @@ class DomainStore implements Store {
       return next !== undefined && next.previousCreatedAt === header.createdAt && next.document.baseId === header.baseId
         ? next.document : header
     })
+  }
+
+  getDocumentHeadersByIds(ids: readonly string[]): DocumentHeader[] {
+    const result: DocumentHeader[] = []
+    for (let at = 0; at < ids.length; at += 500) {
+      const batch = ids.slice(at, at + 500)
+      const pending = this.chunkDb.pendingDocumentHeaders(undefined, batch)
+      for (const row of this.chunkDb.listDocumentHeaders(undefined, batch)) {
+        const next = pending.get(row.id)
+        result.push(next && next.previousCreatedAt === row.createdAt && next.document.baseId === row.baseId ? next.document : row)
+      }
+    }
+    return result
   }
 
   getDocumentHeader(id: string): DocumentHeader | undefined {

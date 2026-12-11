@@ -101,10 +101,12 @@ export class SessionRegistry {
     return undefined
   }
 
-  hasUser(user: SessionUser, now = Date.now()): boolean {
-    for (const record of this.sessions.values()) if (record.user === user && record.expiresAt > now) return true
-    return false
+  userSignal(user: SessionUser, now = Date.now()): AbortSignal | undefined {
+    for (const record of this.sessions.values()) if (record.user === user && record.expiresAt > now) return record.lifetime.signal
+    return undefined
   }
+
+  hasUser(user: SessionUser, now = Date.now()): boolean { return this.userSignal(user, now) !== undefined }
 
   get(token: string | undefined, now = Date.now()): SessionRecord | undefined {
     if (!token) return undefined

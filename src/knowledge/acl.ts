@@ -144,12 +144,12 @@ export class AccessController {
 
   /** Authorize a server-side sync against the actual share object before
    * reading local bytes. Retrieval still verifies the resulting digest. */
-  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean, digest?: string): Promise<boolean> {
-    return (await this.canImportPaths(user, base, [{ relativePath, directory, digest }]))[0] === true
+  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean, digest?: string, signal?: AbortSignal): Promise<boolean> {
+    return (await this.canImportPaths(user, base, [{ relativePath, directory, digest }], signal))[0] === true
   }
 
   async canImportPaths(user: SessionUser, base: KnowledgeBase,
-    entries: readonly { relativePath: string; directory: boolean; digest?: string }[]): Promise<boolean[]> {
+    entries: readonly { relativePath: string; directory: boolean; digest?: string }[], signal?: AbortSignal): Promise<boolean[]> {
     const smb = base.config?.smb
     const result = entries.map(() => false)
     if (!smb || base.config?.shared || base.config?.sharepoint) return result
@@ -164,7 +164,7 @@ export class AccessController {
         directory: entry.directory, ...(entry.digest ? { digest: entry.digest } : {}) })
       indexes.push(index)
     }
-    const decisions = await this.check(user, probes, true)
+    const decisions = await this.check(user, probes, true, signal)
     for (const [i, index] of indexes.entries()) result[index] = decisions[i] === true
     return result
   }

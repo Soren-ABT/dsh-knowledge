@@ -105,7 +105,7 @@ import {
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
-import { documentHeader, documentHeaderById, documentHeaders, type DocumentHeader } from './document-header.js'
+import { documentHeader, documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
@@ -4093,29 +4093,32 @@ export class KnowledgeService extends Service {
   private async sourceEntries(baseId: string, dir: string) {
     const actor = this.sourceActor.getStore()
     if (!actor) return sourceDirectory(dir)
-    await this.authorizedImportPath(actor, baseId, dir)
-    const base = this.requireStore().getBase(baseId)
-    const root = base?.config?.smb?.localRoot
-    if (!base || !root) throw new AuthError(403, 'forbidden', 'The import source is unavailable')
-    // Probe the directory before reading names, and each name before traversal,
-    // quota estimation or work scheduling. A denial is never a deletion.
-    const entries = (await sourceDirectory(dir)).filter(entry => (entry.isDirectory()
-      || (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())))
-      && (sep === '\\' || !entry.name.includes('\\')))
-    const decisions = await this.access.canImportPaths(actor, base, entries.map(entry => ({
-      relativePath: relative(root, join(dir, entry.name)), directory: entry.isDirectory(),
-    })))
-    this.assertSourceSession()
-    return entries.filter((_, i) => decisions[i])
+    return this.processingGate.parse(baseId, this.authService.sessionSignal(actor), async attempt => {
+      await this.checkImportPath(actor, baseId, dir, attempt)
+      const base = this.requireStore().getBase(baseId)
+      const root = base?.config?.smb?.localRoot
+      if (!base || !root) throw new AuthError(403, 'forbidden', 'The import source is unavailable')
+      // Probe the directory before reading names, and each name before traversal,
+      // quota estimation or work scheduling. A denial is never a deletion.
+      const entries = (await sourceDirectory(dir)).filter(entry => (entry.isDirectory()
+        || (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())))
+        && (sep === '\\' || !entry.name.includes('\\')))
+      const decisions = await this.access.canImportPaths(actor, base, entries.map(entry => ({
+        relativePath: relative(root, join(dir, entry.name)), directory: entry.isDirectory(),
+      })), attempt)
+      attempt.throwIfAborted()
+      this.assertSourceSession()
+      return entries.filter((_, i) => decisions[i])
+    })
   }
 
-  private async verifyImportDigest(baseId: string, path: string, hash: string): Promise<void> {
+  private async verifyImportDigest(baseId: string, path: string, hash: string, signal: AbortSignal): Promise<void> {
     const actor = this.sourceActor.getStore()
     if (!actor) return
     const base = this.requireStore().getBase(baseId)
     const root = base?.config?.smb?.localRoot
     if (!base || !root || !this.authService.sessionActive(actor) || !withinLocalRoot(root, path)
-      || !await this.access.canImportPath(actor, base, relative(root, path), false, hash)) {
+      || !await this.access.canImportPath(actor, base, relative(root, path), false, hash, signal)) {
       throw new AuthError(403, 'forbidden', 'The import source is unavailable')
     }
     this.assertSourceSession()
@@ -4123,14 +4126,15 @@ export class KnowledgeService extends Service {
 
   private async importSnapshot(baseId: string, path: string, signal?: AbortSignal): Promise<PathSnapshot> {
     const actor = this.sourceActor.getStore()
+    if (actor) signal = AbortSignal.any([this.authService.sessionSignal(actor), ...(signal ? [signal] : [])])
     let owned: PathSnapshot | undefined
     try {
       return await this.processingGate.parse(baseId, signal, async attempt => {
         owned?.release()
         owned = undefined
-        if (actor) await this.authorizedImportPath(actor, baseId, path)
+        if (actor) await this.checkImportPath(actor, baseId, path, attempt)
         owned = await readPathSnapshot(path, attempt)
-        await this.verifyImportDigest(baseId, path, owned.sourceHash)
+        await this.verifyImportDigest(baseId, path, owned.sourceHash, attempt)
         attempt.throwIfAborted()
         return owned
       })
@@ -4139,10 +4143,11 @@ export class KnowledgeService extends Service {
 
   private async importDigest(baseId: string, path: string, signal?: AbortSignal) {
     const actor = this.sourceActor.getStore()
+    if (actor) signal = AbortSignal.any([this.authService.sessionSignal(actor), ...(signal ? [signal] : [])])
     return this.processingGate.parse(baseId, signal, async attempt => {
-      if (actor) await this.authorizedImportPath(actor, baseId, path)
+      if (actor) await this.checkImportPath(actor, baseId, path, attempt)
       const info = await readPathDigest(path, attempt)
-      await this.verifyImportDigest(baseId, path, info.sourceHash)
+      await this.verifyImportDigest(baseId, path, info.sourceHash, attempt)
       return info
     })
   }
@@ -4150,8 +4155,15 @@ export class KnowledgeService extends Service {
   /** Only settings administrators can name arbitrary host files. A sync
    * role may target a mapped share that an administrator attached to this
    * base. Resolve once before quota scans and use only the approved spelling. */
-  async authorizedImportPath(user: SessionUser, baseId: string, path: string): Promise<string> {
+  async authorizedImportPath(user: SessionUser, baseId: string, path: string, caller?: AbortSignal): Promise<string> {
     if (user.permissions.includes('settings')) return path
+    const lifetime = this.authService.sessionSignal(user)
+    return this.processingGate.parse(baseId, caller ? AbortSignal.any([caller, lifetime]) : lifetime,
+      attempt => this.checkImportPath(user, baseId, path, attempt))
+  }
+
+  private async checkImportPath(user: SessionUser, baseId: string, path: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted()
     const base = this.requireStore().getBase(baseId)
     const root = base?.config?.smb?.localRoot
     const denied = new AuthError(403, 'forbidden', 'Path imports require an authorized SMB source or settings permission')
@@ -4168,10 +4180,11 @@ export class KnowledgeService extends Service {
       const rel = relative(approved, canonical)
       if (sep !== '\\' && rel.includes('\\')) throw denied
       const info = await stat(canonical)
-      if ((!info.isFile() && !info.isDirectory()) || !await this.access.canImportPath(user, base, rel, info.isDirectory())) throw denied
+      if ((!info.isFile() && !info.isDirectory()) || !await this.access.canImportPath(user, base, rel, info.isDirectory(), undefined, signal)) throw denied
       if (!this.authService.sessionActive(user)) throw denied
       return canonical
     } catch (error) {
+      signal.throwIfAborted()
       if (error instanceof AuthError && error.status === 503) throw error
       // Do not disclose existence/metadata for unauthorized host paths.
       throw denied
@@ -7609,8 +7622,13 @@ export class KnowledgeService extends Service {
       return { ...result, hits: result.hits.filter(hit => accepts(hit.docId)) }
     }
     // Remove unreachable bases before selecting endpoints or invoking inference.
-    const scope = request.baseId !== undefined ? [request.baseId] : request.baseIds ?? this.requireStore().listBases().map(base => base.id)
     const store = this.requireStore()
+    const excluded = new Set(request.filter?.excludeDocIds)
+    const requested = request.filter?.docIds
+    const selected = requested === undefined ? undefined : documentHeadersByIds(store, requested.filter(id => !excluded.has(id)))
+    const candidateBases = selected && new Set(selected.map(row => row.baseId))
+    const scope = (request.baseId !== undefined ? [request.baseId] : request.baseIds ?? (candidateBases ? [...candidateBases] : store.listBases().map(base => base.id)))
+      .filter(id => !candidateBases || candidateBases.has(id))
     const policies = new Map(scope.map(id => [id, accessPolicy(store.getBase(id))]))
     const visible = await this.accessibleBases(user, scope, execution.signal)
     for (const id of visible) if (policies.get(id) !== accessPolicy(store.getBase(id))) visible.delete(id)
@@ -7622,7 +7640,7 @@ export class KnowledgeService extends Service {
     // a denied passage can never reach the reranker. The old postfilter ranked
     // first and only checked hits afterwards, which sent forbidden text to the
     // cross-encoder and exposed passage titles in its score path.
-    const documents = this.scopeDocuments(request)
+    const documents = selected ? selected.filter(doc => visible.has(doc.baseId)) : this.scopeDocuments(request).filter(doc => !excluded.has(doc.id))
     const allowed = await this.access.allowedRows(user, documents, execution.signal)
     execution.signal?.throwIfAborted()
     const revisions = new Map(documents.map(doc => [doc.id, doc]))

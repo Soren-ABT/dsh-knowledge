@@ -204,6 +204,11 @@ export class AuthService {
     return this.accountDisabled(id) ? undefined : this.sessions.currentUser(id)
   }
 
+  sessionSignal(user: SessionUser): AbortSignal {
+    const signal = !this.accountDisabled(user.id) && this.sessions.userSignal(user)
+    return signal || AbortSignal.abort(new AuthError(401, 'unauthorized', 'Session ended'))
+  }
+
   sessionActive(user: SessionUser): boolean {
     return this.sessions.hasUser(user) && !this.accountDisabled(user.id)
   }

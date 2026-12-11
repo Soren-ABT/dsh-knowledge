@@ -1031,9 +1031,9 @@ export class ChunkDatabase implements RetrievalLane {
 
   /** Same stable order as listDocumentRows. Cold scans read compact headers
    * from the covering index and leave large source text on disk. */
-  listDocumentHeaders(baseId?: string): DocumentHeader[] {
+  listDocumentHeaders(baseId?: string, selected?: readonly string[]): DocumentHeader[] {
     this.syncDocumentCache()
-    const ids = (baseId === undefined
+    const ids = selected ? selected.map(id => ({ id })) : (baseId === undefined
       ? this.db.prepare('SELECT id FROM document ORDER BY created_at, rowid').all()
       : this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY created_at, rowid').all(baseId)) as Array<{ id: string }>
     const missing = ids.filter(row => !this.headerCache.has(row.id)).map(row => row.id)
@@ -1475,9 +1475,10 @@ export class ChunkDatabase implements RetrievalLane {
     return row && { document: decodeHeader(row.header), previousCreatedAt: row.previous_created_at }
   }
 
-  pendingDocumentHeaders(baseId?: string): Map<string, { document: DocumentHeader; previousCreatedAt: number }> {
+  pendingDocumentHeaders(baseId?: string, ids?: readonly string[]): Map<string, { document: DocumentHeader; previousCreatedAt: number }> {
     const sql = `SELECT ${PENDING_HEADER_SQL} AS header, previous_created_at FROM document_generation_commit INDEXED BY generation_header_idx`
-    const rows = baseId === undefined ? this.db.prepare(sql).all() : this.db.prepare(sql + ' WHERE base_id = ?').all(baseId)
+    const rows = ids ? ids.length ? this.db.prepare(sql + ' WHERE doc_id IN (' + ids.map(() => '?').join(',') + ')').all(...ids) : []
+      : baseId === undefined ? this.db.prepare(sql).all() : this.db.prepare(sql + ' WHERE base_id = ?').all(baseId)
     return new Map(rows.map(row => {
       const document = decodeHeader(String(row.header))
       return [document.id, { document, previousCreatedAt: Number(row.previous_created_at) }]

@@ -1,5 +1,5 @@
 import { embeddingKey, EmbeddingChangedError, type EmbeddingRuntime } from './embedding-runtime.js'
-import { documentHeaders } from './document-header.js'
+import { documentHeaders, documentHeadersByIds } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
@@ -505,20 +505,19 @@ function resolveSearchFilter(store: Store, request: SearchRequest): RetrievalDoc
     : request.baseIds !== undefined && request.baseIds.length > 0
       ? [...request.baseIds]
       : store.listBases().map(base => base.id)
-  const included = hasDocIds ? new Set(docIds) : undefined
+  const bases = new Set(scope)
   const allowed = hasInclusion ? new Set<string>() : undefined
-  for (const baseId of scope) {
-    for (const doc of documentHeaders(store, baseId)) {
-      const normalizedTitle = doc.title.toLowerCase()
-      if (excludedTitles.some(term => normalizedTitle.includes(term))) excluded.add(doc.id)
-      if (allowed === undefined || excluded.has(doc.id)) continue
-      if (included !== undefined && !included.has(doc.id)) continue
-      if (hasTitle && !normalizedTitle.includes(title!)) continue
-      if (hasTypes && !sourceTypes!.includes(doc.sourceType)) continue
-      if (updatedAfter !== undefined && (doc.updatedAt ?? doc.createdAt) < updatedAfter) continue
-      if (updatedBefore !== undefined && (doc.updatedAt ?? doc.createdAt) > updatedBefore) continue
-      allowed.add(doc.id)
-    }
+  const candidates = docIds ? documentHeadersByIds(store, docIds.filter(id => !excluded.has(id))) : scope.flatMap(baseId => documentHeaders(store, baseId))
+  for (const doc of candidates) {
+    if (!bases.has(doc.baseId)) continue
+    const normalizedTitle = doc.title.toLowerCase()
+    if (excludedTitles.some(term => normalizedTitle.includes(term))) excluded.add(doc.id)
+    if (allowed === undefined || excluded.has(doc.id)) continue
+    if (hasTitle && !normalizedTitle.includes(title!)) continue
+    if (hasTypes && !sourceTypes!.includes(doc.sourceType)) continue
+    if (updatedAfter !== undefined && (doc.updatedAt ?? doc.createdAt) < updatedAfter) continue
+    if (updatedBefore !== undefined && (doc.updatedAt ?? doc.createdAt) > updatedBefore) continue
+    allowed.add(doc.id)
   }
   return {
     ...(allowed !== undefined ? { docIds: [...allowed] } : {}),

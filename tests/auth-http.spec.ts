@@ -875,6 +875,49 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     }
   }, 30_000)
 
+  it('limits a document-scoped search to its named rows before SMB authorization and ranking', async () => {
+    const { root, service, engineeringBaseId, pubId, secretId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw'), user = service.auth.userForToken(tokenFromCookie(alice)!)!
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const enumerate = vi.spyOn(store, 'listDocumentHeaders')
+    const probe = vi.spyOn(service.auth.backend!, 'checkAccess')
+    const result = await service.searchAuthorized(user, { query: 'needle', mode: 'lexical', baseId: engineeringBaseId, filter: { docIds: [pubId, secretId], excludeDocIds: [secretId] } })
+    expect(result.hits.map(hit => hit.docId)).toEqual([pubId])
+    expect(enumerate).not.toHaveBeenCalled()
+    expect(probe.mock.calls.flatMap(([, probes]) => probes.flatMap(p => p.parts)).includes('secret.md')).toBe(false)
+  })
+
+  it.each(['pause', 'logout'])('cancels an in-flight source SMB helper on %s', async action => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-pause-share-')), path = join(dir, 'allowed.md')
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(path, 'Approved bytes')
+    const { root, service, engineeringBaseId } = await adFixture(dir), cookie = await login(root, 'dave', 'dave-pw')
+    const user = service.auth.userForToken(tokenFromCookie(cookie)!)!
+    let entered!: () => void, stopped = false
+    const running = new Promise<void>(done => { entered = done })
+    vi.spyOn(service.auth.backend!, 'checkAccess').mockImplementationOnce(async (_ticket, _probes, signal) => {
+      if (!signal) throw new Error('Missing interruptible helper signal')
+      entered()
+      return new Promise<boolean[]>((_resolve, reject) => signal.addEventListener('abort', () => {
+        stopped = true; reject(signal.reason)
+      }, { once: true }))
+    })
+    const internals = service as unknown as { importSnapshot(base: string, path: string): Promise<{ release(): void }> }
+    const pending = service.withSourceAccess(user, () => internals.importSnapshot(engineeringBaseId, path))
+    const settled = pending.then(snapshot => { snapshot.release(); return true }, () => false)
+    await running
+    if (action === 'pause') {
+      await service.pauseAllProcessing()
+      expect(stopped).toBe(true)
+      await service.resumeAllProcessing()
+      expect(await settled).toBe(true)
+    } else {
+      await service.logout(tokenFromCookie(cookie))
+      expect(await settled).toBe(false)
+      expect(stopped).toBe(true)
+    }
+  }, 15_000)
+
   it('applies prefilter ACLs before ranking and still hides denied documents', async () => {
     const { service, root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
