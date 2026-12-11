@@ -7,7 +7,7 @@
  * Wire protocol (versioned IPC over a worker port or child-process IPC):
  *   main → process: { protocolVersion, id, operation, modelId, cacheDir, ... }
  *   process → main: { protocolVersion, id, operation, ok, vectors? | error }
- *                    { type: 'progress', modelId, status, progress, message }
+ *                    { type: 'progress', id, modelId, status, progress, message }
  *
  * Inference is serialized inside the process (Cherry's inference queue has
  * concurrency 1 for the same reason: transformers.js gives no concurrency
@@ -128,6 +128,7 @@ async function isDownloaded(modelId: string, cacheDir: string): Promise<boolean>
 }
 
 async function createRunner(
+  id: number,
   task: ModelTask,
   modelId: string,
   cacheDir: string,
@@ -135,7 +136,7 @@ async function createRunner(
   forceDownload = false,
 ): Promise<Runner> {
   let loadStartedAt = Date.now()
-  post({ type: 'progress', modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
+  post({ type: 'progress', id, modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   const tf = await loadTransformers()
   applyEndpoint(tf, hfEndpoint)
   tf.env.cacheDir = cacheDir
@@ -148,7 +149,7 @@ async function createRunner(
   // 1. Download through the repo id (progress reported); discard the pipeline
   //    so it does not pin ~600MB — inference reloads from disk below.
   if (forceDownload || !(await isDownloaded(modelId, cacheDir))) {
-    post({ type: 'progress', modelId, status: 'downloading', progress: 0, message: '' })
+    post({ type: 'progress', id, modelId, status: 'downloading', progress: 0, message: '' })
     const progressCallback = (info: { status?: string; progress?: number }): void => {
       // Cancellation is checked on EVERY callback (never throttled) so
       // an abort interrupts the download promptly.
@@ -157,7 +158,7 @@ async function createRunner(
         const now = Date.now()
         if (now - lastProgressAt >= 250) {
           lastProgressAt = now
-          post({ type: 'progress', modelId, status: 'downloading', progress: info.progress, message: '' })
+          post({ type: 'progress', id, modelId, status: 'downloading', progress: info.progress, message: '' })
         }
       }
     }
@@ -181,7 +182,7 @@ async function createRunner(
       const raw = error instanceof Error ? error.message : String(error)
       const cancelled = cancelledModels.has(modelId)
       post({
-        type: 'progress',
+        type: 'progress', id,
         modelId,
         status: cancelled ? 'idle' : 'error',
         progress: 0,
@@ -200,11 +201,11 @@ async function createRunner(
   //    HF repo id, so transformers.js treats it as a local model and never
   //    touches the network. `ready` is emitted only after this load succeeds.
   loadStartedAt = Date.now()
-  post({ type: 'progress', modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
+  post({ type: 'progress', id, modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   if (task === 'reranking') {
     const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { dtype: 'q8' })
     const tokenizer = await tf.AutoTokenizer.from_pretrained(join(cacheDir, modelId))
-    post({ type: 'progress', modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
+    post({ type: 'progress', id, modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
     return {
       // Cross-encoder relevance scoring, hand-rolled for transformers.js
       // versions without the `reranking` pipeline: tokenize [query, doc]
@@ -246,7 +247,7 @@ async function createRunner(
     | (((text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>) & { dispose?(): Promise<void> })
     | (((query: string, texts: string[], options?: Record<string, unknown>) => Promise<Array<{ score: number }>>) & { dispose?(): Promise<void> })
   const embed = pipeline as (text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>
-  post({ type: 'progress', modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
+  post({ type: 'progress', id, modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
   return {
     embed: async (texts: string[], pooling: Pooling): Promise<number[][]> => {
       const output = await embed(texts, { pooling, normalize: true })
@@ -259,14 +260,14 @@ async function createRunner(
 }
 
 const runnerSources = new Map<string, string>()
-async function getRunner(task: ModelTask, modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload = false, revision?: string): Promise<Runner> {
+async function getRunner(id: number, task: ModelTask, modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload = false, revision?: string): Promise<Runner> {
   const source = JSON.stringify([cacheDir, revision])
   const key = `${task}:${modelId}`
   if (forceDownload || runnerSources.get(key) !== source) await disposeRunnersFor(modelId)
   runnerSources.set(key, source)
   const cached = runners.get(key)
   if (cached !== undefined) return cached
-  const pending = createRunner(task, modelId, cacheDir, hfEndpoint, forceDownload)
+  const pending = createRunner(id, task, modelId, cacheDir, hfEndpoint, forceDownload)
   runners.set(key, pending)
   // A failed load (network down, cancelled download, corrupt cache) must not
   // poison the map: drop it so the next request retries instead of reusing a
@@ -329,7 +330,7 @@ function handleMessage(message: unknown): void {
     // `download` intentionally follows the same load path: transformers.js
     // downloads missing artifacts and then verifies that the local pipeline
     // can actually be opened before the manager marks it ready.
-    const runner = await getRunner('feature-extraction', modelId, cacheDir, hfEndpoint, operation === 'download', message.revision)
+    const runner = await getRunner(id, 'feature-extraction', modelId, cacheDir, hfEndpoint, operation === 'download', message.revision)
     if (operation === 'download' || operation === 'load') {
       return { protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION, id, operation, ok: true as const }
     }

@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface ProcessDouble {
   readonly messages: unknown[]
+  emit(event: string, ...args: unknown[]): boolean
   connected: boolean
   killed: boolean
 }
 
-type ProcessMode = 'hold_load' | 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
+type ProcessMode = 'backpressure' | 'hold_load' | 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
 const processState = vi.hoisted(() => ({ instances: [] as ProcessDouble[], mode: 'success' as ProcessMode }))
 
 /** Simulated Windows scanner lock on the staging promotion rename. */
@@ -75,7 +76,7 @@ vi.mock('node:child_process', async () => {
         }
         if (request.operation === 'download' && processState.mode === 'hang_download') {
           queueMicrotask(() => this.emit('message', {
-            type: 'progress', modelId: request.modelId, status: 'downloading', progress: 20, message: '',
+            type: 'progress', id: request.id, modelId: request.modelId, status: 'downloading', progress: 20, message: '',
           }))
           return true
         }
@@ -87,7 +88,7 @@ vi.mock('node:child_process', async () => {
             await writeFile(join(root, 'tokenizer.json'), '{}')
             await writeFile(join(root, 'onnx', 'model.onnx'), 'weights')
             this.emit('message', {
-              type: 'progress', modelId: request.modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded',
+              type: 'progress', id: request.id, modelId: request.modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded',
             })
             this.emit('message', { protocolVersion: request.protocolVersion, id: request.id, operation: request.operation, ok: true })
           })
@@ -103,7 +104,7 @@ vi.mock('node:child_process', async () => {
             : {}),
         }))
       }
-      return true
+      return processState.mode !== 'backpressure'
     }
 
     kill(): boolean {
@@ -293,6 +294,42 @@ describe('local embedding process lifecycle', () => {
     expect(processState.instances[0]!.messages.map(item => (item as { operation: string }).operation)).toEqual(['load'])
     processState.mode = 'success'
     await expect(embedQueryTexts('test/model', ['live'])).resolves.toEqual([[1, 0]])
+  })
+
+  it('refreshes only the active load watchdog and clears it before a replacement child starts', async () => {
+    setLocalWorkerIdleTimeoutMs(0)
+    processState.mode = 'hold_load'
+    const result = loadLocalModel('test/model').then(() => 'ready', error => String(error))
+    await vi.waitFor(() => expect(processState.instances[0]?.messages).toHaveLength(1))
+    const child = processState.instances[0]!
+    const request = child.messages[0] as { id: number; modelId: string; operation: string; protocolVersion: number }
+    const heartbeat = { type: 'progress', id: request.id, modelId: request.modelId, status: 'idle', progress: 0, message: '' }
+    await vi.advanceTimersByTimeAsync(29 * 60_000)
+    child.emit('message', heartbeat)
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(child.killed).toBe(false)
+    child.emit('message', { ...request, ok: true })
+    expect(await result).toBe('ready')
+    await disposeLocalModelWorker()
+    processState.mode = 'backpressure'
+    await expect(embedTexts('local', '', 'test/model', '', ['next'])).resolves.toEqual([[1, 0]])
+    child.emit('message', heartbeat)
+    await vi.advanceTimersByTimeAsync(31 * 60_000)
+    expect(processState.instances[1]?.killed).toBe(false)
+  })
+
+  it('times out a stalled request despite unrelated progress on the same child', async () => {
+    setLocalWorkerIdleTimeoutMs(0)
+    processState.mode = 'hold_load'
+    const result = loadLocalModel('test/model').then(() => 'ready', error => String(error))
+    await vi.waitFor(() => expect(processState.instances[0]?.messages).toHaveLength(1))
+    const child = processState.instances[0]!
+    const { id, modelId } = child.messages[0] as { id: number; modelId: string }
+    await vi.advanceTimersByTimeAsync(29 * 60_000)
+    child.emit('message', { type: 'progress', id: id + 1, modelId, status: 'ready', progress: 100, message: '' })
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(await result).toContain('timed out')
+    expect(child.killed).toBe(true)
   })
 
   it('promotes a fully probed staging download without overwriting the final cache mid-download', async () => {

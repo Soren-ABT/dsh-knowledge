@@ -322,11 +322,11 @@ function ensureLocalWorker(): ChildProcess {
   worker.on('message', keepNativeOwner((message: unknown): void => {
     if (ownerState.localWorker !== worker) return
     if (isLocalEmbedProgress(message)) {
+      const pending = ownerState.localPending.get(message.id)
+      if (!pending || pending.modelId !== message.modelId) return
       const current = getLocalModelStatus(message.modelId)
       // The child can report a loaded pipeline while it still points at staging.
-      const staging = message.status !== 'error' && [...ownerState.localPending.values()].some(
-        request => request.modelId === message.modelId && request.operation === 'download',
-      )
+      const staging = message.status !== 'error' && pending.operation === 'download'
       ownerState.localModelStatus.set(message.modelId, {
         ...current,
         model: message.modelId,
@@ -343,7 +343,7 @@ function ensureLocalWorker(): ChildProcess {
       // request) and re-arm the request budget too, so a slow-but-progressing
       // transfer is never killed for taking long.
       armIdleTimer()
-      ownerState.reArmActiveRequest?.()
+      pending.refresh?.()
       return
     }
     if (!isLocalEmbedResponse(message)) {
@@ -470,14 +470,6 @@ function armIdleTimer(): void {
   ownerState.localWorkerIdleTimer.unref?.()
 }
 
-function postToWorker(message: unknown): void {
-  const worker = ensureLocalWorker()
-  armIdleTimer()
-  if (worker.connected !== true || worker.send(message as never) !== true) {
-    throw new Error('local embedding process is not available')
-  }
-}
-
 // Interactive queries get their own worker so document-indexing batches can
 // never queue ahead of a search's embedding request.
 
@@ -492,7 +484,7 @@ function ensureQueryWorker(): ChildProcess {
   child.on('message', keepNativeOwner((message: unknown): void => {
     if (ownerState.queryWorker !== child || typeof message !== 'object' || message === null) return
     const record = message as { id?: number; operation?: string }
-    if (record.operation === 'progress' || typeof record.id !== 'number') return
+    if (isLocalEmbedProgress(message) || typeof record.id !== 'number') return
     const pending = ownerState.queryPending.get(record.id)
     if (pending === undefined) return
     ownerState.queryPending.delete(record.id)
@@ -593,53 +585,49 @@ function callWorker(
     // those operations re-arm this budget on every progress event: it bounds a
     // STALL rather than the total transfer. Everything else keeps a flat
     // per-request ceiling.
-    const progressAware = operation === 'download' || operation === 'load'
-    let requestTimer: ReturnType<typeof setTimeout> | undefined
-    const armRequestTimer = (): void => {
-      requestTimer = setTimeout(() => {
-        ownerState.localPending.delete(id)
-        // An expired active inference could be holding a native session in an
-        // unknown state. Destroy only the child, never the DSH host process.
-        void terminateLocalWorker(new Error('local embedding process timed out')).catch(reportStopError)
-        reject(new Error('local embedding process timed out'))
-      }, LOCAL_WORKER_REQUEST_TIMEOUT_MS)
-      requestTimer.unref?.()
-    }
-    const clearRequestTimer = (): void => {
-      clearTimeout(requestTimer)
-      if (progressAware && ownerState.reArmActiveRequest === armRequestTimer) ownerState.reArmActiveRequest = undefined
-    }
-    if (progressAware) ownerState.reArmActiveRequest = armRequestTimer
-    armRequestTimer()
+    const worker = ensureLocalWorker()
+    const requestTimer = setTimeout(() => {
+      if (ownerState.localWorker !== worker || !ownerState.localPending.has(id)) return
+      void terminateLocalWorker(new Error('local embedding process timed out')).catch(reportStopError)
+    }, LOCAL_WORKER_REQUEST_TIMEOUT_MS)
+    requestTimer.unref()
     ownerState.localPending.set(id, {
       operation,
       modelId: payload.modelId,
       expectedCount: payload.texts?.length,
-      resolve: (value) => { clearRequestTimer(); resolve(value) },
-      reject: (error) => { clearRequestTimer(); reject(error) },
+      refresh: operation === 'download' || operation === 'load' ? () => { requestTimer.refresh() } : undefined,
+      resolve: value => { clearTimeout(requestTimer); resolve(value) },
+      reject: error => { clearTimeout(requestTimer); reject(error) },
     })
     const current = getLocalModelStatus(payload.modelId)
     if ((operation === 'embed' || operation === 'load') && current.runtimeState !== 'loaded' && current.runtimeState !== 'loading') {
       ownerState.localModelStatus.set(payload.modelId, { ...current, runtimeState: 'loading', loadStartedAt: Date.now(), message: '' })
     }
     ownerState.localActiveModelId = payload.modelId
+    const failSend = (error: Error | null): void => {
+      if (error && ownerState.localWorker === worker && ownerState.localPending.has(id)) {
+        void terminateLocalWorker(error).catch(reportStopError)
+      }
+    }
     try {
-      postToWorker({
-      protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
-      id,
-      operation,
-      modelId: payload.modelId,
-      cacheDir: payload.cacheDir ?? localModelCacheDir(),
-      hfEndpoint: ownerState.hfEndpointOverride
-        ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
-      texts: payload.texts,
-      pooling: payload.pooling,
-      revision: payload.revision,
-      })
+      armIdleTimer()
+      if (!worker.connected) throw new Error('local embedding process is not available')
+      // A false return means IPC is applying backpressure. The message is
+      // already queued and the callback reports an actual transport failure.
+      worker.send({
+        protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
+        id,
+        operation,
+        modelId: payload.modelId,
+        cacheDir: payload.cacheDir ?? localModelCacheDir(),
+        hfEndpoint: ownerState.hfEndpointOverride
+          ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
+        texts: payload.texts,
+        pooling: payload.pooling,
+        revision: payload.revision,
+      }, keepNativeOwner(failSend))
     } catch (error) {
-      ownerState.localPending.delete(id)
-      clearRequestTimer()
-      reject(error instanceof Error ? error : new Error(String(error)))
+      failSend(error instanceof Error ? error : new Error(String(error)))
     }
   })
 }
@@ -1056,14 +1044,12 @@ class EmbeddingWorkers {
   localWorker: ChildProcess | null = null
   localWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null
   localRequestSeq = 0
-  /** Re-arms the in-flight request's budget when the child reports progress, for
-   *  operations whose duration is legitimately unbounded (download, first load). */
-  reArmActiveRequest: (() => void) | undefined
   localActiveModelId: string | null = null
   readonly localPending = new Map<number, {
     operation: LocalEmbedOperation
     modelId: string
     expectedCount?: number
+    refresh?: () => void
     resolve: (value: unknown) => void
     reject: (error: Error) => void
   }>()
