@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
+import { decodeText } from './text-encoding.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { createPageToken, pageMarker } from './page-markers.js'
@@ -80,7 +81,7 @@ export async function parseDocumentBuffer(
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
     return parseDocx(buffer, signal)
   }
-  if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeText(buffer))
+  if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeText(buffer, mimeType))
   if (ext === 'pptx') return parsePptx(buffer, signal)
   if (ext === 'xlsx') return parseXlsx(buffer, signal)
   if (ext === 'epub') return parseEpub(buffer, signal)
@@ -88,35 +89,7 @@ export async function parseDocumentBuffer(
   if (ext === 'ppt') return parseLegacyOffice(buffer, 'ppt', signal)
   if (ext === 'xls') return parseLegacyOffice(buffer, 'xlsx', signal)
   // txt / md / csv / json / log / code and anything else text-like
-  return decodeText(buffer)
-}
-
-function decodeText(buffer: Uint8Array): string {
-  // UTF-8 with a GBK/GB18030 fallback: Chinese exports of txt/csv/log are
-  // often GBK-encoded, and decoding them as UTF-8 silently yields U+FFFD
-  // garbage. BOM wins; otherwise a decode with many replacement chars (or a
-  // strict-mode failure) falls back to GB18030.
-  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
-    return new TextDecoder('utf-8').decode(buffer.subarray(3))
-  }
-  if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer.subarray(2))
-  if (buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder('utf-16be').decode(buffer.subarray(2))
-  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(buffer)
-  // A cheap heuristic: count replacement characters. Real text (CJK or
-  // latin) virtually never contains U+FFFD; GBK bytes decode to it in bulk.
-  let replacements = 0
-  for (let i = 0; i < utf8.length; i += 1) {
-    if (utf8.charCodeAt(i) === 0xfffd) {
-      replacements += 1
-      if (replacements > 8) break
-    }
-  }
-  if (replacements <= 8) return utf8
-  try {
-    return new TextDecoder('gb18030').decode(buffer)
-  } catch {
-    return utf8
-  }
+  return decodeText(buffer, mimeType)
 }
 
 /** Strip an HTML document down to its title and body text. */

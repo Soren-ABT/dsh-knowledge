@@ -12,6 +12,7 @@ import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
 import { DOCUMENT_ROW_BYTES, estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
+import { originalContentType } from './text-encoding.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
@@ -178,7 +179,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     if (isRawDownload(value)) {
       const { bytes, fileName, mimeType, inline } = value
       const mime = mimeTypeForFileName(fileName, mimeType) ?? 'application/octet-stream'
-      const contentType = /^text\//i.test(mime) && !/charset=/i.test(mime) ? `${mime}; charset=utf-8` : mime
+      const contentType = originalContentType(mime, bytes)
       res.writeHead(200, {
         'content-type': contentType,
         'content-disposition': inline === true

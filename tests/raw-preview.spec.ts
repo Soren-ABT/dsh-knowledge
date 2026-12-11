@@ -148,6 +148,20 @@ describe('bounded citation text', () => {
 })
 
 describe('raw file MIME (issue #85)', () => {
+  it('keeps short GBK text and genuine UTF-8 replacement characters intact', async () => {
+    const { parseDocumentBuffer } = await import('../src/knowledge/parse.js')
+    const { originalContentType } = await import('../src/knowledge/text-encoding.js')
+    const gbk = Buffer.from([0xb1, 0xb1, 0xbe, 0xa9])
+    expect(await parseDocumentBuffer(gbk, 'city.txt')).toBe('北京')
+    const literal = '北京 ' + '�'.repeat(10)
+    expect(await parseDocumentBuffer(Buffer.from(literal), 'city.txt')).toBe(literal)
+    expect(originalContentType('text/plain; charset=utf-8', gbk)).toBe('text/plain')
+    expect(originalContentType('text/csv; charset=gb18030', gbk)).toBe('text/csv; charset=gb18030')
+    const utf16 = Buffer.from('\ufeff北京', 'utf16le')
+    expect(originalContentType('text/plain; charset=utf-8', utf16)).toBe('text/plain; charset=utf-16le')
+    expect(originalContentType('text/plain', Buffer.from(literal))).toBe('text/plain; charset=utf-8')
+  })
+
   it('maps supported file extensions to their content types', () => {
     expect(mimeTypeForFileName('scan.PDF')).toBe('application/pdf')
     expect(mimeTypeForFileName('notes.md')).toBe('text/markdown')
