@@ -190,6 +190,31 @@ describe('MultiLaneEmbedder', () => {
     ])
   })
 
+  it('parks cold bulk startup and initializes just one CPU lane for a query', async () => {
+    const { pool, pids } = await poolFor('cpu:4')
+    pool.preemptForInteractive()
+    const owner = new AbortController()
+    const bulk = pool.embed(['cold bulk'], 'bulk', owner.signal)
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(existsSync(pids)).toBe(false)
+    owner.abort()
+    await expect(bulk).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await pool.embed(['cold query'], 'query')).toHaveLength(1)
+    expect(readFileSync(pids, 'utf8').trim().split(/\s+/)).toHaveLength(1)
+    pool.resumeAfterInteractive()
+    expect(await pool.embed(Array(96).fill('resumed'))).toHaveLength(96)
+  })
+
+  it('cancels a sole cold owner immediately and allows fresh qualification', async () => {
+    const { pool } = await poolFor('cpu:2')
+    const owner = new AbortController()
+    const first = pool.embed(['cold'], 'query', owner.signal)
+    owner.abort()
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await pool.embed(['new call'], 'query')).toHaveLength(1)
+    expect(pool.status().lanes.every(lane => lane.enabled)).toBe(true)
+  })
+
   it('keeps a single ingestion chunk parked and drops its queued work on abort', async () => {
     const { pool, log } = await poolFor('cpu:1')
     pool.setSearchActive(true)

@@ -198,7 +198,6 @@ interface CallState {
   readonly results: number[][]
   done: number
   settled: boolean
-  deadline?: ReturnType<typeof setTimeout>
   readonly resolve: (vectors: number[][]) => void
   readonly reject: (error: unknown) => void
 }
@@ -601,7 +600,11 @@ export class MultiLaneEmbedder {
   private readonly mainAdmission: MainGpuAdmission
   private lastMainAdmissionAllowed: boolean | undefined
   private ready: Promise<void> | undefined
-  private startupError: Error | undefined
+  private initialized = false
+  private starting = false
+  private interruptedStartup = false
+  private startingCalls = 0
+  private startingQueries = 0
   private liveFailure: Error | undefined
   private disposed = false
   private mainGeneration = 0
@@ -766,6 +769,7 @@ export class MultiLaneEmbedder {
     if (this.searchPaused === paused) return
     this.searchPaused = paused
     if (paused) {
+      if (!this.startingQueries) this.stopStartup()
       for (const lane of this.lanes) {
         // Never discard a query embedding: the search that owns it is waiting
         // on the result. Only bulk batches yield to the rerank.
@@ -789,6 +793,7 @@ export class MultiLaneEmbedder {
    */
   preemptForInteractive(): void {
     this.cpuPaused = true
+    if (!this.startingQueries) this.stopStartup()
     this.interactiveMainPaused = true
     this.releaseMainGpu('embedding lane preempted for an interactive model')
     for (const lane of this.lanes) {
@@ -858,7 +863,9 @@ export class MultiLaneEmbedder {
     signal?.throwIfAborted()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (texts.length === 0) return []
-    await this.ensureReady()
+    // A query budget starts before initial model load and calibration.
+    if (priority === 'query') signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(300_000)])
+    if (!this.initialized) await this.awaitStartup(priority, signal)
     signal?.throwIfAborted()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (this.liveFailure !== undefined) throw this.liveFailure
@@ -899,10 +906,6 @@ export class MultiLaneEmbedder {
       this.notify()
     }
     signal?.addEventListener('abort', cancel, { once: true })
-    if (priority === 'query') {
-      call.deadline = setTimeout(() => this.fail(call, new Error('embedding request timed out')), 300_000)
-      call.deadline.unref?.()
-    }
     const jobs = texts.map((text, index): Job => ({ call, index, text, priority, attempts: 0 }))
     if (priority === 'query') this.queryQueue.push(...jobs)
     else this.bulkQueue.push(...jobs)
@@ -928,29 +931,68 @@ export class MultiLaneEmbedder {
     this.waiters.length = 0
   }
 
-  private async ensureReady(): Promise<void> {
-    if (this.startupError !== undefined) throw this.startupError
-    if (this.ready !== undefined) {
-      await this.ready
-      return
+  private stopStartup(): void {
+    if (!this.starting || this.initialized || this.interruptedStartup) return
+    this.interruptedStartup = true
+    this.cpuReference = undefined
+    this.mainGeneration++
+    this.mainAdmission.invalidate()
+    for (const lane of this.lanes) {
+      this.invalidate(lane)
+      lane.worker.interrupt('embedding startup interrupted')
     }
-    const ready = this.start()
-    this.ready = ready
+  }
+
+  private async awaitStartup(priority: 'bulk' | 'query', signal?: AbortSignal): Promise<void> {
+    this.startingCalls++
+    if (priority === 'query') this.startingQueries++
+    this.notify()
+    let abort: (() => void) | undefined
     try {
-      await ready
-    } catch (error) {
-      if (this.ready === ready) this.ready = undefined
-      this.startupError = error instanceof Error ? error : new Error(errorMessage(error))
-      throw this.startupError
+      const ready = this.ready ??= this.initialize()
+      if (!signal) return await ready
+      await new Promise<void>((resolve, reject) => {
+        abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+        ready.then(resolve, reject)
+        if (signal.aborted) abort()
+      })
+    } finally {
+      if (abort) signal?.removeEventListener('abort', abort)
+      this.startingCalls--
+      if (priority === 'query') this.startingQueries--
+      if (!this.startingCalls || (!this.startingQueries && (this.cpuPaused || this.searchPaused))) this.stopStartup()
     }
+  }
+
+  private async initialize(): Promise<void> {
+    while (!this.disposed) {
+      if (!this.startingCalls || (!this.startingQueries && (this.cpuPaused || this.searchPaused))) {
+        await this.waitForWork()
+        continue
+      }
+      this.starting = true
+      this.interruptedStartup = false
+      try {
+        await this.start()
+        if (this.initialized) return
+      } catch (error) {
+        if (!this.interruptedStartup) throw error
+      } finally { this.starting = false }
+    }
+    throw new Error('multi-lane embedder disposed')
   }
 
   private async start(): Promise<void> {
     if (this.lanes.length === 0) {
       throw new Error('multi-lane embedding is not configured with any lanes')
     }
+    if (this.interruptedStartup) return
     if (this.disposed) throw new Error('multi-lane embedder disposed')
+    const firstCpu = this.lanes.find(lane => lane.enabled && lane.kind === 'cpu')
     await Promise.all(this.lanes.map(async lane => {
+      if (!lane.enabled) return
+      if (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused) && lane !== firstCpu) return
       if (lane.kind === 'main') {
         if (this.mainParked()) return
         const generation = this.mainGeneration
@@ -961,13 +1003,15 @@ export class MultiLaneEmbedder {
       }
       await this.qualify(lane)
     }))
+    if (this.interruptedStartup) return
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     // Calibration runs once per pool, after every lane is warm and before any
     // lane starts pulling real work. Disabled lanes never serve.
     await this.calibrate()
+    if (this.interruptedStartup) return
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     // A memory-blocked main lane stays cold until admission succeeds.
-    const live = this.lanes.filter(lane => lane.enabled && (lane.qualified || lane.kind === 'main'))
+    const live = this.lanes.filter(lane => lane.enabled && (lane.qualified || lane.kind === 'main' || lane.kind === 'cpu'))
     if (live.length === 0) {
       const detail = this.lanes
         .map(lane => `${lane.device}: ${lane.lastError ?? 'unavailable'}`)
@@ -980,9 +1024,11 @@ export class MultiLaneEmbedder {
     if (mainLanes.length && !this.mainParked()) {
       if (mainLanes.some(lane => lane.cuda)) this.mainAdmission.invalidate()
       const admission = await this.mainAdmission.check()
+      if (this.interruptedStartup) return
       if (this.disposed) throw new Error('multi-lane embedder disposed')
       for (const lane of mainLanes) this.applyMainAdmission(lane, admission)
     }
+    this.initialized = true
     for (const lane of live) {
       lane.loop = this.runLane(lane).catch(error => {
         lane.enabled = false
@@ -998,7 +1044,7 @@ export class MultiLaneEmbedder {
   /** Spawn one worker and prove it with a short text; never throws. */
   private async qualify(lane: Lane): Promise<void> {
     const generation = this.mainGeneration
-    const interrupted = (): boolean => this.disposed ||
+    const interrupted = (): boolean => this.disposed || this.interruptedStartup ||
       (lane.kind === 'main' && (this.mainParked() || generation !== this.mainGeneration))
     let failure: unknown
     try {
@@ -1055,7 +1101,7 @@ export class MultiLaneEmbedder {
     const epoch = this.mainGeneration
     const [vector] = await lane.worker.embed([WARMUP_TEXT])
     if (lane.kind === 'main' && epoch !== this.mainGeneration) return
-    if (this.disposed || (lane.kind === 'main' && this.mainParked())) return
+    if (this.disposed || this.interruptedStartup || (lane.kind === 'main' && this.mainParked())) return
     if (!validVector(vector)) throw new Error('worker returned an invalid warmup vector')
     if (lane.worker.status().lastDevice !== lane.device) throw new Error('worker returned the wrong embedding device')
     lane.generation = lane.worker.generation
@@ -1081,6 +1127,7 @@ export class MultiLaneEmbedder {
     let reference: number[] | undefined
     let referenceLane: Lane | undefined
     for (const lane of cpus) {
+      if (this.interruptedStartup || this.disposed) return
       try {
         const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
         if (!this.current(lane) || lane.worker.status().lastDevice !== lane.device) throw new Error('CPU worker changed during calibration')
@@ -1089,9 +1136,11 @@ export class MultiLaneEmbedder {
         referenceLane = lane
         break
       } catch (error) {
+        if (this.interruptedStartup || this.disposed) return
         this.disableLane(lane, `calibration reference failed: ${errorMessage(error)}`)
       }
     }
+    if (this.interruptedStartup || this.disposed) return
     if (reference === undefined || referenceLane === undefined) {
       this.disableUnverifiedAlternates()
       return
@@ -1111,7 +1160,7 @@ export class MultiLaneEmbedder {
   }
 
   private async calibrateLane(lane: Lane): Promise<void> {
-    if (this.disposed || (lane.kind === 'main' && this.mainParked())) return
+    if (this.disposed || this.interruptedStartup || (lane.kind === 'main' && this.mainParked())) return
     if (this.cpuReference === undefined) {
       if (lane.cuda || lane.modelDir !== this.options.modelDir) {
         this.disableLane(lane, 'a CPU reference is required for alternate embedding weights')
@@ -1157,11 +1206,10 @@ export class MultiLaneEmbedder {
         await this.waitForWork(250)
         continue
       }
-      if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) {
-        await this.waitForWork(250)
-        continue
-      }
-      if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) {
+      // While a search or an interactive turn holds CPU capacity, only
+      // the first available CPU worker may initialize for a waiting query.
+      if (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)
+        && (!this.hasPending(this.queryQueue) || lane !== this.lanes.find(other => other.enabled && other.kind === 'cpu'))) {
         await this.waitForWork(250)
         continue
       }
@@ -1507,7 +1555,6 @@ export class MultiLaneEmbedder {
   private succeed(call: CallState): void {
     if (call.settled) return
     call.settled = true
-    if (call.deadline !== undefined) clearTimeout(call.deadline)
     this.activeCalls.delete(call)
     call.resolve(call.results)
   }
@@ -1515,7 +1562,6 @@ export class MultiLaneEmbedder {
   private fail(call: CallState, error: unknown): void {
     if (call.settled) return
     call.settled = true
-    if (call.deadline !== undefined) clearTimeout(call.deadline)
     this.activeCalls.delete(call)
     call.reject(error)
   }
