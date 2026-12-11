@@ -413,6 +413,15 @@ export interface KnowledgeDocument {
    */
   readonly importedBy?: string
   /**
+   * Account whose storage ledger paid for this committed generation, and the
+   * exact bytes charged. Set only when an actual-bytes charge succeeded; a
+   * document without both fields was never charged (admin/URL/legacy rows) and
+   * must credit zero on delete/replace. Never recompute this from current row
+   * fields: a failed or quota-less commit never charged them.
+   */
+  readonly quotaUserId?: string
+  readonly quotaChargedBytes?: number
+  /**
    * Base-relative path of the document's original source bytes in the raw
    * store (`<baseId>/<docId><ext>`, under `<chunkStoreDir>/knowledge-raw`).
    * Present for file documents whose bytes were persisted at import; reindex

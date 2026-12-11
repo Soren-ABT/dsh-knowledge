@@ -318,6 +318,13 @@ interface StorageQuotaLedger {
   chain: Promise<void>
 }
 
+/** One removal's exact ledger credit, captured before the document row goes. */
+interface PendingQuotaCredit {
+  readonly userId: string
+  readonly bytes: number
+  quota?: ImportQuota
+}
+
 interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
@@ -519,6 +526,12 @@ export class KnowledgeService extends Service {
   /** Serialize manual/scheduled SharePoint delta runs per base. */
   private readonly sharePointSyncChains = new Map<string, Promise<unknown>>()
   private readonly directoryScans = new Map<string, DirectoryScan>()
+  /**
+   * File-row ceiling for one tree sync and its pre-scan. Instance state (not a
+   * module constant read at the call site) so a test can lower it instead of
+   * materialising 60,000 files; production keeps {@link DIRECTORY_MAX_FILES}.
+   */
+  private directoryMaxFiles = DIRECTORY_MAX_FILES
   private readonly shutdown = new AbortController()
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
@@ -1898,7 +1911,10 @@ export class KnowledgeService extends Service {
     this.deletingBases.add(id)
     try {
       this.cancelWorkForBase(id)
-      return await this.withDirectorySyncLock(id, () => this.deleteBaseUnlocked(id))
+      // Serialize with document deletes and `conflict: 'replace'` on the same
+      // base before capturing / crediting markers. Directory sync keeps its own
+      // outer lock; the base write lock is the quota-credit boundary.
+      return await this.withDirectorySyncLock(id, () => this.withBaseWriteLock(id, () => this.deleteBaseUnlocked(id)))
     } finally {
       this.deletingBases.delete(id)
     }
@@ -1935,21 +1951,19 @@ export class KnowledgeService extends Service {
     // A deleted drop target must not remain "default": the next base-less
     // import creates a fresh default instead of resolving to a dead id.
     if (store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
-    // Capture the storage each removed row is charged for BEFORE the base row
-    // disappears. The ledger must be seeded while the rows still exist; a
-    // post-delete seed would already exclude them and crediting afterwards
-    // would subtract the same bytes twice (or from zero).
-    const removedBytes = new Map<string, { quota?: ImportQuota; bytes: number }>()
-    for (const doc of store.listDocuments(id)) {
+    // Capture the exact ledger credit recorded on each removed row BEFORE the
+    // base row disappears. Only documents that actually charged storage carry a
+    // marker; uncharged admin/URL/legacy rows contribute zero rather than
+    // inventing headroom from a recomputed size. The ledger must be seeded
+    // while the rows still exist: a post-delete seed would already exclude them
+    // and crediting afterwards would subtract the same bytes twice.
+    const documents = store.listDocuments(id)
+    for (const doc of documents) {
       this.directorySyncScheduler.remove(doc.id)
       this.processingControllers.get(doc.id)?.abort()
       this.processingProgress.delete(doc.id)
-      const holder = this.storageHolderOf(doc)
-      const entry = removedBytes.get(holder) ?? { bytes: 0 }
-      entry.bytes += await this.storedBytesOf(doc)
-      removedBytes.set(holder, entry)
     }
-    for (const [holder, entry] of removedBytes) entry.quota = await this.quotaForRemovedStorage(holder)
+    const credits = await this.captureQuotaCredits(documents)
     // Cancel in-flight imports/reindexes under the deleted base (Cherry cancels
     // active jobs before purging): their finishing writes must not recreate
     // rows or chunks under the removed base, and their paid requests abort.
@@ -1963,11 +1977,10 @@ export class KnowledgeService extends Service {
     // already gone and the leftovers are collectable storage, not a base that
     // still lists documents without chunks or raw files.
     await store.deleteBase(id)
-    // Every row the base held is gone now; return exactly its attributed bytes
-    // to the account ledgers so a later import is not rejected by a stale total.
-    for (const [holder, entry] of removedBytes) {
-      await this.creditRemovedStorage(entry.quota, entry.bytes, holder)
-    }
+    // Every marked row the base held is gone now; return exactly the bytes it
+    // paid for to the account ledgers so a later import is not rejected by a
+    // stale total. Unmarked rows intentionally credit nothing.
+    await this.applyQuotaCredits(credits)
     try {
       await store.deleteChunksByBase(id)
     } catch (error) {
@@ -2348,12 +2361,21 @@ export class KnowledgeService extends Service {
 
   private async removeSharePointDocument(baseId: string, documentId: string): Promise<void> {
     const store = this.requireStore()
-    const doc = store.getDocument(documentId)
-    if (doc === undefined || doc.baseId !== baseId) return
-    await store.deleteChunks(documentId, baseId)
-    if (doc.rawFilePath !== undefined) await store.raw?.delete(doc.rawFilePath).catch(() => {})
-    await store.deleteDocument(documentId)
-    await this.touchBase(baseId)
+    if (store.getDocument(documentId) === undefined) return
+    // A delta-sync removal is a normal delete: capture the row's exact quota
+    // marker under the base write lock (serializing it with a manual delete or
+    // `conflict: 'replace'`), then credit it after the row is gone. A row that
+    // never charged has no marker and credits nothing.
+    await this.withBaseWriteLock(baseId, async () => {
+      const doc = store.getDocument(documentId)
+      if (doc === undefined || doc.baseId !== baseId) return
+      const credits = await this.captureQuotaCredits([doc])
+      await store.deleteChunks(documentId, baseId)
+      if (doc.rawFilePath !== undefined) await store.raw?.delete(doc.rawFilePath).catch(() => {})
+      await store.deleteDocument(documentId)
+      await this.applyQuotaCredits(credits)
+      await this.touchBase(baseId)
+    })
   }
 
   private graphConfig(): GraphAuthConfig {
@@ -2460,6 +2482,11 @@ export class KnowledgeService extends Service {
     let fileName = request.fileName
     let title = request.title?.trim() || request.fileName
     const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
+      // A base delete that waited behind this lock must not let the import
+      // create a placeholder under a base that no longer exists.
+      if (store.getBase(request.baseId) === undefined) {
+        throw new Error(`knowledge base not found: ${request.baseId}`)
+      }
       // Content-hash idempotency first: re-dropping the same bytes must be a
       // no-op regardless of the conflict strategy or file name. This also
       // covers a placeholder whose parse is still running (its sourceHash is
@@ -2482,21 +2509,17 @@ export class KnowledgeService extends Service {
         const existing = store.findDocumentByFileName(request.baseId, request.fileName)
         if (existing !== undefined) {
           if (conflictStrategyNow === 'replace') {
-            // The old row's bytes must be returned to the ledger before the new
+            // The old row's exact marker must be returned before the new
             // generation is charged, otherwise a replacement whose final size
             // fits the ceiling is rejected for double-counting the old row.
-            // Capture/seed while the row and raw source still exist; the credit
-            // itself runs after the delete so a failed delete cannot free bytes
-            // that are still stored.
-            const holder = this.storageHolderOf(existing)
-            const removedBytes = await this.storedBytesOf(existing)
-            const creditQuota = quota?.userId === holder
-              ? quota
-              : await this.quotaForRemovedStorage(holder)
+            // Capture is keyed on what the old row actually paid, so a
+            // quota-less admin replace still credits a previously charged row
+            // while an uncharged one contributes zero (no invented headroom).
+            const credits = await this.captureQuotaCredits([existing])
             await store.deleteChunks(existing.id, request.baseId)
             if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
             await store.deleteDocument(existing.id)
-            await this.creditRemovedStorage(creditQuota, removedBytes, holder)
+            await this.applyQuotaCredits(credits)
           } else if (conflictStrategyNow === 'detect') {
             throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
           }
@@ -3153,6 +3176,9 @@ export class KnowledgeService extends Service {
       sourceType: 'directory',
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
       ...(importedBy !== undefined ? { importedBy } : {}),
+      // The 512-byte row is a real quota charge: record the exact marker so a
+      // later delete/rescan credits the account instead of leaking the row.
+      ...(quota !== undefined ? { quotaUserId: quota.userId, quotaChargedBytes: DOCUMENT_ROW_BYTES } : {}),
       charCount: 0,
       chunkCount: 0,
       createdAt: Date.now(),
@@ -3479,7 +3505,7 @@ export class KnowledgeService extends Service {
       // pre-scan. Directories beyond the depth cap are not created by the
       // import, so they are not counted as rows either.
       const walk = async (dir: string, depth: number): Promise<void> => {
-        if (depth > DIRECTORY_MAX_DEPTH || files >= DIRECTORY_MAX_FILES) return
+        if (depth > DIRECTORY_MAX_DEPTH || files >= this.directoryMaxFiles) return
         if (!existing.has(this.sourcePathKey(dir))) directories += 1
         let entries
         try {
@@ -3489,7 +3515,7 @@ export class KnowledgeService extends Service {
           return
         }
         for (const entry of entries) {
-          if (files >= DIRECTORY_MAX_FILES) return
+          if (files >= this.directoryMaxFiles) return
           const full = join(dir, entry.name)
           if (entry.isDirectory()) {
             await walk(full, depth + 1)
@@ -3710,7 +3736,10 @@ export class KnowledgeService extends Service {
     this.assertDeleteImpacts([id], options?.recursive === true)
     await this.withDirectorySyncLock(existing.baseId, async () => {
       this.assertDeleteImpacts([id], options?.recursive === true)
-      await this.deleteDocumentRecursive(id)
+      // Serialize the row lookup + marker credit with `conflict: 'replace'` and
+      // a base delete. Without this lock both operations could capture the same
+      // document and credit its marker twice.
+      await this.withBaseWriteLock(existing.baseId, () => this.deleteDocumentRecursive(id))
       // One updatedAt write per delete, not per descendant.
       await this.touchBase(existing.baseId)
       await this.reconcileAfterDelete()
@@ -3757,12 +3786,11 @@ export class KnowledgeService extends Service {
     this.processingProgress.delete(id)
     active?.controller?.abort()
     this.indexing.delete(id)
-    // Free this row's attributed bytes from the shared ledger. The bytes and
-    // the quota seed are captured before any raw/chunk/row delete: a later seed
-    // would no longer see the row and the credit would undercount the account.
-    const holder = this.storageHolderOf(existing)
-    const removedBytes = await this.storedBytesOf(existing)
-    const quota = await this.quotaForRemovedStorage(holder)
+    // Credit exactly the bytes this row's committed generation paid for. The
+    // marker and the quota seed are captured before any raw/chunk/row delete: a
+    // later seed would no longer see the row, and a recomputed size would credit
+    // rows that were never charged (admin/URL imports, failed placeholders).
+    const credits = await this.captureQuotaCredits([existing])
     // Deleting a directory container also removes its descendants.
     if (existing.sourceType === 'directory') {
       for (const child of store.listDocuments(existing.baseId)) {
@@ -3773,7 +3801,7 @@ export class KnowledgeService extends Service {
     await store.deleteChunks(id, existing.baseId)
     await store.deleteDocument(id)
     await this.artifacts.deleteDocument(existing.baseId, id)
-    await this.creditRemovedStorage(quota, removedBytes, holder)
+    await this.applyQuotaCredits(credits)
   }
 
   /**
@@ -3986,15 +4014,31 @@ export class KnowledgeService extends Service {
       // a changed file; a smaller rebuild credits the difference back after the
       // commit succeeds. The charge runs before the atomic publish, so an
       // over-limit change rejects and the caller's catch restores the marker.
+      // The marker only changes when this rebuild actually settles a charge or
+      // credit; a quota-less admin reindex preserves the previous marker and
+      // never invents headroom.
       let quotaDelta = 0
+      let quotaCredit = 0
+      let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
       if (quota !== undefined) {
         const previousRawBytes = await this.rawBytesOf(document.rawFilePath)
         const nextRawBytes = await this.rawBytesOf(rebuilt.rawFilePath ?? document.rawFilePath)
         const previousBytes = storedDocumentBytes(previousRawBytes, document.charCount, document.chunkCount)
         const nextBytes = storedDocumentBytes(nextRawBytes, rebuilt.text.length, chunks.length)
         quotaDelta = nextBytes - previousBytes
-        if (quotaDelta > 0) await this.chargeStorageQuota(quota, quotaDelta)
+        const previousCredit = this.quotaCreditOf(document)
+        if (quotaDelta > 0) {
+          await this.chargeStorageQuota(quota, quotaDelta)
+          const alreadyCharged = previousCredit?.userId === quota.userId ? previousCredit.bytes : 0
+          quotaMarker = { quotaUserId: quota.userId, quotaChargedBytes: alreadyCharged + quotaDelta }
+        } else if (quotaDelta < 0 && previousCredit?.userId === quota.userId) {
+          // Credit at most the bytes this row actually paid; a rebuild cannot
+          // free more ledger bytes than the marker represents.
+          quotaCredit = Math.min(-quotaDelta, previousCredit.bytes)
+          quotaMarker = { quotaUserId: quota.userId, quotaChargedBytes: previousCredit.bytes - quotaCredit }
+        }
       }
+      if (quotaMarker !== undefined) Object.assign(next, quotaMarker)
       if (rebuilt.urlCheckedAt !== undefined) {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
@@ -4005,12 +4049,12 @@ export class KnowledgeService extends Service {
         await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: markerAt })
       }
       candidateCommitted = true
-      if (quota !== undefined && quotaDelta < 0) {
+      if (quota !== undefined && quotaCredit > 0) {
         // A smaller rebuild frees bytes. Apply the credit only after the commit
         // is authoritative; a failed credit merely under-charges until the next
         // reseed and must never turn a successful rebuild into an error.
         try {
-          await this.creditStorageQuota(quota, -quotaDelta)
+          await this.creditStorageQuota(quota, quotaCredit)
         } catch (error) {
           this.ctx.logger.warn(`knowledge: storage credit after rebuild failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -4571,19 +4615,20 @@ export class KnowledgeService extends Service {
         continue
       }
       if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
-      // Same ceiling as scanDirectory/estimatePathImport. Stop at the first
-      // file beyond it instead of importing more rows than the pre-scan counted.
-      if (budget.files >= DIRECTORY_MAX_FILES) {
+      // Same ceiling as scanDirectory/estimatePathImport. The budget counts
+      // only rows this pass actually creates or updates: an unchanged file (the
+      // common case for a scheduled resync) must not consume a slot, or a tree
+      // larger than the cap could never pick up a later change.
+      if (budget.files >= this.directoryMaxFiles) {
         budget.capReached = true
         items.push({
           relativePath,
           kind: 'file',
           action: 'failed',
-          error: { code: 'max_files', message: `directory scan exceeds the ${DIRECTORY_MAX_FILES} file limit` },
+          error: { code: 'max_files', message: `directory scan exceeds the ${this.directoryMaxFiles} file limit` },
         })
         return
       }
-      budget.files += 1
       const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name)
       if (resolved.ambiguous !== undefined) {
         items.push({
@@ -4600,10 +4645,12 @@ export class KnowledgeService extends Service {
         if (document === undefined) {
           document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, importedBy, quota)
           action = 'created'
+          budget.files += 1
           children.push(document)
           childrenByParent.set(directory.id, children)
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota)
+          if (action === 'updated') budget.files += 1
           const refreshed = this.requireStore().getDocument(document.id)
           if (refreshed !== undefined) {
             const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
@@ -4731,7 +4778,9 @@ export class KnowledgeService extends Service {
       for (const child of byParent.get(node.id) ?? []) collect(child)
     }
     collect(document)
-    await this.deleteDocumentRecursive(document.id)
+    // A rescan removal still credits markers; hold the same per-base lock as a
+    // manual delete so a concurrent replace cannot credit the same row twice.
+    await this.withBaseWriteLock(document.baseId, () => this.deleteDocumentRecursive(document.id))
     for (const node of nodes) {
       items.push({
         relativePath: node.sourcePath !== undefined ? this.relativeSourcePath(rootPath, node.sourcePath) : node.title,
@@ -4955,7 +5004,9 @@ export class KnowledgeService extends Service {
         if (store.getDocument(id) === undefined) return
         this.assertDeleteImpacts([id], options?.recursive === true)
         const impact = this.getDeleteImpact(id)
-        await this.deleteDocumentRecursive(id)
+        // Same marker-credit boundary as a single delete: a batch delete must
+        // not capture a marker concurrently with `conflict: 'replace'`.
+        await this.withBaseWriteLock(document.baseId, () => this.deleteDocumentRecursive(id))
         deleted += impact.directories + impact.files
         touched.add(document.baseId)
         removedRoots += 1
@@ -6561,17 +6612,44 @@ export class KnowledgeService extends Service {
     })
   }
 
-  /** Account that `usageOverview` charges for a document: its server-side
-   *  importer, otherwise the base owner, otherwise the public bucket. */
-  private storageHolderOf(document: KnowledgeDocument): string {
-    if (document.importedBy !== undefined && document.importedBy !== '') return document.importedBy
-    const owner = this.requireStore().getBase(document.baseId)?.config?.ownerId
-    return owner !== undefined && owner !== '' ? owner : 'public'
+  /**
+   * Exact ledger credit recorded for a committed generation. Only rows that
+   * actually paid have both markers; an incomplete placeholder (or a legacy /
+   * admin / URL row that never charged) credits zero. A recomputed size is
+   * deliberately not used: it would credit bytes no ledger ever received and
+   * manufacture headroom.
+   */
+  private quotaCreditOf(document: KnowledgeDocument): PendingQuotaCredit | undefined {
+    if (document.incomplete === true) return undefined
+    const userId = document.quotaUserId
+    const bytes = document.quotaChargedBytes
+    if (userId === undefined || userId === '' || bytes === undefined || !(bytes > 0)) return undefined
+    return { userId, bytes: Math.floor(bytes) }
   }
 
-  /** The document's stored bytes, using exactly the `usageOverview` formula. */
-  private async storedBytesOf(document: KnowledgeDocument): Promise<number> {
-    return storedDocumentBytes(await this.rawBytesOf(document.rawFilePath), document.charCount, document.chunkCount)
+  /**
+   * Resolve every marker's account ledger while the rows still exist (a
+   * post-delete seed would exclude them and the later credit would subtract
+   * from an already-low total). Called by delete/replace/base-delete under the
+   * base write lock, so two removals cannot capture the same marker twice.
+   */
+  private async captureQuotaCredits(documents: readonly KnowledgeDocument[]): Promise<PendingQuotaCredit[]> {
+    const byUser = new Map<string, number>()
+    for (const document of documents) {
+      const credit = this.quotaCreditOf(document)
+      if (credit === undefined) continue
+      byUser.set(credit.userId, (byUser.get(credit.userId) ?? 0) + credit.bytes)
+    }
+    const credits = [...byUser].map(([userId, bytes]): PendingQuotaCredit => ({ userId, bytes }))
+    for (const credit of credits) credit.quota = await this.quotaForRemovedStorage(credit.userId)
+    return credits
+  }
+
+  /** Apply the captured credits after the rows are gone. Never throws. */
+  private async applyQuotaCredits(credits: readonly PendingQuotaCredit[]): Promise<void> {
+    for (const credit of credits) {
+      await this.creditRemovedStorage(credit.quota, credit.bytes, credit.userId)
+    }
   }
 
   /** Seed the attributed account's ledger while the removed rows still exist.
@@ -6832,6 +6910,12 @@ export class KnowledgeService extends Service {
         ...(input.sharePointItemId !== undefined ? { sharePointItemId: input.sharePointItemId } : {}),
         ...(input.sharePointPath !== undefined ? { sharePointPath: input.sharePointPath } : {}),
         ...(input.acl !== undefined ? { acl: input.acl } : {}),
+        // Recovery/reindex of a previously charged row runs without a new
+        // reservation. Keep the old marker on the incomplete generation so
+        // completing it cannot silently drop the only record of paid bytes.
+        ...(input.quota === undefined && prior?.quotaUserId !== undefined && prior.quotaChargedBytes !== undefined
+          ? { quotaUserId: prior.quotaUserId, quotaChargedBytes: prior.quotaChargedBytes }
+          : {}),
         contentHash,
         rawText: input.text,
         charCount: input.text.length,
@@ -6872,6 +6956,7 @@ export class KnowledgeService extends Service {
     // This runs after chunking/embedding staged the generation and before the
     // atomic commit, using the same per-document formula `usageOverview`
     // reports, and charges the account's shared ledger under its commit lock.
+    let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
     if (input.quota !== undefined) {
       const rawBytes = half.rawFilePath === undefined
         ? undefined
@@ -6883,9 +6968,13 @@ export class KnowledgeService extends Service {
         await this.discardQuotaRejectedImport(half)
         throw error
       }
-      // A failed commit after a successful reservation leaves the bytes charged
-      // (conservative: the account is never over-admitted, only temporarily
-      // short-changed until the next restart reseeds from storage).
+      // Record exactly what this committed generation paid, so a later delete or
+      // replace credits the ledger without recomputing bytes that were never
+      // charged. Only a successful charge writes the marker; a failed commit
+      // after a successful reservation leaves the bytes charged (conservative:
+      // the account is never over-admitted, only temporarily short-changed
+      // until the next restart reseeds from storage).
+      quotaMarker = { quotaUserId: input.quota.userId, quotaChargedBytes: actualBytes }
     }
     // `half` carries the crash-resumable `incomplete` marker written before
     // embedding. The completing write must drop it: leaving it set made startup
@@ -6896,6 +6985,7 @@ export class KnowledgeService extends Service {
     const { incomplete: _resumableMarker, ...completed } = half
     const document: KnowledgeDocument = {
       ...completed,
+      ...(quotaMarker ?? {}),
       ...completedChunkState(chunks.length),
       ...(embeddingError !== undefined
         ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
