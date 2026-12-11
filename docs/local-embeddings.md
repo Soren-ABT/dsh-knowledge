@@ -95,9 +95,12 @@ graphs resident at once. The common model limit remains 512 tokens.
 
 `scripts/npu-driver/debs/` ships the pinned Intel NPU userspace packages
 (`intel-driver-compiler-npu`, `intel-level-zero-npu`, `intel-fw-npu` 1.39.1,
-Ubuntu 26.04). `scripts/npu-driver/install.sh` installs them with dpkg and
-finishes dependencies with apt; root is required, and the plugin never installs
-a kernel-adjacent driver on its own.
+Ubuntu 26.04). Run `bash scripts/npu-driver/install.sh --verify` without
+privileges to check the exact package set and SHA-256 hashes. From a trusted
+checkout, review the installer and provision distribution dependencies
+(including `libtbb12`) before using `sudo /bin/bash scripts/npu-driver/install.sh`.
+The installer rechecks private copies, passes only those packages to dpkg,
+and propagates failure. It never runs a system-wide package repair.
 
 `scripts/setup-local-embeddings.sh` creates the managed runtime and model:
 

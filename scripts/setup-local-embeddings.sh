@@ -32,7 +32,12 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$install_npu" -eq 1 ]; then
-  "$root/scripts/npu-driver/install.sh"
+  bash "$root/scripts/npu-driver/install.sh" --verify
+  if (( EUID == 0 )); then
+    echo 'Run embedding setup as the profile user. Install drivers separately as root.' >&2
+    exit 1
+  fi
+  sudo -- /bin/bash "$root/scripts/npu-driver/install.sh"
 fi
 
 mkdir -p "$managed"

@@ -90,4 +90,4 @@ fi
 
 echo "installed dsh-knowledge into profile '$PROFILE'"
 echo "start it with: dsh $PROFILE"
-echo "optional local models: sh scripts/setup-local-embeddings.sh"
+echo "optional local models: bash scripts/setup-local-embeddings.sh"
