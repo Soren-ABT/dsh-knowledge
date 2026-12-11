@@ -352,6 +352,42 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(client.downloadItem('drive', 'item')).rejects.toThrow(/exceeds the 50 MB limit/)
   })
 
+  it('joins paged user and nested group grants by stable SID across different UPN suffixes', async () => {
+    const user = '11111111-1111-1111-1111-111111111111'
+    const group = '22222222-2222-2222-2222-222222222222'
+    const root = 'https://graph.test/v1.0'
+    const userSid = 'S-1-5-21-100-200-300-1001'
+    const groupSid = 'S-1-5-21-100-200-300-1003'
+    let lookups = 0
+    const client = new GraphClient({
+      tenantId: 'test', clientId: 'test', clientSecret: 'test', baseUrl: root, resolveDirectorySids: true,
+    }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'test', expires_in: 3600 })
+      if (url.endsWith('permissions')) return Response.json({
+        value: [{ roles: ['read'], grantedToV2: { user: { id: user, userPrincipalName: 'a@cloud.example' } } }],
+        '@odata.nextLink': root + '/next',
+      })
+      if (url.endsWith('/next')) return Response.json({
+        value: [{ roles: ['write'], grantedToV2: { group: { id: group, displayName: 'Readers' } } }],
+      })
+      lookups++
+      expect(url).toContain('onPremisesSecurityIdentifier')
+      if (url.includes('/users/')) return Response.json({ id: user, onPremisesSecurityIdentifier: userSid })
+      return Response.json({ id: group, onPremisesSecurityIdentifier: groupSid })
+    })
+    const acl = await client.permissions('drive', 'first')
+    expect(await client.permissions('drive', 'second')).toEqual(acl)
+    expect(lookups).toBe(2)
+    const doc = { id: 'doc', baseId: 'b', sourceType: 'file' as const, title: 't', chunkCount: 1, charCount: 1, createdAt: 1, acl }
+    const account = { ...toUser('a@lab.invalid'), directory: { userSid, groupSids: [] } }
+    const member = { ...toUser('b@lab.invalid'), directory: { userSid: 'other', groupSids: [groupSid] } }
+    expect(sharePointAllows(account, doc)).toBe(true)
+    expect(sharePointAllows(member, doc)).toBe(true)
+    expect(sharePointAllows({ ...toUser('a@cloud.example', ['Readers']), directory: { userSid: 'other', groupSids: [] } }, doc)).toBe(false)
+    expect(sharePointAllows(account, { ...doc, acl: [{ kind: 'user', principal: account.id, permission: 'read' }] })).toBe(false)
+  })
+
   it('maps Graph roles and identity sets, keeping the strongest role', () => {
     const permissions: GraphPermission[] = [
       { roles: ['read'], grantedToV2: { user: { id: 'u-1' } } },
@@ -365,7 +401,7 @@ describe('SharePoint Graph vocabulary', () => {
     ])
   })
 
-  it('keeps readable account names alongside Entra object ids', () => {
+  it('keeps user principal names and discards ambiguous group display names', () => {
     const entries = aclEntriesFromPermissions([
       {
         roles: ['read'],
@@ -375,7 +411,6 @@ describe('SharePoint Graph vocabulary', () => {
     ])
     expect(entries.map(entry => `${entry.kind}:${entry.principal}`).sort()).toEqual([
       'group:22222222-2222-2222-2222-222222222222',
-      'group:KB-Readers',
       'user:11111111-1111-1111-1111-111111111111',
       'user:alice@corp.example',
     ])

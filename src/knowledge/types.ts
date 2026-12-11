@@ -64,7 +64,7 @@ export interface SmbCoordinates {
 /** One permission snapshot entry copied from Microsoft Graph for a drive item. */
 export interface SharePointAclEntry {
   readonly kind: 'user' | 'group'
-  /** Entra object id, user principal name, or group display name. */
+  /** Verified sid: value, Entra object id or user principal name. */
   readonly principal: string
   /** Graph role; every role grants read access in this layer. */
   readonly permission: 'read' | 'write' | 'full'
@@ -96,6 +96,8 @@ export interface SharePointSource {
   readonly oneDrive?: boolean
   /** Opaque delta cursor from the last complete, failure-free sync. */
   readonly deltaToken?: string
+  /** The last complete snapshot used stable AD identifiers. */
+  readonly directorySids?: boolean
   readonly lastSync?: SharePointSyncRun
 }
 

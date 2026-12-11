@@ -4,7 +4,7 @@
  * Folder/directory bases that declare SMB coordinates are checked live against
  * the file server with the signed-in user's own Kerberos ticket (SMB3, signing
  * and encryption required, digest-verified). Decisions are cached briefly per
- * user/document and every failure fails closed: a missing ticket, an SMB error
+ * user, ticket and probe. Every failure fails closed: a missing ticket, an SMB error
  * or an unmappable path hides the document instead of exposing it.
  *
  * SharePoint/OneDrive bases use the permission snapshot copied from Microsoft
@@ -230,8 +230,11 @@ export function sharePointAllows(user: SessionUser | undefined, doc: KnowledgeDo
   if (user === undefined) return false
   const acl = doc.acl
   if (acl === undefined || acl.length === 0) return false
-  const userId = user.id.trim().toLowerCase()
-  const groups = new Set(user.groups.map(group => group.trim().toLowerCase()).filter(group => group !== ''))
+  // A real Samba session matches only directory-verified SIDs. Legacy group
+  // labels and UPN strings can collide across forests or after a rename.
+  const userId = (user.directory === undefined ? user.id : `sid:${user.directory.userSid}`).trim().toLowerCase()
+  const principals = user.directory === undefined ? user.groups : user.directory.groupSids.map(sid => `sid:${sid}`)
+  const groups = new Set(principals.map(group => group.trim().toLowerCase()).filter(group => group !== ''))
   return acl.some(entry => {
     const principal = entry.principal.trim().toLowerCase()
     if (principal === '') return false

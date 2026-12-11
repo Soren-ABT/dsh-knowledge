@@ -30,7 +30,14 @@ export interface Probe {
   readonly digest?: string
 }
 
+export interface DirectoryIdentity {
+  readonly userSid: string
+  readonly groupSids: readonly string[]
+  readonly groups: string[]
+}
+
 export interface AdBackend {
+  identity?(ticket: string): Promise<DirectoryIdentity>
   login(username: string, password: string): Promise<{ principal: string; ticket: string }>
   groups(ticket: string): Promise<string[]>
   /** Every domain group the signed-in user belongs to, not only policy groups. */
@@ -111,24 +118,20 @@ export class SambaAdBackend implements AdBackend {
   }
 
   async groups(ticket: string): Promise<string[]> {
+    return (await this.identity(ticket)).groups
+  }
+
+  async identity(ticket: string): Promise<DirectoryIdentity> {
     const output = await run(this.python(), [this.worker()], JSON.stringify({
       action: 'groups',
       dc: this.options.domainController,
       groups: this.options.policyGroups,
     }), ticket, this.options.timeoutMs ?? 20_000)
-    const parsed = JSON.parse(output) as { groups?: unknown }
-    if (!Array.isArray(parsed.groups)) throw new Error('Group lookup returned no groups')
-    return parsed.groups.filter((group): group is string => typeof group === 'string')
-  }
-
-  async memberGroups(ticket: string): Promise<string[]> {
-    const output = await run(this.python(), [this.worker()], JSON.stringify({
-      action: 'member-groups',
-      dc: this.options.domainController,
-    }), ticket, this.options.timeoutMs ?? 20_000)
-    const parsed = JSON.parse(output) as { groups?: unknown }
-    if (!Array.isArray(parsed.groups)) throw new Error('Group lookup returned no groups')
-    return parsed.groups.filter((group): group is string => typeof group === 'string')
+    const parsed = JSON.parse(output) as Partial<DirectoryIdentity>
+    const isSid = (id: unknown): id is string => typeof id === 'string' && /^S-1-\d+(?:-\d+)+$/i.test(id)
+    if (!Array.isArray(parsed.groups) || !isSid(parsed.userSid) || !Array.isArray(parsed.groupSids)
+      || !parsed.groupSids.every(isSid)) throw new Error('Directory lookup returned an invalid security identifier')
+    return { userSid: parsed.userSid, groupSids: parsed.groupSids, groups: parsed.groups.filter(group => typeof group === 'string') }
   }
 
   async checkAccess(ticket: string, probes: readonly Probe[]): Promise<boolean[]> {

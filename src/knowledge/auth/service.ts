@@ -88,6 +88,10 @@ export class AuthService {
 
   constructor(private readonly deps: AuthDeps) {}
 
+  get usesDirectorySids(): boolean {
+    return this.ad?.identity !== undefined
+  }
+
   /** Resolve the deployment auth mode; the schema fills `none`, but tests
    *  construct partial config literals. */
   mode(): AuthMode {
@@ -243,17 +247,18 @@ export class AuthService {
       }
       const ticket = result.ticket
       let groups: string[]
+      let directory: SessionUser['directory']
       try {
-        const policyGroups = await this.ad.groups(ticket)
-        // SharePoint ACLs carry Entra group display names, not policy names.
-        // Keep every domain group in the session so those checks can match.
-        const directoryGroups = this.ad.memberGroups === undefined
-          ? policyGroups
-          : await this.ad.memberGroups(ticket).catch(error => {
-            this.deps.logger.warn(`knowledge: directory group lookup failed; SharePoint group ACLs may not match: ${error instanceof Error ? error.message : String(error)}`)
-            return policyGroups
-          })
-        groups = [...new Set([...policyGroups, ...directoryGroups])]
+        // One sealed LDAP lookup supplies policy membership and the effective
+        // SID intersection. Avoid a second bind and a lookup per domain group.
+        if (this.ad.identity !== undefined) {
+          const { groups: matched, userSid, groupSids } = await this.ad.identity(ticket)
+          groups = matched
+          directory = { userSid, groupSids }
+        } else {
+          const matched = await this.ad.groups(ticket)
+          groups = [...new Set([...matched, ...(await this.ad.memberGroups?.(ticket) ?? [])])]
+        }
       } catch {
         // A reachable KDC but an unavailable LDAP/group service is an outage,
         // not a wrong password. Fail closed either way.
@@ -278,6 +283,7 @@ export class AuthService {
         groups,
         permissions,
         ticket,
+        ...(directory === undefined ? {} : { directory }),
       }
       maxAgeSeconds = this.adSessionMinutes * 60
     }

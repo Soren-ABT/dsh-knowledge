@@ -24,6 +24,8 @@ export interface SessionUser {
   readonly groups: readonly string[]
   readonly permissions: readonly Permission[]
   readonly ticket?: string
+  /** Verified Kerberos identity. Never included in publicUser(). */
+  readonly directory?: { readonly userSid: string; readonly groupSids: readonly string[] }
 }
 
 /** Browser-safe projection of a session user. */

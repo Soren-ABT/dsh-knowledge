@@ -1239,6 +1239,10 @@ if (process.env.DSH_KB_AD_TEST_PASSWORD) {
       const permitted = account === 'alice'
       const status = await call(root, 'GET', '/auth/status', { cookie })
       expect(status.body.value).toMatchObject({ signedIn: true, canConfigure: permitted, user: { id: account + '@lab.invalid' } })
+      const session = service.requirePermission({ headers: { cookie } }, 'read')
+      expect(session.directory?.userSid).toMatch(/^S-1-5-21-/)
+      expect(session.directory?.groupSids.length).toBeGreaterThan(0)
+      expect(JSON.stringify(status.body.value)).not.toContain(session.directory!.userSid)
       expect((await call(root, 'GET', '/processing', { cookie })).status).toBe(permitted ? 200 : 403)
       expect((await call(root, 'GET', '/bases', { cookie })).body.value).toHaveLength(permitted ? 1 : 0)
       expect((await call(root, 'GET', '/documents/' + file.id + '/raw', { cookie })).status).toBe(permitted ? 200 : 404)

@@ -2317,9 +2317,12 @@ export class KnowledgeService extends Service {
       try {
         outcome = await syncSharePoint({
           baseId,
-          source,
+          // Re-read the drive once when migrating legacy name-based ACLs.
+          source: this.authService.usesDirectorySids && source.directorySids !== true
+            ? { ...source, deltaToken: undefined } : source,
           client: new GraphClient(this.graphConfig()),
-          host: this.sharePointHost(),
+          host: this.sharePointHost(baseId, source.driveId),
+          checkpoint: () => this.processingGate.wait(baseId),
           signal: this.shutdown.signal,
         })
       } catch (error) {
@@ -2374,7 +2377,7 @@ export class KnowledgeService extends Service {
     if (current?.config?.sharepoint === undefined) return
     const nextSource: SharePointSource = {
       ...current.config.sharepoint,
-      ...(deltaToken !== undefined ? { deltaToken } : {}),
+      ...(deltaToken !== undefined ? { deltaToken, directorySids: this.authService.usesDirectorySids } : {}),
       lastSync,
     }
     await store.putBase({
@@ -2384,16 +2387,39 @@ export class KnowledgeService extends Service {
     })
   }
 
-  private sharePointHost(): SharePointSyncHost {
+  private sharePointHost(baseId: string, driveId: string): SharePointSyncHost {
+    const store = this.requireStore()
+    const byItem = new Map<string, string>()
+    const byPath = new Map<string, string>()
+    // Index once per serialized sync. Never keep raw document bodies alive or
+    // remove a new item that happens to reuse a deleted item's path.
+    for (const doc of store.listDocuments(baseId)) {
+      if (doc.sharePointDriveId !== driveId) continue
+      if (doc.sharePointItemId) byItem.set(doc.sharePointItemId, doc.id)
+      if (doc.sharePointPath) byPath.set(doc.sharePointPath, doc.id)
+    }
+    const lookup = (item: string, path = ''): KnowledgeDocument | undefined => {
+      const id = item ? byItem.get(item) : byPath.get(path)
+      const doc = id ? store.getDocument(id) : undefined
+      if (doc?.baseId !== baseId || doc.sharePointDriveId !== driveId) return undefined
+      return (item ? doc.sharePointItemId === item : doc.sharePointPath === path) ? doc : undefined
+    }
     return {
-      findDocument: async (baseId, driveId, itemId, relPath) => {
-        const documents = this.requireStore().listDocuments(baseId)
-        const doc = documents.find(item => item.sharePointDriveId === driveId && item.sharePointItemId === itemId)
-          ?? documents.find(item => item.sharePointDriveId === driveId && relPath !== '' && item.sharePointPath === relPath)
-        return doc === undefined ? undefined : { id: doc.id, ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}) }
+      findDocument: async (_base, _drive, item, path) => {
+        const doc = lookup(item, path)
+        return doc === undefined ? undefined : { id: doc.id, sourceHash: doc.sourceHash }
       },
-      ingest: input => this.ingestSharePointItem(input),
-      remove: (baseId, documentId) => this.removeSharePointDocument(baseId, documentId),
+      ingest: async input => {
+        const result = await this.ingestSharePointItem(input, lookup(input.itemId))
+        byItem.set(input.itemId, result.documentId)
+        byPath.set(input.relPath, result.documentId)
+        return result
+      },
+      restrict: async (_drive, item) => this.withBaseWriteLock(baseId, async () => {
+        const doc = lookup(item)
+        if (doc?.acl?.length) await store.putDocument({ ...doc, acl: [], updatedAt: Date.now() })
+      }),
+      remove: (base, documentId) => this.removeSharePointDocument(base, documentId),
     }
   }
 
@@ -2402,7 +2428,7 @@ export class KnowledgeService extends Service {
    * pipeline. A changed item reuses its existing document id; identical bytes
    * only refresh the permission snapshot.
    */
-  private async ingestSharePointItem(input: SharePointIngestInput): Promise<{
+  private async ingestSharePointItem(input: SharePointIngestInput, existing?: KnowledgeDocument): Promise<{
     documentId: string
     action: 'created' | 'updated' | 'unchanged'
   }> {
@@ -2410,10 +2436,8 @@ export class KnowledgeService extends Service {
     if (store.getBase(input.baseId) === undefined) {
       throw new Error('knowledge base no longer exists (deleted while syncing)')
     }
-    const existing = store.listDocuments(input.baseId)
-      .find(doc => doc.sharePointDriveId === input.driveId && doc.sharePointItemId === input.itemId)
     const sourceHash = sharePointItemDigest(input.bytes)
-    if (existing !== undefined && existing.sourceHash === sourceHash) {
+    if (existing !== undefined && existing.sourceHash === sourceHash && hasCompleteIndex(existing)) {
       if (!sameAcl(existing.acl, input.acl) || existing.sharePointPath !== input.relPath) {
         await store.putDocument({
           ...existing,
@@ -2483,7 +2507,9 @@ export class KnowledgeService extends Service {
     } catch (error) {
       // The document row still points at the previous generation; drop only the
       // candidate written for this attempt.
-      if (candidatePath !== undefined) await store.raw?.delete(candidatePath).catch(() => {})
+      if (candidatePath !== undefined && store.getDocument(documentId)?.rawFilePath !== candidatePath) {
+        await store.raw?.delete(candidatePath).catch(() => {})
+      }
       throw error
     }
   }
@@ -2519,6 +2545,7 @@ export class KnowledgeService extends Service {
       tenantId,
       clientId,
       clientSecret,
+      resolveDirectorySids: this.authService.usesDirectorySids,
       ...(config.sharepointBaseUrl.trim() !== '' ? { baseUrl: config.sharepointBaseUrl.trim() } : {}),
       ...(config.sharepointTokenUrl.trim() !== '' ? { tokenUrl: config.sharepointTokenUrl.trim() } : {}),
     }

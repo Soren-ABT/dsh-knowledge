@@ -176,16 +176,20 @@ def group_membership(dc, wanted):
     root = db.search(base="", scope=ldb.SCOPE_BASE, attrs=["tokenGroups"])[0]
     token = [str(ndr_unpack(security.dom_sid, value)) for value in root["tokenGroups"]]
     user = db.search(base="<SID=" + token[0] + ">", scope=ldb.SCOPE_BASE,
-                     attrs=["tokenGroups", "objectClass"])[0]
+                     attrs=["tokenGroups", "objectClass", "objectSid"])[0]
     current = {str(ndr_unpack(security.dom_sid, value)) for value in user["tokenGroups"]}
     effective = set(token) & current
+    user_sid = str(ndr_unpack(security.dom_sid, bytes(user["objectSid"][0])))
+    if user_sid != token[0] or "user" not in [str(value, "utf-8").lower() for value in user["objectClass"]]:
+        raise ValueError("Kerberos identity did not resolve to an AD user")
+    identity = {"userSid": user_sid, "groupSids": sorted(effective - {user_sid}), "groups": []}
 
     clauses = []
     for name in wanted:
         attribute = "objectSid" if name.upper().startswith("S-1-") else "sAMAccountName"
         clauses.append("(" + attribute + "=" + ldb.binary_encode(name) + ")")
     if not clauses:
-        return []
+        return identity
     rows = db.search(
         base=db.domain_dn(), scope=ldb.SCOPE_SUBTREE,
         expression="(&(objectClass=group)(|" + "".join(clauses) + "))",
@@ -197,46 +201,8 @@ def group_membership(dc, wanted):
         if sid in effective:
             found.add(sid.lower())
             found.add(str(row["sAMAccountName"]).lower())
-    return [group for group in wanted if group.lower() in found]
-
-
-def member_group_names(dc):
-    """Return every domain group the signed-in user belongs to."""
-    import ldb
-    from samba import gensec
-    from samba.dcerpc import security
-    from samba.ndr import ndr_unpack
-    from samba.param import LoadParm
-    from samba.samdb import SamDB
-
-    settings = LoadParm()
-    settings.set("client ldap sasl wrapping", "seal")
-    creds = credentials()
-    creds.set_gensec_features(creds.get_gensec_features() | gensec.FEATURE_SEAL)
-    db = SamDB(url="ldap://" + dc, credentials=creds, lp=settings)
-    root = db.search(base="", scope=ldb.SCOPE_BASE, attrs=["tokenGroups"])[0]
-    token = [str(ndr_unpack(security.dom_sid, value)) for value in root["tokenGroups"]]
-    user = db.search(base="<SID=" + token[0] + ">", scope=ldb.SCOPE_BASE,
-                     attrs=["tokenGroups", "objectClass"])[0]
-    current = {str(ndr_unpack(security.dom_sid, value)) for value in user["tokenGroups"]}
-    effective = set(token) & current
-    # Resolve each effective SID directly. A subtree scan of every group is
-    # slow on large directories and can hit the login timeout.
-    names = []
-    for sid in sorted(effective):
-        if sid == token[0]:
-            continue
-        try:
-            row = db.search(base="<SID=" + sid + ">", scope=ldb.SCOPE_BASE,
-                            attrs=["objectSid", "sAMAccountName"])
-        except ldb.LdbError:
-            continue
-        if len(row) == 0:
-            continue
-        name = row[0].get("sAMAccountName")
-        if name is not None:
-            names.append(str(name[0]))
-    return names
+    identity["groups"] = [group for group in wanted if group.lower() in found]
+    return identity
 
 
 def main():
@@ -251,13 +217,11 @@ def main():
         if not isinstance(items, list):
             items = []
         print(json.dumps({"allowed": check_access(items)}))
-    elif action == "member-groups":
-        print(json.dumps({"groups": member_group_names(request["dc"])}))
     elif action == "groups":
         wanted = request.get("groups", [])
         if not isinstance(wanted, list):
             wanted = []
-        print(json.dumps({"groups": group_membership(request["dc"], wanted)}))
+        print(json.dumps(group_membership(request["dc"], wanted)))
     else:
         print(json.dumps({"error": "unknown action"}), file=sys.stderr)
         sys.exit(2)

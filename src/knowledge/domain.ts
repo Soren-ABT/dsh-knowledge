@@ -117,6 +117,7 @@ export const baseConfigSchema = z.object({
     driveId: z.string().min(1),
     oneDrive: z.boolean().optional(),
     deltaToken: z.string().optional(),
+    directorySids: z.boolean().optional(),
     lastSync: sharePointSyncRunSchema.optional(),
   }).optional(),
 })

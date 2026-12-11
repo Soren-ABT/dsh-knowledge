@@ -37,6 +37,8 @@ export interface GraphAuthConfig {
   readonly tenantId: string
   readonly clientId: string
   readonly clientSecret: string
+  /** Map synchronized Entra users and groups to Kerberos security identifiers. */
+  readonly resolveDirectorySids?: boolean
   /** Graph root, e.g. `https://graph.microsoft.us/v1.0`; empty = public cloud. */
   readonly baseUrl?: string
   /** Token endpoint override; empty = public-cloud login host. */
@@ -113,6 +115,8 @@ export interface SharePointSyncHost {
     readonly action: 'created' | 'updated' | 'unchanged'
   }>
   remove(baseId: string, documentId: string): Promise<void>
+  /** A failed refresh must not leave a previously granted item readable. */
+  restrict?(driveId: string, itemId: string): Promise<void>
 }
 
 /** Internal sync report: the cursor is persisted by the service, never returned to readers. */
@@ -122,6 +126,7 @@ export interface SharePointSyncOutcome extends SharePointSyncResult {
 
 /** Microsoft Graph HTTP client with an injectable transport. */
 export class GraphClient {
+  private readonly sidLookups = new Map<string, Promise<string | undefined>>()
   private cached: { token: string; expiresAt: number } | undefined
 
   constructor(
@@ -153,6 +158,7 @@ export class GraphClient {
       || `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`
     const response = await this.fetchImpl(tokenUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'client_credentials',
@@ -201,13 +207,14 @@ export class GraphClient {
     const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const response = await this.fetchImpl(url, {
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      redirect: 'error',
       signal: combined,
     })
     if (!response.ok) {
       const detail = await errorBodyText(response, 300)
       throw new Error(`Graph ${path} failed (${response.status})${detail ? `: ${detail}` : ''}`)
     }
-    return await readJsonResponse<T>(response, undefined, AbortSignal.timeout(60_000))
+    return await readJsonResponse<T>(response, undefined, combined)
   }
 
   /** Download one item's bytes (`/content` follows Graph's redirect). */
@@ -237,16 +244,53 @@ export class GraphClient {
       new Error(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`))
   }
 
+  /** Resolve a stable identity once per sync. Do not infer membership from
+   * display names, mail aliases, or an account with a similar UPN suffix. */
+  private directorySid(kind: SharePointAclEntry['kind'], id: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return Promise.resolve(undefined)
+    const key = `${kind}:${id.toLowerCase()}`
+    const previous = this.sidLookups.get(key)
+    if (previous !== undefined) return previous
+    const path = `/${kind === 'user' ? 'users' : 'groups'}/${id}?$select=id,onPremisesSecurityIdentifier`
+    const lookup = this.get<{ id?: string; onPremisesSecurityIdentifier?: string | null }>(path, signal).then(object => {
+      if (object.id?.toLowerCase() !== id.toLowerCase()) throw new Error('Graph returned a different directory object')
+      const sid = object.onPremisesSecurityIdentifier
+      if (typeof sid !== 'string' || !/^S-1-5-21-(?:\d+-){3}\d+$/i.test(sid)) return undefined
+      return `sid:${sid.toUpperCase()}`
+    })
+    if (this.sidLookups.size >= 4096) this.sidLookups.delete(this.sidLookups.keys().next().value!)
+    this.sidLookups.set(key, lookup)
+    return lookup
+  }
+
   async permissions(
     driveId: string,
     itemId: string,
     signal?: AbortSignal,
   ): Promise<readonly SharePointAclEntry[]> {
-    const page = await this.get<{ value?: readonly GraphPermission[] }>(
-      `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/permissions`,
-      signal,
-    )
-    return aclEntriesFromPermissions(page.value ?? [])
+    let path: string | undefined = `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/permissions`
+    const permissions: GraphPermission[] = []
+    const seen = new Set<string>()
+    while (path) {
+      if (seen.has(path) || seen.size >= SHAREPOINT_MAX_PAGES) throw new Error('Graph permission pagination did not finish')
+      seen.add(path)
+      const page: { value?: GraphPermission[]; '@odata.nextLink'?: string } = await this.get(path, signal)
+      if (!Array.isArray(page.value)) throw new Error('Graph returned no permission list')
+      permissions.push(...page.value)
+      path = page['@odata.nextLink']
+    }
+    const entries = aclEntriesFromPermissions(permissions)
+    if (!this.config.resolveDirectorySids) return entries
+    const result: SharePointAclEntry[] = []
+    for (let offset = 0; offset < entries.length; offset += 8) {
+      const batch = entries.slice(offset, offset + 8)
+      const sids = await Promise.all(batch.map(entry => this.directorySid(entry.kind, entry.principal, signal)))
+      batch.forEach((entry, index) => {
+        const sid = sids[index]
+        if (sid !== undefined) result.push({ ...entry, principal: sid })
+      })
+    }
+    return result
   }
 
   /**
@@ -309,13 +353,10 @@ export function aclEntriesFromPermissions(permissions: readonly GraphPermission[
       ...(permission.grantedTo !== undefined ? [permission.grantedTo] : []),
     ]
     for (const identity of identities) {
-      // Match Entra object ids and the account forms the AD session carries:
-      // UPN for users, display name for groups. Graph does not guarantee either
-      // field, so both the id and the readable form are recorded when present.
+      // Group display names are not unique. A label alone cannot grant access.
       pushEntry(entries, 'user', identity.user?.id, role, rank)
       pushEntry(entries, 'user', identity.user?.userPrincipalName, role, rank)
       pushEntry(entries, 'group', identity.group?.id, role, rank)
-      pushEntry(entries, 'group', identity.group?.displayName, role, rank)
     }
   }
   return [...entries.values()]
@@ -377,6 +418,7 @@ export interface SharePointSyncOptions {
   readonly source: SharePointSource
   readonly client: GraphClient
   readonly host: SharePointSyncHost
+  readonly checkpoint?: () => Promise<void>
   readonly signal?: AbortSignal
   readonly maxPages?: number
   readonly maxItems?: number
@@ -417,6 +459,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       truncated = true
       break
     }
+    await options.checkpoint?.()
     const page: GraphDeltaPage = await client.get<GraphDeltaPage>(path, signal)
     pages += 1
     for (const item of page.value ?? []) {
@@ -424,6 +467,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         truncated = true
         break
       }
+      await options.checkpoint?.()
       itemsSeen += 1
       const relPath = sharePointRelPath(item)
       if (item.deleted !== undefined) {
@@ -435,6 +479,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
             deleted += 1
             report.push({ path: relPath ?? item.id, action: 'deleted', documentId: existing.id })
           } catch (error) {
+            await host.restrict?.(source.driveId, item.id)
             failed += 1
             report.push({ path: relPath ?? item.id, action: 'failed', error: errorMessage(error) })
           }
@@ -443,9 +488,13 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       }
       if (item.folder !== undefined) continue
       if (item.file === undefined || item.name === undefined || item.name === '') continue
-      if (!isSupportedSharePointFile(item.name)) continue
+      if (!isSupportedSharePointFile(item.name)) {
+        await host.restrict?.(source.driveId, item.id)
+        continue
+      }
       const itemPath = relPath ?? item.name
       if (item.size !== undefined && item.size > maxFileBytes) {
+        await host.restrict?.(source.driveId, item.id)
         failed += 1
         report.push({ path: itemPath, action: 'failed', error: `file exceeds the ${maxFileBytes} byte sync limit` })
         continue
@@ -453,6 +502,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       try {
         const bytes = await client.downloadItem(source.driveId, item.id, signal)
         if (bytes.byteLength > maxFileBytes) {
+          await host.restrict?.(source.driveId, item.id)
           failed += 1
           report.push({ path: itemPath, action: 'failed', error: `file exceeds the ${maxFileBytes} byte sync limit` })
           continue
@@ -461,7 +511,9 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         // permission snapshot must not be indexed into a non-shared base: the
         // ACL layer fails closed on an absent/empty snapshot, so a failure
         // here would otherwise create an invisible document with no retry path.
+        await options.checkpoint?.()
         const acl = await client.permissions(source.driveId, item.id, signal)
+        await options.checkpoint?.()
         const result = await host.ingest({
           baseId,
           driveId: source.driveId,
@@ -478,6 +530,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         else unchanged += 1
         report.push({ path: itemPath, action: result.action, documentId: result.documentId })
       } catch (error) {
+        await host.restrict?.(source.driveId, item.id)
         failed += 1
         report.push({ path: itemPath, action: 'failed', error: errorMessage(error) })
       }
