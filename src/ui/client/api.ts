@@ -1144,11 +1144,10 @@ export class KnowledgeApi {
     return this.call('DELETE', '/documents', { ids, recursive })
   }
 
-  listChunks(documentId: string, limit?: number): Promise<ChunkView[]> {
+  listChunks(documentId: string, limit?: number, offset = 0): Promise<ChunkView[]> {
     const params = new URLSearchParams()
     if (limit !== undefined) params.set('limit', String(limit))
-    // The route returns every stored vector unless told otherwise; the preview
-    // never reads them, and they are the bulk of the payload on a large document.
+    if (offset) params.set('offset', String(offset))
     params.set('includeEmbeddings', 'false')
     return this.call('GET', `/documents/${encodeURIComponent(documentId)}/chunks?${params.toString()}`)
   }

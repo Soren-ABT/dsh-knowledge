@@ -589,9 +589,9 @@ function KnowledgeWorkspace(props: {
     if (selectedDocId === null) return
     const seq = navSeq.current
     await run(async () => {
-      const more = await api.listChunks(selectedDocId, chunks.length + PREVIEW_CHUNK_LIMIT)
+      const more = await api.listChunks(selectedDocId, PREVIEW_CHUNK_LIMIT, chunks.length)
       if (seq !== navSeq.current) return
-      setChunks(more)
+      setChunks(current => current.length === chunks.length ? [...current, ...more] : current)
     })
   }, [api, run, selectedDocId, chunks.length])
 

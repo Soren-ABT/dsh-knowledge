@@ -773,8 +773,10 @@ export class ChunkDatabase implements RetrievalLane {
     for (const row of query.iterate(docId, index)) yield String(row.text)
   }
 
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
-    const sql = `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE doc_id = ? ORDER BY idx`
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings = true): KnowledgeChunk[] {
+    const columns = includeEmbeddings ? ChunkDatabase.SELECT_COLUMNS
+      : ChunkDatabase.SELECT_COLUMNS.replace(', embedding,', ', NULL AS embedding,')
+    const sql = `SELECT ${columns} FROM chunk WHERE doc_id = ? ORDER BY idx`
     const rows = limit !== undefined
       ? this.db.prepare(`${sql} LIMIT ? OFFSET ?`).all(docId, limit, offset ?? 0)
       : this.db.prepare(sql).all(docId)

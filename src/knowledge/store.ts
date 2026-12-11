@@ -212,7 +212,7 @@ export interface Store {
   listChunks(baseId: string): KnowledgeChunk[]
   getChunk(id: string): KnowledgeChunk | undefined
   precedingChunkTexts(docId: string, index: number): Iterable<string>
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[]
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` (sibling context around a search hit). */
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[]
   /** Several merged document ranges fetched as one storage operation. */
@@ -800,8 +800,8 @@ class DomainStore implements Store {
     return this.chunkDb.precedingChunkTexts(docId, index)
   }
 
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
-    return this.chunkDb.listChunksByDoc(docId, limit, offset)
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
+    return this.chunkDb.listChunksByDoc(docId, limit, offset, includeEmbeddings)
   }
 
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
@@ -1346,11 +1346,12 @@ class MemoryStore implements Store {
     return this.listChunksByDoc(docId).filter(chunk => chunk.index < index).map(chunk => chunk.text)
   }
 
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
     const chunks = [...this.chunks.values()].filter(chunk => chunk.docId === docId).sort((a, b) => a.index - b.index)
     const start = offset ?? 0
     const count = limit ?? chunks.length
-    return chunks.slice(start, start + count)
+    const page = chunks.slice(start, start + count)
+    return includeEmbeddings === false ? page.map(({ embedding: _, ...rest }) => rest) : page
   }
 
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {

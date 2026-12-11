@@ -359,6 +359,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const full = await call(root, 'GET', `/documents/${pubId}?includeChunks=true`, { cookie: alice })
     expect(full.status).toBe(200)
     expect(Array.isArray((full.body.value as { chunks?: unknown }).chunks)).toBe(true)
+    for (const [suffix, status] of [['?limit=500', 200], ['?limit=501', 400], ['?includeEmbeddings=true&limit=129', 400], ['?offset=0&limit=1', 200]]) {
+      const page = await call(root, 'GET', `/documents/${pubId}/chunks${suffix}`, { cookie: alice })
+      expect(page.status).toBe(status)
+      if (status === 200) for (const item of page.body.value as object[]) expect(item).not.toHaveProperty('embedding')
+    }
   }, 30_000)
 
   it('filters pipeline counts and source paths through document access', async () => {

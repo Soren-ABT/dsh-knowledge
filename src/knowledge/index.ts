@@ -4529,7 +4529,7 @@ export class KnowledgeService extends Service {
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
           ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined
-        rebuilt = { text: parsed?.text ?? document.rawText ?? reconstructFromChunks(store.listChunksByDoc(id)),
+        rebuilt = { text: parsed?.text ?? document.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false)),
           ...(parsed !== undefined && document.processing !== undefined ? { processed: { text: parsed.text, parsed, processing: { ...document.processing, reused: true } } } : {}),
         }
       } else {
@@ -6343,7 +6343,7 @@ export class KnowledgeService extends Service {
     return { moved, from, to: target }
   }
 
-  listChunks(documentId: string, limit?: number, offset?: number, chunkId?: string): KnowledgeChunk[] {
+  listChunks(documentId: string, limit?: number, offset?: number, chunkId?: string, includeEmbeddings = true): KnowledgeChunk[] {
     if (chunkId !== undefined) {
       const chunk = this.requireStore().getChunk(chunkId)
       return chunk?.docId === documentId ? [chunk] : []
@@ -6351,7 +6351,7 @@ export class KnowledgeService extends Service {
     // Bounded SQL read (LIMIT/OFFSET) on the SQLite-backed store.
     const start = clampInt(offset ?? 0, 0, Number.MAX_SAFE_INTEGER, 0)
     const count = limit === undefined ? undefined : clampInt(limit, 0, Number.MAX_SAFE_INTEGER, 0)
-    return this.requireStore().listChunksByDoc(documentId, count, start)
+    return this.requireStore().listChunksByDoc(documentId, count, start, includeEmbeddings)
   }
 
   /** Read a bounded ordered context window around one current chunk anchor. */
@@ -6421,7 +6421,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  getDocument(id: string, opts?: { includeChunks?: boolean; rawTextLimit?: number }): DocumentDetail {
+  getDocument(id: string, opts?: { includeChunks?: boolean; rawTextLimit?: number; chunkLimit?: number; includeEmbeddings?: boolean }): DocumentDetail {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
@@ -6447,7 +6447,7 @@ export class KnowledgeService extends Service {
       ...(doc.tokenCount !== undefined ? { tokenCount: doc.tokenCount } : {}),
       chunkCount: doc.chunkCount,
       createdAt: doc.createdAt,
-      ...(opts?.includeChunks === false ? {} : { chunks: store.listChunksByDoc(id) }),
+      ...(opts?.includeChunks === false ? {} : { chunks: store.listChunksByDoc(id, opts?.chunkLimit, 0, opts?.includeEmbeddings) }),
     }
   }
 
@@ -6884,7 +6884,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id))
+    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false))
     const total = text.length
     const rawStart = clampInt(charStart ?? 0, 0, total, 0)
     const start = snapSliceStart(text, rawStart)
@@ -6919,7 +6919,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id))
+    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false))
     let regex: RegExp
     try {
       regex = new RegExp(pattern, `g${ignoreCase ? 'i' : ''}`)

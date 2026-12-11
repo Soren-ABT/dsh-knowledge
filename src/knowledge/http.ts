@@ -1344,7 +1344,7 @@ async function route(
         // to metadata and a bounded text prefix; callers that render the full
         // source ask explicitly for chunks and a larger limit.
         const includeChunks = query.get('includeChunks') === 'true'
-        return redactDocumentForReader(service.getDocument(documentId, { includeChunks, rawTextLimit }), user)
+        return redactDocumentForReader(service.getDocument(documentId, { includeChunks, rawTextLimit, chunkLimit: 128, includeEmbeddings: false }), user)
       }
       if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
       if (method === 'DELETE') {
@@ -1364,18 +1364,15 @@ async function route(
         return service.readDocumentEvidence(documentId, { revision: query.get('revision') ?? undefined, pageIndex, blockId, blockOffset, maxTokens })
       }
       if (segments[2] === 'chunks' && method === 'GET') {
-        // Every chunk carries its embedding vector (1024 floats by default, so
-        // megabytes per document), and the panel's preview never reads it.
-        // `includeEmbeddings=false` drops it from the payload; the default keeps
-        // the historical shape for existing callers.
-        const withEmbeddings = query.get('includeEmbeddings') !== 'false'
-        // Bound the page: an unbounded limit asks SQLite for every chunk at once.
-        const limit = strictIntQuery(query, 'limit', 1, 10_000) ?? 2_000
+        // Keep vector exports explicit and page them independently of previews.
+        const withEmbeddings = query.get('includeEmbeddings') === 'true'
+        const max = withEmbeddings ? 128 : 500
+        const limit = strictIntQuery(query, 'limit', 1, max) ?? max
         const offset = strictIntQuery(query, 'offset', 0, 10_000_000) ?? 0
         const chunkId = query.get('chunkId') ?? undefined
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
         return service
-          .listChunks(documentId, limit, offset, chunkId)
+          .listChunks(documentId, limit, offset, chunkId, withEmbeddings)
           .map(chunk => withEmbeddings ? chunk : (({ embedding: _embedding, ...rest }) => rest)(chunk))
       }
       if (segments[2] === 'reindex' && method === 'POST') {
