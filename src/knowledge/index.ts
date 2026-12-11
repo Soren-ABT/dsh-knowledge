@@ -2635,7 +2635,7 @@ export class KnowledgeService extends Service {
     const defaultBaseId = store.getDefaultBaseId()
     const byBase = new Map(bases.map(base => [base.id, [] as KnowledgeDocument[]]))
     for (const doc of documentHeaders(store)) {
-      if (!forTools || this.authMode !== 'ad' || !graphPublicationPending(store.getBase(doc.baseId), doc)) byBase.get(doc.baseId)?.push(doc)
+      if (!forTools || !graphPublicationPending(store.getBase(doc.baseId), doc)) byBase.get(doc.baseId)?.push(doc)
     }
     return bases.map(base => summarizeBase(base, byBase.get(base.id)!, defaultBaseId))
   }
@@ -2708,7 +2708,11 @@ export class KnowledgeService extends Service {
       try {
         // A new pass starts with a fresh marker. A failed or interrupted pass
         // can never preserve an unseen item by using yesterday's marker.
-        if ((source.reconciliation && !source.continuation)
+        let unusableCursor = false
+        if (source.deltaLink) {
+          try { new GraphClient(this.graphConfig()).validateCursor(source.deltaLink) } catch { unusableCursor = true }
+        }
+        if (unusableCursor || (source.reconciliation && !source.continuation)
           || (this.authService.usesDirectorySids && !source.directorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
           source = await resetEnumeration()
         }
@@ -2762,6 +2766,14 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     return store.hasForeignDriveDocuments?.(baseId, driveId) ?? documentHeaders(store, baseId).some(doc =>
       (doc.sharePointDriveId !== undefined || doc.sharePointItemId !== undefined) && (!driveId || doc.sharePointDriveId !== driveId))
+  }
+
+  private graphNeedsProjection(base: KnowledgeBase | undefined): boolean {
+    if (!base) return false
+    if (base.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(base.id, base.config?.sharepoint?.driveId)) return true
+    if (!base.config?.sharepoint) return false
+    const store = this.requireStore()
+    return store.hasWithheldGraphDocuments?.(base.id) ?? documentHeaders(store, base.id).some(doc => doc.sharePointWithheld)
   }
 
   private requireCurrentDrive(baseId: string, driveId: string): void {
@@ -2833,7 +2845,8 @@ export class KnowledgeService extends Service {
       },
       restrict: async (_drive, item) => this.withBaseWriteLock(baseId, async () => {
         const doc = lookup(item)
-        if (doc?.acl?.length) await store.putDocument({ ...doc, acl: [], updatedAt: Date.now() })
+        if (doc && !doc.sharePointWithheld) await store.putDocument({ ...doc, sharePointWithheld: true, acl: [],
+          updatedAt: Math.max(Date.now(), (doc.updatedAt ?? 0) + 1) })
       }),
       remove: (base, documentId) => this.removeSharePointDocument(base, documentId, driveId),
     }
@@ -2871,8 +2884,9 @@ export class KnowledgeService extends Service {
           throw new Error('document_generation_target_missing')
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
-          if (!sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
-            await store.putDocument({ ...current, acl: input.acl, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation, updatedAt: Date.now() })
+          if (current.sharePointWithheld || !sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
+            await store.putDocument({ ...current, sharePointWithheld: undefined, acl: input.acl, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
+              updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
           }
           return undefined
         }
@@ -2883,7 +2897,7 @@ export class KnowledgeService extends Service {
         const guarded: KnowledgeDocument = {
           ...(current ?? { id: documentId, baseId: input.baseId, title, sourceType: 'file', charCount: 0,
             chunkCount: 0, createdAt: now, sharePointDriveId: input.driveId, sharePointItemId: input.itemId }),
-          acl: [], updatedAt: now,
+          acl: [], sharePointWithheld: true, updatedAt: now,
         }
         await store.putDocument(guarded)
         placeholder = current === undefined
@@ -2910,7 +2924,7 @@ export class KnowledgeService extends Service {
         // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
         await this.publishGeneration(store, {
-          ...rest, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
+          ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, sharePointReconciliation: input.reconciliation,
@@ -6441,7 +6455,7 @@ export class KnowledgeService extends Service {
     const { withChunks, missingEmbedding } = store.docChunkStatus(baseId)
     if (forTools && !this.baseVisibleToService(baseId)) return []
     const base = store.getBase(baseId)
-    const allDocs = documentHeaders(store, baseId).filter(doc => !forTools || this.authMode !== 'ad' || !graphPublicationPending(base, doc))
+    const allDocs = documentHeaders(store, baseId).filter(doc => !forTools || !graphPublicationPending(base, doc))
     const childCount = new Map<string, number>()
     for (const doc of allDocs) {
       if (doc.parentDirectoryId !== undefined) {
@@ -6493,7 +6507,7 @@ export class KnowledgeService extends Service {
   modelInventory(baseId: string, offset: number, limit: number, outline: boolean) {
     const store = this.requireStore(), base = store.getBase(baseId)
     if (!this.baseVisibleToService(baseId)) throw new NotFoundError('knowledge base not found')
-    const quarantine = this.authMode === 'ad' && (!!base?.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(baseId, base?.config?.sharepoint?.driveId))
+    const quarantine = this.graphNeedsProjection(base)
     let ids: Array<{ id: string; depth: number }>
     let totalItems: number
     if (!outline && !quarantine && store.documentPageIds) {
@@ -7679,7 +7693,7 @@ export class KnowledgeService extends Service {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
     }
     const bases = store.listBases().filter(base => (baseId === undefined || base.id === baseId) && (!forTools || this.baseVisibleToService(base.id)))
-    const project = forTools && this.authMode === 'ad' && bases.some(base => base.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(base.id, base.config?.sharepoint?.driveId))
+    const project = forTools && bases.some(base => this.graphNeedsProjection(base))
     const documents = bases.flatMap(base => {
       const rows = documentHeaders(store, base.id)
       return project ? rows.filter(doc => !graphPublicationPending(base, doc)) : rows
@@ -7853,8 +7867,11 @@ export class KnowledgeService extends Service {
     execution: SearchExecutionOptions = {},
   ): Promise<SearchResult> {
     request = this.scopedToVisibleBases(user, request)
-    if (this.authMode === 'none') return this.searchEngine.search(request, execution)
-    if (this.authMode === 'local') {
+    const store = this.requireStore()
+    const ids = request.baseId ? [request.baseId] : request.baseIds ?? store.listBases().map(base => base.id)
+    const driveScope = this.authMode !== 'ad' && ids.some(id => store.getBase(id)?.config?.sharepoint || this.hasForeignDriveDocuments(id))
+    if (this.authMode === 'none' && !driveScope) return this.searchEngine.search(request, execution)
+    if (this.authMode === 'local' && !driveScope) {
       const store = this.requireStore()
       const accepts = (id: string) => {
         const doc = documentHeaderById(store, id)
@@ -7864,7 +7881,6 @@ export class KnowledgeService extends Service {
       return { ...result, hits: result.hits.filter(hit => accepts(hit.docId)) }
     }
     // Remove unreachable bases before selecting endpoints or invoking inference.
-    const store = this.requireStore()
     const excluded = new Set(request.filter?.excludeDocIds)
     const requested = request.filter?.docIds
     const selected = requested === undefined ? undefined : documentHeadersByIds(store, requested.filter(id => !excluded.has(id)))
@@ -7922,7 +7938,7 @@ export class KnowledgeService extends Service {
 
   /** Filter any id-bearing rows (document summaries, hits) through the ACL. */
   async filterDocuments<T extends { id: string }>(user: SessionUser | undefined, documents: readonly T[], signal?: AbortSignal): Promise<T[]> {
-    if (this.authMode !== 'ad') return [...documents]
+    if (this.authMode === 'none' && !this.requireStore().listBases().some(base => this.graphNeedsProjection(base))) return [...documents]
     const allowed = await this.filterDocumentIds(user, documents.map(document => document.id), signal)
     return documents.filter(document => allowed.has(document.id))
   }
@@ -7933,7 +7949,7 @@ export class KnowledgeService extends Service {
     const version = store.headerGeneration?.()
     const rows = documentHeadersByIds(store, documentIds)
     // Ownership is a separate boundary from folder and item ACLs.
-    const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
+    const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)) && !graphPublicationPending(store.getBase(row.baseId), row))
     if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
     const policies = new Map([...new Set(candidates.map(doc => doc.baseId))].map(id => [id, accessPolicy(store.getBase(id))]))
     const visible = await this.accessibleBases(user, [...policies.keys()], signal)
@@ -7965,6 +7981,7 @@ export class KnowledgeService extends Service {
     const row = documentHeaderById(store, id)
     if (!row) return () => false
     const base = store.getBase(row.baseId)
+    if (graphPublicationPending(base, row)) return () => false
     const policy = accessPolicy(base)
     const mapping = this.authMode === 'ad' ? inheritedSmbGuard(store, base, row) : undefined
     return () => (mapping?.() ?? true) && policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, documentHeaderById(store, id))
@@ -7975,7 +7992,8 @@ export class KnowledgeService extends Service {
     const document = documentHeaderById(store, documentId)
     if (document === undefined) return false
     if (!(user ? await this.canAccessBase(user, document.baseId, signal) : this.baseVisibleToService(document.baseId))) return false
-    if (this.authMode !== 'ad') return true
+    if (graphPublicationPending(store.getBase(document.baseId), document)) return false
+    if (this.authMode !== 'ad') return samePublication(document, documentHeaderById(store, documentId))
     const policy = accessPolicy(store.getBase(document.baseId))
     return (await this.access.allowedRows(user, [document], signal)).has(documentId)
       && policy === accessPolicy(store.getBase(document.baseId))
@@ -8364,7 +8382,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const signal = caller ? AbortSignal.any([caller, this.shutdown.signal]) : this.shutdown.signal
     signal.throwIfAborted()
-    if (this.authMode !== 'ad') return this.listBases([...this.visibleBaseIds(user)])
+    if (this.authMode !== 'ad' && !store.listBases().some(base => this.graphNeedsProjection(base))) return this.listBases([...this.visibleBaseIds(user)])
     const reader = !user?.permissions.includes('settings')
     const candidates = store.listBases().filter(base => this.ownerAllows(user, base))
       .map(base => ({ id: base.id, base, policy: accessPolicy(base) }))
@@ -8411,7 +8429,7 @@ export class KnowledgeService extends Service {
   documentVisibleToService(id: string): boolean {
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
-    return !!doc && this.baseVisibleToService(doc.baseId) && (this.authMode !== 'ad' || !graphPublicationPending(store.getBase(doc.baseId), doc))
+    return !!doc && this.baseVisibleToService(doc.baseId) && !graphPublicationPending(store.getBase(doc.baseId), doc)
   }
 
   /** Bases a ticketless model tool may search and describe. */
@@ -9259,6 +9277,7 @@ function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | u
     && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
     && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource
     && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
+    && before.sharePointWithheld === after.sharePointWithheld && before.sharePointReconciliation === after.sharePointReconciliation
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId
     && before.processing?.revision === after.processing?.revision && sameAcl(before.acl, after.acl)
 }

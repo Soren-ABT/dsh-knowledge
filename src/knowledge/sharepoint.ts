@@ -195,24 +195,20 @@ export class GraphClient {
     return body.access_token
   }
 
+  /** Check the authority before reading or committing an opaque server cursor. */
+  validateCursor(path: string): string {
+    let url: URL
+    try { url = new URL(path) } catch { throw new Error('Graph pagination link is not a valid URL') }
+    const origin = new URL(this.graphRoot()).origin
+    if (!['https:', 'http:'].includes(url.protocol) || url.origin !== origin || url.username || url.password || url.hash) {
+      throw new Error('Graph pagination link points outside the configured origin or carries unsupported credentials or a fragment')
+    }
+    return path
+  }
+
   /** GET a Graph path (relative) or an absolute next/delta link. */
   async get<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const root = new URL(this.graphRoot())
-    // Absolute pagination links are followed with the app-only bearer token.
-    // A response (or a compromised/typo'd graph proxy) must never be able to
-    // redirect that credential to a different origin, so only the configured
-    // Graph origin may appear in an absolute link.
-    if (/^https?:\/\//i.test(path)) {
-      let absolute: URL
-      try {
-        absolute = new URL(path)
-      } catch {
-        throw new Error('Graph pagination link is not a valid URL')
-      }
-      if (absolute.origin !== root.origin || absolute.username !== '' || absolute.password !== '') {
-        throw new Error(`Graph pagination link points outside the configured origin (${root.origin})`)
-      }
-    }
+    if (/^https?:\/\//i.test(path)) this.validateCursor(path)
     const token = await this.token()
     const url = /^https?:\/\//i.test(path)
       ? path
@@ -501,6 +497,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       const relPath = sharePointRelPath(item)
       const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
       if (item.folder !== undefined && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
+      // Stop serving the previous revision as soon as the pass observes a changed item.
+      if (item.id && (item.file || item.deleted)) await host.restrict?.(source.driveId, item.id)
       const itemPath = relPath ?? item.name ?? item.id
       const withdraw = async (reason?: string) => {
         try {
@@ -587,7 +585,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     prefixHash = undefined
     const next: string | undefined = page.nextLink ?? page['@odata.nextLink']
     if (next !== undefined && next !== '') {
-      path = next
+      path = /^https?:\/\//i.test(next) ? client.validateCursor(next) : next
       continue
     }
     deltaLink = page.deltaLink ?? page['@odata.deltaLink']
@@ -598,7 +596,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids } : undefined
   // Delta URLs are opaque. Some valid Graph cursors use an OData expression
   // without a token query parameter. Preserve the exact URL for the next run.
-  const validLink = typeof deltaLink === 'string' && /^https?:\/\//i.test(deltaLink) ? deltaLink : undefined
+  const validLink = typeof deltaLink === 'string' && /^https?:\/\//i.test(deltaLink) ? client.validateCursor(deltaLink) : undefined
   const deltaToken = validLink ? deltaTokenOf(validLink) : undefined
   const finishedAt = Date.now()
   return {

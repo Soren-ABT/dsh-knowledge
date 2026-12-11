@@ -85,7 +85,7 @@ HTTP surface:
   refresh the permission snapshot. A deleted delta item removes chunks, the raw
   copy and the document row.
 - Parsing/OCR/embedding failures are reported per item and counted in
-  `failed`. The replacement stays unpublished and old grants are revoked.
+  `failed`. The plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync.
   File bytes, passages and permissions become visible together on success.
 - Reader status reports only configuration availability and visible document
   count. Paging links and delta tokens stay in the private store.
@@ -147,4 +147,4 @@ allowed and denied reader before making a restricted drive available.
 
 ### When a saved delta cursor expires
 
-A 410 response on a delta page starts a fresh drive enumeration. The plugin withholds access to managed drive documents in AD mode while it rebuilds the snapshot. The new cursor is saved after all pages and permissions have been verified and formerly indexed items absent from the drive have been removed. An incremental folder change or an untracked deletion triggers the same refresh because the event may omit changed descendants. Unsupported and oversized files are excluded. A previous searchable copy must be removed before those items can advance the cursor. Sync is read-only on the drive. Microsoft describes full enumeration after cursor expiration in its [drive delta documentation](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0).
+A 410 response on a delta page starts a fresh drive enumeration. The plugin withholds access to managed drive documents while it rebuilds the snapshot. The new cursor is saved after all pages and permissions have been verified and formerly indexed items absent from the drive have been removed. An incremental folder change or an untracked deletion triggers the same refresh because the event may omit changed descendants. Unsupported and oversized files are excluded. A previous searchable copy must be removed before those items can advance the cursor. Sync is read-only on the drive. Microsoft describes full enumeration after cursor expiration in its [drive delta documentation](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0).

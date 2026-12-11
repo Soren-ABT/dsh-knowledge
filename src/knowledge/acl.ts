@@ -135,6 +135,7 @@ function splitParts(value: string | undefined): string[] | undefined {
 }
 
 export function graphPublicationPending(base: KnowledgeBase | undefined, doc: KnowledgeDocument): boolean {
+  if (doc.sharePointWithheld) return true
   if (doc.sharePointDriveId === undefined && doc.sharePointItemId === undefined) return false
   const bound = base?.config?.sharepoint
   return !bound?.driveId || bound.driveId !== doc.sharePointDriveId || !!bound.reconciliation
@@ -199,7 +200,6 @@ export class AccessController {
   /** Resolve which of `documentIds` the principal may read. Unknown documents
    *  and documents without an SMB identity are resolved individually. */
   async allowed(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
-    if (this.deps.authMode() !== 'ad') return new Set(documentIds)
     const store = this.deps.store()
     const rows = [...new Set(documentIds)].map(id => documentHeaderById(store, id))
     return this.allowedRows(user, rows.filter((doc): doc is DocumentHeader => doc !== undefined))
@@ -208,7 +208,10 @@ export class AccessController {
   /** Only accept rows from an authoritative store snapshot. Reusing them
    * avoids loading every full document again for AD prefiltering. */
   async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[], signal?: AbortSignal, fresh = false): Promise<Set<string>> {
-    if (this.deps.authMode() !== 'ad') return new Set(rows.map(doc => doc.id))
+    if (this.deps.authMode() !== 'ad') {
+      const store = this.deps.store()
+      return new Set(rows.filter(doc => !graphPublicationPending(store.getBase(doc.baseId), doc)).map(doc => doc.id))
+    }
     signal?.throwIfAborted()
     const allowed = new DocumentGrants()
     const probes = new Map<string, { ids: string[]; probe: Probe }>()

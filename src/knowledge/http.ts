@@ -163,7 +163,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     if (res.destroyed) return
     res.once('close', cancel)
     detach = () => { res.removeListener('close', cancel) }
-    const readGuard = method === 'GET' && segments[0] === 'documents' && segments[1] && authModeOf(service) !== 'none'
+    const readGuard = method === 'GET' && segments[0] === 'documents' && segments[1]
       ? service.documentReadGuard?.(segments[1]) : undefined
     const verifySession = () => {
       const active = authenticate(service, req)
@@ -716,7 +716,11 @@ async function route(
   // Explicitly start missing first-run downloads; admin-only via the default map.
   if (segments[0] === 'setup-ensure' && method === 'POST') return service.ensureSetup()
   if (segments[0] === 'processing') {
-    if (segments.length === 1 && method === 'GET') return service.processingStatus()
+    if (segments.length === 1 && method === 'GET') {
+      const status = service.processingStatus()
+      if (user.permissions.includes('settings') || !status.embedding?.lanes) return status
+      return { ...status, embedding: { ...status.embedding, lanes: status.embedding.lanes.map(({ reason: _detail, ...lane }) => lane) } }
+    }
     if (segments.length === 2 && segments[1] === 'pause' && method === 'POST') return service.pauseAllProcessing()
     if (segments.length === 2 && segments[1] === 'resume' && method === 'POST') return service.resumeAllProcessing()
     return undefined
@@ -958,10 +962,10 @@ async function route(
   // /indexing-status
   if (segments[0] === 'indexing-status' && method === 'GET') {
     const items = service.indexingStatus()
-    if (authModeOf(service) !== 'ad') return items
     const visible = await filterDocuments(service, user, items.map(item => ({ id: item.docId })), disconnect)
     const allowed = new Set(visible.map(item => item.id))
-    return items.filter(item => allowed.has(item.docId))
+    return items.filter(item => allowed.has(item.docId)).map(item =>
+      item.status === 'failed' && !user.permissions.includes('settings') ? { ...item, error: { code: item.error.code, message: '' } } : item)
   }
 
   // /import-directory/:jobId (status) and /import-directory/:jobId/cancel

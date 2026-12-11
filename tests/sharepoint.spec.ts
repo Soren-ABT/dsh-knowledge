@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
+import { baseConfigSchema } from '../src/knowledge/domain.js'
 import { sharePointAllows } from '../src/knowledge/acl.js'
 import type { Config } from '../src/knowledge/config.js'
 import type { SessionUser } from '../src/knowledge/auth/session.js'
@@ -241,11 +242,22 @@ describe('SharePoint Graph ingestion', () => {
     spy.mockRejectedValueOnce(new Error('disk unavailable'))
     await expect(ingest('alice', 'Private retry')).rejects.toThrow('disk unavailable')
     expect(live().acl).toEqual([])
+    await service.renameBase(base.id, { config: { shared: true } })
+    expect(await service.canAccessDocument(toUser('alice'), id)).toBe(false)
+    expect(service.documentVisibleToService(id)).toBe(false)
+    expect((await service.search({ baseId: base.id, query: 'Public replacement' })).hits).toEqual([])
+    expect(service.modelInventory(base.id, 0, 100, false).totalItems).toBe(0)
+    expect(service.stats(base.id, true).documentCount).toBe(0)
     expect(live().rawText).toContain('Public replacement')
     expect(service.listChunks(id)[0]?.text).toContain('Public replacement')
     expect(await ingest('alice', 'Private retry')).toMatchObject({ documentId: id, action: 'updated' })
     expect(sharePointAllows(toUser('alice'), live())).toBe(true)
+    expect(service.documentVisibleToService(id)).toBe(true)
     expect(service.listChunks(id)[0]?.text).toContain('Private retry')
+    await host.restrict!('drive', 'A')
+    expect(await service.canAccessDocument(toUser('alice'), id)).toBe(false)
+    expect(await ingest('alice', 'Private retry')).toMatchObject({ action: 'unchanged' })
+    expect(service.documentVisibleToService(id)).toBe(true)
   })
 
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
@@ -496,11 +508,27 @@ describe('SharePoint Graph ingestion', () => {
 })
 
 describe('SharePoint Graph vocabulary', () => {
+  const links = new GraphClient({ tenantId: 'fixture', clientId: 'fixture', clientSecret: 'fixture', baseUrl: 'https://graph.test/v1.0' })
+  const validateCursor = links.validateCursor.bind(links)
+
+  it('preserves a usable cursor and reconciliation epoch through the durable schema', () => {
+    const sharepoint = { target: 'drive', driveId: 'd', deltaLink: 'https://graph.test/v1.0/delta?opaque=next', reconciliation: 'pass' }
+    expect(baseConfigSchema.parse({ sharepoint }).sharepoint).toEqual(sharepoint)
+  })
+
+  it('checks a terminal delta link before reporting a completed enumeration', async () => {
+    for (const deltaLink of ['https://other.test/delta', 'https://user@graph.test/delta', 'https://graph.test/page#fragment']) {
+      const client = { validateCursor, get: async () => ({ value: [], deltaLink }) } as unknown as GraphClient
+      await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', reconciliation: 'scan' },
+        client, host: {} as SharePointSyncHost })).rejects.toThrow(/pagination link/)
+    }
+  })
+
   it('advances past permanently oversized files only after withdrawing the old publication', async () => {
     const large = { id: 'large', name: 'big.md', file: {}, size: 1000, eTag: 'v1' }
     const page = { value: [large], deltaLink: 'https://graph.test/v1.0/next' }
     const source = { target: 'drive', driveId: 'd', reconciliation: 'current-scan' }
-    const client = { get: vi.fn(async (url: string) => url.includes('/items/') ? large : page), downloadItem: vi.fn() } as unknown as GraphClient
+    const client = { validateCursor, get: vi.fn(async (url: string) => url.includes('/items/') ? large : page), downloadItem: vi.fn() } as unknown as GraphClient
     const remove = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Busy'))
     const host = { findDocument: vi.fn(async () => ({ id: 'old' })), remove, restrict: vi.fn() } as unknown as SharePointSyncHost
     const sync = () => syncSharePoint({ baseId: 'b', source, client, host, maxFileBytes: 100 })
@@ -511,7 +539,7 @@ describe('SharePoint Graph vocabulary', () => {
   })
 
   it('requests a fresh enumeration after a folder-only incremental event', async () => {
-    const client = { get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
+    const client = { validateCursor, get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)
   })
 
@@ -534,7 +562,7 @@ describe('SharePoint Graph vocabulary', () => {
     const seen: string[] = []
     const source = { target: 'drive', driveId: 'drive', deltaToken: 'old' }
     const item = (id: string) => ({ id, deleted: {} })
-    const client = { get: async (path: string) => path === '/next'
+    const client = { validateCursor, get: async (path: string) => path === '/next'
       ? { value: [item('4')], deltaLink: 'https://graph.test/end?token=new' }
       : { value: [item('1'), item('2'), item('3')], nextLink: '/next' } } as unknown as GraphClient
     const host = {

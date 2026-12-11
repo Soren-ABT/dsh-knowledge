@@ -263,6 +263,7 @@ export interface Store {
   listDocuments(baseId?: string): KnowledgeDocument[]
   childDocumentIds?(baseId: string, parentId: string): string[]
   headerGeneration?(): string
+  hasWithheldGraphDocuments?(baseId: string): boolean
   hasForeignDriveDocuments?(baseId: string, driveId?: string): boolean
   documentPageIds?(baseId: string, offset: number, limit: number): { totalItems: number; ids: string[] }
   getDocumentHeadersByIds?(ids: readonly string[]): DocumentHeader[]
@@ -667,6 +668,11 @@ class DomainStore implements Store {
 
   childDocumentIds(baseId: string, parentId: string) { return this.chunkDb.childDocumentIds(baseId, parentId) }
   headerGeneration() { return this.chunkDb.headerGeneration() }
+  hasWithheldGraphDocuments(baseId: string): boolean {
+    if (this.chunkDb.hasWithheldGraphDocuments(baseId)) return true
+    for (const { document } of this.chunkDb.pendingDocumentHeaders(baseId).values()) if (document.sharePointWithheld) return true
+    return false
+  }
   hasForeignDriveDocuments(baseId: string, driveId?: string) {
     if (this.chunkDb.hasForeignDriveDocuments(baseId, driveId)) return true
     for (const { document } of this.chunkDb.pendingDocumentHeaders(baseId).values()) {

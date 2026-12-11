@@ -410,6 +410,8 @@ export interface KnowledgeDocument {
   /** Microsoft Graph drive/item coordinates for a SharePoint/OneDrive document. */
   readonly sharePointDriveId?: string
   readonly sharePointItemId?: string
+  /** A previous publication is unavailable while the drive item is being verified or replaced. */
+  readonly sharePointWithheld?: boolean
   readonly sharePointReconciliation?: string
   /** Drive-relative path recorded at the last sync. */
   readonly sharePointPath?: string

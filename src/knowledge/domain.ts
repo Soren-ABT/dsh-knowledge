@@ -117,6 +117,8 @@ export const baseConfigSchema = z.object({
     driveId: z.string().min(1),
     oneDrive: z.boolean().optional(),
     deltaToken: z.string().optional(),
+    deltaLink: z.string().optional(),
+    reconciliation: z.string().optional(),
     continuation: z.object({
       path: z.string().min(1).max(65_536), offset: z.number().int().nonnegative(),
       prefixHash: z.string().optional(), retry: z.boolean(), directorySids: z.boolean(),
@@ -168,17 +170,20 @@ const documentSchema = z.object({
    *  (Cherry's pathStorage): reindexing the container rescans the path and
    *  picks up new/removed files. Absent on legacy/created containers. */
   sourcePath: z.string().optional(),
+  relocatingSource: z.boolean().optional(),
   /** Size and floor(mtime) of the live local source at the last import. */
   fileSize: z.number().int().gte(0).optional(),
   fileMtime: z.number().int().gte(0).optional(),
   sharePointDriveId: z.string().optional(),
   sharePointItemId: z.string().optional(),
   sharePointPath: z.string().optional(),
+  sharePointWithheld: z.boolean().optional(),
+  sharePointReconciliation: z.string().optional(),
   acl: z.array(sharePointAclEntrySchema).optional(),
   syncApproved: z.boolean().optional(),
   syncIntervalMinutes: z.union([z.literal(0), z.literal(5), z.literal(15), z.literal(60)]).optional(),
   lastDirectorySync: z.object({
-      runId: z.string().optional(),
+    runId: z.string().optional(),
     startedAt: z.number(), finishedAt: z.number(),
     status: z.enum(['synced', 'unchanged', 'partial', 'failed']),
     created: z.number().int().gte(0), updated: z.number().int().gte(0),
@@ -200,6 +205,7 @@ const documentSchema = z.object({
   tokenCount: z.number().int().gte(0).optional(),
   chunkCount: z.number().int().gte(0),
   incomplete: z.boolean().optional(),
+  processingAccountId: z.string().optional(),
   embeddingError: z.string().optional(),
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),
   createdAt: z.number(),

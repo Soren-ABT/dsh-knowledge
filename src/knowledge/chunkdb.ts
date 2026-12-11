@@ -321,6 +321,7 @@ export interface UsageTimeseriesPoint {
 
 /** The chunk store: bounded SQL reads, single-transaction writes. */
 const managedGraphRow = "json_extract(payload, '$.sharePointDriveId') IS NOT NULL OR json_extract(payload, '$.sharePointItemId') IS NOT NULL"
+const withheldGraphRow = "json_extract(payload, '$.sharePointWithheld') = 1"
 const graphDriveKey = "coalesce(json_extract(payload, '$.sharePointDriveId'), '')"
 
 export class ChunkDatabase implements RetrievalLane {
@@ -447,6 +448,7 @@ export class ChunkDatabase implements RetrievalLane {
       CREATE INDEX IF NOT EXISTS document_folder_file_idx
         ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'),
                     json_extract(payload, '$.parentDirectoryId'));
+      CREATE INDEX IF NOT EXISTS document_withheld_graph_idx ON document(base_id) WHERE ${withheldGraphRow};
       CREATE INDEX IF NOT EXISTS document_graph_drive_idx ON document(base_id, ${graphDriveKey}) WHERE ${managedGraphRow};
       CREATE INDEX IF NOT EXISTS document_created_order_idx ON document(base_id, created_at);
       CREATE INDEX IF NOT EXISTS document_parent_idx ON document(base_id, json_extract(payload, '$.parentDirectoryId'));
@@ -1012,6 +1014,10 @@ export class ChunkDatabase implements RetrievalLane {
   childDocumentIds(baseId: string, parentId: string): string[] {
     return (this.db.prepare("SELECT id FROM document WHERE base_id=? AND json_extract(payload,'$.parentDirectoryId')=?")
       .all(baseId, parentId) as { id: string }[]).map(row => row.id)
+  }
+
+  hasWithheldGraphDocuments(baseId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM document WHERE base_id = ? AND ' + withheldGraphRow + ' LIMIT 1').get(baseId)
   }
 
   hasForeignDriveDocuments(baseId: string, driveId?: string): boolean {
