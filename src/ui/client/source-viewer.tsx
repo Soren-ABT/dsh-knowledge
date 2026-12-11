@@ -107,6 +107,7 @@ export function locateChunk(text: string, chunkText: string): { start: number; e
 }
 
 import { renderMarkdown } from './source-markdown.js'
+import { quoteBefore } from './citation-quote.js'
 
 export function KnowledgeSource(props: SourceProps): React.ReactElement {
   const info = props.useTabInfo()
@@ -417,24 +418,8 @@ export function installKnowledgeSource(ctx: Context): void {
       // streams mutate the DOM per token, so coalesce full-document scans into
       // one frame instead of running a query on every mutation record.
       let linksScheduled = false
-      // The card under a quote usually sits right after a <blockquote>. Carry
-      // that exact sentence to the viewer so OCR matches one row instead of
-      // every row in a page-sized chunk.
-      const quoteBefore = (anchor: HTMLAnchorElement): string | undefined => {
-        let node: Element | null = anchor.parentElement
-        for (let depth = 0; node !== null && depth < 4; depth += 1) {
-          let sibling: Element | null = node.previousElementSibling
-          for (let step = 0; sibling !== null && step < 6; step += 1) {
-            if (sibling.tagName === 'BLOCKQUOTE') {
-              const text = (sibling.textContent ?? '').replace(/\s+/g, ' ').trim()
-              if (text.length >= 8) return text.slice(0, 1_000)
-            }
-            sibling = sibling.previousElementSibling
-          }
-          node = node.parentElement
-        }
-        return undefined
-      }
+      // The quote may be in a sibling blockquote (older layout) or in the
+      // same blockquote as the citation link (tool layout).
       const ensureOriginalLinks = (): void => {
         for (const anchor of document.querySelectorAll('a[href*="/knowledge/documents/"][href*="chunk="]')) {
           try {
