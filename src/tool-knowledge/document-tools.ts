@@ -160,7 +160,7 @@ export function registerDocumentTools(ctx: Context): void {
       const limit = clampInt(args.chunkLimit, 1, 50, 20)
       // Real LIMIT/OFFSET on SQLite: page mode no longer materialises the
       // document's entire chunk collection before slicing it in JavaScript.
-      const chunks = knowledge.listChunks(args.documentId, limit, offset)
+      const chunks = knowledge.listChunks(args.documentId, limit, offset, undefined, false)
       const nextChunkOffset = offset + chunks.length
       return toolOutput({
         readMode: 'page' as const,

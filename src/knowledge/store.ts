@@ -238,6 +238,8 @@ export interface Store {
 
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
+  headerGeneration?(): string
+  documentPageIds?(baseId: string, offset: number, limit: number): { totalItems: number; ids: string[] }
   listDocumentHeaders?(baseId?: string): DocumentHeader[]
   getDocumentHeader?(id: string): DocumentHeader | undefined
   vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number }
@@ -263,11 +265,11 @@ export interface Store {
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
-  getChunk(id: string): KnowledgeChunk | undefined
+  getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined
   precedingChunkTexts(docId: string, index: number): Iterable<string>
   listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` (sibling context around a search hit). */
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[]
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Several merged document ranges fetched as one storage operation. */
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[]
   putChunks(chunks: KnowledgeChunk[]): Promise<void>
@@ -651,6 +653,8 @@ class DomainStore implements Store {
     return documents
   }
 
+  headerGeneration() { return this.chunkDb.headerGeneration() }
+  documentPageIds(baseId: string, offset: number, limit: number) { return this.chunkDb.documentPageIds(baseId, offset, limit) }
   listDocumentHeaders(baseId?: string): DocumentHeader[] {
     const pending = this.chunkDb.pendingDocumentHeaders(baseId)
     const headers = this.chunkDb.listDocumentHeaders(baseId)
@@ -860,8 +864,8 @@ class DomainStore implements Store {
     return this.chunkDb.listChunks(baseId)
   }
 
-  getChunk(id: string): KnowledgeChunk | undefined {
-    return this.chunkDb.getChunk(id)
+  getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined {
+    return this.chunkDb.getChunk(id, includeEmbeddings)
   }
 
   precedingChunkTexts(docId: string, index: number): Iterable<string> {
@@ -872,8 +876,8 @@ class DomainStore implements Store {
     return this.chunkDb.listChunksByDoc(docId, limit, offset, includeEmbeddings)
   }
 
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
-    return this.chunkDb.listChunksByIndexRange(docId, fromIdx, toIdx)
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
+    return this.chunkDb.listChunksByIndexRange(docId, fromIdx, toIdx, includeEmbeddings)
   }
 
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[] {
@@ -1429,8 +1433,11 @@ class MemoryStore implements Store {
     return [...this.chunks.values()].filter(chunk => chunk.baseId === baseId)
   }
 
-  getChunk(id: string): KnowledgeChunk | undefined {
-    return this.chunks.get(id)
+  getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined {
+    const row = this.chunks.get(id)
+    if (!row || includeEmbeddings !== false) return row
+    const { embedding: _, ...rest } = row
+    return rest
   }
 
   precedingChunkTexts(docId: string, index: number): Iterable<string> {
@@ -1445,10 +1452,11 @@ class MemoryStore implements Store {
     return includeEmbeddings === false ? page.map(({ embedding: _, ...rest }) => rest) : page
   }
 
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
     return [...this.chunks.values()]
       .filter(chunk => chunk.docId === docId && chunk.index >= fromIdx && chunk.index <= toIdx)
       .sort((a, b) => a.index - b.index)
+      .map(chunk => { if (includeEmbeddings !== false) return chunk; const { embedding: _, ...rest } = chunk; return rest })
   }
 
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[] {

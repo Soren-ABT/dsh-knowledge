@@ -150,6 +150,31 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ injectUsagePrompt: true, acknowledgeFirst: true })
   })
 
+  it('pages long inventories with bounded rows and stable continuation in both tool views', async () => {
+    const { knowledge, ctx } = harness
+    const base = await knowledge.createBase({ name: 'paged inventory' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    for (let i = 0; i < 110; i++) await store.putDocument({ id: 'item-' + i, baseId: base.id, title: 'An unusually long title '.repeat(100) + i,
+      sourceType: 'text', charCount: 0, chunkCount: 0, createdAt: i })
+    for (const tool of ['knowledge_list_bases', 'knowledge_list_documents']) {
+      let offset = 0
+      const seen = new Set<string>()
+      for (;;) {
+        const result = await execute(ctx, tool, { baseId: base.id, limit: 100, offset })
+        const value = valueOf<{ nextOffset?: number; totalItems: number; nodes?: Array<{ docId: string }>; documents?: Array<{ id: string }> }>(result)
+        expect(value.totalItems).toBe(110)
+        expect(JSON.stringify(value).length).toBeLessThan(12500)
+        for (const id of value.nodes?.map(n => n.docId) ?? value.documents!.map(n => n.id)) { expect(seen.has(id)).toBe(false); seen.add(id) }
+        if (value.nextOffset === undefined) break
+        expect(resultText(result)).toContain('offset ' + value.nextOffset)
+        expect(value.nextOffset).toBeGreaterThan(offset)
+        offset = value.nextOffset
+      }
+      expect(seen.size).toBe(110)
+    }
+  })
+
   it('lets an agent discover a bound directory and observes partial sync failures', async () => {
     const path = await mkdtemp(join(tmpdir(), 'kb-tool-sync-'))
     const base = await harness.knowledge.createBase({ name: 'agent wiki' })

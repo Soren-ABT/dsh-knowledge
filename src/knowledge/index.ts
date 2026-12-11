@@ -3561,7 +3561,7 @@ export class KnowledgeService extends Service {
     const stale = key === undefined ? 0 : stats.embeddingModelCounts.reduce((n, row) => n + (row.model === key ? 0 : row.count), 0)
     return {
       baseId,
-      documentCount: documents.filter(doc => doc.sourceType !== 'directory').length,
+      documentCount: documents.length,
       // "Stored" means a persisted original file, not reconstructed rawText.
       storedDocCount: documents.filter(doc => doc.sourceType !== 'directory' && doc.rawFilePath !== undefined).length,
       chunkCount: stats.count,
@@ -6244,6 +6244,74 @@ export class KnowledgeService extends Service {
     })
   }
 
+  private readonly inventoryOrder = new Map<string, { version: string; ids: Array<{ id: string; depth: number }> }>()
+
+  /** Page model results before loading document details or vector status. */
+  modelInventory(baseId: string, offset: number, limit: number, outline: boolean) {
+    const store = this.requireStore(), base = store.getBase(baseId)
+    if (!this.baseVisibleToService(baseId)) throw new NotFoundError('knowledge base not found')
+    const quarantine = this.authMode === 'ad' && !!base?.config?.sharepoint?.reconciliation
+    let ids: Array<{ id: string; depth: number }>
+    let totalItems: number
+    if (!outline && !quarantine && store.documentPageIds) {
+      const page = store.documentPageIds(baseId, offset, limit)
+      totalItems = page.totalItems
+      ids = page.ids.map(id => ({ id, depth: 0 }))
+    } else {
+      const key = JSON.stringify([baseId, outline, quarantine]), version = store.headerGeneration?.()
+      let order = version && this.inventoryOrder.get(key)?.version === version ? this.inventoryOrder.get(key)!.ids : undefined
+      if (!order) {
+        const headers = documentHeaders(store, baseId).filter(doc => !quarantine || !graphPublicationPending(base, doc))
+        if (!outline) order = headers.map(doc => ({ id: doc.id, depth: 0 }))
+        else {
+          const all = new Set(headers.map(doc => doc.id)), children = new Map<string, DocumentHeader[]>()
+          for (const doc of headers) {
+            const parent = doc.parentDirectoryId && all.has(doc.parentDirectoryId) ? doc.parentDirectoryId : ''
+            const siblings = children.get(parent) ?? []
+            siblings.push(doc)
+            children.set(parent, siblings)
+          }
+          for (const siblings of children.values()) siblings.sort((a, b) => b.title.localeCompare(a.title) || b.id.localeCompare(a.id))
+          order = []
+          const seen = new Set<string>()
+          const stack = (children.get('') ?? []).map(doc => ({ id: doc.id, depth: 0 }))
+          while (stack.length) {
+            const node = stack.pop()!
+            if (seen.has(node.id)) continue
+            seen.add(node.id)
+            order.push(node)
+            for (const child of children.get(node.id) ?? []) stack.push({ id: child.id, depth: node.depth + 1 })
+          }
+          for (const doc of headers) if (!seen.has(doc.id)) order.push({ id: doc.id, depth: 0 })
+        }
+        if (version && order.length <= 100_000) {
+          this.inventoryOrder.delete(key)
+          if (this.inventoryOrder.size >= 2) this.inventoryOrder.delete(this.inventoryOrder.keys().next().value!)
+          this.inventoryOrder.set(key, { version, ids: order })
+        }
+      }
+      totalItems = order.length
+      ids = order.slice(offset, offset + limit)
+    }
+    const lexical = outline && this.getConfigFor(baseId).embeddingProvider === 'none'
+    const rows = ids.flatMap(({ id, depth }) => {
+      const doc = documentHeaderById(store, id)
+      if (!doc || doc.baseId !== baseId || (quarantine && graphPublicationPending(base, doc))) return []
+      let status = 'completed'
+      if (outline && doc.sourceType !== 'directory') {
+        if (doc.embeddingError) status = 'failed'
+        else if (this.indexing.has(id)) status = 'processing'
+        else if (!hasCompletedEmptyIndex(doc)) {
+          const { chunks, vectors } = store.vectorProgress(baseId, [id])
+          if (!chunks || (lexical ? !hasCompleteIndex(doc) : vectors !== chunks)) status = 'pending'
+        }
+      }
+      return [{ id, depth, status, title: doc.title, sourceType: doc.sourceType, chunkCount: doc.chunkCount,
+        charCount: doc.charCount, ...(this.authMode !== 'ad' && doc.sourcePath ? { sourcePath: doc.sourcePath } : {}) }]
+    })
+    return { rows, totalItems }
+  }
+
   /** Pre-order DFS outline of one base's directory tree (kb_list outline mode). */
   listBaseOutline(baseId: string, forTools = false): {
     baseId: string
@@ -6678,6 +6746,12 @@ export class KnowledgeService extends Service {
     return { moved, from, to: target }
   }
 
+  getDocumentHeader(documentId: string): DocumentHeader {
+    const doc = documentHeaderById(this.requireStore(), documentId)
+    if (!doc) throw new NotFoundError(`document not found: ${documentId}`)
+    return doc
+  }
+
   listChunks(documentId: string, limit?: number, offset?: number, chunkId?: string, includeEmbeddings = true): KnowledgeChunk[] {
     if (chunkId !== undefined) {
       const chunk = this.requireStore().getChunk(chunkId)
@@ -6715,11 +6789,11 @@ export class KnowledgeService extends Service {
     if (hasChunkId === hasIndex) throw new Error('provide exactly one of anchorChunkId or anchorIndex')
     if (options.focus !== undefined && options.focus.length > 500) throw new Error('focus must not exceed 500 characters')
     const store = this.requireStore()
-    const doc = store.getDocument(documentId)
+    const doc = documentHeaderById(store, documentId)
     if (doc === undefined) throw new Error(`document not found: ${documentId}`)
     let anchor: KnowledgeChunk | undefined
     if (options.anchorChunkId !== undefined) {
-      anchor = store.getChunk(options.anchorChunkId)
+      anchor = store.getChunk(options.anchorChunkId, false)
       if (anchor === undefined) throw new Error('anchor chunk is stale or no longer exists; run knowledge_search again')
     } else {
       const requestedIndex = options.anchorIndex!
@@ -6727,7 +6801,7 @@ export class KnowledgeService extends Service {
         throw new Error('anchorIndex is outside this document')
       }
       const index = requestedIndex
-      anchor = store.listChunksByIndexRange(documentId, index, index)[0]
+      anchor = store.listChunksByIndexRange(documentId, index, index, false)[0]
       if (anchor === undefined) throw new Error('anchorIndex is outside this document')
     }
     if (anchor.docId !== documentId || anchor.baseId !== doc.baseId) {
@@ -6736,7 +6810,7 @@ export class KnowledgeService extends Service {
     const before = clampInt(options.before ?? 2, 0, 10, 2)
     const after = clampInt(options.after ?? 2, 0, 10, 2)
     const maxTokens = clampInt(options.maxTokens ?? 1600, 128, 4096, 1600)
-    const chunks = store.listChunksByIndexRange(documentId, anchor.index - before, anchor.index + after)
+    const chunks = store.listChunksByIndexRange(documentId, anchor.index - before, anchor.index + after, false)
     const contextWindow = composeContextWindow(chunks, anchor, {
       before,
       after,

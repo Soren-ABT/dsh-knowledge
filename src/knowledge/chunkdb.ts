@@ -816,9 +816,9 @@ export class ChunkDatabase implements RetrievalLane {
     return rows.map(rowToChunk)
   }
 
-  getChunk(id: string): KnowledgeChunk | undefined {
+  getChunk(id: string, includeEmbeddings = true): KnowledgeChunk | undefined {
     const row = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE chunk_id = ?`,
+      `SELECT ${includeEmbeddings ? ChunkDatabase.SELECT_COLUMNS : ChunkDatabase.SELECT_COLUMNS.replace(', embedding,', ', NULL AS embedding,')} FROM chunk WHERE chunk_id = ?`,
     ).get(id) as unknown as ChunkRow | undefined
     return row === undefined ? undefined : rowToChunk(row)
   }
@@ -840,9 +840,9 @@ export class ChunkDatabase implements RetrievalLane {
 
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` — the
    *  sibling context around a search hit, fetched with one bounded SQL query. */
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings = true): KnowledgeChunk[] {
     const rows = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE doc_id = ? AND idx >= ? AND idx <= ? ORDER BY idx`,
+      `SELECT ${includeEmbeddings ? ChunkDatabase.SELECT_COLUMNS : ChunkDatabase.SELECT_COLUMNS.replace(', embedding,', ', NULL AS embedding,')} FROM chunk WHERE doc_id = ? AND idx >= ? AND idx <= ? ORDER BY idx`,
     ).all(docId, fromIdx, toIdx) as unknown as ChunkRow[]
     return rows.map(rowToChunk)
   }
@@ -984,6 +984,19 @@ export class ChunkDatabase implements RetrievalLane {
       if (doc) documents.push(doc)
     }
     return documents
+  }
+
+  headerGeneration(): string {
+    const remote = (this.db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version
+    const local = (this.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n
+    return `${remote}/${local}`
+  }
+
+  documentPageIds(baseId: string, offset: number, limit: number) {
+    const total = this.db.prepare('SELECT count(*) AS n FROM document WHERE base_id = ?').get(baseId) as { n: number }
+    const rows = this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY created_at, rowid LIMIT ? OFFSET ?')
+      .all(baseId, limit, offset) as { id: string }[]
+    return { totalItems: total.n, ids: rows.map(row => row.id) }
   }
 
   getDocumentHeaderRow(id: string): DocumentHeader | undefined {

@@ -15,6 +15,31 @@ function aggregateStats(rows: ReadonlyArray<ReturnType<KnowledgeService['stats']
   }), { documentCount: 0, storedDocCount: 0, chunkCount: 0, charCount: 0, tokenCount: 0, embedded: false })
 }
 
+const pageParameters = {
+  offset: { type: 'number' as const, description: 'Zero-based position. Use nextOffset to continue.' },
+  limit: { type: 'number' as const, description: 'Maximum entries, 1–100. Defaults to 40.' },
+}
+const pageOutput = { totalItems: { type: 'number' as const }, nextOffset: { type: 'number' as const } }
+function paging(args: { offset?: number; limit?: number }) {
+  const offset = args.offset ?? 0, limit = args.limit ?? 40
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid offset or limit (1–100)')
+  return { offset, limit }
+}
+function label(value: string) { return value.length > 280 ? value.slice(0, 278).replace(/[\uD800-\uDBFF]$/, '') + '…' : value }
+function inventoryPage<T>(rows: T[], totalItems: number, offset: number) {
+  let used = 0
+  const page: T[] = []
+  for (const row of rows) {
+    const size = JSON.stringify(row).length
+    if (page.length && used + size > 12_000) break
+    page.push(row)
+    used += size
+  }
+  const next = offset + page.length
+  return { page, totalItems, ...(page.length && next < totalItems ? { nextOffset: next } : {}) }
+}
+function more(value: { nextOffset?: number }) { return value.nextOffset === undefined ? '' : `\nContinue with offset ${value.nextOffset}.` }
+
 export function registerLibraryTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
@@ -23,6 +48,7 @@ export function registerLibraryTools(ctx: Context): void {
       + 'Pass a baseId to outline that base instead: a flat top-down tree of its folders and documents (depth, title, type, status, docId), '
       + 'so you can see how a base is organized and find a document id without searching.',
     parameters: {
+      ...pageParameters,
       baseId: { type: 'string', description: 'Optional base id to outline instead of listing bases.' },
     },
     output: {
@@ -45,7 +71,7 @@ export function registerLibraryTools(ctx: Context): void {
             },
           },
           baseId: { type: 'string' },
-          totalItems: { type: 'number' },
+          ...pageOutput,
           nodes: {
             type: 'array',
             items: {
@@ -64,27 +90,26 @@ export function registerLibraryTools(ctx: Context): void {
       },
       render: (_args, value) => {
         if (value.nodes !== undefined) {
-          return modelText(value.nodes.map(n => `${'  '.repeat(n.depth)}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n'))
+          return modelText(value.nodes.map(n => `${'  '.repeat(Math.min(n.depth, 12))}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n') + more(value))
         }
         if ((value.bases ?? []).length === 0) return [{ type: 'text', text: 'no knowledge bases yet' }]
-        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n'))
+        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n') + more(value))
       },
     },
     async execute(args) {
+      const { offset, limit } = paging(args)
       if (args.baseId !== undefined) {
         requireBaseEnabled(knowledge, args.baseId)
-        return knowledge.listBaseOutline(args.baseId, true)
+        const { rows, totalItems } = knowledge.modelInventory(args.baseId, offset, limit, true)
+        const { page: nodes, ...meta } = inventoryPage(rows.map(r => ({ depth: r.depth, docId: r.id, title: label(r.title), type: r.sourceType, status: r.status })), totalItems, offset)
+        return { baseId: args.baseId, nodes, ...meta }
       }
-      return {
-        bases: knowledge.listBases(knowledge.enabledScope(), true)
-          .map(base => ({
-            id: base.id,
-            name: base.name,
-            description: base.description,
-            documentCount: base.documentCount,
-            chunkCount: base.chunkCount,
-          })),
-      }
+      const visible = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.baseVisibleToService(base.id))
+      const summaries = knowledge.listBases(visible.slice(offset, offset + limit).map(base => base.id), true)
+      const { page: bases, ...meta } = inventoryPage(summaries.map(base => ({
+        id: base.id, name: label(base.name), description: label(base.description), documentCount: base.documentCount, chunkCount: base.chunkCount,
+      })), visible.length, offset)
+      return { bases, ...meta }
     },
   }))
 
@@ -161,6 +186,7 @@ export function registerLibraryTools(ctx: Context): void {
     name: 'knowledge_list_documents',
     description: 'List the documents inside one knowledge base.',
     parameters: {
+      ...pageParameters,
       baseId: { type: 'string', required: true, description: 'Knowledge base id.' },
     },
     output: {
@@ -168,6 +194,7 @@ export function registerLibraryTools(ctx: Context): void {
         type: 'object',
         additionalProperties: false,
         properties: {
+          ...pageOutput,
           documents: {
             type: 'array',
             required: true,
@@ -186,25 +213,21 @@ export function registerLibraryTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value: { documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
+      render: (_args, value: { nextOffset?: number; documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
         if (value.documents.length === 0) return [{ type: 'text', text: 'no documents in this base' }]
         // Expose the docId (knowledge_read_document needs it; without it the
         // model loops between search and list trying to find an id).
-        return modelText(value.documents.map(d => `- ${d.title} (${d.sourceType}, ${d.chunkCount} chunks) [id=${d.id}]${d.sourceType === 'directory' && d.sourcePath !== undefined ? ` [source=${d.sourcePath}]` : ''}`).join('\n'))
+        return modelText(value.documents.map(d => `- ${d.title} (${d.sourceType}, ${d.chunkCount} chunks) [id=${d.id}]${d.sourceType === 'directory' && d.sourcePath !== undefined ? ` [source=${d.sourcePath}]` : ''}`).join('\n') + more(value))
       },
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      return {
-        documents: knowledge.listDocuments(args.baseId, true).map(doc => ({
-          id: doc.id,
-          title: doc.title,
-          chunkCount: doc.chunkCount,
-          charCount: doc.charCount,
-          sourceType: doc.sourceType,
-          ...(knowledge.authMode !== 'ad' && doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-        })),
-      }
+      const { offset, limit } = paging(args)
+      const { rows, totalItems } = knowledge.modelInventory(args.baseId, offset, limit, false)
+      const { page: documents, ...meta } = inventoryPage(rows.map(({ id, title, chunkCount, charCount, sourceType, sourcePath }) => ({
+        id, title: label(title), chunkCount, charCount, sourceType, ...(sourcePath && { sourcePath: label(sourcePath) }),
+      })), totalItems, offset)
+      return { documents, ...meta }
     },
   }))
 
