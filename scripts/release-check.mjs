@@ -32,6 +32,7 @@ try {
   run('npm', ['run', 'benchmark'])
   run('npm', ['run', 'build'])
   run('npm', ['run', 'verify:package'])
+  run('node', ['scripts/stress-auto-retrieve.mts'])
   // Bundles must not merely be present in the tarball: they must load and answer.
   run('node', ['scripts/smoke-worker-protocol.mjs'])
   const status = spawnSync(executable('git'), ['status', '--porcelain'], { encoding: 'utf8' })

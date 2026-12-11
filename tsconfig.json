@@ -3,6 +3,10 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": {
+      "dsh-knowledge/knowledge": ["./src/knowledge/index.ts"],
+      "dsh-knowledge/tool-knowledge": ["./src/tool-knowledge/index.ts"]
+    },
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "strict": true,
