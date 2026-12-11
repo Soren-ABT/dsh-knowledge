@@ -9,8 +9,9 @@
 import { fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { cp, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { sourceDirectory, readPathSnapshot } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -380,19 +381,6 @@ interface DirectoryScan {
 interface DirectorySyncBudget {
   files: number
   capReached: boolean
-}
-
-/** Capture metadata with the bytes, never after a potentially long OCR or
- * embedding run. A file changed during processing must be read on rescan. */
-async function readPathSnapshot(path: string) {
-  const before = await stat(path)
-  const bytes = await readFile(path)
-  const after = await stat(path)
-  if (before.size !== bytes.length || after.size !== bytes.length || before.mtimeMs !== after.mtimeMs
-    || before.ctimeMs !== after.ctimeMs || before.ino !== after.ino || before.dev !== after.dev) {
-    throw new Error('Source file changed while it was being read. Retry the import.')
-  }
-  return { bytes, sourceHash: sha256Bytes(bytes), fileSize: bytes.length, fileMtime: Math.floor(before.mtimeMs) }
 }
 
 interface IndexingFailure {
@@ -3960,7 +3948,7 @@ export class KnowledgeService extends Service {
         if (!existing.has(this.sourcePathKey(dir))) directories += 1
         let entries
         try {
-          entries = await readdir(dir, { withFileTypes: true })
+          entries = await sourceDirectory(dir)
         } catch {
           // The import captures an unreadable subdirectory as a failed item.
           return
@@ -4891,7 +4879,7 @@ export class KnowledgeService extends Service {
       throw new Error('directory source identity changed; rebind it before resuming sync')
     }
     try {
-      await readdir(canonicalSource, { withFileTypes: true })
+      await sourceDirectory(canonicalSource)
     } catch (error) {
       throw new Error(`source directory is unreadable: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -5024,7 +5012,7 @@ export class KnowledgeService extends Service {
     }
     let entries
     try {
-      entries = await readdir(diskPath, { withFileTypes: true })
+      entries = await sourceDirectory(diskPath)
     } catch (error) {
       items.push({
         relativePath: this.relativeSourcePath(rootPath, diskPath),
@@ -8384,7 +8372,7 @@ async function scanDirectory(root: string, checkpoint: () => Promise<void>): Pro
     if (depth > DIRECTORY_MAX_DEPTH || found.length >= DIRECTORY_MAX_FILES) return
     let entries
     try {
-      entries = await readdir(dir, { withFileTypes: true })
+      entries = await sourceDirectory(dir)
     } catch (error) {
       throw new Error(`cannot read directory ${root}: ${error instanceof Error ? error.message : String(error)}`)
     }
