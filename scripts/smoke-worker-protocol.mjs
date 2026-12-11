@@ -197,7 +197,7 @@ lines.on('line', line => {
   assert.ok(request.id)
   assert.ok(fs.readFileSync(request.input).toString().startsWith('%PDF-'))
   process.stdout.write(JSON.stringify({ id: request.id, status: 'ok', pages: 1, native_pages: 0,
-    page_results: [{ page: 1, text: 'Smoked Ovis page 941.' }], review_pages: [] }) + '\n')
+    page_results: [{ page: 1, method: 'ovisocr3', finish_reason: 'stop', text: 'Smoked Ovis page 941.' }], review_pages: [] }) + '\n')
 })
 `, { mode: 0o755 })
     }
