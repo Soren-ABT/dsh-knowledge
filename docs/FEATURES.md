@@ -1773,14 +1773,14 @@ never as filesystem paths.
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `GET /knowledge/documents/:id` | `read` + document access | query `includeChunks` (default false), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
+| `GET /knowledge/documents/:id` | `read` + document access | query `includeChunks` (default false, first 128 chunks without vectors when true), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
 | `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | query `recursive=true` or body `{recursive}` | `{deleted: true}`. Non-empty directory requires the flag. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. |
 | `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. |
 | `POST /knowledge/documents/:id/reindex` | `settings` | `{mode?: 'reparse' or 'rechunk'}` | `ReindexDocumentResult`, with `sync` for a directory rescan. |
 | `POST /knowledge/documents/:id/cancel` | `settings` | none | `{cancelled: boolean}`. |
-| `GET /knowledge/documents/:id/chunks` | `read` + document access | query `limit` (1–10,000; default 2,000), `offset` (0–10,000,000), `includeEmbeddings` (default true) | `KnowledgeChunk[]`. Invalid values answer 400. |
+| `GET /knowledge/documents/:id/chunks` | `read` + document access | query `limit` (1–500, default 500), `offset` (0–10,000,000), `includeEmbeddings` (default false, reduces maximum and default to 128 when true) | `KnowledgeChunk[]`. Invalid values answer 400. |
 | `GET /knowledge/documents/:id/evidence` | `read` + document access | query `revision?`, `pageIndex?`, `blockId?`, `blockOffset?`, `maxTokens?` (128 to 4096) | `DocumentEvidence`: blocks, assets, estimatedTokens, truncated, optional next cursor. `blockOffset` requires `blockId`. |
 | `GET /knowledge/documents/:id/artifacts/:assetId` | `read` + document access | query `revision` required | Binary asset, inline. |
 | `GET /knowledge/documents/:id/delete-impact` | `read` + document access | none | `DeleteImpact`: directories, files, chunks, rawSnapshots, `requiresRecursive`. |
@@ -1815,14 +1815,14 @@ never as filesystem paths.
 | `GET /knowledge/notifications` | `read` | none | Current user's notifications, newest first, 50 default. `authMode: none` uses the `public` bucket. |
 | `POST /knowledge/notifications/:id/read` | `read` | none | `{read: true}`. Only the owner's row is updated. |
 
-Permission quirks that follow from the map, not from intent:
+Additional permission checks apply to the following operations.
 
 - The settings panel only shows notifications to `canConfigure` users.
 - `POST /reindex/:jobId/cancel` requires `settings`, matching the start route.
 - `POST /import` (base-less) requires `settings`, while `files-batch` on an
   owned base is allowed to a reader.
-- `POST /processors/managed/use` rewrites global configuration and therefore
-  requires `settings`; the other `/processors` routes remain `models`.
+- All `/processors/managed/*` operations, creating cache directories and moving
+  model files require `settings`. Processor checks still use `models`.
 
 ### 7.7 Model, OCR, and Ollama routes
 
@@ -1837,8 +1837,8 @@ Permission quirks that follow from the map, not from intent:
 | `DELETE /knowledge/local-models/remove` | `models` | query `model` | Model summary. |
 | `POST /knowledge/local-models/self-test` | `models` | `{id}` | Model summary with validation result. |
 | `POST /knowledge/local-models/custom` | `models` | `{id}` | Registers a custom local reranker. |
-| `POST /knowledge/local-models/cache-directory` | `models` | `{path?}` | `{path}`; creates the directory. |
-| `POST /knowledge/local-models/migrate` | `models` | `{to}` | `{moved, from, to}`. Refuses during downloads or on overlapping MinerU root. |
+| `POST /knowledge/local-models/cache-directory` | `settings` | `{path?}` | `{path}`; creates the directory. |
+| `POST /knowledge/local-models/migrate` | `settings` | `{to}` | `{moved, from, to}`. Refuses active downloads, indexing, conflicting destinations and overlapping MinerU roots. Copies recognized model files before saving the new location. |
 | `GET /knowledge/ocr/install-status` | `settings` | none | `OcrInstallStatus`: state, progress, bytes, root, managed, legacyDetected, message. |
 | `POST /knowledge/ocr/install` | `settings` | none | First status snapshot; 409 `install_running` or `already_installed`, 409 `unsupported_platform`, 400 `invalid_root`. |
 | `POST /knowledge/ocr/install/cancel` | `settings` | none | Status after requesting cancellation. |
@@ -1863,13 +1863,13 @@ non-GET methods.
 
 | Method and path | Permission | Request | Response |
 |---|---|---|---|
-| `GET /knowledge/processors/managed/status` | `models` | none | Deployment status. |
-| `POST /knowledge/processors/managed/plan` | `models` | `{root, existingModels?, pythonExecutable?}` | Preflight plan with sizes and reuse. |
-| `POST /knowledge/processors/managed/python` | `models` | `{executable?}` | Detected Python environments. |
-| `POST /knowledge/processors/managed/prepare` | `models` | `{planId, confirm: true}` | Prepared deployment. |
-| `POST /knowledge/processors/managed/start` | `models` | none | Start service. |
-| `POST /knowledge/processors/managed/stop` | `models` | none | Stop service. |
-| `POST /knowledge/processors/managed/cancel` | `models` | none | Cancel current task. |
+| `GET /knowledge/processors/managed/status` | `settings` | none | Deployment status. |
+| `POST /knowledge/processors/managed/plan` | `settings` | `{root, existingModels?, pythonExecutable?}` | Preflight plan with sizes and reuse. |
+| `POST /knowledge/processors/managed/python` | `settings` | `{executable?}` | Detected Python environments. |
+| `POST /knowledge/processors/managed/prepare` | `settings` | `{planId, confirm: true}` | Prepared deployment. |
+| `POST /knowledge/processors/managed/start` | `settings` | none | Start service. |
+| `POST /knowledge/processors/managed/stop` | `settings` | none | Stop service. |
+| `POST /knowledge/processors/managed/cancel` | `settings` | none | Cancel current task. |
 | `POST /knowledge/processors/managed/use` | `settings` | none | Sets `documentProcessorProvider: mineru-local` and tier `basic`. |
 
 `POST /knowledge/processors/check` is a normal `models` route, not a managed
@@ -1948,7 +1948,7 @@ The `knowledge:usage` system prompt section is described in section 4.11.
 | `knowledge_read_evidence` | `documentId`, `revision?`, `pageIndex?`, `blockId?`, `blockOffset?`, `maxTokens?` | `DocumentEvidence` with blocks, assets, estimatedTokens, truncated, next cursor | `blockOffset` requires `blockId`. A stale revision is rejected. |
 | `knowledge_reindex_document` | `baseId`, `documentId`, `mode?` | `{id, title, chunkCount, sync?}` | Document must belong to the base. A path-bound directory with no mode rescans disk. |
 | `knowledge_reindex_base` | `baseId` | `{reindexed, skipped, failed, items[]}` | Synchronous sweep; in-flight documents are skipped, not failed. |
-| `knowledge_read_document` | `documentId`, `charStart?`, `charEnd?`, `pattern?`, `maxMatches?`, `ignoreCase?` | Read slice or grep matches | Read slices cap at 20,000 characters. Grep uses a JavaScript regex over one line at a time, maximum 200 matches, default 50. |
+| `knowledge_read_document` | `documentId`, `charStart?`, `charEnd?`, `pattern?`, `maxMatches?`, `ignoreCase?` | Read slice or grep matches | Read slices cap at 20,000 characters. Grep uses a JavaScript regex over one line at a time, maximum 200 matches, default 50. A disposable worker enforces a 1.5 second deadline. Patterns are limited to 2,048 characters and documents to 64 Mi UTF-16 code units. |
 | `knowledge_omit_results` | `chunkIds[]`, `confirmNone?` | `{omitted, note}` | Per-agent in-memory set. Empty ids without `confirmNone` is an error. |
 
 ### 8.3 Tool behaviour details

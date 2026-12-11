@@ -2,6 +2,10 @@
 
 ### Processing and indexing
 
+- Native PDF page numbers survive extraction and reassembly. Mixed PDFs send scanned pages to OCR, require a complete recognition response and preserve the native pages. Canceling a queued scan releases its input. Each parser thread owns one active PDF.
+- The embedding pool loads saved model settings before provisioning. A damaged accelerator inventory leaves the settings panel available. Queries include startup in their deadlines.
+- Cold vector searches yield between reads. A shared byte budget bounds cached vectors, and over-budget data still participates in scoring. Durable lexical searches run on a read-only SQLite worker.
+- The hardware benchmark verifies its disposable profile, shared model artifacts, worker runtime versions and CPU affinity before comparing results.
 - SQLite now looks up old passages by document when publishing a replacement. Large bases use segmented vector caches that update after imports and enforce access filters before ranking.
 - Whole-base reindex plans survive restart. Upload replacements retain the prior version until publication, including when parsing or quota checks fail. Changed tracked files retain their IDs.
 - The panel reports published vector coverage, skipped items and full failure counts. Only repairable rows trigger the missing-chunks action.
@@ -14,6 +18,10 @@
 - SQLite batches checkpoint writes, publishes complete generations and caches document metadata without retaining full article text. The corpus verifier checks the published rows and flags incomplete or duplicated sources.
 
 ### Reading and access
+
+- Document previews page through chunks without fetching embeddings. The explicit vector export page size is 128. Document pattern searches time out in a separate worker.
+- Delegated imports wait for the original user after logout. Live storage quotas follow changes in policy and credit historical files on removal.
+- Managed Python, MinerU and cache migration require settings access. The driver installer verifies three pinned packages. Proxy bypasses retain validated DNS addresses.
 
 - Extracted text opens at the cited occurrence, including beyond the document preview limit. PDF images and text windows stay on one revision. Reloading an unavailable page refreshes its coordinates.
 - Samba accounts use stable SID-derived IDs. Existing deployments should [bind legacy accounts](docs/authentication.md#existing-domain-accounts) before sign-in. Disabling an account or changing a local password revokes its existing sessions.

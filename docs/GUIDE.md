@@ -1929,14 +1929,14 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/bases/:id/sharepoint/status` | GET | read | Graph sync status. |
 | `/bases/:id/sharepoint/sync` | POST | sync + settings/owner | delta sync. |
 | `/documents/:id` | GET/PATCH/DELETE | read/settings | detail/rename/delete. |
-| `/documents/:id/chunks` | GET | read | chunks; `includeEmbeddings=false` optional. |
+| `/documents/:id/chunks` | GET | read | Page with `offset` and `limit`. Up to 500 chunks without vectors or 128 with `includeEmbeddings=true`. |
 | `/documents/:id/evidence` | GET | read | structured evidence. |
 | `/documents/:id/artifacts/:assetId` | GET | read | inline asset. |
 | `/documents/:id/raw` | GET | read | original bytes; `inline=1`. |
 | `/documents/:id/reindex`, `/refresh`, `/rescan`, `/sync-settings`, `/cancel` | POST/PUT/GET | settings/sync | maintenance. |
 | `/documents` | DELETE/POST reindex | settings | bulk delete/reindex. |
 | `/search` | POST | read | search. |
-| `/local-models*`, `/local-ocr*`, `/local-ollama*`, `/processors*` | mixed | models | model/processor management. |
+| `/local-models*`, `/local-ocr*`, `/local-ollama*`, `/processors*` | mixed | models | Managed MinerU and cache directory operations require `settings`. |
 | `/import`, `/default-base*` | POST/GET/PUT | settings | base-less import/default. |
 
 The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.

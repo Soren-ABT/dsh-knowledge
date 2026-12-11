@@ -9,7 +9,8 @@ the [profile checks](GUIDE.md#34-smoke-test-checklist) and, for AD, the
 
 | Area | Evidence |
 |---|---|
-| Embedding and OCR | [Import results](performance.md) include a matched main-enabled and main-disabled pair, a separate fused CUDA run, a full-export metadata test and mixed OCR with real worker counters. |
+| Embedding and OCR | [Import results](performance.md) include repeated matched main-enabled and main-disabled pairs, a separate fused CUDA run, a full-export metadata test and mixed OCR with real worker counters. |
+| CPU allocation | During the `8c73af1` comparison the five OpenVINO CPU workers had disjoint affinity masks covering cores 4–7, 8–11, 12–15, 16–19 and 20–23. Cores 0–3 were outside those masks. |
 | GPU validation | The isolated native CUDA smoke test compared 67 vectors against eager attention. The minimum cosine was 0.99999455, including reordered, repeated, multilingual and long inputs. |
 | Pause | Pausing during an active scan released all inference children. The job cursor held. Lexical search worked, new indexing returned 409 and the same job finished on resume. A separate reindex paused and resumed. |
 | Viewer | Chromium opened an actual OCR match on page 12 of 24, with a box at 44.87% of the page height versus 44.89% expected. Scroll, resize, return to citation and the extracted-text view passed. A separate 90-page mixed-aspect test checked virtualization. |

@@ -2,6 +2,24 @@
 
 ## Wikipedia import
 
+The repeat at `8c73af1` used the same fixed 21,264,660-byte sample on
+a 20-core CPU allocation. Blackwell, Intel GPU, NPU and all five CPU workers
+advanced in the same polling interval 20 times. The following counts exclude
+warm-up and labeled queries.
+
+| Run | Seconds | Documents/min | Chunks/min | Blackwell | Intel GPU | Intel NPU | CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A · main enabled | 157.68 | 267.88 | 19,141.49 | 48,198 (95.95%) | 652 | 931 | 454 |
+| B · main disabled | 3,971.08 | 10.64 | 760.06 | 0 (0%) | 17,260 | 21,678 | 11,297 |
+
+Both imports completed 704 documents and 50,304 chunks with zero errors.
+The elapsed-time ratio was 25.18×. Both found all 40 labeled answers in the
+top three and achieved 0.975 mean reciprocal rank. The 256 sampled vector
+queries agreed on the first source document every time, with 99.65% top-ten
+overlap. Mean cosine was 0.999982 and the minimum was 0.999649. Worker
+counts measure inference texts. Reused texts account for the 69 additional
+stored chunks.
+
 The paired run at `3867678` used the same corpus and settings described
 below. With Blackwell enabled it finished in 171.04 seconds at 246.97
 documents/min and 17,646.79 chunks/min. Blackwell handled 47,822 of 50,235
@@ -104,7 +122,11 @@ labeled relevance set.
   check used Triton 3.6 with fusion enabled. Keep the same Intel model
   and leave all other settings unchanged.
 - Use a fresh empty disposable `DSH_HOME` under the operating system
-  temporary directory for each run. Build once. Start one isolated server
+  temporary directory for each run. Build once. Before starting each server,
+  run `export DSH_KNOWLEDGE_BENCHMARK_NONCE=$(openssl rand -hex 32)` in a
+  private shell. Launch the isolated server and its benchmark client from
+  that shell. Use a fresh value for B. The client verifies the server and
+  database path, device and inode before creating any base. Start one isolated server
   at a time on `127.0.0.1:3098` with the default database location inside
   that home. Use a single installed profile and run the script from its
   installed plugin directory. The benchmark client creates and removes its own named bases.
@@ -125,7 +147,8 @@ DSH_HOME="$HOME_A" node scripts/benchmark-hardware.mjs A "$CORPUS" "$OUT/A.sqlit
 DSH_HOME="$HOME_B" node scripts/benchmark-hardware.mjs B "$CORPUS" "$OUT/B.sqlite" > "$OUT/B.json"
 for arm in A B; do
   id=$(node -p "require(process.argv[1]).baseId" "$OUT/$arm.json")
-  node scripts/verify-corpus.mjs "$CORPUS" "$id" "$OUT/$arm.sqlite" || exit 1
+  key=$(node -p "require(process.argv[1]).embeddingModel" "$OUT/$arm.json")
+  node scripts/verify-corpus.mjs "$CORPUS" "$id" "$OUT/$arm.sqlite" 1024 "$key" || exit 1
 done
 python3 scripts/compare-hardware.py "$OUT/A.json" "$OUT/A.sqlite" "$OUT/B.json" "$OUT/B.sqlite"
 ```
@@ -133,9 +156,9 @@ python3 scripts/compare-hardware.py "$OUT/A.json" "$OUT/A.sqlite" "$OUT/B.json" 
 Each arm requires all five four-thread OpenVINO CPU workers, the Intel GPU
 and the NPU. A also requires a calibrated native CUDA worker on GPU.1.
 The client runs 40 labeled hybrid queries against 24 separate documents
-before timing. It rejects device changes and checks that every worker
+before timing. Each labeled query must return vector candidates. The driver rejects device changes and checks that every worker
 advanced. The script records hashes of the built runtime, shared effective
-settings and labeled documents and questions. The comparator requires these
+settings, shared weights, tokenizer artifacts, labeled documents and questions. Each worker reports runtime versions and its actual CPU affinity. The comparator requires these
 hashes to agree and checks both manifests, search text, source hashes,
 stored model generations, finite unit vectors, cosine similarity, neighborhood
 agreement and hybrid rankings. See [the corpus verifier](USAGE.md#98-verify-corpus-completeness)

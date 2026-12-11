@@ -55,7 +55,7 @@ On a system with native CUDA, a qualified iGPU and a qualified NPU, the
 NPU handles bulk work during startup. The iGPU drains full-length overflow
 when the NPU has no more eligible inputs. Keeping CPU inference out of this
 phase reduces contention while the OCR process loads its model. Search
-queries can still use all CPU workers. The bulk restriction ends as soon as
+queries can use CPU workers. When interactive generation or search has reserved CPU capacity, a single CPU lane may initialize to serve a waiting query. The bulk restriction ends as soon as
 OCR is resident or finishes, or after 90 seconds, whichever comes first.
 A missing or failed Intel accelerator restores normal bulk scheduling.
 When the OCR model is already resident, one native worker may share the
@@ -65,7 +65,7 @@ engine unloads after 30 seconds without work. OCR recognition requires
 OvisOCR3. Tesseract supplies optional view-time word boxes for scans.
 
 The embedding scheduler parks CPU bulk work for local reranking and yields
-CPU and NVIDIA bulk inference to local interactive generation. A remote model
+CPU and NVIDIA bulk inference to local interactive generation. Repeated model requests from one agent release together at its idle event. The query deadline includes cold startup and calibration. A remote model
 request leaves these workers running. The operator's GPU switch is independent
 of these holds. Global pause stops the inference workers, retains job cursors
 and keeps lexical retrieval available. Resume retries interrupted local steps

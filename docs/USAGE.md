@@ -528,7 +528,9 @@ Open Settings, Local Models to see embedding and reranking models. A model summa
 - `runtimeState`: `unloaded`, `loading`, `loaded`, or `error`;
 - progress, message, last check time, load time, and latency.
 
-The model files live under `<DSH_HOME>/cache/dsh-knowledge/local-models/<model-id>/` unless `localModelCacheDir` is set. The ready marker is per model. A downloaded model with a failed self-test stays visible as unhealthy and is not offered as a healthy reranker.
+The model files live under `<DSH_HOME>/cache/dsh-knowledge/local-models/<model-id>/` unless `localModelCacheDir` is set. Cache migration requires `settings`. Use a dedicated directory, stop downloads and indexing, and leave room for a complete second copy. Existing model destinations block the switch. Unrelated files remain in the old directory.
+
+The ready marker is per model. A downloaded model with a failed self-test stays visible as unhealthy and is not offered as a healthy reranker.
 
 The local worker stays alive but unloads its models after `localWorkerIdleTimeoutMs` (default 60 seconds, `0` keeps them hot). The next request reloads from disk. This releases the roughly 600 MB ONNX sessions without reloading the native binding in a new process.
 
@@ -1520,13 +1522,15 @@ with vectors. The read-only check compares source paths, SHA-256 digests,
 declared counts and actual chunk rows. It rejects missing, duplicate,
 changed or deleted sources, unfinished or empty indexes and absent vectors.
 Each vector must be finite, normalized within 0.002 and the expected width.
-Other bases and paths outside the chosen folder are ignored.
+Other bases and paths outside the chosen folder are ignored. Supply the full
+expected `embeddingModel` key from the trusted run report, including the
+fingerprint. The check rejects untagged vectors and keys from other encoders.
 
 ```sh
-node scripts/verify-corpus.mjs "/path/to/articles" "$BASE_ID" "$DSH_HOME/storages/knowledge-chunks.sqlite"
+node scripts/verify-corpus.mjs "/path/to/articles" "$BASE_ID" "$DSH_HOME/storages/knowledge-chunks.sqlite" 1024 "$ENCODER_KEY"
 ```
 
-The third argument can be omitted when `DSH_HOME` is set and the profile
+With `DSH_KNOWLEDGE_EXPECTED_ENCODER` set instead of the fifth argument, the third and fourth arguments can be omitted when `DSH_HOME` is set and the profile
 uses its default database path. Pass the actual database path for a custom
 `chunkStorePath`. The default width is 1,024 float32 values. Pass a fourth
 argument for other models. Use [the hardware benchmark](performance.md) for timing.
