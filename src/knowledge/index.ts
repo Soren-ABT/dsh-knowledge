@@ -4402,6 +4402,7 @@ export class KnowledgeService extends Service {
     }
     let generationStarted = false
     let candidateCommitted = false
+    let reservedBytes = 0
     let markerAt: number | undefined
     try {
       signal.throwIfAborted()
@@ -4478,6 +4479,7 @@ export class KnowledgeService extends Service {
         const previousCredit = this.quotaCreditOf(document)
         if (quotaDelta > 0) {
           await this.chargeStorageQuota(quota, quotaDelta)
+          reservedBytes = quotaDelta
           const alreadyCharged = previousCredit?.userId === quota.userId ? previousCredit.bytes : 0
           quotaMarker = { quotaUserId: quota.userId, quotaChargedBytes: alreadyCharged + quotaDelta }
         } else if (quotaDelta < 0 && previousCredit?.userId === quota.userId) {
@@ -4521,6 +4523,11 @@ export class KnowledgeService extends Service {
       await this.touchBase(document.baseId)
       return next
     } catch (error) {
+      // A rejected optimistic write must not consume the next retry's quota.
+      // Once published, the row and journal own the charge even if ack failed.
+      if (quota && reservedBytes > 0 && !candidateCommitted && (error as { published?: boolean } | null)?.published !== true) {
+        await this.creditRemovedStorage(quota, reservedBytes, quota.userId)
+      }
       if (!generationStarted) {
         await discardCandidate()
       } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {

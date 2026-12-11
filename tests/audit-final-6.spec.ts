@@ -10,7 +10,7 @@
  * F4 — delete/replace/base-delete share the per-base write lock, so one row's
  * marker cannot be credited twice.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -255,6 +255,14 @@ describe('H1 exact quota markers', () => {
 
     await writeFile(file, 'a'.repeat(20_000))
     await new Promise(resolve => setTimeout(resolve, 20))
+    const publish = vi.spyOn(storeOf(service), 'commitDocumentGeneration')
+      .mockRejectedValueOnce(new Error('document_changed_during_generation'))
+    const beforeRetry = await usedOf(service, 'dave')
+    const rejected = await service.reindexDocument(rootId)
+    expect(rejected.sync?.failed).toBe(1)
+    expect(await usedOf(service, 'dave')).toBe(beforeRetry)
+    expect(storeOf(service).getDocument(fileDoc.id)?.quotaChargedBytes).toBe(firstMarker)
+    publish.mockRestore()
     await expect(service.reindexDocument(rootId)).resolves.toBeDefined()
     const grownMarker = storeOf(service).getDocument(fileDoc.id)!.quotaChargedBytes ?? 0
     expect(grownMarker).toBeGreaterThan(firstMarker)
