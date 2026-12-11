@@ -200,6 +200,26 @@ describe('storage estimate', () => {
     expect(changed.fileBytes).toEqual([Buffer.byteLength(added)])
   }, 30_000)
 
+  it('bounds the path pre-scan with the same depth cap as the importer', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-path-depth-cap-'))
+    dirs.push(dir)
+    // Root plus ten nested levels = eleven directories on disk. scanDirectory
+    // stops recursing past DIRECTORY_MAX_DEPTH (8), so the estimate counts the
+    // root and levels 1-8 (nine reachable containers) only.
+    let nested = dir
+    for (let level = 1; level <= 10; level += 1) {
+      nested = join(nested, `level-${level}`)
+    }
+    await mkdir(nested, { recursive: true })
+    await writeFile(join(nested, 'too-deep.md'), 'unreachable body')
+    const estimate = await service.estimatePathImport(dir)
+    expect(estimate.kind).toBe('directory')
+    expect(estimate.files).toBe(0)
+    expect(estimate.bytes).toBe(0)
+    expect(estimate.directories).toBe(9)
+  }, 30_000)
+
   it.each(['docx', 'pdf'] as const)(
     'rejects a compressed %s whose actual extracted storage exceeds the limit',
     async (kind) => {
@@ -227,6 +247,94 @@ describe('storage estimate', () => {
     },
     60_000,
   )
+
+  it('shares one actual-storage ledger across parallel import jobs', async () => {
+    const service = await mount()
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'parallel-quota', config: { ownerId: 'dave' } })
+    // Both reservations exist before either commit: the shared ledger (not the
+    // per-job seed) is what stops two 20k-char uploads from both committing.
+    const quotas = await Promise.all([
+      service.beginStorageQuota('dave'),
+      service.beginStorageQuota('dave'),
+    ])
+    expect(quotas[0]).toBeDefined()
+    expect(quotas[1]).toBeDefined()
+    const results = await Promise.allSettled([
+      service.addTextDocument({ baseId: base.id, title: 'first.md', content: 'a'.repeat(20_000) }, quotas[0]),
+      service.addTextDocument({ baseId: base.id, title: 'second.md', content: 'b'.repeat(20_000) }, quotas[1]),
+    ])
+    const rejected = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+    expect(rejected.length).toBeGreaterThanOrEqual(1)
+    expect(rejected[0]!.reason).toMatchObject({ status: 413, code: 'storage_quota_exceeded' })
+    const usage = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(usage).toBeGreaterThan(0)
+    expect(usage).toBeLessThanOrEqual(100_000)
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+  }, 30_000)
+
+  it('rejects a changed compressed DOCX whose storage delta exceeds the limit', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-quota-changed-docx-'))
+    dirs.push(dir)
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const base = await service.createBase({ name: 'changed-docx' })
+    const file = join(dir, 'report.docx')
+    await writeFile(file, await makeCompressedDocx('small evidence sentence '.repeat(100)))
+    const first = await service.importFromPath(base.id, dir, 'dave')
+    expect(first.kind).toBe('directory')
+    expect(first.errors).toEqual([])
+    const rootId = first.sourceId!
+    const beforeDoc = service.listDocuments(base.id).find(document => document.sourceType === 'file')!
+    const beforeDetail = service.getDocument(beforeDoc.id)
+    expect(beforeDetail.rawText).toContain('small evidence sentence')
+    expect(beforeDetail.chunkCount).toBeGreaterThan(0)
+    const beforeBytes = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(beforeBytes).toBeGreaterThan(0)
+    expect(beforeBytes).toBeLessThan(100_000)
+
+    // Replace the small source with a compressed DOCX that extracts to ~210k
+    // characters. The estimate cannot see that; the rescan's actual-byte delta
+    // must reject the change and keep the previously committed generation.
+    await writeFile(file, await makeCompressedDocx('changed evidence sentence with enough words to survive extraction. '.repeat(3000)))
+    const rescan = await service.reindexDocument(rootId)
+    const failed = rescan.sync?.items.filter(item => item.action === 'failed') ?? []
+    expect(failed).toHaveLength(1)
+    expect(failed[0]?.error?.message).toContain('storage limit')
+    expect(service.getDocument(beforeDoc.id).rawText).toContain('small evidence sentence')
+    expect(service.getDocument(beforeDoc.id).chunkCount).toBe(beforeDoc.chunkCount)
+    const afterBytes = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
+    expect(afterBytes).toBe(beforeBytes)
+    expect(afterBytes).toBeLessThanOrEqual(100_000)
+  }, 60_000)
+
+  it('charges 512-byte directory rows during import and rescan', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-quota-directory-row-'))
+    dirs.push(dir)
+    const base = await service.createBase({ name: 'directory-row-quota' })
+
+    // A ceiling below one 512-byte row rejects the root container itself.
+    service.setUserControls('dave', { storageLimitBytes: 400 })
+    await expect(service.importFromPath(base.id, dir, 'dave'))
+      .rejects.toMatchObject({ status: 413, code: 'storage_quota_exceeded' })
+    expect(service.listDocuments(base.id)).toEqual([])
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+
+    // With room for exactly one row the tree root imports, but a new child
+    // directory discovered by the rescan is rejected and never persisted.
+    service.setUserControls('dave', { storageLimitBytes: 700 })
+    const imported = await service.importFromPath(base.id, dir, 'dave')
+    expect(imported.errors).toEqual([])
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes).toBe(512)
+
+    await mkdir(join(dir, 'nested'))
+    const rescan = await service.reindexDocument(imported.sourceId!)
+    expect(rescan.sync?.failed).toBe(1)
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+    expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes).toBe(512)
+  }, 30_000)
 
   it('removes an over-quota uploaded document during background ingest', async () => {
     const service = await mount()

@@ -94,7 +94,7 @@ import type { UsageTimeseriesPoint } from './chunkdb.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure } from './metadata-write.js'
-import { storedDocumentBytes } from './storage-estimate.js'
+import { DOCUMENT_ROW_BYTES, storedDocumentBytes } from './storage-estimate.js'
 import {
   activeOllamaPulls as activeOllamaPullsHelper,
   cancelOllamaPull as cancelOllamaPullHelper,
@@ -292,18 +292,30 @@ interface UrlTaskResult {
 }
 
 /**
- * Per-job running quota reservation. The first check in a request is an
- * estimate over the incoming payload/tree; this object is the enforcement
- * counter that is seeded from `usageOverview(importedBy)` when the job starts
- * and incremented with each document's ACTUAL stored bytes just before commit.
- * One object is shared by every document in one job, so concurrent workers
+ * Per-user actual-storage reservation shared by every import job for one
+ * account. The first check in a request is an estimate over the incoming
+ * payload/tree; this object is the enforcement handle for the service-level
+ * ledger that is seeded from `usageOverview(importedBy)` once per account and
+ * updated with each document's ACTUAL stored bytes just before commit. Every
+ * job for the same user resolves to the same ledger entry, so concurrent jobs
  * cannot each spend the same remaining bytes.
  */
 export interface ImportQuota {
   readonly userId: string
   readonly limit: number
-  /** Running total of actual committed bytes (seeded with prior usage). */
+  /** Live total from the service ledger (shared by concurrent jobs). */
+  readonly usedBytes: number
+}
+
+/** One account's actual-storage ledger plus its commit lock. */
+interface StorageQuotaLedger {
+  /** Running total of actual committed bytes, seeded once from `usageOverview`. */
   usedBytes: number
+  seeded: boolean
+  /** Single-flight seed read shared by callers that start together. */
+  seed?: Promise<void>
+  /** Tail of the per-account commit chain; reservations run under it. */
+  chain: Promise<void>
 }
 
 interface BackgroundJob {
@@ -484,6 +496,16 @@ export class KnowledgeService extends Service {
   // Per-base write chain guarding dedup-check + first persist (read-then-write),
   // so two concurrent imports of identical content cannot both pass the check.
   private readonly baseWriteChains = new Map<string, Promise<unknown>>()
+  /**
+   * Service-level actual-storage ledger per account. A per-job reservation is
+   * only a view over this entry, so two directory jobs (or an upload racing a
+   * path import) share one running total and one commit lock instead of each
+   * seeding from the same `usageOverview` snapshot.
+   */
+  private readonly storageQuotaLedgers = new Map<string, StorageQuotaLedger>()
+  /** Resolve a reservation handle back to its ledger (including callers that
+   *  hand-build an {@link ImportQuota}); WeakMap keeps handles off the entry. */
+  private readonly storageQuotaHandles = new WeakMap<ImportQuota, StorageQuotaLedger>()
   private readonly localEmbeddingBatchLimits = new Map<string, number>()
   private readonly directorySyncChains = new Map<string, Promise<unknown>>()
   /** Serialize manual/scheduled SharePoint delta runs per base. */
@@ -3075,14 +3097,18 @@ export class KnowledgeService extends Service {
 
   /** Create a directory container item (no chunks) under an optional parent.
    *  `importedBy` is set only by directory/path imports so usage attribution
-   *  follows the sync operator rather than the (possibly absent) base owner. */
+   *  follows the sync operator rather than the (possibly absent) base owner.
+   *  A tree import passes its reservation so the 512-byte directory row is
+   *  charged and checked against the same ceiling as the files below it. */
   async createDirectory(
     baseId: string,
     title: string,
     parentDirectoryId?: string,
     importedBy?: string,
+    quota?: ImportQuota,
   ): Promise<KnowledgeDocument> {
     const store = this.requireStore()
+    if (quota !== undefined) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
     const document: KnowledgeDocument = {
       id: crypto.randomUUID(),
       baseId,
@@ -3117,7 +3143,12 @@ export class KnowledgeService extends Service {
     resume?: { jobId: string; attempts: number; startedAt: number },
     importedBy?: string,
   ): Promise<DirectoryImportResult> {
-    const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy)
+    // One shared reservation for the root row and every file/directory below
+    // it. Seeking it before the root is created means a limit too small for
+    // even the 512-byte root row rejects the import instead of leaving an
+    // uncharged container behind.
+    const quota = await this.beginStorageQuota(importedBy)
+    const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy, quota)
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // Persist the canonical source identity (prepareDirectoryImport resolved
     // it) before the first file is read. The record carries the tree root id
@@ -3134,7 +3165,7 @@ export class KnowledgeService extends Service {
       ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
     })
     try {
-      const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy)
+      const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
@@ -3231,6 +3262,7 @@ export class KnowledgeService extends Service {
     path: string,
     parentDirectoryId?: string,
     importedBy?: string,
+    quota?: ImportQuota,
   ): Promise<{ root: KnowledgeDocument; sourcePath: string; mode: 'created' | 'synced' }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
@@ -3264,7 +3296,7 @@ export class KnowledgeService extends Service {
       }
       return { root: existing, sourcePath, mode: 'synced' }
     }
-    const root = await this.createDirectory(baseId, basename(sourcePath), parentDirectoryId, importedBy)
+    const root = await this.createDirectory(baseId, basename(sourcePath), parentDirectoryId, importedBy, quota)
     return { root, sourcePath, mode: 'created' }
   }
 
@@ -3280,11 +3312,39 @@ export class KnowledgeService extends Service {
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
+    const info = await stat(sourcePath)
+    const fileSize = info.size
+    const fileMtime = Math.floor(info.mtimeMs)
+    const existing = store.listDocuments(baseId).find(document =>
+      document.sourceType === 'file'
+      && document.sourcePath !== undefined
+      && this.sameSourcePath(document.sourcePath, sourcePath),
+    )
+    // Re-importing an unchanged tracked file is a successful no-op. Without
+    // this check the ingest dedup throws a plain duplicate error, which the
+    // HTTP layer reports as a 500 for a perfectly idempotent request.
+    if (existing !== undefined && hasCompleteIndex(existing)
+      && existing.fileSize === fileSize && existing.fileMtime === fileMtime) {
+      return { imported: false, title: name }
+    }
+    // Read once: the source-hash idempotency check needs the bytes anyway, and
+    // passing them to the ingest avoids reading a large file twice.
+    const bytes = await readFile(sourcePath)
+    const sourceHash = sha256Bytes(bytes)
+    const duplicate = store.findDocumentBySourceHash(baseId, sourceHash)
+    if (duplicate !== undefined && hasCompleteIndex(duplicate)) {
+      // Refresh the stat fast-path when the same source was touched without a
+      // content change; a duplicate under another path stays untouched.
+      if (existing !== undefined && existing.id === duplicate.id) {
+        await store.putDocument({ ...duplicate, fileSize, fileMtime, updatedAt: Date.now() })
+      }
+      return { imported: false, title: name }
+    }
     // The file is a one-document job: seed its own reservation so the actual
     // commit bytes are checked even when the HTTP pre-scan under-estimates a
     // compressed source.
     const quota = await this.beginStorageQuota(importedBy)
-    await this.ingestPathFile(baseId, sourcePath, name, undefined, undefined, importedBy, quota)
+    await this.ingestPathFile(baseId, sourcePath, name, undefined, bytes, importedBy, quota)
     return { imported: true, title: name }
   }
 
@@ -3318,8 +3378,8 @@ export class KnowledgeService extends Service {
       }
     }
     if (st.isFile()) {
-      await this.importFileFromPath(baseId, trimmed, importedBy)
-      return { kind: 'file', imported: 1, errors: [] }
+      const imported = await this.importFileFromPath(baseId, trimmed, importedBy)
+      return { kind: 'file', imported: imported.imported ? 1 : 0, errors: [] }
     }
     throw new Error(`not a file or directory: ${trimmed}`)
   }
@@ -3376,7 +3436,13 @@ export class KnowledgeService extends Service {
       let directories = 0
       let bytes = 0
       const fileBytes: number[] = []
-      const walk = async (dir: string): Promise<void> => {
+      // Mirror scanDirectory's bounds exactly: the estimate must not walk
+      // deeper or count more importable files than the flat importer would
+      // actually take, or a bounded job could be rejected by an unbounded
+      // pre-scan. Directories beyond the depth cap are not created by the
+      // import, so they are not counted as rows either.
+      const walk = async (dir: string, depth: number): Promise<void> => {
+        if (depth > DIRECTORY_MAX_DEPTH || files >= DIRECTORY_MAX_FILES) return
         if (!existing.has(this.sourcePathKey(dir))) directories += 1
         let entries
         try {
@@ -3386,9 +3452,10 @@ export class KnowledgeService extends Service {
           return
         }
         for (const entry of entries) {
+          if (files >= DIRECTORY_MAX_FILES) return
           const full = join(dir, entry.name)
           if (entry.isDirectory()) {
-            await walk(full)
+            await walk(full, depth + 1)
             continue
           }
           if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
@@ -3405,7 +3472,7 @@ export class KnowledgeService extends Service {
           }
         }
       }
-      await walk(canonical)
+      await walk(canonical, 0)
       return { kind: 'directory', files, directories, bytes, fileBytes }
     }
     if (st.isFile()) {
@@ -3719,7 +3786,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; quota?: ImportQuota } = {}): Promise<ReindexDocumentResult> {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
@@ -3786,7 +3853,7 @@ export class KnowledgeService extends Service {
       } else {
         rebuilt = await this.sourceTextOf(document, controller.signal, options.strictSource)
       }
-      return await this.commitRebuiltDocument(document, rebuilt, controller.signal)
+      return await this.commitRebuiltDocument(document, rebuilt, controller.signal, options.quota)
     } finally {
       this.indexing.delete(id)
       this.processingProgress.delete(id)
@@ -3794,8 +3861,16 @@ export class KnowledgeService extends Service {
     }
   }
 
+  /** Raw source size used by the quota formula; a missing raw backend/path
+   *  falls back to the document's character count, exactly as usageOverview. */
+  private async rawBytesOf(rawFilePath: string | undefined): Promise<number | undefined> {
+    if (rawFilePath === undefined) return undefined
+    const size = await this.requireStore().raw?.size(rawFilePath).catch(() => null)
+    return size ?? undefined
+  }
+
   /** File rebuilds and URL refreshes publish through the same generation journal. */
-  private async commitRebuiltDocument(document: KnowledgeDocument, rebuilt: RebuiltSource, signal: AbortSignal): Promise<KnowledgeDocument> {
+  private async commitRebuiltDocument(document: KnowledgeDocument, rebuilt: RebuiltSource, signal: AbortSignal, quota?: ImportQuota): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const id = document.id
     const discardCandidate = async (): Promise<void> => {
@@ -3861,6 +3936,21 @@ export class KnowledgeService extends Service {
         await discardCandidate()
         return document
       }
+      // A rebuild that replaces an existing document is charged only for the
+      // storage DELTA. The directory rescan seeds the ledger with the old row's
+      // bytes (usageOverview), so adding the full new size would double-charge
+      // a changed file; a smaller rebuild credits the difference back after the
+      // commit succeeds. The charge runs before the atomic publish, so an
+      // over-limit change rejects and the caller's catch restores the marker.
+      let quotaDelta = 0
+      if (quota !== undefined) {
+        const previousRawBytes = await this.rawBytesOf(document.rawFilePath)
+        const nextRawBytes = await this.rawBytesOf(rebuilt.rawFilePath ?? document.rawFilePath)
+        const previousBytes = storedDocumentBytes(previousRawBytes, document.charCount, document.chunkCount)
+        const nextBytes = storedDocumentBytes(nextRawBytes, rebuilt.text.length, chunks.length)
+        quotaDelta = nextBytes - previousBytes
+        if (quotaDelta > 0) await this.chargeStorageQuota(quota, quotaDelta)
+      }
       if (rebuilt.urlCheckedAt !== undefined) {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
@@ -3871,6 +3961,16 @@ export class KnowledgeService extends Service {
         await store.commitDocumentGeneration(next, chunks, { expectedUpdatedAt: markerAt })
       }
       candidateCommitted = true
+      if (quota !== undefined && quotaDelta < 0) {
+        // A smaller rebuild frees bytes. Apply the credit only after the commit
+        // is authoritative; a failed credit merely under-charges until the next
+        // reseed and must never turn a successful rebuild into an error.
+        try {
+          await this.creditStorageQuota(quota, -quotaDelta)
+        } catch (error) {
+          this.ctx.logger.warn(`knowledge: storage credit after rebuild failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
 
       if (rebuilt.previousRawFilePath !== undefined && rebuilt.previousRawFilePath !== rebuilt.rawFilePath) {
         try {
@@ -4393,7 +4493,7 @@ export class KnowledgeService extends Service {
           let child = resolved.document
           let action: DirectorySyncItem['action'] = 'unchanged'
           if (child === undefined) {
-            child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy)
+            child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota)
             action = 'created'
             children.push(child)
             childrenByParent.set(directory.id, children)
@@ -4429,7 +4529,7 @@ export class KnowledgeService extends Service {
           children.push(document)
           childrenByParent.set(directory.id, children)
         } else {
-          action = await this.syncDirectoryFile(document, fullPath)
+          action = await this.syncDirectoryFile(document, fullPath, quota)
           const refreshed = this.requireStore().getDocument(document.id)
           if (refreshed !== undefined) {
             const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
@@ -4524,7 +4624,7 @@ export class KnowledgeService extends Service {
    * snapshot. A changed source is parsed once up front so an invalid on-disk
    * replacement cannot be silently treated as a successful old-snapshot
    * rebuild. */
-  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string): Promise<'updated' | 'unchanged'> {
+  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string, quota?: ImportQuota): Promise<'updated' | 'unchanged'> {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const buffer = await readFile(sourcePath)
@@ -4538,7 +4638,7 @@ export class KnowledgeService extends Service {
     if (unchanged && hasCompleteIndex(bound)) return bound === document ? 'unchanged' : 'updated'
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
-    await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true })
+    await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true, ...(quota !== undefined ? { quota } : {}) })
     return 'updated'
   }
 
@@ -6280,19 +6380,109 @@ export class KnowledgeService extends Service {
   }
 
   /**
-   * Seed the per-job actual-storage reservation for one importer. Returns
-   * `undefined` when the account has no limit (or no identity is known), which
-   * keeps unlimited imports on the existing fast path. `seedBytes` lets a
-   * caller reuse a `usageOverview` read it already performed; otherwise the
-   * current attribution total is read here so a job's first commit is checked
-   * against everything the importer already stores.
+   * Seed the shared per-account actual-storage ledger and return a reservation
+   * handle for one importer. Returns `undefined` when the account has no limit
+   * (or no identity is known), which keeps unlimited imports on the existing
+   * fast path. `seedBytes` lets a caller reuse a `usageOverview` read it already
+   * performed; otherwise the current attribution total is read here — exactly
+   * once per account, no matter how many jobs start together. A later job for
+   * the same account reuses the entry and sees every byte charged since.
    */
   async beginStorageQuota(userId: string | undefined, seedBytes?: number): Promise<ImportQuota | undefined> {
     if (userId === undefined || userId === '') return undefined
     const limit = this.storageLimitFor(userId)
     if (limit === undefined) return undefined
-    const used = seedBytes ?? (await this.usageOverview()).users.find(entry => entry.userId === userId)?.storageBytes ?? 0
-    return { userId, limit, usedBytes: used }
+    const ledger = this.storageQuotaLedger(userId)
+    await this.seedStorageQuotaLedger(ledger, userId, seedBytes)
+    const quota: ImportQuota = {
+      userId,
+      limit,
+      get usedBytes(): number { return ledger.usedBytes },
+    }
+    this.storageQuotaHandles.set(quota, ledger)
+    return quota
+  }
+
+  private storageQuotaLedger(userId: string): StorageQuotaLedger {
+    let ledger = this.storageQuotaLedgers.get(userId)
+    if (ledger === undefined) {
+      ledger = { usedBytes: 0, seeded: false, chain: Promise.resolve() }
+      this.storageQuotaLedgers.set(userId, ledger)
+    }
+    return ledger
+  }
+
+  private quotaLedgerOf(quota: ImportQuota): StorageQuotaLedger {
+    let ledger = this.storageQuotaHandles.get(quota)
+    if (ledger === undefined) {
+      // A handle created outside `beginStorageQuota` still participates in the
+      // per-account ledger; it just has to load the usage seed on first use.
+      ledger = this.storageQuotaLedger(quota.userId)
+      this.storageQuotaHandles.set(quota, ledger)
+    }
+    return ledger
+  }
+
+  /**
+   * Load the account's existing storage into the ledger once. A caller-supplied
+   * `seedBytes` avoids the `usageOverview` scan and is the value that was just
+   * read from that same view; `Math.max` keeps it from lowering a total that a
+   * concurrent job already charged.
+   */
+  private async seedStorageQuotaLedger(ledger: StorageQuotaLedger, userId: string, seedBytes?: number): Promise<void> {
+    if (seedBytes !== undefined) ledger.usedBytes = Math.max(ledger.usedBytes, seedBytes)
+    if (ledger.seeded) return
+    if (ledger.seed !== undefined) {
+      await ledger.seed
+      if (seedBytes !== undefined) ledger.usedBytes = Math.max(ledger.usedBytes, seedBytes)
+      return
+    }
+    if (seedBytes !== undefined) {
+      ledger.seeded = true
+      return
+    }
+    ledger.seed = (async () => {
+      const used = (await this.usageOverview()).users.find(entry => entry.userId === userId)?.storageBytes ?? 0
+      ledger.usedBytes = Math.max(ledger.usedBytes, used)
+      ledger.seeded = true
+    })().finally(() => { ledger.seed = undefined })
+    await ledger.seed
+  }
+
+  /** Serialize reservations for one account; work runs in arrival order. */
+  private withStorageQuotaLock<T>(ledger: StorageQuotaLedger, work: () => Promise<T>): Promise<T> {
+    const run = ledger.chain.then(work, work)
+    ledger.chain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  /**
+   * Charge actual bytes against the account's shared ceiling. Runs under the
+   * per-account commit lock: the current total is read from the ledger, the
+   * actual bytes are added only when they fit, and a rejection leaves the
+   * ledger untouched so the next job sees the same remaining allowance.
+   */
+  private async chargeStorageQuota(quota: ImportQuota, bytes: number): Promise<void> {
+    if (!(bytes > 0)) return
+    const ledger = this.quotaLedgerOf(quota)
+    await this.withStorageQuotaLock(ledger, async () => {
+      await this.seedStorageQuotaLedger(ledger, quota.userId)
+      if (ledger.usedBytes + bytes > quota.limit) {
+        throw new AuthError(413, 'storage_quota_exceeded',
+          `This account's storage limit does not allow ${bytes} more bytes of imported content (${ledger.usedBytes} of ${quota.limit} bytes already used)`)
+      }
+      ledger.usedBytes += bytes
+    })
+  }
+
+  /** Return bytes freed by replacing a smaller document generation. */
+  private async creditStorageQuota(quota: ImportQuota, bytes: number): Promise<void> {
+    if (!(bytes > 0)) return
+    const ledger = this.quotaLedgerOf(quota)
+    await this.withStorageQuotaLock(ledger, async () => {
+      await this.seedStorageQuotaLedger(ledger, quota.userId)
+      ledger.usedBytes = Math.max(0, ledger.usedBytes - bytes)
+    })
   }
 
   /** Base list visible to one principal (AD hides unreachable SMB bases). */
@@ -6569,21 +6759,21 @@ export class KnowledgeService extends Service {
     // kilobytes of text, so an estimate-based check is only a fast reject.
     // This runs after chunking/embedding staged the generation and before the
     // atomic commit, using the same per-document formula `usageOverview`
-    // reports, and charges the job's shared running total.
+    // reports, and charges the account's shared ledger under its commit lock.
     if (input.quota !== undefined) {
       const rawBytes = half.rawFilePath === undefined
         ? undefined
         : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
       const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
-      if (input.quota.usedBytes + actualBytes > input.quota.limit) {
+      try {
+        await this.chargeStorageQuota(input.quota, actualBytes)
+      } catch (error) {
         await this.discardQuotaRejectedImport(half)
-        throw new AuthError(413, 'storage_quota_exceeded',
-          `This account's storage limit does not allow ${actualBytes} more bytes of imported content (${input.quota.usedBytes} of ${input.quota.limit} bytes already used)`)
+        throw error
       }
-      // Reserve before the commit so two concurrent workers in one job cannot
-      // both pass against the same remaining allowance. A failed commit leaves
-      // the reservation in place (conservative, never over-admits).
-      input.quota.usedBytes += actualBytes
+      // A failed commit after a successful reservation leaves the bytes charged
+      // (conservative: the account is never over-admitted, only temporarily
+      // short-changed until the next restart reseeds from storage).
     }
     // `half` carries the crash-resumable `incomplete` marker written before
     // embedding. The completing write must drop it: leaving it set made startup
