@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { evaluateBuildPolicy } from '../scripts/verify-build-policy.mjs'
@@ -50,6 +50,16 @@ describe.skipIf(process.platform === 'win32')('profile installer', () => {
     symlinkSync(home, join(home, 'profiles', 'link'))
     expect(install('link').status).not.toBe(0)
     expect(existsSync(join(home, 'invoked'))).toBe(false)
+  })
+  it('auto-selects an archive only when the archive argument is absent', () => {
+    writeFileSync(join(home, 'dsh-knowledge-old.tgz'), '')
+    const run = (...args) => spawnSync('sh', [resolve('scripts/install-plugin.sh'), 'web', ...args], {
+      cwd: home, env: { ...process.env, PATH: home + ':' + process.env.PATH, DSH_HOME: home }, encoding: 'utf8',
+    })
+    for (const name of ['mistyped-artifact', 'missing.tgz', '']) expect(run(name).status).not.toBe(0)
+    expect(existsSync(join(home, 'invoked'))).toBe(false)
+    expect(run().status).toBe(0)
+    expect(existsSync(join(home, 'invoked'))).toBe(true)
   })
   it('creates a fresh profile with only reviewed build decisions', () => {
     expect(install('new-profile').status).toBe(0)

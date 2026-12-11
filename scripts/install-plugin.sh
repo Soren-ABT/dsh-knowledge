@@ -7,15 +7,18 @@ PROFILE=${1:-${DSH_KB_PROFILE:-knowledge}}
 case "$PROFILE" in
   ''|.*|-*|*[!A-Za-z0-9._-]*) echo "Invalid DSH profile name" >&2; exit 1 ;;
 esac
-case ${2:-} in
-  */*|*.tgz) TARBALL=$2 ;;
-  *) TARBALL=$(ls -t dsh-knowledge-*.tgz 2>/dev/null | head -1 || true) ;;
-esac
+if [ "$#" -gt 2 ]; then echo "Expected a profile and at most one archive" >&2; exit 1; fi
+if [ "$#" -ge 2 ]; then
+  TARBALL=$2
+else
+  TARBALL=$(ls -t dsh-knowledge-*.tgz 2>/dev/null | head -1 || true)
+fi
 if [ -z "${TARBALL:-}" ] || [ ! -f "$TARBALL" ]; then
   echo "usage: $0 [profile] [/absolute/path/dsh-knowledge-<version>.tgz]" >&2
-  echo "no packed tarball found in $(pwd)" >&2
+  echo "Archive missing: ${TARBALL:-no archive selected}" >&2
   exit 1
 fi
+case $TARBALL in /*) ;; *) TARBALL=./$TARBALL ;; esac
 TARBALL=$(cd "$(dirname "$TARBALL")" && pwd)/$(basename "$TARBALL")
 
 DSH_HOME_DIR=${DSH_HOME:-$HOME/.dsh}
