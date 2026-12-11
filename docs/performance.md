@@ -1,55 +1,208 @@
-# Performance notes
+# Local import performance
 
-Measured on the development machine (RTX PRO 5000 + 20-core CPU, local models).
+## Wikipedia import
 
-## OCR
+The paired A and B runs used fresh, isolated Harness profiles, the same built
+plugin, the same 704 Markdown files and an empty destination base. A separate
+96-section document warmed the workers before the timer. Measurements start
+at directory submission and end at completed import, including parsing,
+chunking, embedding, checkpoint writes and publication. Polling adds up to
+roughly half a second plus request time. No interactive model ran during
+the comparison. The input and SQLite files were on local storage. This is
+a warm isolated test, not a capacity guarantee.
 
-- OvisOCR3 warm: 10 pages in ~0.93 s (≈10.8 pages/s); cold first document ~35 s
-  (model load).
-- tesseract fallback page: 0.6–0.9 s.
+| Run | Seconds | Documents/min | Chunks/min | GPU.1 share of texts |
+|---|---:|---:|---:|---:|
+| A · main enabled | 220.50 | 191.56 | 13,688.11 | 94.90% |
+| B · main disabled | 3,984.75 | 10.60 | 757.45 | 0.00% |
+| A · integration check | 172.44 | 244.95 | 17,502.81 | 95.48% |
 
-## Embeddings and search latency (local Qwen3-Embedding-0.6B, CPU)
+Every row above finished with 704 documents, 50,304 chunks, 50,304
+non-null 4,096-byte vectors and zero job errors. The ratios use completed
+worker texts after subtracting warm-up. They measure inference work rather
+than GPU utilization. Reused inputs can make this denominator smaller than
+the stored chunk count.
 
-Two independent knobs keep interactive hybrid search near one second:
+| Run | NVIDIA GPU.1 | Intel GPU.0 | Intel NPU | CPU total | Windows with progress on every worker |
+|---|---:|---:|---:|---:|---:|
+| A · main enabled | 47,672 | 861 | 1,086 | 616 | 37/104 |
+| B · main disabled | 0 | 16,664 | 22,376 | 11,195 | 0/1966 |
+| A · integration check | 47,965 | 725 | 996 | 549 | 33/81 |
 
-1. **Dedicated query worker.** Search queries embed on their own child process,
-   so they never queue behind document-indexing batches. Measured warm hybrid
-   on the mixed corpus: **1.3–1.5 s** even while the indexer runs at 300–2000%
-   CPU; a small base answers in **0.13 s**.
-2. **Rerank candidate cap.** `rerankCandidates` (default 12) bounds the
-   cross-encoder pass; the rerank stage now costs ~0.4–0.7 s instead of ~3 s.
+Each window is about two seconds. The five CPU workers each have four
+threads and their own affinity set. The normal A configuration uses one
+CUDA worker. The other seven workers run OpenVINO. Device counters reflect
+completed work across a window. They cannot establish simultaneous kernel
+execution at every instant. The main lane is deliberately absent in B.
 
-Cold first query after a restart is ~3.5 s (both local models load: ~1.2 s
-query embedding, ~280 MB reranker).
+A and B were timed on the same build at `776a9d1`. A was 18.07 times as
+fast as B. NVIDIA activity averaged about 45% and peaked at 88% in one-second
+samples during A, with a peak allocation of 2,594 MiB. B submitted no work to
+the NVIDIA device. Longer CPU batches in B span several sampling windows.
+All five CPU workers advanced over the run.
 
-Lexical search (SQLite FTS5 BM25) needs no model and stays in the
-millisecond–low-second range; it is the fallback when embeddings are disabled
-or fail.
+Across A and B, file name, chunk index and SHA-256 of the embedding input
+agreed for all 50,304 rows. Every vector had finite values and norm within
+0.002 of one. Cosine between corresponding vectors averaged 0.999983 with
+minimum 0.999529. For 256 fixed B vectors sampled without replacement
+(NumPy seed 704), exact dot-product search excluding the query row agreed
+on the top source file in 256/256 cases. The top neighbor was identical
+in 254/256 cases and average top-ten overlap was 99.49%.
 
-### Latency budget (warm, large base)
 
-| stage | time |
-|---|---|
-| ACL (AD mode) | ~0.22 s cached / first probe |
-| query embedding (dedicated worker) | ~0.1 s |
-| vector + BM25 fusion | ~0.1–0.3 s |
-| rerank (12 candidates) | ~0.4–0.7 s |
-| total | **~1.3 s** |
+The integration check is a fresh A run at `bb36b52` with the optional
+fused CUDA projections enabled. It took 21.8% less wall time than the paired
+A run. NVIDIA activity peaked at 95% with 3,040 MiB allocated. Against the
+same B snapshot, all 50,304 inputs matched, mean cosine was 0.999983 and
+minimum cosine was 0.999649. The same queries agreed on 256/256 leading
+files, 254/256 top neighbors and 99.57% of top-ten neighbors. B has no
+CUDA worker. It was not rerun for this later build.
 
-### If you need more speed
+These are vector stability checks. The separate labeled retrieval benchmark
+uses 40 questions, including multi-query, evidence chains and prompt injection.
+It passed 40/40 with the original thresholds. The Wikipedia corpus is not a
+labeled relevance set.
 
-- Cap `rerankCandidates` lower (8) or set `rerankModel: ''` to skip reranking.
-- Use GPU/remote embeddings (`ollama`, `openai`) for larger corpora.
-- Keep models hot (`localWorkerIdleTimeoutMs: 0`) so cold loads never appear.
+## Reproduce the comparison
 
-## ACL (AD mode)
+- The machine was an Intel Core Ultra 9 285HX with 24 cores, an Intel iGPU
+  and NPU and an NVIDIA RTX PRO 5000 Blackwell Laptop GPU with 24 GiB VRAM.
+  The CUDA environment used PyTorch 2.11 and Transformers 4.57.6.
+- The input was 21,264,660 bytes from the local Wikipedia export sample. The first 14 sample files were split at article headings
+  followed by a blank line and a source link. The resulting UTF-8 files
+  were named `wiki-0001.md` through `wiki-0704.md` without rewriting
+  their contents. The manifest SHA-256 was
+  `6e4837744579bdc188aa6b4523bdf5a0b0cd2a7b7f72d203ef9c107a8856626f`.
+- Both arms used Qwen3-Embedding-0.6B, normalized 1,024-dimensional FP32
+  output and the same 512-token model limit. The test profile reported
+  `smartChunk: true`, `chunkSize: 1024`, `chunkOverlap: 200`,
+  `chunkTokenLimit: 0`, `embeddingBatchSize: 32` and `importConcurrency: 8`.
+  Set these explicitly to reproduce the profile. The packaged installation
+  template specifies 800 and 100 for size and overlap. No chunk setting
+  changed between arms.
+- Use [local worker configuration](local-embeddings.md) with auto lanes, a
+  four-core reserve and five four-thread CPU workers. For A, enable
+  `localEmbeddingMainGpu` and provide the offline native CUDA interpreter
+  and model paths, batch 16 and one worker. For B, disable that option
+  and omit the CUDA environment variables. For the original CUDA path on
+  the current build, set `DSH_KNOWLEDGE_CUDA_FUSED=0`. The integration
+  check used Triton 3.6 with fusion enabled. Keep the same Intel model
+  and leave all other settings unchanged.
+- Use a fresh empty disposable `DSH_HOME` under the operating system
+  temporary directory for each run. Build once. Start one isolated server
+  at a time on `127.0.0.1:3098` with the default database location inside
+  that home. The benchmark client creates and removes its own named bases.
+  The operator controls the server lifecycle. Never aim the client at a
+  production instance.
 
-- `kinit`: ~54 ms; SMB folder probe: ~0.22 s; decisions cached ~60 s.
-- Folder-level probes are the default; `smb.verifyFiles: true` adds per-file
-  SHA-256 reads (slower).
-- Set `smb.localRoot` on directory bases or probes may deny everything.
+```sh
+node scripts/benchmark-hardware.mjs manifest "$CORPUS"
+# With the isolated main-enabled profile running:
+DSH_HOME="$HOME_A" node scripts/benchmark-hardware.mjs A "$CORPUS"
+# Stop A and start the empty main-disabled profile:
+DSH_HOME="$HOME_B" node scripts/benchmark-hardware.mjs B "$CORPUS"
+```
 
-## HTTP uploads
+The client emits per-device counts and checks database coverage. For
+pairwise comparison the test harness also saved read-only SQLite snapshots
+before removing the scratch bases. A full source tree can be checked
+separately with [the corpus verifier](USAGE.md#98-verify-corpus-completeness).
 
-- Body limit 128 MiB (≈96 MiB PDFs after base64); larger files need a
-  server-side `import-directory` path instead.
+## What changed the result
+
+- The [older GitHub measurements](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/d5c708dc9a1227c7eeb791e7dccf91953fb858d4/docs/embedding-performance.md)
+  reported 169.30 and 192.23 passages/s for one and two CUDA workers on
+  short repeated passages. They exclude parsing and publication. On this
+  build a 768-passage sample peaked near 365 passages/s with packed causal
+  attention at batch 16. Neither microbenchmark is a documents/minute rate.
+- A later 768-passage comparison measured about 352 passages/s with replay,
+  399 with native RMS normalization, and 511–514 with fused projection,
+  normalization and rotation. A second custom kernel for the feed-forward
+  layer made little additional difference, so it was left out. A separate
+  67-vector check across new, reversed, repeated and long batches measured
+  minimum cosine 0.999995 against eager packed inference.
+- In earlier full runs, one CUDA worker with graph replay took 211.63 s.
+  Disabling replay took 262.92 s. Two workers took 210.80 s and raised peak
+  VRAM from 2,528 to 4,725 MiB. That small timing difference did not justify a
+  second model by default. Reserving shorter passages for the other workers
+  while CUDA was active took 227.28 s. The default keeps arrival order with
+  CUDA and groups similar lengths on padded lanes when CUDA is absent.
+- Short NPU requests use a 128-token graph when a full-length companion
+  is available. The worker checks exact token counts and returns longer
+  passages intact. A single resident shape avoids a driver fault encountered
+  with simultaneous NPU graphs. A standalone NPU keeps the full model limit.
+- A 64-document SQLite-only workload with 512 synthetic 1,024-D vectors and
+  32 concurrent writers went from 256 checkpoint commits to 8. Elapsed time
+  was 631 ms before and 318 ms after batching. Generated WAL bytes fell
+  from 40,565,552 to 20,727,752 with auto-checkpoint disabled for measurement.
+  These are logical journal bytes, not physical device writes.
+
+### Full export metadata
+
+A separate storage test copied 50,255 Markdown files (1,170,749,378 input
+bytes) into a fresh SQLite database. It compared two ordered scans per
+method, each method in its own Node process with explicit garbage collection
+between scans. Both returned identical counts and an identical SHA-256 of
+the ordered IDs, names, paths and character counts.
+
+| Method | First scan | Second scan | Peak process RSS |
+|---|---:|---:|---:|
+| Whole documents | 3.90 s | 3.84 s | 2,933 MiB |
+| Metadata only | 2.41 s | 0.22 s | 265 MiB |
+
+The lightweight scan reduced peak resident memory by about 91%. This test
+covers metadata access on the full export. Embedding throughput and vector
+quality were measured on the 704-document sample above.
+
+## Scanned PDFs and mixed work
+
+A raster-only PDF fixture has a known sentence at a known position on each
+page. OvisOCR3 recognized all 24 reference sentences after normalizing case,
+spacing and punctuation. The last warm end-to-end run took 9.16 s, or 157.1
+pages/min. A three-page first load took 204.35 s with compilation and 44.69 s
+with the compiled cache present. Installing the model is outside these times.
+Page complexity, languages and available VRAM affect other documents.
+
+The mixed test combined 24 scanned pages with 24 Wikipedia files. With
+exclusive GPU ownership it took 75.05 s. Three fresh runs sharing the card
+between warm OCR and one fused CUDA worker took 23.53, 14.38 and 20.16 s
+for 25 documents and 1,408 vectors. The median was 20.16 s. Two immediate
+reimports reused vectors and were excluded. During one 6.12 s interval in
+the last run, the counters advanced by 1,097 CUDA, 16 iGPU, 34 NPU and 20
+CPU texts with OCR active. Peak NVIDIA allocation was 21,129 MiB that run.
+
+### Cold OCR after pause
+
+This test paused a batch containing a 32-page scan and 36 Wikipedia files.
+Times include starting the import, pausing, observing idle behavior,
+restarting inference and finishing publication. The pause was triggered by
+an active OCR worker, so the stop point varied between three and five files.
+
+| Bulk embedding during cold OCR startup | Time to finish the entire job |
+|---|---:|
+| Five CPU workers, iGPU and NPU | 182.92 s |
+| One CPU worker, iGPU and NPU | 158.76 s |
+| NPU first, iGPU for overflow, CPU available to search | 105.05 s |
+
+The last policy is bounded to 90 s of cold startup and requires both Intel
+accelerators. Once loaded, OCR can share GPU.1 with CUDA as described in
+[the scheduler guide](SCHEDULER.md). This trial is separate from the
+Wikipedia-only measurements, which never call the OCR scheduler.
+
+In the last run, the GPU went from 21,129 MiB to 112 MiB and 0% activity.
+Pause returned in 0.39 s. The subsequent idle check found no inference
+children, zero host CPU ticks over three seconds and an unchanged cursor.
+New processing returned HTTP 409 and lexical search remained usable.
+The same job resumed and stored 2,874 vectors for 37 documents. All 32
+reference sentences were present. An independent 25-root reindex stopped at
+seven and resumed through 25. Chromium kept the match aligned to the scanned
+page during scrolling, resizing and return navigation.
+
+## Earlier search measurements
+
+Earlier CPU tests on a different library measured 1.3–1.5 s for warm hybrid
+search with a 12-candidate reranker and about 0.13 s for a small base.
+`rerankCandidates` defaults to 0. Treat those observations as historical
+and measure actual queries before tuning rerank limits. File-level SMB
+verification costs more than folder checks. Keep it enabled when required
+by the source permissions.

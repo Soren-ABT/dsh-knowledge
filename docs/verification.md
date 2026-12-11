@@ -1,7 +1,21 @@
 # Verification log
 
-The tables below are historical results from earlier builds. See the
-[current performance checks](performance.md) for the isolated hardware runs.
+## Integration verification on 2026-12-11
+
+The test service used disposable profiles bound to loopback port 3098. These
+checks concern the integration checkout. Each new installation still needs
+the [profile checks](GUIDE.md#34-smoke-test-checklist) and, for AD, the
+[site-specific deployment checks](GUIDE.md#79-deployment-checklist).
+
+| Area | Evidence |
+|---|---|
+| Embedding and OCR | [Import results](performance.md) include a matched main-enabled and main-disabled pair, a separate fused CUDA run, a full-export metadata test and mixed OCR with real worker counters. |
+| GPU validation | The isolated native CUDA smoke test compared 67 vectors against eager attention. The minimum cosine was 0.99999455, including reordered, repeated, multilingual and long inputs. |
+| Pause | Pausing during an active scan released all inference children. The job cursor held. Lexical search worked, new indexing returned 409 and the same job finished on resume. A separate reindex paused and resumed. |
+| Viewer | Chromium opened an actual OCR match on page 12 of 24, with a box at 44.87% of the page height versus 44.89% expected. Scroll, resize, return to citation and the extracted-text view passed. A separate 90-page mixed-aspect test checked virtualization. |
+| Restore | After the timed run, a group, a Markdown upload and a three-page text PDF were added. Conflict detection worked. A quiescent snapshot of the stores and a SQLite backup restored into a separate profile. All 704 articles and 50,304 vectors, group assignment and both raw hashes survived. Hybrid search, forced reparse, lexical retrieval and page-two PDF boxes passed. |
+| Active Directory | A disposable Samba domain in an isolated network tested Kerberos login, nested groups, sealed LDAP, signed encrypted SMB, digest verification, user-specific allow and deny cases for bases, search and raw files, administrative controls, and logout. |
+| Graph | HTTP fixtures exercise sync, per-item grants, identity translation, failures and retries. Tenant consent, production directory policy, HTTPS and the actual share must be verified at the installation site. |
 
 ## Earlier development snapshots
 
