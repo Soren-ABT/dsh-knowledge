@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
-function makePdf(text: string, scan: boolean | string = false, imageSize = 0, repeats = 1): Buffer {
+function makePdf(text: string, scan: boolean | string = false, imageSize = 0, repeats = 1, decoration = ''): Buffer {
   const objects: string[] = []
   const add = (body: string): number => {
     objects.push(body)
@@ -12,7 +12,7 @@ function makePdf(text: string, scan: boolean | string = false, imageSize = 0, re
   }
   add('<< /Type /Catalog /Pages 2 0 R >>')
   add(scan ? '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>' : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
-  const stream = (imageSize ? `q ${imageSize} 0 0 ${imageSize} 0 0 cm /Im Do Q `.repeat(repeats) : '') + `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
+  const stream = decoration + ' ' + (imageSize ? `q ${imageSize} 0 0 ${imageSize} 0 0 cm /Im Do Q `.repeat(repeats) : '') + `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
   add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> ${imageSize ? '/XObject << /Im 6 0 R >>' : ''} >> >>`)
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
@@ -118,6 +118,13 @@ describe('parseDocumentBuffer — PDF', () => {
     await expect(parseDocumentBuffer(makePdf(body, false, 600), 'overlay.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
     const native = await parseDocumentBuffer(makePdf('An invoice heading', false, 32), 'logo.pdf')
     expect(splitMarkedPages(native)).toMatchObject([{ pageIndex: 0, text: 'An invoice heading' }])
+  })
+
+  it('does not publish only the selectable footer when the page body is outlined', async () => {
+    const outlines = Array.from({ length: 36 }, (_, i) => `${50 + (i % 12) * 31} ${320 + Math.floor(i / 12) * 50} 12 17 re`).join(' ') + ' f'
+    await expect(parseDocumentBuffer(makePdf('Page 2', false, 0, 1, outlines), 'outlined.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
+    const logo = await parseDocumentBuffer(makePdf('Short selectable page', false, 0, 1, '20 30 12 10 re f'), 'small-logo.pdf')
+    expect(splitMarkedPages(logo)?.[0]?.text).toBe('Short selectable page')
   })
 
   it('keeps white-painted separator pages and counts overlapping illustrations once', async () => {

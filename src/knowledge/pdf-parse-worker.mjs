@@ -83,6 +83,39 @@ function visibleInk(space, color, alpha) {
   return true
 }
 
+function sparseNative(text) {
+  return new Set(text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length >= 20)).size < 4
+}
+
+// Outlined lettering appears as paths, frequently beside a selectable footer.
+// Inspect a sparse page until enough visible contours span meaningful space.
+// One small vector logo or one thin rule does not require page OCR.
+function vectorInk(bounds, text) {
+  const [x0, y0, x1, y1] = bounds
+  let contours = 0, left = x1, right = x0, top = y1, bottom = y0, required = false
+  const draw = (path, stroke, ctm, space, color, alpha) => {
+    if (required || !visibleInk(space, color, alpha)) return
+    const [a,b,c,d] = path.getBounds(stroke, ctm)
+    const l = Math.max(a,x0), r = Math.min(c,x1), t = Math.max(b,y0), end = Math.min(d,y1)
+    if (!(r > l && end > t)) return
+    if (!text) { required = true; return }
+    left = Math.min(left,l); right = Math.max(right,r); top = Math.min(top,t); bottom = Math.max(bottom,end)
+    if (contours < 8) path.walk({ moveTo() { contours++ } })
+    const width = (right - left)/(x1 - x0), height = (bottom - top)/(y1 - y0)
+    required = width * height >= .55 || (contours >= 8 && width >= .16 && height >= .008)
+  }
+  return { fields: {
+    fillPath: (path, _evenOdd, ...args) => draw(path, null, ...args),
+    strokePath: draw,
+    fillShade: (shade, ctm, alpha) => {
+      if (!(alpha > 0)) return
+      if (!text) { required = true; return }
+      const [l,t,r,b] = shade.getBounds()
+      if (Number.isFinite(l+t+r+b) && Math.abs((r-l)*(b-t)*(ctm[0]*ctm[3]-ctm[1]*ctm[2])) >= .55*(x1-x0)*(y1-y0)) required = true
+    },
+  }, requiresOcr: () => required }
+}
+
 async function inspectPages(data) {
   if (!hasPdfHeader(data)) throw new Error('Invalid PDF')
   const lib = await import('mupdf')
@@ -100,14 +133,13 @@ async function inspectPages(data) {
         let text
         try { text = structured.asText().trim() } finally { structured.destroy() }
         const coverage = rasterCoverage(page.getBounds())
-        let drawings = false
-        const drawn = (_path, _rule, _ctm, space, color, alpha) => { if (visibleInk(space, color, alpha)) drawings = true }
+        const drawings = sparseNative(text) ? vectorInk(page.getBounds(), text) : undefined
         const device = new lib.Device({
           fillImage: coverage.image, fillImageMask: (image, ctm, space, color, alpha) => { if (visibleInk(space, color, alpha)) coverage.image(image, ctm, alpha) },
-          ...(!text ? { fillPath: drawn, strokePath: drawn, fillShade: (_shade, _ctm, alpha) => { if (alpha > 0) drawings = true } } : {}),
+          ...drawings?.fields,
         })
         try { page.run(device, lib.Matrix.identity); device.close() } finally { device.destroy() }
-        const scan = drawings || coverage.requiresOcr(text)
+        const scan = !!drawings?.requiresOcr() || coverage.requiresOcr(text)
         if (scan) scanned.push(i)
         pages.push({ text, scan })
       } finally { page.destroy() }
@@ -149,7 +181,8 @@ async function legacyPages(data) {
       let ctm = [1, 0, 0, 1, 0, 0]
       const stack = []
       let fill = true, stroke = true
-      let scan = false
+      let scan = false, contours = 0, currentContours = 0
+      const sparse = sparseNative(text)
       for (let i = 0; i < fnArray.length; i++) {
         const op = fnArray[i]
         if (op === 10) stack.push([ctm, fill, stroke])
@@ -166,7 +199,12 @@ async function legacyPages(data) {
           const [g, h, j, k, l, m] = argsArray[i]
           ctm = [a*g+c*h, b*g+d*h, a*j+c*k, b*j+d*k, a*l+c*m+e, b*l+d*m+f]
         } else if (op >= 82 && op <= 90) coverage.image(null, ctm)
-        else if (!text && ((op <= 21 && op >= 20 && stroke) || (op >= 22 && op <= 23 && fill) || (op >= 24 && op <= 27 && (stroke || fill)) || op === 62)) scan = true
+        else if (op === 91 && sparse) currentContours += Array.from(argsArray[i]?.[0] ?? []).filter(v => v === 13 || v === 19).length
+        else if (sparse && ((op <= 21 && op >= 20 && stroke) || (op >= 22 && op <= 23 && fill) || (op >= 24 && op <= 27 && (stroke || fill)) || op === 62)) {
+          contours += Math.max(1, currentContours)
+          scan ||= !text || contours >= 8
+          currentContours = 0
+        }
       }
       pages[page.pageNumber - 1] = { text, scan: scan || coverage.requiresOcr(text) }
       return text
