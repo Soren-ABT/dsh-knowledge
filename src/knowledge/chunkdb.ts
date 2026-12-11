@@ -1253,6 +1253,14 @@ export class ChunkDatabase implements RetrievalLane {
     return inserted
   }
 
+  legacyChunksMigrated(): boolean {
+    return this.readMeta('legacy-unit-chunks-migrated') === '1'
+  }
+
+  markLegacyChunksMigrated(): void {
+    this.writeMeta('legacy-unit-chunks-migrated', '1')
+  }
+
   /** True once the legacy domain-json documents were copied into this store. */
   documentsMigrated(): boolean {
     return this.readMeta('documents-migrated') === '1'
@@ -2181,6 +2189,7 @@ function normalizeBm25(raw: number): number {
  * @returns the number of documents migrated by this call.
  */
 export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase, log: (message: string) => void): Promise<number> {
+  if (db.legacyChunksMigrated()) return 0
   let raw: string
   try {
     raw = await readFile(jsonPath, 'utf8')
@@ -2218,17 +2227,25 @@ export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase
       owners.set(row.id, row.docId)
     }
   }
+  const authoritativeDocuments = db.documentsMigrated()
   const alreadyStored = db.docIdsWithChunks()
   let migrated = 0
   for (const [docId, list] of byDoc) {
     // Per-document guard: a previous run that stopped midway must resume the
     // documents it never reached, and must never re-add one it already did.
     if (alreadyStored.has(docId)) continue
+    if (authoritativeDocuments) {
+      const current = db.getDocument(docId)
+      if (!current || (current.chunkCount === 0 && !current.incomplete)) continue
+    }
     const byId = new Map<string, KnowledgeChunk>()
     for (const chunk of list) byId.set(chunk.id, chunk)
     db.putChunks([...byId.values()].sort((a, b) => a.index - b.index))
     migrated += 1
   }
+  // After every document has committed, the retired unit has no further
+  // authority. Deleting a document or publishing zero passages is permanent.
+  db.markLegacyChunksMigrated()
   if (migrated > 0) log(`dsh-knowledge: migrated ${migrated} documents' chunks to the SQLite store`)
   return migrated
 }

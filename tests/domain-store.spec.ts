@@ -276,9 +276,15 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
       // The document already in the store keeps its stored version.
       expect(db.listChunksByDoc('d9').map(entry => entry.id)).toEqual(['x1'])
 
-      // Idempotent: a later run has nothing left to migrate.
-      expect(await migrateLegacyChunkFile(jsonPath, db, () => {})).toBe(0)
+      await db.deleteChunks('d1', 'b1')
+      await db.deleteChunks('d9', 'b9')
       db.close()
+      const reopened = new ChunkDatabase(join(dir, 'chunks.sqlite'))
+      try {
+        expect(await migrateLegacyChunkFile(jsonPath, reopened, () => {})).toBe(0)
+        expect(reopened.listChunksByDoc('d1')).toEqual([])
+        expect(reopened.listChunksByDoc('d9')).toEqual([])
+      } finally { reopened.close() }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
