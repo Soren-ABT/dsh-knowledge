@@ -729,8 +729,10 @@ export class KnowledgeService extends Service {
         const all = store.listDocuments(base.id)
         // Interrupted documents (incomplete) are resumed by the recovery pass;
         // reindexing them here as well would start a second indexer for the
-        // same document and fail with "still being indexed".
-        const docs = all.filter(doc => doc.sourceType !== 'directory' && doc.chunkCount === 0 && doc.incomplete !== true)
+        // same document and fail with "still being indexed". isDamageCandidate
+        // also excludes completed-empty documents and terminal parse/embedding
+        // failures, which used to trigger a whole-base reindex on every boot.
+        const docs = all.filter(doc => doc.incomplete !== true && isDamageCandidate(doc))
         if (docs.length === 0) continue
         damagedCount += docs.length
         // Repair runs a whole-base reindex, so the ceiling must consider the
