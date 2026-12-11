@@ -2901,7 +2901,10 @@ function KnowledgeToggle(props: {
     } else {
       ids = [...props.enabledBaseIds, id]
     }
-    props.onChange(props.enabled, ids)
+    // An empty scope means all bases. Deselecting the last one must disable
+    // invocation, otherwise a narrower scope silently expands to the library.
+    props.onChange(props.enabled && ids.length > 0, ids.length ? ids : [id])
+    if (ids.length === 0) setOpen(false)
   }
 
   const allChecked = props.enabledBaseIds.length === 0
@@ -2944,7 +2947,10 @@ function KnowledgeToggle(props: {
         }}>
           <div style={{ fontSize: 11, color: C.muted, padding: '4px 8px' }}>{props.t('kbScopeHint')}</div>
           <label className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-            <input type="checkbox" checked={allChecked} onChange={() => props.onChange(props.enabled, [])} />
+            <input type="checkbox" checked={allChecked} onChange={() => {
+              props.onChange(!allChecked, [])
+              if (allChecked) setOpen(false)
+            }} />
             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{props.t('kbAll')}</span>
           </label>
           {props.bases.map(base => (

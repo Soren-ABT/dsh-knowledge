@@ -8,7 +8,7 @@ interface ProcessingSnapshot {
   embedding?: {
     configured: string
     workers: boolean
-    lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean }>
+    lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean; qualified?: boolean; reason?: string }>
   }
 }
 
@@ -96,15 +96,17 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
   }, [baseId])
 
   if (failed || snapshot === null) return null
-  const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; paused: boolean }>()
+  const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
   for (const lane of snapshot.processing?.embedding?.lanes ?? []) {
     const name = lane.backend === 'cuda' ? lane.device + ' CUDA' : lane.device
-    const group = lanes.get(name) ?? { workers: 0, completed: 0, pending: 0, enabled: false, paused: false }
+    const group = lanes.get(name) ?? { workers: 0, completed: 0, pending: 0, enabled: false, available: 0, qualified: false, reasons: new Set<string>() }
     group.workers++
     group.completed += lane.completed
     group.pending += lane.pending
     group.enabled ||= lane.enabled
-    group.paused ||= lane.paused
+    if (lane.enabled && !lane.paused) group.available++
+    group.qualified ||= lane.qualified === true
+    if (lane.reason) group.reasons.add(lane.reason)
     lanes.set(name, group)
   }
   const job = snapshot.import
@@ -158,12 +160,19 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
   const rebuildMissingChunks = async (): Promise<void> => {
     setRebuilding(true)
     try {
-      await fetch(`/knowledge/bases/${encodeURIComponent(baseId)}/reindex`, {
+      setProcessingError(null)
+      const response = await fetch(`/knowledge/bases/${encodeURIComponent(baseId)}/reindex`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
         body: JSON.stringify({ damagedOnly: true }),
       })
+      if (!response.ok) {
+        const result = await response.json() as { error?: { message?: string } }
+        throw new Error(result.error?.message ?? `Could not rebuild index (HTTP ${response.status})`)
+      }
+    } catch (error) {
+      setProcessingError(error instanceof Error ? error.message : String(error))
     } finally { setRebuilding(false) }
   }
 
@@ -216,9 +225,11 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
       {!snapshot.processing?.paused && lanes.size > 0 && (
         <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 11, color: '#374151', marginBottom: 8 }}>
           {Array.from(lanes, ([name, lane]) => (
-            <span key={name} title="Embedding texts completed since worker startup">
+            <span key={name} title={['Embedding texts completed since worker startup', ...lane.reasons].join('\n')}>
               {name}{lane.workers > 1 ? ` ×${lane.workers}` : ''} · {lane.completed.toLocaleString()}
-              {!lane.enabled ? ' · unavailable' : lane.paused ? ' · parked' : lane.pending ? ' · active' : ''}
+              {!lane.enabled ? ' · unavailable' : lane.available === 0 ? ' · parked' : lane.pending ? ' · active' : lane.qualified ? ' · ready' : ' · waiting'}
+              {lane.available > 0 && lane.available < lane.workers && ` · ${lane.available} available`}
+              {lane.available === 0 && lane.reasons.size > 0 && ` · ${[...lane.reasons][0]}`}
             </span>
           ))}
         </div>

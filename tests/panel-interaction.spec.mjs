@@ -191,6 +191,19 @@ function escape(options = {}) {
 }
 
 describe.skipIf(!hasJsdom)('desktop knowledge panel (#83)', () => {
+  it('turns invocation off instead of expanding to all bases when the last base is unchecked', async () => {
+    const save = vi.fn(async patch => patch)
+    page.window.panelApi.setKnowledgeToggle = save
+    const choose = () => [...doc.querySelectorAll('button')].find(button => button.textContent.includes('kbAll'))
+    await vi.waitFor(() => expect(choose()).toBeTruthy())
+    choose().click()
+    const base = () => [...doc.querySelectorAll('[data-kb-popup] label')].find(label => label.textContent === 'Handbook')
+    await vi.waitFor(() => expect(base()).toBeTruthy())
+    base().querySelector('input').click()
+    await vi.waitFor(() => expect(save).toHaveBeenCalledWith({ enabled: false, enabledBaseIds: ['b'] }))
+    expect(doc.querySelector('[data-kb-popup]')).toBeNull()
+  })
+
   it('owns a body layer after the host frame and returns focus on dismissal', async () => {
     const panel = doc.querySelector('.kb-panel-in')
     expect(panel.parentElement).toBe(doc.body)

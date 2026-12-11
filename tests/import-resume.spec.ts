@@ -377,8 +377,7 @@ describe('directory import resume', () => {
     const second = await mountService({ resumeInterruptedOnStartup: false })
     await waitFor(() => {
       const doc = second.service.listDocuments(base.id)[0]
-      // Lexical-only chunks have no vectors, so `status` stays "pending" by
-      // design; the repair contract here is a non-empty, settled row.
+      // A settled lexical-only repair must have searchable chunks.
       return doc !== undefined && doc.chunkCount > 0
     }, 30_000)
     await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`), 30_000)

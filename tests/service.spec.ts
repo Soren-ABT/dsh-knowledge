@@ -862,8 +862,7 @@ describe('KnowledgeService', () => {
     expect(rows).toHaveLength(30)
     // All rows exist immediately (Cherry: created before processing)…
     expect(service.listDocuments(base.id)).toHaveLength(30)
-    // …and the background pool settles them all (lexical-only docs finish as
-    // 'pending' by design — the invariant is: no longer processing, indexed).
+    // The background pool settles every lexical-only document with searchable chunks.
     await service.waitForIdle()
     const settled = service.listDocuments(base.id)
     expect(settled.every(doc => doc.status !== 'processing' && doc.chunkCount > 0)).toBe(true)
@@ -1027,12 +1026,12 @@ describe('KnowledgeService', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('derives a pending status for lexical-only documents', async () => {
+  it('marks indexed lexical-only documents ready without claiming vector coverage', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'status' })
     await service.addTextDocument({ baseId: base.id, title: 's', content: 'hello world' })
     const summary = service.listDocuments(base.id)[0]
-    expect(summary.status).toBe('pending')
+    expect(summary.status).toBe('completed')
     expect(summary.embedded).toBe(false)
   })
 

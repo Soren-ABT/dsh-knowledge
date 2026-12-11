@@ -713,7 +713,7 @@ export class KnowledgeService extends Service {
     paused: boolean
     pausedAt?: number
     active: { imports: number; reindexes: number; documents: number }
-    embedding: { configured: string; workers: boolean; lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean }> }
+    embedding: { configured: string; workers: boolean; lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean; qualified: boolean; reason?: string }> }
   } {
     const jobs = [...this.jobs.values()]
     return {
@@ -729,7 +729,9 @@ export class KnowledgeService extends Service {
         workers: this.localEmbedder !== undefined,
         lanes: this.embeddingStatus().lanes?.map(lane => ({
           device: lane.device, backend: lane.backend, enabled: lane.enabled,
-          completed: lane.completed, pending: lane.pending, paused: lane.blockedReason !== undefined,
+          completed: lane.completed, pending: lane.pending, paused: lane.blockedReason !== undefined, qualified: lane.qualified,
+          ...(lane.blockedReason !== undefined ? { reason: lane.blockedReason }
+            : lane.lastError !== undefined ? { reason: safeIndexingErrorMessage(lane.lastError).slice(0, 320) } : {}),
         })),
       },
     }
@@ -2985,9 +2987,16 @@ export class KnowledgeService extends Service {
     const allDocs = totals === undefined ? store.listDocuments(baseId) : []
     const docs = user === undefined ? allDocs : await this.filterDocuments(user, allDocs)
     const privileged = user?.permissions.includes('settings') ?? true
+    // Parsing progress is removed when embedding starts. Include the live
+    // indexing tasks as well so the embedding bar follows actual checkpoints.
+    const progress = new Map<string, { stage: string; progress?: number }>()
+    for (const [id, task] of this.indexing) {
+      if (task.baseId === baseId) progress.set(id, { stage: task.phase, progress: task.progress })
+    }
+    for (const [id, stage] of this.processingProgress) progress.set(id, stage)
     const byId = new Map(docs.map(doc => [doc.id, doc]))
     if (totals !== undefined) {
-      for (const id of this.processingProgress.keys()) {
+      for (const id of progress.keys()) {
         const doc = store.getDocument(id)
         if (doc?.baseId === baseId) byId.set(id, doc)
       }
@@ -3018,9 +3027,9 @@ export class KnowledgeService extends Service {
     const job = importEntry?.[1]
     const reindexEntry = privileged ? latest('reindex') : undefined
     const reindexJob = reindexEntry?.[1]
-    const active = [...this.processingProgress.entries()]
+    const active = [...progress.entries()]
       .filter(([docId]) => byId.has(docId))
-      .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: (progress as { progress?: number }).progress ?? 0 }))
+      .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress ?? 0 }))
     return {
       baseId,
       processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused },
@@ -5304,6 +5313,7 @@ export class KnowledgeService extends Service {
         childCount.set(doc.parentDirectoryId, (childCount.get(doc.parentDirectoryId) ?? 0) + 1)
       }
     }
+    const lexicalOnly = this.getConfigFor(baseId).embeddingProvider === 'none'
     return allDocs.map(doc => {
       const directoryScan = this.activeDirectoryScan(doc)
       const embedded = withChunks.has(doc.id) && !missingEmbedding.has(doc.id)
@@ -5312,7 +5322,7 @@ export class KnowledgeService extends Service {
       if (doc.sourceType !== 'directory') {
         if (doc.embeddingError !== undefined) status = 'failed'
         else if (active !== undefined) status = 'processing'
-        else if (embedded || hasCompletedEmptyIndex(doc)) status = 'completed'
+        else if (embedded || hasCompletedEmptyIndex(doc) || (lexicalOnly && withChunks.has(doc.id) && hasCompleteIndex(doc))) status = 'completed'
       }
       return {
         id: doc.id,

@@ -19,7 +19,7 @@ export function registerLibraryTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
     name: 'knowledge_list_bases',
-    description: 'List knowledge bases, or outline one base. Omit baseId to list every base with its document and chunk counts. '
+    description: 'List knowledge bases, or outline one base. Omit baseId to list enabled, visible bases with document and chunk counts. '
       + 'Pass a baseId to outline that base instead: a flat top-down tree of its folders and documents (depth, title, type, status, docId), '
       + 'so you can see how a base is organized and find a document id without searching.',
     parameters: {
@@ -203,7 +203,7 @@ export function registerLibraryTools(ctx: Context): void {
           chunkCount: doc.chunkCount,
           charCount: doc.charCount,
           sourceType: doc.sourceType,
-          ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
+          ...(knowledge.authMode !== 'ad' && doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
         })),
       }
     },
@@ -288,10 +288,10 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_stats',
-    description: 'Report aggregate statistics for one knowledge base (or all bases when baseId is omitted): '
+    description: 'Report aggregate statistics for one knowledge base (or the enabled, visible bases when baseId is omitted): '
       + 'document, chunk, character, and token counts, and whether embeddings are present.',
     parameters: {
-      baseId: { type: 'string', description: 'Optional base id; omit to aggregate every base.' },
+      baseId: { type: 'string', description: 'Omit to aggregate enabled, visible bases.' },
     },
     output: {
       schema: {
