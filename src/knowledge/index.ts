@@ -5692,7 +5692,12 @@ export class KnowledgeService extends Service {
 
     const allDocuments = documentHeaders(store, root.baseId)
     const childrenByParent = new Map<string, KnowledgeDocument[]>()
+    const directoryPaths = new Map<string, string>()
     for (const document of allDocuments) {
+      if (document.sourceType === 'directory' && document.sourcePath) {
+        const key = this.sourcePathKey(document.sourcePath)
+        directoryPaths.set(key, directoryPaths.has(key) ? '' : document.id)
+      }
       if (document.parentDirectoryId === undefined) continue
       const children = childrenByParent.get(document.parentDirectoryId) ?? []
       children.push(document)
@@ -5712,7 +5717,7 @@ export class KnowledgeService extends Service {
         diskPath: canonicalSource,
         directory: boundRoot,
         depth: 0,
-        childrenByParent,
+        childrenByParent, directoryPaths,
         items,
         budget: { files: 0, capReached: false },
         rebuildTree,
@@ -5801,6 +5806,7 @@ export class KnowledgeService extends Service {
     directory: KnowledgeDocument
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
+    directoryPaths: Map<string, string>
     rebuildTree?: boolean
     missingVectors?: ReadonlySet<string>
     items: DirectorySyncItem[]
@@ -6017,15 +6023,22 @@ export class KnowledgeService extends Service {
       }
       try {
         let child = resolved.document
+        const key = this.sourcePathKey(fullPath)
+        const owner = args.directoryPaths.get(key)
+        if (owner !== undefined && owner !== child?.id) {
+          throw new DirectorySourceError(owner ? 'source_path_conflict' : 'ambiguous_source',
+            'This directory is already bound elsewhere in the knowledge base.', { sourcePath: fullPath })
+        }
         let action: DirectorySyncItem['action'] = 'unchanged'
         if (child === undefined) {
           child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota, fullPath)
           action = 'created'
         }
         const bound = await this.bindDocumentSourcePath(child, fullPath)
+        args.directoryPaths.set(key, bound.id)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, budget, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
@@ -6312,7 +6325,7 @@ export class KnowledgeService extends Service {
     let skipped = 0
     let failed = 0
     const items: DirectorySyncItem[] = []
-    for (const id of this.outermostSelectedIds(ids, documents)) {
+    for (const id of this.outermostSelectedIds(ids, documents, 'reindex')) {
       await this.processingGate.wait(store.getDocument(id)?.baseId)
       // In-flight documents are skipped (Cherry's REINDEX_ALLOWED_STATUSES),
       // never failed: a base reindex triggered while an import is running must
@@ -6366,7 +6379,7 @@ export class KnowledgeService extends Service {
     const ids = documents.map(document => document.id)
     // An unbound folder is a skipped progress unit. It must not absorb its
     // children, which are independent work items in the background pool.
-    const roots = damagedOnly ? ids : this.outermostSelectedIds(ids, documents, true)
+    const roots = damagedOnly ? ids : this.outermostSelectedIds(ids, documents, 'background')
     const jobId = crypto.randomUUID()
     const startedAt = Date.now()
     const plan: ReindexPlan = { roots, mode: damagedOnly ? 'damaged' : 'full' }
@@ -6512,7 +6525,7 @@ export class KnowledgeService extends Service {
     let skipped = 0
     let failed = 0
     const items: DirectorySyncItem[] = []
-    for (const id of this.outermostSelectedIds(ids)) {
+    for (const id of this.outermostSelectedIds(ids, undefined, 'reindex')) {
       await this.processingGate.wait(store.getDocument(id)?.baseId)
       const document = store.getDocument(id)
       if (document === undefined) continue
@@ -6589,7 +6602,7 @@ export class KnowledgeService extends Service {
    * once by the recursive operations.
    */
   private outermostSelectedIds(
-    ids: readonly string[], rows?: readonly KnowledgeDocument[], boundFoldersOnly = false,
+    ids: readonly string[], rows?: readonly KnowledgeDocument[], operation: 'delete' | 'reindex' | 'background' = 'delete',
   ): string[] {
     if (ids.length === 0) return []
     const store = this.requireStore()
@@ -6603,6 +6616,7 @@ export class KnowledgeService extends Service {
     // cycle must not recurse indefinitely or cross a base boundary.
     return [...selected].filter(id => {
       const row = read(id)!
+      let child = row
       let parentId = row.parentDirectoryId
       if (parentId === undefined) return true
       const seen = new Set([id])
@@ -6611,7 +6625,14 @@ export class KnowledgeService extends Service {
         seen.add(parentId)
         const parent = read(parentId)
         if (parent === undefined || parent.baseId !== row.baseId || parent.sourceType !== 'directory') break
-        if (selected.has(parentId) && (!boundFoldersOnly || parent.sourcePath !== undefined)) return false
+        // Disk scans can only rebuild path-bound children on the scanned
+        // path. Uploads, notes and independently mounted subtrees keep their
+        // own work item. Deletion still follows the complete logical tree.
+        if (operation !== 'delete' && parent.sourcePath !== undefined &&
+          (!(child.sourceType === 'file' || child.sourceType === 'directory') || !child.sourcePath ||
+            (!parent.relocatingSource && !this.sameSourcePath(dirname(child.sourcePath), parent.sourcePath)))) break
+        if (selected.has(parentId) && (operation !== 'background' || parent.sourcePath !== undefined)) return false
+        child = parent
         parentId = parent.parentDirectoryId
       }
       return true

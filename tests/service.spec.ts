@@ -1478,6 +1478,23 @@ describe('KnowledgeService', () => {
     expect(service.listDocuments(base.id)).toHaveLength(0)
   })
 
+  it('reports an overlapping nested import without creating a second container', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'overlap' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-overlap-'))
+    try {
+      const child = join(root, 'child')
+      await mkdir(child)
+      await writeFile(join(child, 'leaf.md'), 'Unique nested document')
+      const first = await service.importDirectoryTree(base.id, child)
+      const parent = await service.importDirectoryTree(base.id, root)
+      expect(parent.sync.items).toContainEqual(expect.objectContaining({ relativePath: 'child', action: 'failed',
+        error: expect.objectContaining({ code: 'source_path_conflict' }) }))
+      expect(service.listDocuments(base.id).filter(doc => doc.sourcePath === child)).toHaveLength(1)
+      expect((await service.importDirectoryTree(base.id, child)).sourceId).toBe(first.sourceId)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
   it('reindexes a directory subtree recursively and folds duplicate selections', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'fold-reindex' })

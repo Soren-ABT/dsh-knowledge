@@ -541,7 +541,7 @@ The **Add source** menu has five entries:
 |---|---|---|
 | File | A file document with a stored raw copy | Interactive picker caps at 20 files; each file is pre-checked at 90 MiB by the client; unsupported extensions are skipped with a warning. |
 | Directory | A nested directory tree uploaded as file copies | No item cap; hidden/unsupported files skipped; each file is still limited by the client 90 MiB check. |
-| Path | A file or directory imported from an absolute path on the DSH host | Requires `settings`; directories are scanned recursively (depth 8); a path-bound directory can be rescanned later and deleted files are removed. |
+| Path | A file or directory imported from an absolute path on the DSH host | Requires `sync`. Arbitrary host paths also require `settings`. An authorized operator can import from an approved SMB root in a private base while signed in, subject to SMB access checks. Scans recurse to depth 8. A rescan removes deleted files. |
 | URL | One HTML page or raw Markdown URL | 8 MiB / 30 s; SSRF policy; stores a Markdown snapshot. |
 | Text | A plain-text note | Title + body; chunked/embedded like any document. |
 

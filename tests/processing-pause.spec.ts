@@ -359,6 +359,22 @@ describe('processing pause (service)', () => {
     expect(calls.mock.calls.map(args => args[0])).toEqual([leaf.id])
   })
 
+  it.each(['sync', 'background'])('rebuilds manual and tracked leaves exactly once in a mixed %s job', async mode => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'mixed' })
+    const tree = await service.importDirectoryTree(base.id, await makeFiles(1))
+    const disk = service.listDocuments(base.id).find(doc => doc.sourceType === 'file')!
+    const manual = await service.addFileDocument({ baseId: base.id, parentDirectoryId: tree.sourceId, fileName: 'manual.md',
+      contentBase64: Buffer.from('independently uploaded').toString('base64') })
+    const folder = await service.createDirectory(base.id, 'Notes', tree.sourceId)
+    const note = await service.addTextDocument({ baseId: base.id, parentDirectoryId: folder.id, title: 'Note', content: 'independent note' })
+    await service.waitForIdle()
+    const calls = vi.spyOn(service, 'reindexDocument')
+    if (mode === 'sync') expect((await service.reindexBase(base.id)).failed).toBe(0)
+    else expect(await waitForJob(service, (await service.startReindexBase(base.id)).jobId)).toMatchObject({ done: true, errors: 0 })
+    for (const leaf of [disk, manual, note]) expect(calls.mock.calls.filter(([id]) => id === leaf.id)).toHaveLength(1)
+  })
+
   it('stops dispatching leaves inside a running tree immediately after reindex cancellation', async () => {
     const service = await mountService({ importConcurrency: 1 })
     const base = await service.createBase({ name: 'cancel tree' })
