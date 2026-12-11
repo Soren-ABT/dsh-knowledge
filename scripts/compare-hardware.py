@@ -81,6 +81,7 @@ def common_workers(report):
                     0 < worker["replayedTexts"] <= min(run["replayedTexts"], worker["texts"]), "Unverified CUDA acceleration")
             continue
         require(worker["backend"] == "openvino" and versions["openvino"] and versions["numpy"], "Invalid OpenVINO worker")
+        require("intel" in versions["device"].lower() and bool(versions["architecture"].strip()), "Missing Intel device model or architecture")
         if device == "CPU":
             ids = runtime["affinity"]
             require(worker["threads"] == len(ids) == 4 and all(type(n) is int and n >= 0 for n in ids), "Invalid CPU allocation")
@@ -101,7 +102,7 @@ def compare(args):
     for x, y, field in [(a, b, "commonModelDigest"), (a, b, "buildDigest"), (a, b, "settingsDigest"), (a["quality"], b["quality"], "labelsDigest")]:
         require(re.fullmatch(r"[0-9a-f]{64}", x.get(field) or "") and x[field] == y.get(field), "Missing or unequal " + field)
     require(a["nodeVersion"] and a["nodeVersion"] == b["nodeVersion"], "Node versions differ")
-    require(common_workers(a) == common_workers(b), "Worker versions or process CPU affinities differ")
+    require(common_workers(a) == common_workers(b), "Worker hardware, versions or process CPU affinities differ")
     left, keys, model_a = vectors("A", a, args.snapshot_a)
     right, other, model_b = vectors("B", b, args.snapshot_b)
     require(model_a.rsplit("@", 1)[0] == model_b.rsplit("@", 1)[0], "Logical embedding models differ")

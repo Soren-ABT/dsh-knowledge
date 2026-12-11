@@ -116,6 +116,8 @@ function topology({ lanes, modelDir: defaultDir }) {
       assert(run?.attention === 'packed' && run.fused === true && run.graphs === true &&
         Number.isSafeInteger(run.replayedTexts) && run.replayedTexts >= 0, 'CUDA inference path degraded')
     }
+    if (lane.backend === 'openvino') assert(/Intel/i.test(versions?.device ?? '') && versions?.architecture?.trim(),
+      'OpenVINO must report the physical Intel device and architecture')
     assert(versions?.python && versions.transformers &&
       (lane.backend === 'cuda' ? versions.torch && versions.cuda && versions.device : versions.openvino && versions.numpy), 'Missing worker provenance')
   }

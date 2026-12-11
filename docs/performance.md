@@ -165,7 +165,7 @@ and the NPU. A also requires a calibrated native CUDA worker on GPU.1.
 The client runs 40 labeled hybrid queries against 24 separate documents
 before timing. Each labeled query must return vector candidates. The driver rejects device changes and checks that every worker
 advanced. The script records hashes of the built runtime, shared effective
-settings, shared weights, tokenizer artifacts, labeled documents and questions. Each worker reports runtime versions and its actual CPU affinity. The comparator requires these
+settings, shared weights, tokenizer artifacts, labeled documents and questions. Each worker reports runtime versions and its actual CPU affinity. The current gate also requires the physical model and architecture of each Intel device to match across arms. Earlier runs predate that attestation. The comparator requires these
 hashes to agree and checks both manifests, search text, source hashes,
 stored model generations, finite unit vectors, cosine similarity, neighborhood
 agreement and hybrid rankings. See [the corpus verifier](USAGE.md#98-verify-corpus-completeness)

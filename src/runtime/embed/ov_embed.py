@@ -187,13 +187,17 @@ def pick(count: int) -> tuple:
 
 # Only the disposable hardware gate requests runtime provenance. Collect
 # actual affinity inside the worker, including when taskset is unavailable.
-benchmark_runtime = None
+benchmark_runtimes = {}
 if os.environ.get('DSH_KNOWLEDGE_BENCHMARK_NONCE'):
     import transformers
-    benchmark_runtime = {
-        'versions': {'python': sys.version.split()[0], 'transformers': transformers.__version__, 'openvino': ov.__version__, 'numpy': np.__version__},
-        'affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else [],
-    }
+    for name, backend in backends.items():
+        device = backend.device
+        benchmark_runtimes[name] = {
+            'versions': {'python': sys.version.split()[0], 'transformers': transformers.__version__, 'openvino': ov.__version__, 'numpy': np.__version__,
+                         'device': str(core.get_property(device, 'FULL_DEVICE_NAME')),
+                         'architecture': str(core.get_property(device, 'DEVICE_ARCHITECTURE'))},
+            'affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else [],
+        }
 
 
 for line in sys.stdin:
@@ -207,9 +211,8 @@ for line in sys.stdin:
         name, backend = pick(len(texts))
         vectors = backend.embed(texts)
         reply = {'id': request.get('id'), 'dims': int(vectors.shape[1]), 'device': backend.device}
-        if benchmark_runtime is not None:
-            reply['runtime'] = benchmark_runtime
-            benchmark_runtime = None
+        if name in benchmark_runtimes:
+            reply['runtime'] = benchmark_runtimes.pop(name)
         if request.get('format') == 'f32le':
             reply['vectorsF32'] = base64.b64encode(vectors.astype('<f4', copy=False).tobytes()).decode('ascii')
         else:
