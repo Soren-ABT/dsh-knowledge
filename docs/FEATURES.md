@@ -318,6 +318,10 @@ Directory path (`importFromPath` with a directory, `importDirectoryTree`):
 - Deletes path-bound children that disappeared from disk or changed kind.
 - Leaves user-created or legacy children without `sourcePath` alone until a
   unique name and kind match lets the sync adopt them safely.
+- Uses the same `DIRECTORY_MAX_FILES` (60,000) and `DIRECTORY_MAX_DEPTH` (8)
+  bounds as `scanDirectory`/`estimatePathImport`: a directory beyond the depth
+  cap is reported as `max_depth` and never creates an empty row, and the first
+  file beyond the file cap is reported as `max_files` before the pass stops.
 - Records `lastDirectorySync` on the root and returns itemized
   `created`/`updated`/`unchanged`/`deleted`/`failed` outcomes.
 - Status is `partial` when any item failed, `unchanged` when nothing changed,
@@ -654,7 +658,9 @@ importing documents, rebuilding the index, extracting/OCR pages, and vectorizing
 chunks; the current document; up to three failures; and a chunkless warning with
 a "Rebuild missing chunks" button that posts `damagedOnly: true`. When an import
 or rebuild is behind another active job, its detail line ends with
-`queue #N`.
+`queue #N`. Each poll carries a sequence number and aborts the previous request;
+only the newest response may publish, so a slow earlier response cannot replace
+a newer snapshot after a base switch.
 
 ### 2.13 Failure states
 
@@ -1565,8 +1571,9 @@ return one.
   adds 512 bytes per new directory container, and sums a chunk ceiling per file
   instead of rounding one aggregate.
 - Actual enforcement runs before each document commit, after chunks are built:
-  the importer's per-job running total (seeded from `usageOverview(importedBy)`)
-  is increased by the document's actual raw bytes (or source chars when no raw
+  the importer's shared account ledger (seeded once from
+  `usageOverview(importedBy)` and serialized by a per-account commit lock) is
+  increased by the document's actual raw bytes (or source chars when no raw
   file exists) plus source chars, `chunks * (1024 * 4 + 256)`, and the 512-byte
   row. If that total exceeds the limit, the import answers 413
   `storage_quota_exceeded` and removes the staged generation, chunk rows, copied
@@ -1583,6 +1590,12 @@ return one.
   importing user even when the base has no owner, so repeated imports
   accumulate; readers never receive `importedBy` in document or job DTOs. URL
   imports and SharePoint sync are not quota-checked.
+- Deleting a document, a selected batch, or a whole base credits every removed
+  row's stored bytes back to its attributed account (`importedBy`, then base
+  owner, then `public`) before a later import is checked. The ledger is seeded
+  while the rows still exist, so a post-delete seed cannot cause the credit to
+  be subtracted twice. Replacing a same-name document under `conflict:
+  "replace"` credits the old row before the new generation is charged.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map
@@ -1759,8 +1772,8 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/artifacts/:assetId` | `read` + document access | query `revision` required | Binary asset, inline. |
 | `GET /knowledge/documents/:id/delete-impact` | `read` + document access | none | `DeleteImpact`: directories, files, chunks, rawSnapshots, `requiresRecursive`. |
 | `POST /knowledge/documents/:id/refresh` | `settings` | none | `{changed, title, chunkCount}` for a URL document. |
-| `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. |
-| `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot; starts a background rescan if none is active and the run id is new. |
+| `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. Non-`settings` callers get the run without `last.error`. |
+| `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same non-`settings` error redaction; starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `sync` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?` (alphanumeric, `_`, `-`; max 160), `page?` (0–100,000) | Citation view: page, pageCount, width, height, normalized boxes, kind (`pdf`, `scan`, `no-match`, `unsupported`), reason, imageUrl. |
@@ -1778,10 +1791,10 @@ never as filesystem paths.
 | `GET /knowledge/pipeline` | `read` + base access | query `baseId` required | Pipeline snapshot described in section 2.12. |
 | `GET /knowledge/imports` | `read` | none | Job list; non-settings callers see only jobs for bases they can access. |
 | `GET /knowledge/indexing-status` | `read` | none | Live and lingering indexing rows; AD filters by document access. |
-| `GET /knowledge/import-directory/:jobId` | `read` + base access | none | Job record. A job for an inaccessible base answers 404. |
-| `POST /knowledge/import-directory/:jobId/cancel` | `sync`, plus base access | none | `{cancelled: true}`. Unknown job ids are ignored; jobs from bases the caller cannot read answer 404. |
-| `GET /knowledge/reindex/:jobId` | `read` + base access | none | Job record. |
-| `POST /knowledge/reindex/:jobId/cancel` | `settings` | none | `{cancelled: true}`. |
+| `GET /knowledge/import-directory/:jobId` | `read` + base access | none | Directory import job record only; a reindex job id answers 404 like an unknown id. A job for an inaccessible base answers 404. |
+| `POST /knowledge/import-directory/:jobId/cancel` | `sync`, plus base access | none | `{cancelled: true}`. Unknown job ids and reindex job ids are ignored; jobs from bases the caller cannot read answer 404. |
+| `GET /knowledge/reindex/:jobId` | `read` + base access | none | Reindex job record only; a directory job id answers 404. Non-`settings` callers also lose `importedBy`/`quota` (normally absent for a reindex job). |
+| `POST /knowledge/reindex/:jobId/cancel` | `settings` | none | `{cancelled: true}`. A directory job id is ignored. |
 | `GET /knowledge/notifications` | `read` | none | Current user's notifications, newest first, 50 default. `authMode: none` uses the `public` bucket. |
 | `POST /knowledge/notifications/:id/read` | `read` | none | `{read: true}`. Only the owner's row is updated. |
 
@@ -2588,7 +2601,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Tool base scope wording | `knowledge_list_bases` and `knowledge_stats` descriptions say every or all bases; they use the enabled, service-visible scope. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Local admin disable | `managed_user.disabled` is checked for AD login and for session authentication, but local-mode authentication returns the local admin without checking it. |
-| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a per-job running total seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and `conflict: replace` credit removed rows back to the attributed account before the next check. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | Base statistics in AD | Base stats and pipeline counts are not document-filtered. A reader who can see a base can infer hidden document and chunk counts, and pipeline active titles. |
 | UI permission gating | Settings gear, New group, group menus, and save buttons remain visible to readers without `settings`; their requests answer 403. `canConfigure` is true for a `policy`-only account, which then sees the admin usage panel load-failed. |
 | OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |
