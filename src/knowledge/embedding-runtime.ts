@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, readdirSync, statSync } from 'node:fs'
-import { basename, join, relative, resolve, sep } from 'node:path'
-import { homedir } from 'node:os'
+import { basename, join, relative, sep } from 'node:path'
+import { resolveModelCacheDir } from './model-cache.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { DEFAULT_LOCAL_MODEL } from './embed.js'
 import type { KnowledgeConfig } from './types.js'
@@ -84,9 +84,7 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
 export function cpuModelLocation(config: KnowledgeConfig): { root: string; cache: string; model: string } {
   const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
   if (model.length > 200 || model.includes('..') || !/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/.test(model)) throw new Error('Invalid local embedding model ID')
-  const expand = (p: string) => p === '~' ? homedir() : /^~[\\\\/]/.test(p) ? join(homedir(), p.slice(2)) : p
-  const home = resolve(expand(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')))
-  const cache = config.localModelCacheDir?.trim() ? resolve(expand(config.localModelCacheDir.trim())) : join(home, 'cache', 'dsh-knowledge', 'local-models')
+  const cache = resolveModelCacheDir(config.localModelCacheDir)
   return { model, cache, root: join(cache, model) }
 }
 

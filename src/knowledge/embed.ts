@@ -9,12 +9,13 @@
  */
 
 import { keepNativeOwner, nativeState } from './native-scope.js'
-import { createHash } from 'node:crypto'
 import { Capacity } from './shared-work.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { modelArtifactFingerprint } from './model-fingerprint.js'
+import { resolveModelCacheDir } from './model-cache.js'
+export { expandHomePath } from './model-cache.js'
+import { dirname, join } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -47,7 +48,7 @@ export const DEFAULT_LOCAL_MODEL = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
 export function setLocalModelCacheDir(dir: string | undefined): void {
   const ownerState = nativeState(EmbeddingWorkers)
   ownerState.cacheDirOverride = dir !== undefined && dir.trim() !== ''
-    ? resolve(expandHomePath(dir.trim()))
+    ? resolveModelCacheDir(dir)
     : undefined
 }
 
@@ -70,21 +71,11 @@ export function getHfEndpoint(): string | undefined {
   return ownerState.hfEndpointOverride
 }
 
-export function expandHomePath(input: string): string {
-  if (input === '~') return homedir()
-  if (input.startsWith('~/') || input.startsWith('~\\')) return join(homedir(), input.slice(2))
-  return input
-}
-
 /** Persistent cache directory for downloaded local models (mirrors DSH's `resolveDshHome`). */
 export function localModelCacheDir(): string {
   const ownerState = nativeState(EmbeddingWorkers)
   if (ownerState.cacheDirOverride !== undefined) return ownerState.cacheDirOverride
-  const envHome = typeof process !== 'undefined' ? process.env.DSH_HOME : undefined
-  const home = envHome !== undefined && envHome.trim() !== ''
-    ? resolve(expandHomePath(envHome.trim()))
-    : join(homedir(), '.dsh')
-  return join(home, 'cache', 'dsh-knowledge', 'local-models')
+  return resolveModelCacheDir()
 }
 
 /** Embed many texts into normalized vectors. Throws when the provider is `none` or the call fails. */
@@ -219,30 +210,8 @@ function embeddingReadinessPath(modelId: string): string {
 }
 
 async function localModelFingerprint(modelId: string): Promise<string | undefined> {
-  const root = join(localModelCacheDir(), modelId)
-  const files: Array<{ path: string; size: number; mtimeMs: number }> = []
-  const walk = async (directory: string): Promise<void> => {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (entry.name === EMBEDDING_READY_FILE) continue
-      const path = join(directory, entry.name)
-      if (entry.isDirectory()) await walk(path)
-      else if (entry.isFile()) {
-        const metadata = await stat(path)
-        files.push({
-          path: path.slice(root.length + 1).replaceAll('\\', '/'),
-          size: metadata.size,
-          mtimeMs: Math.trunc(metadata.mtimeMs),
-        })
-      }
-    }
-  }
-  try {
-    await walk(root)
-    files.sort((a, b) => a.path.localeCompare(b.path))
-    return createHash('sha256').update(JSON.stringify(files)).digest('hex')
-  } catch {
-    return undefined
-  }
+  const result = await modelArtifactFingerprint(join(localModelCacheDir(), modelId), EMBEDDING_READY_FILE)
+  return result.fingerprint || undefined
 }
 
 export async function getLocalEmbeddingReadiness(modelId: string): Promise<LocalEmbeddingReadiness | undefined> {

@@ -1,3 +1,7 @@
+import { build } from 'esbuild'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { mkdtemp, mkdir, writeFile, readFile, symlink, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -38,6 +42,26 @@ describe('managed model migrations', () => {
     await expect(run()).rejects.toThrow('disk full')
     expect(await readFile(join(src, model, 'model.onnx'), 'utf8')).toBe('weights')
     await expect(readFile(join(dst, model, 'model.onnx'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('migrates sibling models when the new cache is inside their namespace', async () => {
+    const { src, model, commit } = await fixture(), target = join(src, 'vendor', 'new-cache')
+    expect(await migrateModelFiles(src, target, commit, vi.fn())).toBe(1)
+    expect(await readFile(join(target, model, 'model.onnx'), 'utf8')).toBe('weights')
+  })
+
+  it('recovers a promoted model after the process dies before the pointer switches', async () => {
+    const { src, dst, model, run } = await fixture()
+    const script = join(src, '.interrupt.mjs')
+    await build({ entryPoints: [fileURLToPath(new URL('../src/knowledge/model-migration.ts', import.meta.url))],
+      bundle: true, platform: 'node', format: 'esm', outfile: script })
+    const command = "import { pathToFileURL } from 'node:url'; const [p,s,d] = process.argv.slice(1);"
+      + "const {migrateModelFiles} = await import(pathToFileURL(p)); await migrateModelFiles(s,d,()=>process.exit(47),()=>{})"
+    await expect(promisify(execFile)(process.execPath, ['--input-type=module', '-e', command, script, src, dst])).rejects.toMatchObject({ code: 47 })
+    expect(await readFile(join(src, model, 'model.onnx'), 'utf8')).toBe('weights')
+    expect(await readFile(join(dst, model, 'model.onnx'), 'utf8')).toBe('weights')
+    expect(await run()).toBe(1)
+    await expect(readFile(join(src, model, 'model.onnx'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it.skipIf(process.platform === 'win32')('rejects a redirected destination namespace', async () => {

@@ -1,5 +1,5 @@
-import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
+import { copyModelGroups, info, stamp, type ModelGroup } from './model-migration-stage.js'
+import { mkdir, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
@@ -8,22 +8,9 @@ const sidecar = /^(?:(?:tokenizer(?:_config)?|config|generation_config|special_t
 const weights = /^[\w.-]+\.onnx(?:_data(?:_\d+)?|\.data)?$/
 const ocrFile = /^ppocrv\d+_[\w.-]+\.(?:txt|onnx)$/
 
-async function info(path: string) {
-  return lstat(path, { bigint: true }).catch(error => {
-    if (error.code !== 'ENOENT') throw error
-    return undefined
-  })
-}
-
 function contains(root: string, path: string): boolean {
   const rel = relative(root, path)
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
-}
-
-async function stamp(path: string) {
-  const file = await info(path)
-  if (!file?.isFile()) throw new Error(`Unsafe model file: ${path}`)
-  return [file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs].join('/')
 }
 
 async function modelFiles(source: string, ocr: boolean): Promise<string[]> {
@@ -54,20 +41,20 @@ export async function migrateModelFiles(from: string, to: string, commit: () => 
   const [root, target] = await Promise.all([realpath(from), realpath(to)])
   if (!relative(root, target)) { await commit(); return 0 }
 
-  const files: Array<{ source: string; dest: string; signature: string }> = []
-  const models: string[] = []
+  const groups: ModelGroup[] = []
   async function visit(model: string, depth: number) {
     const path = join(root, model)
-    if (contains(path, target)) return
+    if (contains(root, target) && contains(target, path)) return
     const entries = await modelFiles(path, model === 'ocr')
     if (entries.length) {
       const dest = join(target, model)
-      if (contains(dest, root) || await info(dest)) throw new Error(`Model destination already exists or overlaps: ${model}`)
-      models.push(model)
-      for (const name of entries) {
+      if (contains(dest, root) || contains(path, target)) throw new Error('Model destination overlaps its source: ' + model)
+      const files = []
+      for (const name of entries.sort()) {
         const source = join(path, name)
-        files.push({ source, dest: join(dest, name), signature: await stamp(source) })
+        files.push({ source, relative: name, signature: await stamp(source) })
       }
+      groups.push({ name: model, directory: true, files })
     } else if (depth === 1) {
       for (const entry of await readdir(path, { withFileTypes: true })) {
         if (entry.isDirectory() && !entry.name.startsWith('.')) await visit(join(model, entry.name), 2)
@@ -78,32 +65,13 @@ export async function migrateModelFiles(from: string, to: string, commit: () => 
     if (entry.isDirectory() && !entry.name.startsWith('.')) await visit(entry.name, 1)
     if (entry.name === registry) {
       const source = join(root, registry)
-      files.push({ source, dest: join(target, registry), signature: await stamp(source) })
+      groups.push({ name: registry, directory: false, files: [{ source, relative: '', signature: await stamp(source) }] })
     }
   }
-  const created: string[] = []
-  const copied: string[] = []
+  groups.sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  await copyModelGroups(root, target, groups, commit)
   const parents = new Set<string>()
-  try {
-    for (const file of files) {
-      let dir = target
-      for (const segment of relative(target, dirname(file.dest)).split(sep).filter(Boolean)) {
-        dir = join(dir, segment)
-        const current = await info(dir)
-        if (!current) { await mkdir(dir); created.push(dir) }
-        else if (!current.isDirectory()) throw new Error('Unsafe directory in model destination')
-      }
-      if (await realpath(file.source) !== file.source || await stamp(file.source) !== file.signature) throw new Error('Model source changed during migration')
-      await copyFile(file.source, file.dest, constants.COPYFILE_EXCL)
-      copied.push(file.dest)
-    }
-    for (const file of files) if (await stamp(file.source) !== file.signature) throw new Error('Model changed during migration')
-    await commit()
-  } catch (error) {
-    for (const dest of copied) await unlink(dest).catch(() => {})
-    for (const dir of created.reverse()) await rmdir(dir).catch(() => {})
-    throw error
-  }
+  const files = groups.flatMap(group => group.files)
   for (const { source, signature } of files) {
     try {
       if (await realpath(source) !== source || await stamp(source) !== signature) throw new Error('changed')
@@ -112,5 +80,5 @@ export async function migrateModelFiles(from: string, to: string, commit: () => 
     } catch { warn(`Retained source file after model migration: ${source}`) }
   }
   for (const dir of [...parents].sort((a, b) => b.length - a.length)) await rmdir(dir).catch(() => {})
-  return models.length
+  return groups.filter(group => group.directory).length
 }

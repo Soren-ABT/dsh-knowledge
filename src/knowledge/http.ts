@@ -893,7 +893,8 @@ async function route(
       return service.deleteLocalModel(query.get('model') ?? '')
     }
     if (segments[1] === 'migrate' && method === 'POST') {
-      return service.migrateLocalModels(typeof body.to === 'string' ? body.to : '')
+      if (typeof body.to !== 'string') throw new InvalidRequestError('to must be a directory path string')
+      return service.migrateLocalModels(body.to)
     }
     return undefined
   }

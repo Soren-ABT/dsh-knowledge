@@ -199,7 +199,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setNotice(null)
     try {
       const result = await api.migrateLocalModels(cacheDir.trim())
-      setCacheDir(result.to)
+      setCacheDir(cacheDir.trim() ? result.to : '')
       if (result.moved > 0) {
         setNotice(t('cacheDirMigrated').replace('{count}', String(result.moved)).replace('{to}', result.to))
       } else {

@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge
  */
 
+import { resolveModelCacheDir } from './model-cache.js'
 import { EmbeddingChangedError, cpuModelLocation, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
@@ -6984,14 +6985,22 @@ export class KnowledgeService extends Service {
 
   private async moveModelCache(to: string): Promise<{ moved: number; from: string; to: string }> {
     const store = this.requireStore()
-    const target = resolve(expandHomePath(to.trim() === '' ? '~/.dsh/cache/dsh-knowledge/local-models' : to.trim()))
+    const target = resolveModelCacheDir(to)
     const from = localModelCacheDir()
     // Windows paths are case-insensitive: `C:\Users\...` vs `c:\users\...`
     // are the same directory and must not run a migration against itself.
     const samePath = process.platform === 'win32'
       ? from.toLowerCase() === target.toLowerCase()
       : from === target
-    if (samePath) return { moved: 0, from, to: target }
+    const configured = to.trim() ? target : ''
+    const switchCache = async () => {
+      await store.setConfigOverrides({ localModelCacheDir: configured })
+      setLocalModelCacheDir(configured)
+    }
+    if (samePath) {
+      if (this.getConfig().localModelCacheDir !== configured) await switchCache()
+      return { moved: 0, from, to: target }
+    }
     const managedRoot = (await this.mineruDeployment.status()).root
     if (managedRoot) {
       const inside = (parent: string, child: string) => {
@@ -7019,8 +7028,7 @@ export class KnowledgeService extends Service {
       if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || this.indexing.size) {
         throw new ConflictError('Wait for local model and indexing work to finish')
       }
-      await store.setConfigOverrides({ localModelCacheDir: target })
-      setLocalModelCacheDir(target)
+      await switchCache()
     }, message => this.warn(message))
     return { moved, from, to: target }
   }

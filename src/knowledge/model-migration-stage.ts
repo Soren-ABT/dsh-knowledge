@@ -1,0 +1,168 @@
+import { modelArtifactFingerprint } from './model-fingerprint.js'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { copyFile, link, lstat, mkdir, readFile, realpath, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export interface ModelCopy {
+  readonly source: string
+  readonly relative: string
+  readonly signature: string
+}
+export interface ModelGroup {
+  readonly name: string
+  readonly directory: boolean
+  readonly files: ModelCopy[]
+}
+
+export async function info(path: string) {
+  return lstat(path, { bigint: true }).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+}
+export async function stamp(path: string): Promise<string> {
+  const file = await info(path)
+  if (!file?.isFile() || await realpath(path) !== path) throw new Error('Unsafe model source')
+  return [file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs].join('/')
+}
+const identity = (entry: Awaited<ReturnType<typeof info>>) => entry && [entry.dev, entry.ino].join('/')
+async function childDir(root: string, path: string): Promise<void> {
+  let parent = root
+  for (const name of relative(root, path).split(sep).filter(Boolean)) {
+    if (name === '..') throw new Error('Unsafe model destination')
+    parent = join(parent, name)
+    await mkdir(parent, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
+    if (!(await info(parent))?.isDirectory()) throw new Error('Unsafe directory in model destination')
+  }
+}
+async function digest(path: string) {
+  const hash = createHash('sha256')
+  for await (const block of createReadStream(path)) hash.update(block)
+  return hash.digest('hex')
+}
+
+/** Stage on the destination volume. SQLite's write lock is released by the OS
+ * on process death. A durable plan identifies the exact inode of each staged
+ * model, including one renamed into its destination just before a crash. */
+export async function copyModelGroups(root: string, target: string, groups: ModelGroup[], commit: () => Promise<void>): Promise<void> {
+  if (!groups.length) { await commit(); return }
+  const directory = join(target, '.dsh-model-migrations')
+  await childDir(target, directory)
+  const path = join(directory, 'journal.sqlite')
+  const entry = await info(path)
+  if (entry && !entry.isFile()) throw new Error('Unsafe model migration journal')
+  const db = new DatabaseSync(path)
+  let stage: string | undefined, switched = false
+  let handles: string[] = []
+  const parts = (i: number) => join(stage!, String(i))
+  const promoted: number[] = []
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE')
+    const app = Number(db.prepare('PRAGMA application_id').get()?.application_id)
+    if (app !== 1262636365) {
+      if (app || db.prepare('SELECT name FROM sqlite_master LIMIT 1').get()) throw new Error('Unrecognized model migration journal')
+      db.exec('PRAGMA application_id=1262636365; CREATE TABLE plan(source TEXT PRIMARY KEY, token TEXT NOT NULL, signature TEXT NOT NULL, handles TEXT NOT NULL)')
+    }
+    const signature = createHash('sha256').update(JSON.stringify(groups)).digest('hex')
+    const prior = db.prepare('SELECT token, signature, handles FROM plan WHERE source=?').get(root)
+    if (prior) {
+      if (prior.signature !== signature || typeof prior.token !== 'string' || !/^[0-9a-f-]{36}$/.test(prior.token)) {
+        throw new Error('The source changed after an interrupted migration. Its original files have been retained.')
+      }
+      stage = join(directory, prior.token)
+      handles = JSON.parse(String(prior.handles))
+      if (!Array.isArray(handles) || handles.length !== groups.length || !handles.every(id => typeof id === 'string' && /^\d+\/\d+$/.test(id))) throw new Error('Invalid migration journal')
+    } else {
+      for (const group of groups) {
+        await childDir(target, dirname(join(target, group.name)))
+        if (await info(join(target, group.name))) throw new Error('Model destination already exists: ' + group.name)
+      }
+      const token = randomUUID()
+      stage = join(directory, token)
+      await mkdir(stage, { mode: 0o700 })
+      for (const [i, group] of groups.entries()) {
+        if (group.directory) await mkdir(parts(i), { mode: 0o700 })
+        else await writeFile(parts(i), '', { flag: 'wx', mode: 0o600 })
+        handles.push(identity(await info(parts(i)))!)
+      }
+      db.prepare('INSERT INTO plan VALUES (?,?,?,?)').run(root, token, signature, JSON.stringify(handles))
+      // No destination data exists until its ownership is durable.
+      db.exec('COMMIT; BEGIN IMMEDIATE')
+      if (db.prepare('SELECT token FROM plan WHERE source=?').get(root)?.token !== token) throw new Error('Concurrent model migration')
+    }
+    if (!(await info(stage))?.isDirectory() || await realpath(stage) !== stage) throw new Error('Unsafe migration staging directory')
+    for (const [i, group] of groups.entries()) {
+      const dest = join(target, group.name)
+      await childDir(target, dirname(dest))
+      const installed = await info(dest)
+      if (installed && identity(installed) !== handles[i]) throw new Error('Model destination already exists: ' + group.name)
+      const base = installed ? dest : parts(i)
+      const inode = await info(base)
+      if (identity(inode) !== handles[i] || (group.directory ? !inode?.isDirectory() : !inode?.isFile())) throw new Error('Staged model identity changed')
+      for (const file of group.files) {
+        if (await stamp(file.source) !== file.signature) throw new Error('Model source changed during migration')
+        const copy = group.directory ? join(base, file.relative) : base
+        const original = await stat(file.source)
+        if (installed) {
+          if (await realpath(copy) !== copy || !(await info(copy))?.isFile() || (await stat(copy)).size !== original.size
+            || await digest(copy) !== await digest(file.source)) throw new Error('Previously copied model changed')
+        } else {
+          if (group.directory) await childDir(base, dirname(copy))
+          const old = await info(copy)
+          if (old && (!old.isFile() || old.nlink !== 1n)) throw new Error('Unsafe staged model file')
+          if (group.directory) await copyFile(file.source, copy)
+          else await writeFile(copy, await readFile(file.source))
+          // Both readiness manifests use whole milliseconds. The midpoint is
+          // stable across the sub-millisecond rounding used by utimes.
+          await utimes(copy, original.atimeMs / 1000, (Math.trunc(original.mtimeMs) + .5) / 1000)
+        }
+        if (Math.trunc((await stat(copy)).mtimeMs) !== Math.trunc(original.mtimeMs)) throw new Error('Target could not retain the validated model timestamp')
+      }
+      if (group.directory) for (const marker of ['.dsh-embedding-ready.json', '.dsh-rerank-ready.json']) {
+        if (!group.files.some(file => file.relative === marker)) continue
+        let saved: { fingerprint?: unknown } | null
+        try { saved = JSON.parse(await readFile(join(base, marker), 'utf8')) } catch { continue }
+        if (typeof saved?.fingerprint !== 'string') continue
+        const source = await modelArtifactFingerprint(join(root, group.name), marker)
+        if (saved.fingerprint !== source.fingerprint) continue
+        const copied = await modelArtifactFingerprint(base, marker)
+        if (saved.fingerprint !== copied.fingerprint) throw new Error('Validated model includes additional files. Source retained: ' + group.name)
+      }
+    }
+    for (const group of groups) for (const file of group.files) {
+      if (await stamp(file.source) !== file.signature) throw new Error('Model changed during migration')
+    }
+    for (const [i, group] of groups.entries()) {
+      const dest = join(target, group.name)
+      await childDir(target, dirname(dest))
+      const existing = await info(dest)
+      if (existing) {
+        if (identity(existing) !== handles[i]) throw new Error('Model destination changed during migration')
+        continue
+      }
+      if (group.directory) await rename(parts(i), dest)
+      else await link(parts(i), dest)
+      promoted.push(i)
+    }
+    await commit()
+    switched = true
+    db.prepare('DELETE FROM plan WHERE source=?').run(root)
+    db.exec('COMMIT')
+  } catch (error) {
+    // Keep private stages for a retry. Roll back only paths this invocation
+    // promoted and only when their recorded identity is still intact.
+    if (!switched) for (const i of promoted.reverse()) {
+      const group = groups[i]!, dest = join(target, group.name)
+      if (identity(await info(dest)) !== handles[i]) continue
+      if (group.directory) await rename(dest, parts(i))
+      else await unlink(dest)
+    }
+    throw error
+  } finally { db.close() }
+  if (switched && stage) {
+    for (const [i, group] of groups.entries()) if (!group.directory) await unlink(parts(i)).catch(() => {})
+    await rmdir(stage).catch(() => {})
+  }
+}

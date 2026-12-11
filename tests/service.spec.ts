@@ -2000,6 +2000,14 @@ describe('KnowledgeService', () => {
         expect(response.status).toBe(400)
         expect(await response.json()).toMatchObject({ ok: false, error: { code: 'invalid_request' } })
       }
+      for (const to of [undefined, null, 42, []]) {
+        const response = await nativeFetch(origin + '/knowledge/local-models/migrate', {
+          method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: JSON.stringify({ to }),
+        })
+        expect(response.status).toBe(400)
+      }
+      await api.migrateLocalModels(draft)
+      expect((await api.migrateLocalModels('')).to).toBe(expected)
       expect(service.getConfig().localModelCacheDir).toBe('')
     } finally {
       vi.unstubAllGlobals()
