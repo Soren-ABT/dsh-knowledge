@@ -35,7 +35,7 @@ export function registerAutoRetrieve(ctx: Context): void {
     // brand, and the runtime accepts any unique string (the inject path has
     // used the same literal shape since the feature shipped).
     const folded = foldBackground(decision.messages, messages, background.message as never)
-    if (signal.aborted) return decision
+    if (signal.aborted || !background.current()) return decision
     history.recent = nextRecent
     background.commit()
     return { kind: 'enter', messages: folded }
@@ -171,6 +171,8 @@ export interface AutoRetrieveBackground {
     source: { kind: 'dsh-knowledge' }
     id: string
   }
+  /** Recheck captured publications immediately before delivery. */
+  current(): boolean
   /** Commit throttle/dedup state only after the message was actually folded or injected. */
   commit(): void
 }
@@ -234,7 +236,14 @@ export async function buildAutoRetrieveMessage(
     // billing on this latency-critical path.
     const deadlineAt = Date.now() + AUTO_RETRIEVE_RERANK_TIMEOUT_MS
     const budgetSignal = AbortSignal.timeout(AUTO_RETRIEVE_RERANK_TIMEOUT_MS)
-    const executionSignal = signal !== undefined ? AbortSignal.any([signal, budgetSignal]) : budgetSignal
+    const lifetime = knowledge.serviceSignal
+    const executionSignal = AbortSignal.any([budgetSignal, ...(signal ? [signal] : []), ...(lifetime ? [lifetime] : [])])
+    const guards = new Map<string, () => boolean>()
+    const accepts = (id: string) => {
+      if (!knowledge.documentReadGuard) return true
+      if (!guards.has(id)) guards.set(id, knowledge.documentReadGuard(id))
+      return guards.get(id)!() && knowledge.documentVisibleToService(id)
+    }
     const searchRequest = {
       query: currentQuery,
       ...(queryPlan.enhanced !== undefined ? { queries: [queryPlan.enhanced] } : {}),
@@ -244,11 +253,20 @@ export async function buildAutoRetrieveMessage(
     }
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
+    let exactFallback: string | undefined
     try {
       searchResult = await awaitWithSignal(
-        knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt }),
+        knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts }),
         executionSignal,
       )
+      // A question word can separate a Chinese compound so none of the
+      // original trigrams occur in the article. Retry only an empty result.
+      const compound = currentQuery.replace(/(?<=\p{Script=Han})(?:怎么|如何|怎样)(?=\p{Script=Han})/gu, '')
+      if (!searchResult.hits.length && compound !== currentQuery && !queryPlan.enhanced) {
+        if (/^\p{Script=Han}{4,}$/u.test(compound)) exactFallback = compound
+        searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, query: compound },
+          { rerank: 'skip', signal: executionSignal, deadlineAt, accepts }), executionSignal)
+      }
       clearAutoRetrieveFailure(knowledge, 'search')
       clearAutoRetrieveFailure(knowledge, 'planner')
     } catch (error) {
@@ -278,13 +296,16 @@ export async function buildAutoRetrieveMessage(
     const citationOfHit = (hit: SearchHit): OriginalSourceCitation | undefined => knowledge.citationFor?.(hit)
     const omittedAuto = knowledge.omittedFor(agent.id)
     const scored = searchResult.hits
-      .filter(hit => basesById.has(hit.baseId))
+      .filter(hit => basesById.has(hit.baseId) && accepts(hit.docId))
       .map(hit => pruneInjectedEvidence(hit, injected))
       .filter((hit): hit is SearchHit => hit !== undefined)
       .filter(hit => !omittedAuto.has(hit.chunkId))
       .map(hit => ({
         hit,
-        score: hit.score,
+        // BM25 IDF approaches zero in a one-document library. For this
+        // retry, the complete compound in the actual passage is direct
+        // evidence. Preserve the BM25 order among exact matches.
+        score: exactFallback && hit.text.includes(exactFallback) ? (1 + hit.score) / 2 : hit.score,
         evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)),
       }))
       .filter(candidate => sharesKeywords(relevanceQuery, candidate.evidence))
@@ -305,6 +326,7 @@ export async function buildAutoRetrieveMessage(
       try {
         const { rerankCandidates } = await import('../knowledge/rerank.js')
         rerankSignal.throwIfAborted()
+        if (!scored.every(candidate => accepts(candidate.hit.docId))) return undefined
         const remainingMs = Math.ceil(deadlineAt - Date.now())
         if (remainingMs <= 0) throw new DOMException('auto-retrieve rerank deadline expired', 'TimeoutError')
         const rerankQuery = fitHeadTailToTokens(relevanceQuery, 128)
@@ -357,6 +379,8 @@ export async function buildAutoRetrieveMessage(
         }
       }
     }
+    if (lifetime?.aborted) return undefined
+    ranked = ranked.filter(candidate => accepts(candidate.hit.docId))
     const chosen = selectAutoRetrieveEvidence(
       ranked, scoreKind, throttled && sameTopic ? 1 : adaptiveEvidenceCount(ranked),
       id => basesById.has(id) ? knowledge.getConfigFor(id).autoRetrieveWeight : 0,
@@ -371,6 +395,7 @@ export async function buildAutoRetrieveMessage(
 
     let committed = false
     return {
+      current: () => !lifetime?.aborted && !signal?.aborted && rendered.delivered.every(hit => accepts(hit.docId)),
       message: {
         role: 'user',
         content: [{ type: 'text', text: rendered.text }],
@@ -411,7 +436,7 @@ export async function autoRetrieveBackground(
   text: string,
 ): Promise<void> {
   const background = await buildAutoRetrieveMessage(knowledge, agent, text)
-  if (background !== undefined) {
+  if (background?.current()) {
     agent.inject(background.message)
     background.commit()
   }

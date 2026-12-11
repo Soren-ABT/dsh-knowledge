@@ -109,6 +109,10 @@ function splitParts(value: string | undefined): string[] | undefined {
   return parts
 }
 
+export function graphPublicationPending(base: KnowledgeBase | undefined, doc: KnowledgeDocument): boolean {
+  return !!base?.config?.sharepoint?.reconciliation && !!doc.sharePointDriveId
+}
+
 export class AccessController {
   private readonly cache = new Map<string, CachedDecision>()
   private readonly cacheMs: number
@@ -185,7 +189,7 @@ export class AccessController {
       const id = doc.id
       const base = this.deps.store().getBase(doc.baseId)
       if (base === undefined) continue
-      if (base.config?.sharepoint?.reconciliation && doc.sharePointDriveId) continue
+      if (graphPublicationPending(base, doc)) continue
       if (base.config?.shared === true) {
         allowed.add(id)
         continue

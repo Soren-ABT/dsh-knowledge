@@ -96,12 +96,12 @@ async function mountService(): Promise<MountedService> {
   const ctx = new Context()
   ctx.provide('webServer', { routes: [], register: () => () => {} })
   ctx.provide('storageDomain', { open: async () => fakeDomain() })
-  await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
   const service = ctx.get('knowledge') as KnowledgeService
   return {
     service,
     async close() {
-      await (service as unknown as { store: { close(): Promise<void> } }).store.close()
+      await fiber.dispose()
       await rm(dir, { recursive: true, force: true })
     },
   }
@@ -165,6 +165,7 @@ describe('auto retrieval through the real SQLite lane', () => {
 
   it.each([
     ['年假', '年假申请需要提前三天在员工系统提交。', '年假'],
+    ['年假怎么申请？', '年假申请需要提前三天在员工系统提交。', '年假申请'],
     ['体检', '年度体检可在健康中心页面预约时段。', '体检'],
     ['发票', '电子发票需要上传原件并填写费用归属。', '发票'],
     ['审批', '普通审批会在两个工作日内完成。', '审批'],

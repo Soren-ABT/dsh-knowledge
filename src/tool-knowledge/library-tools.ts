@@ -73,11 +73,10 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       if (args.baseId !== undefined) {
         requireBaseEnabled(knowledge, args.baseId)
-        return knowledge.listBaseOutline(args.baseId)
+        return knowledge.listBaseOutline(args.baseId, true)
       }
       return {
-        bases: knowledge.enabledBases()
-          .filter(base => knowledge.baseVisibleToService(base.id))
+        bases: knowledge.listBases(knowledge.enabledScope(), true)
           .map(base => ({
             id: base.id,
             name: base.name,
@@ -197,7 +196,7 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
       return {
-        documents: knowledge.listDocuments(args.baseId).map(doc => ({
+        documents: knowledge.listDocuments(args.baseId, true).map(doc => ({
           id: doc.id,
           title: doc.title,
           chunkCount: doc.chunkCount,
@@ -315,10 +314,10 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       if (args.baseId !== undefined) requireBaseEnabled(knowledge, args.baseId)
       const stats = args.baseId !== undefined
-        ? knowledge.stats(args.baseId)
+        ? knowledge.stats(args.baseId, true)
         : aggregateStats(knowledge.resolveInvocationScope().enabled
           .filter(base => knowledge.baseVisibleToService(base.id))
-          .map(base => knowledge.stats(base.id)))
+          .map(base => knowledge.stats(base.id, true)))
       return {
         documentCount: stats.documentCount,
         chunkCount: stats.chunkCount,

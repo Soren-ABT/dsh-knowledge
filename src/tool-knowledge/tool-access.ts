@@ -46,8 +46,8 @@ export function requireBaseEnabled(knowledge: KnowledgeService, baseId: string):
 }
 
 export function requireDocumentEnabled(knowledge: KnowledgeService, documentId: string) {
+  if (!knowledge.documentVisibleToService(documentId)) throw new Error(`document not found: ${documentId}`)
   const document = knowledge.getDocument(documentId, { includeChunks: false })
-  if (!knowledge.baseVisibleToService(document.baseId)) throw new Error(`document not found: ${documentId}`)
   requireBaseEnabled(knowledge, document.baseId)
   return document
 }

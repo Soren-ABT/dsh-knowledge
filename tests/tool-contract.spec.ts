@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -67,13 +67,13 @@ function fakeWebServer() {
   return { register: () => () => {} }
 }
 
-async function mountHarness(): Promise<Harness> {
+async function mountHarness(config: Partial<Config> = {}): Promise<Harness> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
-  await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
+  await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, ...config })
   await ctx.plugin(ToolKnowledge)
   const knowledge = ctx.get('knowledge') as unknown as KnowledgeService
   const primaryBase = await knowledge.createBase({
@@ -181,6 +181,84 @@ describe('model-facing knowledge tool contracts', () => {
     expect(text).toContain('Use them for questions about policies, reports, contracts')
     expect(text).not.toContain('extraQueries')
     expect(text).not.toContain('proactively')
+  })
+
+  it('hides a reconciling shared drive item in model reads, outlines and counts', async () => {
+    const { ctx, knowledge, primaryBase, primaryDoc, grepDoc } = await mountHarness({ authMode: 'ad' })
+    onTestFinished(() => ctx.fiber.dispose())
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const managed = store.getDocument(primaryDoc.id)!
+    await store.putDocument({ ...managed, sharePointDriveId: 'drive', sharePointItemId: 'item' })
+    const base = store.getBase(primaryBase.id)!
+    await store.putBase({ ...base, config: { ...base.config, shared: true, sharepoint: { driveId: 'drive', target: 'drive', reconciliation: 'pending' } } })
+    for (const name of ['knowledge_get_document', 'knowledge_read_document', 'knowledge_read_evidence']) {
+      expectToolError(await execute(ctx, name, { documentId: managed.id }), /not found/i)
+    }
+    const listing = valueOf<{ documents: Array<{ id: string }> }>(await execute(ctx, 'knowledge_list_documents', { baseId: base.id }))
+    expect(listing.documents.map(doc => doc.id)).toEqual([grepDoc.id])
+    const outline = valueOf<{ nodes: Array<{ docId: string }> }>(await execute(ctx, 'knowledge_list_bases', { baseId: base.id }))
+    expect(outline.nodes.map(doc => doc.docId)).toEqual([grepDoc.id])
+    const bases = valueOf<{ bases: Array<{ id: string; documentCount: number }> }>(await execute(ctx, 'knowledge_list_bases', {}))
+    expect(bases.bases.find(row => row.id === base.id)?.documentCount).toBe(1)
+    expect(valueOf(await execute(ctx, 'knowledge_stats', { baseId: base.id }))).toMatchObject({ documentCount: 1 })
+    await store.putBase({ ...base, config: { ...base.config, shared: true, sharepoint: { driveId: 'drive', target: 'drive' } } })
+    expect(valueOf(await execute(ctx, 'knowledge_stats', { baseId: base.id }))).toMatchObject({ documentCount: 2 })
+  })
+
+  it('drops first-round evidence and follow-up notes after its publication changes', async () => {
+    const { ctx, knowledge, primaryDoc, primaryBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const search = knowledge.searchAuthorized.bind(knowledge)
+    let rounds = 0
+    vi.spyOn(knowledge, 'searchAuthorized').mockImplementation(async (...args) => {
+      if (++rounds === 2) await knowledge.deleteDocument(primaryDoc.id)
+      return search(...args)
+    })
+    const result = await knowledge.deepResearch({ query: 'needle invoice policy', mode: 'lexical', baseId: primaryBase.id })
+    expect(rounds).toBeGreaterThan(1)
+    expect(result.hits.some(hit => hit.docId === primaryDoc.id)).toBe(false)
+    expect(result.research.notes.join(' ')).not.toContain(primaryDoc.title)
+  })
+
+  it('invalidates prepared auto-retrieve context before delivery when a source is replaced', async () => {
+    const { ctx, knowledge, primaryDoc, primaryBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    await knowledge.setEnabledBaseIds([primaryBase.id])
+    const background = await ToolKnowledge.buildAutoRetrieveMessage(knowledge, { id: 'guarded-context', inject() {} }, 'What is the needle invoice policy?')
+    expect(background?.current()).toBe(true)
+    await knowledge.deleteDocument(primaryDoc.id)
+    expect(background?.current()).toBe(false)
+  })
+
+  it('drains active searches before closing storage and forwards the model invocation signal', async () => {
+    const { ctx, knowledge } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const engine = (knowledge as unknown as { searchEngine: import('../src/knowledge/search.js').KnowledgeSearch }).searchEngine
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const events: string[] = []
+    const close = store.close.bind(store)
+    vi.spyOn(store, 'close').mockImplementation(async () => { events.push('close'); return close() })
+    let arrived!: () => void
+    let seen = new Promise<void>(resolve => { arrived = resolve })
+    vi.spyOn(engine, 'search').mockImplementation(async (_request, options) => {
+      const signal = options!.signal!
+      arrived()
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => setTimeout(resolve, 8), { once: true }))
+      events.push('settled')
+      throw signal.reason
+    })
+    const abort = new AbortController()
+    const call = ctx.tools.execute({ signal: abort.signal, calls: [{ type: 'tool-call', id: ToolCallId('cancel-search'), name: 'knowledge_search', arguments: JSON.stringify({ query: 'fixture' }) }] })
+    await seen
+    abort.abort()
+    await call.catch(() => {})
+    await vi.waitFor(() => expect(events).toEqual(['settled']))
+    seen = new Promise<void>(resolve => { arrived = resolve })
+    const inflight = knowledge.deepResearch({ query: 'fixture' }).catch(() => {})
+    await seen
+    await ctx.fiber.dispose()
+    await inflight
+    expect(events).toEqual(['settled', 'settled', 'close'])
   })
 
   it('never borrows one base’s remote reranker for an unrelated base', async () => {
@@ -426,6 +504,15 @@ describe('model-facing knowledge tool contracts', () => {
       excludeDocIds: [harness.primaryDoc.id], titleExcludes: ['foreign'],
     }))
     expect(combined.hits.map(hit => hit.docId)).toEqual([harness.grepDoc.id])
+  })
+
+  it.each(['extraQueries', 'keywords'])('keeps an exact alternate term from %s in deep lexical search', async field => {
+    const result = valueOf<{ research: { queries: string[] }; hits: Array<{ docId: string }> }>(
+      await execute(harness.ctx, 'knowledge_search', { depth: 'deep', mode: 'lexical', query: 'astronomyzzzz',
+        [field]: ['needle'], baseId: harness.primaryBase.id, docIds: [harness.grepDoc.id] }))
+    expect(result.research.queries).toContain('needle')
+    expect(result.hits.map(hit => hit.docId)).toContain(harness.grepDoc.id)
+    expect(result.hits.every(hit => hit.docId === harness.grepDoc.id)).toBe(true)
   })
 
   it('rejects exclusion values that do not match the tool array schemas (#39)', async () => {

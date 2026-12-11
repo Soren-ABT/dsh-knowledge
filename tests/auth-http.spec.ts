@@ -383,6 +383,32 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(embedding.documents).toBeLessThan(4)
   }, 30_000)
 
+  it('rechecks pipeline permissions and row identities when the directory check completes', async () => {
+    const { root, service, engineeringBaseId, pubId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw')
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store; access: import('../src/knowledge/acl.js').AccessController }
+    const { store, access } = internal
+    const allowed = access.allowedRows.bind(access)
+    const url = '/pipeline?baseId=' + encodeURIComponent(engineeringBaseId)
+    const baseline = await call(root, 'GET', url, { cookie: alice })
+    const docs = (baseline.body.value as { embedding: { documents: number } }).embedding.documents
+    vi.spyOn(access, 'allowedRows').mockImplementationOnce(async (...args) => {
+      const grants = await allowed(...args)
+      await store.putDocument({ ...store.getDocument(pubId)!, sourcePath: '/srv/kb/secret.md' })
+      return grants
+    })
+    const changed = await call(root, 'GET', url, { cookie: alice })
+    expect(changed.status).toBe(200)
+    expect(changed.body.value).toMatchObject({ embedding: { documents: docs - 1 } })
+    vi.spyOn(access, 'allowedRows').mockImplementationOnce(async (...args) => {
+      const grants = await allowed(...args)
+      const base = store.getBase(engineeringBaseId)!
+      await store.putBase({ ...base, config: { ...base.config, ownerId: 'other-owner' } })
+      return grants
+    })
+    expect((await call(root, 'GET', url, { cookie: alice })).status).toBe(404)
+  }, 30_000)
+
   it('filters bases, documents, search hits and raw citations per user', async () => {
     const { root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
 

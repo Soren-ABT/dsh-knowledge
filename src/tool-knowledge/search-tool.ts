@@ -152,7 +152,7 @@ export function registerSearchTool(ctx: Context): void {
         return [{ type: 'text', text: heading + renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), citationFor) }]
       },
     },
-    async execute(args, exec: { agent?: { id?: string } }) {
+    async execute(args, exec: { agent?: { id?: string }; signal?: AbortSignal }) {
       const query = ((args.query ?? '').trim() || (args.userMessage ?? '').trim())
       if (query.length === 0) throw new Error('search query is required (pass query or userMessage)')
       if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
@@ -186,7 +186,7 @@ export function registerSearchTool(ctx: Context): void {
             ...(args.topK !== undefined ? { topK: args.topK } : {}),
             ...(args.mode !== undefined ? { mode: args.mode } : {}),
             ...(Object.keys(filter).length > 0 ? { filter } : {}),
-          })
+          }, { signal: exec.signal })
         : await knowledge.search({
             query,
             ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
@@ -195,7 +195,7 @@ export function registerSearchTool(ctx: Context): void {
             ...(args.topK !== undefined ? { topK: args.topK } : {}),
             ...(args.mode !== undefined ? { mode: args.mode } : {}),
             ...(Object.keys(filter).length > 0 ? { filter } : {}),
-          })
+          }, { signal: exec.signal })
       // Traceable citations: render quote blocks + source line, one per top hit —
       // the model can quote them verbatim so answers stay grounded.
       const omitted = knowledge.omittedFor(exec.agent?.id)

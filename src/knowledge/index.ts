@@ -69,7 +69,7 @@ import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { AccessController } from './acl.js'
+import { graphPublicationPending, AccessController } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
@@ -551,6 +551,7 @@ export class KnowledgeService extends Service {
   // Cherry Studio parity: per-base worker pool (Cherry's knowledge jobs run at
   // defaultConcurrency 5 on a per-base queue). Rows are created up front and
   // flip status as the queued parse+ingest tasks run in the background.
+  private readonly activeSearches = new Set<Promise<unknown>>()
   private readonly backgroundTasks = new Set<Promise<unknown>>()
   private readonly ingestQueues = new Map<string, { pending: Array<() => Promise<void>>; running: number }>()
   // Per-base write chain guarding dedup-check + first persist (read-then-write),
@@ -578,6 +579,7 @@ export class KnowledgeService extends Service {
    */
   private directoryMaxFiles = DIRECTORY_MAX_FILES
   private readonly shutdown = new AbortController()
+  get serviceSignal(): AbortSignal { return this.shutdown.signal }
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
   private readonly directorySyncScheduler = new DirectorySyncScheduler(
@@ -1162,6 +1164,7 @@ export class KnowledgeService extends Service {
       while (this.backgroundTasks.size || this.directorySyncChains.size) {
         await Promise.allSettled([...this.backgroundTasks, ...this.directorySyncChains.values()])
       }
+      await Promise.allSettled([...this.activeSearches])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
@@ -2516,14 +2519,16 @@ export class KnowledgeService extends Service {
     return this.createBase({ ...request, config: { ...(config ?? {}), ownerId: ownedId } })
   }
 
-  listBases(baseIds?: readonly string[]): BaseSummary[] {
+  listBases(baseIds?: readonly string[], forTools = false): BaseSummary[] {
     const store = this.requireStore()
     const allowed = baseIds === undefined ? undefined : new Set(baseIds)
-    const bases = store.listBases().filter(base => allowed === undefined || allowed.has(base.id))
+    const bases = store.listBases().filter(base => (allowed === undefined || allowed.has(base.id)) && (!forTools || this.baseVisibleToService(base.id)))
     if (bases.length === 0) return []
     const defaultBaseId = store.getDefaultBaseId()
     const byBase = new Map(bases.map(base => [base.id, [] as KnowledgeDocument[]]))
-    for (const doc of documentHeaders(store)) byBase.get(doc.baseId)?.push(doc)
+    for (const doc of documentHeaders(store)) {
+      if (!forTools || this.authMode !== 'ad' || !graphPublicationPending(store.getBase(doc.baseId), doc)) byBase.get(doc.baseId)?.push(doc)
+    }
     return bases.map(base => {
       const documents = byBase.get(base.id)!
       const chunkCount = documents.reduce((sum, doc) => sum + doc.chunkCount, 0)
@@ -3415,11 +3420,18 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     // Local progress only needs an indexed aggregate and the few active titles.
     // AD callers must pass the document ACL before we count or name anything.
-    const totals = this.authMode !== 'ad' ? store.documentProgress?.(baseId) : undefined
+    const base = store.getBase(baseId)
+    const policy = accessPolicy(base)
+    const protectedMode = this.authMode === 'ad'
+    if (!base || !this.ownerAllows(user, base)) throw new NotFoundError('knowledge base not found')
+    const totals = protectedMode ? undefined : store.documentProgress?.(baseId)
     const allDocs = totals === undefined ? documentHeaders(store, baseId) : []
-    const grants = this.authMode === 'ad' && (user ? await this.canAccessBase(user, baseId) : this.baseVisibleToService(baseId))
-      ? await this.access.allowedRows(user, allDocs) : undefined
-    const docs = this.authMode === 'ad' ? allDocs.filter(doc => grants?.has(doc.id)) : allDocs
+    if (protectedMode && !(user ? await this.canAccessBase(user, baseId) : this.baseVisibleToService(baseId))) {
+      throw new NotFoundError('knowledge base not found')
+    }
+    const grants = protectedMode ? await this.access.allowedRows(user, allDocs, this.shutdown.signal) : undefined
+    if (!store.getBase(baseId) || policy !== accessPolicy(store.getBase(baseId))) throw new NotFoundError('knowledge base not found')
+    const docs = grants ? allDocs.filter(doc => grants.has(doc.id) && samePublication(doc, documentHeaderById(store, doc.id))) : allDocs
     const privileged = user?.permissions.includes('settings') ?? true
     // Parsing progress is removed when embedding starts. Include the live
     // indexing tasks as well so the embedding bar follows actual checkpoints.
@@ -6148,12 +6160,14 @@ export class KnowledgeService extends Service {
     })
   }
 
-  listDocuments(baseId: string): DocumentSummary[] {
+  listDocuments(baseId: string, forTools = false): DocumentSummary[] {
     const store = this.requireStore()
     // One grouped pass over the base's chunks (embedding is all-or-nothing per
     // doc), avoiding a full chunk scan per document on every list.
     const { withChunks, missingEmbedding } = store.docChunkStatus(baseId)
-    const allDocs = documentHeaders(store, baseId)
+    if (forTools && !this.baseVisibleToService(baseId)) return []
+    const base = store.getBase(baseId)
+    const allDocs = documentHeaders(store, baseId).filter(doc => !forTools || this.authMode !== 'ad' || !graphPublicationPending(base, doc))
     const childCount = new Map<string, number>()
     for (const doc of allDocs) {
       if (doc.parentDirectoryId !== undefined) {
@@ -6200,16 +6214,17 @@ export class KnowledgeService extends Service {
   }
 
   /** Pre-order DFS outline of one base's directory tree (kb_list outline mode). */
-  listBaseOutline(baseId: string): {
+  listBaseOutline(baseId: string, forTools = false): {
     baseId: string
     totalItems: number
     nodes: Array<{ depth: number; docId: string; title: string; type: DocumentSourceType; status: string }>
   } {
-    const summaries = this.listDocuments(baseId)
+    const summaries = this.listDocuments(baseId, forTools)
+    const ids = new Set(summaries.map(doc => doc.id))
     const children = new Map<string, DocumentSummary[]>()
     const roots: DocumentSummary[] = []
     for (const doc of summaries) {
-      if (doc.parentDirectoryId === undefined) roots.push(doc)
+      if (!doc.parentDirectoryId || !ids.has(doc.parentDirectoryId)) roots.push(doc)
       else {
         const list = children.get(doc.parentDirectoryId) ?? []
         list.push(doc)
@@ -7224,19 +7239,23 @@ export class KnowledgeService extends Service {
 
   // ── statistics ────────────────────────────────────────────────────────────
 
-  stats(baseId?: string): BaseStats {
+  stats(baseId?: string, forTools = false): BaseStats {
     const store = this.requireStore()
     // An unknown base must be an explicit error: filtering would answer with a
     // plausible-looking zero summary that hides the caller's mistake.
     if (baseId !== undefined && store.getBase(baseId) === undefined) {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
     }
-    const bases = baseId !== undefined ? store.listBases().filter(base => base.id === baseId) : store.listBases()
-    const documents = bases.flatMap(base => documentHeaders(store, base.id))
+    const bases = store.listBases().filter(base => (baseId === undefined || base.id === baseId) && (!forTools || this.baseVisibleToService(base.id)))
+    const project = forTools && this.authMode === 'ad' && bases.some(base => base.config?.sharepoint?.reconciliation)
+    const documents = bases.flatMap(base => {
+      const rows = documentHeaders(store, base.id)
+      return project ? rows.filter(doc => !graphPublicationPending(base, doc)) : rows
+    })
     const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
     const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
-    const chunkStats = store.chunkStats(bases.map(base => base.id))
-    const chunklessDocumentCount = store.documentsWithoutChunks(bases.map(base => base.id))
+    const chunkStats = store.chunkStats(bases.map(base => base.id), project ? documents.map(doc => doc.id) : undefined)
+    const chunklessDocumentCount = project ? documents.filter(doc => doc.sourceType !== 'directory' && !doc.chunkCount).length : store.documentsWithoutChunks(bases.map(base => base.id))
     // Staleness: an embedded chunk is stale when it was produced by a different
     // embedding source than the base's currently resolved configuration.
     let staleChunkCount = 0
@@ -7276,6 +7295,14 @@ export class KnowledgeService extends Service {
     return this.searchAuthorized(undefined, request, execution)
   }
 
+  private searchLifetime<T>(signal: AbortSignal | undefined, work: (combined: AbortSignal) => Promise<T>): Promise<T> {
+    const combined = signal ? AbortSignal.any([this.shutdown.signal, signal]) : this.shutdown.signal
+    combined.throwIfAborted()
+    const task = work(combined)
+    this.activeSearches.add(task)
+    return task.finally(() => this.activeSearches.delete(task))
+  }
+
   /**
    * Multi-round retrieval for broad questions. The first pass widens the query,
    * the second follows the strongest documents, and the merged set is capped
@@ -7286,16 +7313,34 @@ export class KnowledgeService extends Service {
     execution: SearchExecutionOptions = {},
     user?: SessionUser,
   ): Promise<SearchResult & { research: { queries: string[]; rounds: number; notes: string[] } }> {
-    const run = (next: SearchRequest): Promise<SearchResult> =>
-      this.searchAuthorized(user, next, execution)
-    const queries = deepResearchQueries(request.query)
+    return this.searchLifetime(execution.signal, signal => this.deepResearchInner(request, { ...execution, signal }, user))
+  }
+
+  private async deepResearchInner(request: SearchRequest, execution: SearchExecutionOptions, user?: SessionUser) {
+    const guards = new WeakMap<SearchHit, () => boolean>()
+    const run = async (next: SearchRequest): Promise<SearchResult> => {
+      const selected = new Map<string, () => boolean>()
+      const result = await this.searchAuthorized(user, next, { ...execution, accepts: id => {
+        let guard = selected.get(id)
+        if (!guard) { guard = this.documentReadGuard(id); selected.set(id, guard) }
+        return guard() && (execution.accepts?.(id) ?? true)
+      } })
+      const hits = result.hits.filter(hit => {
+        const guard = selected.get(hit.docId)
+        if (!guard || !guard()) return false
+        guards.set(hit, guard)
+        return true
+      })
+      return { ...result, hits }
+    }
+    const queries = deepResearchQueries(request.query, request.queries)
     const first = await run({
       ...request,
       ...(queries.length > 1 ? { queries: queries.slice(1) } : { queries: undefined }),
       topK: Math.max(12, request.topK ?? 12),
     })
     const rounds: SearchHit[][] = [first.hits]
-    const notes: string[] = []
+    const followed: SearchHit[] = []
     for (const follow of followUpQueries(request.query, first.hits)) {
       const baseFilter = request.filter ?? {}
       const result = await run({
@@ -7306,9 +7351,14 @@ export class KnowledgeService extends Service {
         filter: { ...baseFilter, docIds: [follow.docId] },
       })
       rounds.push(result.hits)
-      notes.push(`Follow-up inside "${result.hits[0]?.documentTitle ?? follow.docId}"`)
+      if (result.hits[0]) followed.push(result.hits[0])
     }
-    const hits = mergeDeepHits(rounds, request.topK ?? 20)
+    const ids = [...new Set(rounds.flat().map(hit => hit.docId))]
+    const visible = await this.filterDocumentIds(user, ids, execution.signal)
+    execution.signal?.throwIfAborted()
+    const stillVisible = (hit: SearchHit) => visible.has(hit.docId) && guards.get(hit)?.() === true
+    const hits = mergeDeepHits(rounds.map(round => round.filter(stillVisible)), request.topK ?? 20)
+    const notes = followed.filter(stillVisible).map(hit => `Follow-up inside "${hit.documentTitle}"`)
     return {
       ...first,
       query: request.query,
@@ -7340,6 +7390,10 @@ export class KnowledgeService extends Service {
     request: SearchRequest,
     execution: SearchExecutionOptions = {},
   ): Promise<SearchResult> {
+    return this.searchLifetime(execution.signal, signal => this.meteredSearch(user, request, { ...execution, signal }))
+  }
+
+  private async meteredSearch(user: SessionUser | undefined, request: SearchRequest, execution: SearchExecutionOptions): Promise<SearchResult> {
     const startedAt = Date.now()
     // Keep reading/searching available without reloading an inference process.
     if (this.processingGate.paused) {
@@ -7354,7 +7408,9 @@ export class KnowledgeService extends Service {
       execution = { ...execution, signal }
     }
     try {
-      return await this.searchAuthorizedInner(user, request, execution)
+      const result = await this.searchAuthorizedInner(user, request, execution)
+      execution.signal?.throwIfAborted()
+      return result
     } finally {
       this.store?.recordUsage(user?.id ?? 'service', 'search', Math.ceil(request.query.length / 4), Date.now() - startedAt)
     }
@@ -7366,7 +7422,16 @@ export class KnowledgeService extends Service {
     execution: SearchExecutionOptions = {},
   ): Promise<SearchResult> {
     request = this.scopedToVisibleBases(user, request)
-    if (this.authMode !== 'ad') return this.searchEngine.search(request, execution)
+    if (this.authMode === 'none') return this.searchEngine.search(request, execution)
+    if (this.authMode === 'local') {
+      const store = this.requireStore()
+      const accepts = (id: string) => {
+        const doc = documentHeaderById(store, id)
+        return !!doc && this.ownerAllows(user, store.getBase(doc.baseId)) && (execution.accepts?.(id) ?? true)
+      }
+      const result = await this.searchEngine.search(request, { ...execution, accepts })
+      return { ...result, hits: result.hits.filter(hit => accepts(hit.docId)) }
+    }
     // Remove unreachable bases before selecting endpoints or invoking inference.
     const scope = request.baseId !== undefined ? [request.baseId] : request.baseIds ?? this.requireStore().listBases().map(base => base.id)
     const store = this.requireStore()
@@ -7388,7 +7453,7 @@ export class KnowledgeService extends Service {
     const checked = revisions.size
     const accepts = (id: string) => {
       const doc = revisions.get(id)
-      return !!doc && allowed.has(id) && visible.has(doc.baseId)
+      return !!doc && allowed.has(id) && visible.has(doc.baseId) && (execution.accepts?.(id) ?? true)
         && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
         && samePublication(doc, documentHeaderById(store, id))
     }
@@ -7426,7 +7491,7 @@ export class KnowledgeService extends Service {
     return documents.filter(document => allowed.has(document.id))
   }
 
-  async filterDocumentIds(user: SessionUser | undefined, documentIds: readonly string[]): Promise<Set<string>> {
+  async filterDocumentIds(user: SessionUser | undefined, documentIds: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
     const store = this.requireStore()
     const wanted = new Set(documentIds)
     const rows = wanted.size > 128
@@ -7436,8 +7501,8 @@ export class KnowledgeService extends Service {
     const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
     if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
     const policies = new Map([...new Set(candidates.map(doc => doc.baseId))].map(id => [id, accessPolicy(store.getBase(id))]))
-    const visible = await this.accessibleBases(user, [...policies.keys()])
-    const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)))
+    const visible = await this.accessibleBases(user, [...policies.keys()], signal)
+    const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)), signal)
     return new Set(candidates.filter(doc => allowed.has(doc.id) && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
       && samePublication(doc, documentHeaderById(store, doc.id))).map(doc => doc.id))
   }
@@ -7902,9 +7967,9 @@ export class KnowledgeService extends Service {
 
   /** Synchronous visibility for model-facing tools (no browser session). */
   baseVisibleToService(baseId: string): boolean {
-    if (this.authMode !== 'ad') return true
     const base = this.store?.getBase(baseId)
-    if (base === undefined) return false
+    if (!base || !this.ownerAllows(undefined, base)) return false
+    if (this.authMode !== 'ad') return true
     if (base.config?.shared === true) return true
     // A private base belongs to one reader; a model call cannot prove it is
     // acting for that reader, so keep it out of ticketless tools entirely.
@@ -7913,6 +7978,12 @@ export class KnowledgeService extends Service {
     // permission snapshot; the ticketless service context cannot match one.
     if (base.config?.sharepoint !== undefined) return false
     return base.config?.smb === undefined
+  }
+
+  documentVisibleToService(id: string): boolean {
+    const store = this.requireStore()
+    const doc = documentHeaderById(store, id)
+    return !!doc && this.baseVisibleToService(doc.baseId) && (this.authMode !== 'ad' || !graphPublicationPending(store.getBase(doc.baseId), doc))
   }
 
   /** Bases a ticketless model tool may search and describe. */
@@ -8712,7 +8783,8 @@ function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | u
   return after !== undefined && before.baseId === after.baseId && before.id === after.id
     && before.createdAt === after.createdAt && before.updatedAt === after.updatedAt
     && before.sourceHash === after.sourceHash && before.contentHash === after.contentHash
-    && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath
+    && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
+    && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId
     && before.processing?.revision === after.processing?.revision && sameAcl(before.acl, after.acl)
 }

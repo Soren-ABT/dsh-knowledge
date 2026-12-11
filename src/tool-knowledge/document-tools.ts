@@ -219,13 +219,16 @@ export function registerDocumentTools(ctx: Context): void {
       assertToolRange('maxTokens', args.maxTokens, 128, 4096)
       if (args.blockId !== undefined && args.blockId.trim().length === 0) throw new Error('blockId must not be empty')
       if (args.blockOffset !== undefined && args.blockId === undefined) throw new Error('blockOffset requires blockId')
-      return toolOutput(await knowledge.readDocumentEvidence(args.documentId, {
+      const guard = knowledge.documentReadGuard(args.documentId)
+      const evidence = await knowledge.readDocumentEvidence(args.documentId, {
         ...(args.revision !== undefined ? { revision: args.revision } : {}),
         ...(args.pageIndex !== undefined ? { pageIndex: args.pageIndex } : {}),
         ...(args.blockId !== undefined ? { blockId: args.blockId } : {}),
         ...(args.blockOffset !== undefined ? { blockOffset: args.blockOffset } : {}),
         ...(args.maxTokens !== undefined ? { maxTokens: args.maxTokens } : {}),
-      }))
+      })
+      if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
+      return toolOutput(evidence)
     },
   }))
 
@@ -340,7 +343,9 @@ export function registerDocumentTools(ctx: Context): void {
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
       if (args.pattern !== undefined) {
+        const guard = knowledge.documentReadGuard(args.documentId)
         const result = await knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
+        if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
         return { documentId: result.id, title: result.title, totalMatches: result.totalMatches, matches: result.matches }
       }
       const result = knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
