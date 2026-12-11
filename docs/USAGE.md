@@ -560,6 +560,11 @@ Open Settings, Local Models to see embedding and reranking models. A model summa
 
 The model files live under `<DSH_HOME>/cache/dsh-knowledge/local-models/<model-id>/` unless `localModelCacheDir` is set. Cache migration requires `settings`. Use a dedicated directory, stop downloads and indexing, and leave room for a complete second copy. Leave the destination field blank to return to this profile's default cache under `DSH_HOME`. A move into an unrelated existing model directory is refused. A move interrupted by a process exit can be retried with the same source and destination. The plugin checks its private migration journal, the source files, and any models already copied before switching the profile. It preserves the timestamps used by the model self-tests and flushes the copied files. If the filesystem cannot flush its directory entries, the plugin keeps the originals and logs a warning. Unrelated files remain in the old directory.
 
+Opening an indexed PDF has its own memory allowance. You can still read and
+scroll it while a large import is paused. Folder rescans pause between
+individual document changes. If a missing folder reappears during a pause,
+the rescan leaves its remaining documents in place and reports the change.
+
 If a local model changes or disappears, the base still shows its document
 counts and keyword search remains available. The panel displays a model
 status message. Reinstall or verify the intended model before rebuilding
