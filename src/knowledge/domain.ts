@@ -122,6 +122,7 @@ export const baseConfigSchema = z.object({
     continuation: z.object({
       path: z.string().min(1).max(65_536), offset: z.number().int().nonnegative(),
       prefixHash: z.string().optional(), retry: z.boolean(), directorySids: z.boolean(),
+      unresolved: z.array(z.object({ id: z.string().min(1).max(512), file: z.boolean() })).max(2048).optional(),
     }).optional(),
     directorySids: z.boolean().optional(),
     lastSync: sharePointSyncRunSchema.optional(),

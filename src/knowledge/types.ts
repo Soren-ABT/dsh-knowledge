@@ -105,6 +105,7 @@ export interface SharePointSource {
     readonly path: string
     readonly offset: number
     readonly prefixHash?: string
+    readonly unresolved?: Array<{ id: string; file: boolean }>
     readonly retry: boolean
     readonly directorySids: boolean
   }

@@ -573,6 +573,33 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)
   })
 
+  it.each([1, 4])('settles an obsolete update when a later delta page deletes the file (page limit %s)', async maxPages => {
+    const cursor = 'https://graph.microsoft.com/v1.0/drives/d/root/delta?token=after'
+    const live = { id: 'kept', name: 'kept.md', file: {}, size: 2, eTag: 'v1', parentReference: { path: '/drive/root:' } }
+    const gone = { ...live, id: 'removed', name: 'old.md' }
+    const client = {
+      get: vi.fn(async (path: string) => {
+        if (path.includes('token=before')) return { value: [gone], nextLink: '/page-two' }
+        if (path === '/page-two') return { value: [{ id: 'removed', deleted: {} }, live], deltaLink: cursor }
+        if (path.includes('/items/removed')) throw new Error('Graph request failed (404)')
+        return live
+      }),
+      validateCursor: (url: string) => url,
+      downloadItem: async () => new Uint8Array([65,66]),
+      permissions: async () => [{ kind: 'user', principal: 'reader', permission: 'read' }],
+    } as unknown as GraphClient
+    const host = { findDocument: async () => undefined, restrict: vi.fn(), remove: vi.fn(),
+      ingest: vi.fn(async () => ({ action: 'created', documentId: 'indexed' })) } as unknown as SharePointSyncHost
+    const source = { target: 'drive', driveId: 'd', deltaToken: 'before' }
+    let result = await syncSharePoint({ baseId: 'base', source, host, client, maxPages })
+    if (maxPages === 1) {
+      expect(result.continuation?.unresolved).toEqual([{ id: 'removed', file: true }])
+      result = await syncSharePoint({ baseId: 'base', source: { ...source, continuation: result.continuation }, host, client, maxPages })
+    }
+    expect(result).toMatchObject({ failed: 0, created: 1, deltaCommitted: true, deltaLink: cursor })
+    expect(host.ingest).toHaveBeenCalledTimes(1)
+  })
+
   it('restricts access and replays a delta if the download and grant span versions', async () => {
     const item = { id: 'a', name: 'file.md', file: {}, eTag: 'v1' }
     const client = {

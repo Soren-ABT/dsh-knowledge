@@ -454,7 +454,6 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   let updated = 0
   let unchanged = 0
   let deleted = 0
-  let failed = 0
   let pages = 0
   let itemsSeen = 0
   let truncated = false
@@ -465,6 +464,28 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
 
   const directorySids = options.directorySids === true
   const resume = source.continuation?.directorySids === directorySids ? source.continuation : undefined
+  // Keep unresolved events across page limits. A later authoritative event
+  // for the same drive item can settle its previous failure. Unknown legacy
+  // failures and overflow still force a safe replay of the delta window.
+  const unresolved = new Map((resume?.unresolved ?? []).map(entry => [entry.id, entry.file] as const))
+  let unknownRetry = resume?.retry === true && resume.unresolved === undefined
+  const failedRows = new Map<string, number>()
+  const clearItem = (id: string) => {
+    unresolved.delete(id)
+    const row = failedRows.get(id)
+    if (row !== undefined) {
+      report[row] = { path: report[row]!.path, action: 'skipped', reason: 'Superseded by a later change to the same item' }
+      failedRows.delete(id)
+    }
+  }
+  const failItem = (item: GraphDriveItem, path: string, error: unknown) => {
+    const file = !!item.file || unresolved.get(item.id) === true
+    clearItem(item.id)
+    if (!item.id || item.id.length > 512 || unresolved.size >= 2048) unknownRetry = true
+    else unresolved.set(item.id, file)
+    failedRows.set(item.id, report.length)
+    report.push({ path, action: 'failed', error: errorMessage(error) })
+  }
   let offset = resume?.offset ?? 0
   let prefixHash = resume?.prefixHash
   if (resume) path = resume.path
@@ -510,16 +531,17 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
             deleted++
             report.push({ path: itemPath, action: 'deleted', documentId: existing.id, ...(reason && { reason }) })
           } else if (reason) report.push({ path: itemPath, action: 'skipped', reason })
+          clearItem(item.id)
           return !!existing
         } catch (error) {
           await host.restrict?.(source.driveId, item.id)
-          failed++
-          report.push({ path: itemPath, action: 'failed', error: errorMessage(error) })
+          failItem(item, itemPath, error)
           return true
         }
       }
       if (item.deleted !== undefined) {
-        if (item.id && !await withdraw() && incremental) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
+        const knownFile = !!item.file || unresolved.get(item.id) === true
+        if (item.id && !await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
         continue
       }
       if (item.folder !== undefined || !item.file || !item.name) continue
@@ -580,6 +602,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           bytes,
           acl,
         })
+        clearItem(item.id)
         if (result.action === 'created') created += 1
         else if (result.action === 'updated') updated += 1
         else unchanged += 1
@@ -587,8 +610,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       } catch (error) {
         if (error instanceof GraphFileTooLarge) { await withdraw(error.message); continue }
         await host.restrict?.(source.driveId, item.id)
-        failed += 1
-        report.push({ path: itemPath, action: 'failed', error: errorMessage(error) })
+        failItem(item, itemPath, error)
       }
     }
     if (truncated) break
@@ -603,8 +625,10 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     path = undefined
   }
 
-  const retry = failed > 0 || resume?.retry === true
-  const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids } : undefined
+  const failed = unresolved.size + (unknownRetry ? 1 : 0)
+  const retry = failed > 0
+  const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids,
+    ...(!unknownRetry && retry ? { unresolved: [...unresolved].map(([id, file]) => ({ id, file })) } : {}) } : undefined
   // Delta URLs are opaque. Some valid Graph cursors use an OData expression
   // without a token query parameter. Preserve the exact URL for the next run.
   const validLink = typeof deltaLink === 'string' && /^https?:\/\//i.test(deltaLink) ? client.validateCursor(deltaLink) : undefined
