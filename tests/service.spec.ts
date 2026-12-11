@@ -507,7 +507,7 @@ describe('KnowledgeService', () => {
     const service = await mountService()
     const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
     vi.stubGlobal('fetch', send)
-    onTestFinished(() => vi.unstubAllGlobals())
+    onTestFinished(() => { vi.unstubAllGlobals() })
     const base = await service.createBase({ name: 'vector cache', config: { embeddingProvider: 'openai',
       embeddingBaseUrl: 'https://vector-cache.test', embeddingModel: 'fixture', searchMode: 'vector' } })
     await service.addTextDocument({ baseId: base.id, title: 'fixture', content: 'cached evidence' })
