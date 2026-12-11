@@ -14,21 +14,15 @@
  */
 import { build } from 'esbuild'
 import { copyFileSync, mkdirSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { portableBundle, portableSource } from './scripts/artifact-paths.mjs'
 
 const PACKAGE_ID = 'dsh-knowledge'
 
-mkdirSync('lib', { recursive: true })
-
-// Incremental builds must not pack the retired JavaScript OCR runtimes.
-for (const file of ['lib/knowledge/ocr-process.mjs', 'lib/knowledge/ocr-process.mjs.map',
-  'lib/types/knowledge/ocr-process.d.ts', 'lib/types/knowledge/ocr-process.d.ts.map',
-  'lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map',
-  'lib/types/knowledge/ocr-worker.d.ts', 'lib/types/knowledge/ocr-worker.d.ts.map']) {
-  await rm(new URL(file, import.meta.url), { force: true })
-}
+process.chdir(fileURLToPath(new URL('./', import.meta.url)))
 
 /**
  * esbuild stamps inlined module file markers with the source file's path. For
@@ -40,23 +34,12 @@ for (const file of ['lib/knowledge/ocr-process.mjs', 'lib/knowledge/ocr-process.
  */
 async function scrubMachinePaths(outfile) {
   const js = await readFile(outfile, 'utf8')
-  const scrubbedJs = js.replace(/^(\s*\/\/\s*)[A-Za-z]:[\\/][^\\/\r\n]*[\\/][^\\/\r\n]*[\\/]/gm, '$1dsh/')
+  const scrubbedJs = portableBundle(js)
   if (scrubbedJs !== js) await writeFile(outfile, scrubbedJs)
-  try {
-    const map = JSON.parse(await readFile(`${outfile}.map`, 'utf8'))
-    if (Array.isArray(map.sources)) {
-      const next = map.sources.map(source =>
-        source.startsWith('file:///')
-          ? source.replace(/^file:\/\/\/[A-Za-z]:[\\/][^\\/]+[\\/][^\\/]+[\\/]/, 'dsh/')
-          : source)
-      if (next.some((source, index) => source !== map.sources[index])) {
-        map.sources = next
-        await writeFile(`${outfile}.map`, JSON.stringify(map))
-      }
-    }
-  } catch {
-    // no sourcemap — nothing to scrub
-  }
+  const path = `${outfile}.map`
+  const map = JSON.parse(await readFile(path, 'utf8'))
+  map.sources = map.sources.map(portableSource)
+  await writeFile(path, JSON.stringify(map))
 }
 
 // Host: DSH/cordis/zod packages are peer-provided; document parsers are
@@ -108,78 +91,108 @@ const hostEntries = [
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
 ]
 
-for (const [entry, outfile] of hostEntries) {
+// Build alongside lib so source-map relative paths keep their meaning. The
+// previous output stays available if bundling or declaration emission fails.
+const stage = await mkdtemp('.kb-build-')
+const staged = name => join(stage, name.replace(/^lib\//, ''))
+try {
+  await compile()
+  const backup = stage + '-previous'
+  let previous = false
+  try {
+    await rename('lib', backup)
+    previous = true
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  try {
+    await rename(stage, 'lib')
+  } catch (error) {
+    if (previous) await rename(backup, 'lib')
+    throw error
+  }
+  if (previous) await rm(backup, { recursive: true, force: true })
+} finally {
+  await rm(stage, { recursive: true, force: true })
+}
+
+async function compile() {
+  for (const [entry, output] of hostEntries) {
+    const outfile = staged(output)
+    await build({
+      entryPoints: [entry],
+      outfile,
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: ['node20'],
+      sourcemap: true,
+      external: hostExternal,
+      logLevel: 'info',
+    })
+    await scrubMachinePaths(outfile)
+  }
+
+  // Non-TypeScript runtime assets: the SMB/LDAP worker is spawned as a Python
+  // script, so it must exist next to the bundles in a packed install. Source
+  // checkouts resolve the `src/runtime/` copy instead.
+  mkdirSync(staged('lib/runtime/ad'), { recursive: true })
+  copyFileSync('src/runtime/ad/check_access.py', staged('lib/runtime/ad/check_access.py'))
+  mkdirSync(staged('lib/runtime/embed'), { recursive: true })
+  for (const worker of ['ov_embed.py', 'cuda_embed.py', 'cuda_qwen.py']) {
+    copyFileSync(`src/runtime/embed/${worker}`, staged(`lib/runtime/embed/${worker}`))
+  }
+  // OvisOCR3 installer pins. The host bundle reads these next to itself at
+  // runtime (`lib/runtime/ocr3/`), so a packed install needs the files copied;
+  // source checkouts read the `src/runtime/ocr3/` copies instead.
+  mkdirSync(staged('lib/runtime/ocr3'), { recursive: true })
+  copyFileSync('src/runtime/ocr3/release.json', staged('lib/runtime/ocr3/release.json'))
+  copyFileSync('src/runtime/ocr3/bootstrap.json', staged('lib/runtime/ocr3/bootstrap.json'))
+
+  // Client: the platform modules the shell shares into the frozen module table.
+  const clientExternal = [
+    'react',
+    'react/jsx-runtime',
+    'react-dom',
+    'react-dom/client',
+    '@deepseek-ai/cordis',
+    '@deepseek-ai/dsh-client-ui-slots',
+    '@deepseek-ai/dsh-client-web-react',
+    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-ui-attachment',
+    '@deepseek-ai/dsh-client-schema-form',
+  ]
+
   await build({
-    entryPoints: [entry],
-    outfile,
+    entryPoints: ['src/ui/client/index.tsx'],
+    outfile: staged('lib/client.js'),
     bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: ['node20'],
+    format: 'cjs',
+    platform: 'browser',
+    target: ['es2020'],
     sourcemap: true,
-    external: hostExternal,
+    jsx: 'automatic',
+    external: clientExternal,
+    define: {
+      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+      'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
+    },
+    banner: {
+      js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_ID)}, factory: (require) => {\nvar module = { exports: {} };\n`,
+    },
+    footer: {
+      js: 'return module.exports; } });',
+    },
     logLevel: 'info',
   })
-  await scrubMachinePaths(outfile)
+
+  await scrubMachinePaths(staged('lib/client.js'))
+
+  // Type declarations for the `exports.types` entries. esbuild strips types, so
+  // `tsc` emits them separately from the same sources into `lib/types`.
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(import.meta.resolve('typescript/bin/tsc')), '-p', 'tsconfig.build.json', '--declarationDir', staged('lib/types')],
+    { stdio: 'inherit' },
+  )
 }
-
-// Non-TypeScript runtime assets: the SMB/LDAP worker is spawned as a Python
-// script, so it must exist next to the bundles in a packed install. Source
-// checkouts resolve the `src/runtime/` copy instead.
-mkdirSync('lib/runtime/ad', { recursive: true })
-copyFileSync('src/runtime/ad/check_access.py', 'lib/runtime/ad/check_access.py')
-mkdirSync('lib/runtime/embed', { recursive: true })
-for (const worker of ['ov_embed.py', 'cuda_embed.py', 'cuda_qwen.py']) {
-  copyFileSync(`src/runtime/embed/${worker}`, `lib/runtime/embed/${worker}`)
-}
-// OvisOCR3 installer pins. The host bundle reads these next to itself at
-// runtime (`lib/runtime/ocr3/`), so a packed install needs the files copied;
-// source checkouts read the `src/runtime/ocr3/` copies instead.
-mkdirSync('lib/runtime/ocr3', { recursive: true })
-copyFileSync('src/runtime/ocr3/release.json', 'lib/runtime/ocr3/release.json')
-copyFileSync('src/runtime/ocr3/bootstrap.json', 'lib/runtime/ocr3/bootstrap.json')
-
-// Client: the platform modules the shell shares into the frozen module table.
-const clientExternal = [
-  'react',
-  'react/jsx-runtime',
-  'react-dom',
-  'react-dom/client',
-  '@deepseek-ai/cordis',
-  '@deepseek-ai/dsh-client-ui-slots',
-  '@deepseek-ai/dsh-client-web-react',
-  '@deepseek-ai/dsh-client-ui-primitives',
-  '@deepseek-ai/dsh-client-ui-attachment',
-  '@deepseek-ai/dsh-client-schema-form',
-]
-
-await build({
-  entryPoints: ['src/ui/client/index.tsx'],
-  outfile: 'lib/client.js',
-  bundle: true,
-  format: 'cjs',
-  platform: 'browser',
-  target: ['es2020'],
-  sourcemap: true,
-  jsx: 'automatic',
-  external: clientExternal,
-  define: {
-    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-    'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
-  },
-  banner: {
-    js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_ID)}, factory: (require) => {\nvar module = { exports: {} };\n`,
-  },
-  footer: {
-    js: 'return module.exports; } });',
-  },
-  logLevel: 'info',
-})
-
-// Type declarations for the `exports.types` entries. esbuild strips types, so
-// `tsc` emits them separately from the same sources into `lib/types`.
-execFileSync(
-  process.execPath,
-  [fileURLToPath(import.meta.resolve('typescript/bin/tsc')), '-p', 'tsconfig.build.json'],
-  { stdio: 'inherit' },
-)

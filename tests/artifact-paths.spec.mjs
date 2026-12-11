@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest'
+import { absoluteSource, disallowedArtifact, portableBundle, portableSource } from '../scripts/artifact-paths.mjs'
+
+describe('package source names and runtime allowlist', () => {
+  it.each(['/srv/checkout/private/pkg.js', 'file:///opt/other/pkg.js', 'D:\\repo\\lib\\pkg.js', 'file:///D:/repo/pkg.js',
+    '\\\\windows\\share\\pkg.js', '/Users/Some Dev/checkout/pkg.js'])('scrubs source names, bundle comments and CommonJS module names for %s', source => {
+    const result = portableSource(source)
+    expect(result).toMatch(/^external\/[\da-f]{12}\/pkg\.js$/)
+    expect(absoluteSource(result)).toBe(false)
+    const bundle = '  // ' + source + '\n  ' + JSON.stringify(source) + '(exports, module) {\n'
+    const scrubbed = '  // ' + result + '\n  ' + JSON.stringify(result) + '(exports, module) {\n'
+    expect(portableBundle(bundle)).toBe(scrubbed)
+    expect(portableBundle(scrubbed)).toBe(scrubbed)
+  })
+  it('leaves real module-relative sources and string literals alone', () => {
+    expect(portableSource('../../src/tool/index.ts')).toBe('../../src/tool/index.ts')
+    const js = '// src/tool/index.ts\nconst url = "/api/hello"\nconst text = "file:///var/data"'
+    expect(portableBundle(js)).toBe(js)
+  })
+  it('rejects stale runtimes and interpreter caches in both scripts and bundles', () => {
+    const allowed = new Set(['lib/index.js', 'lib/runtime/embed/cuda_embed.py'])
+    for (const path of ['lib/runtime/abandoned.js', 'lib/knowledge/old.mjs', 'scripts/__pycache__/dump', 'scripts/demo.pyc', 'lib/old.js.map']) {
+      expect(disallowedArtifact(path, allowed)).toBe(true)
+    }
+    for (const path of [...allowed, 'lib/types/knowledge/test.d.ts', 'lib/types/test.d.ts.map']) {
+      expect(disallowedArtifact(path, allowed)).toBe(false)
+    }
+  })
+})

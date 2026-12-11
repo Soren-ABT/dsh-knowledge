@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { absoluteSource, disallowedArtifact, portableBundle } from './artifact-paths.mjs'
 
 const REQUIRED_FILES = [
   'CHANGELOG.md',
@@ -20,6 +21,10 @@ const REQUIRED_FILES = [
   'benchmarks/questions.json',
   'benchmarks/corpus/manifest.json',
   'scripts/verify-build-policy.mjs',
+  'scripts/artifact-paths.mjs',
+  'scripts/benchmark-hardware.mjs',
+  'scripts/verify-corpus.mjs',
+  'scripts/compare-hardware.py',
   'scripts/smoke-mineru-local.mjs',
   'scripts/smoke-cuda-embedding.py',
   'docs/mineru-self-hosted.md',
@@ -43,8 +48,8 @@ const REQUIRED_FILES = [
 // reason to reach a consumer. Listing them here means a later change to the
 // `files` allowlist cannot publish them by accident.
 const FORBIDDEN_PREFIXES = ['src/', 'tests/', 'node_modules/', '.git/', '.github/', 'docs/superpowers/', 'docs/issues/', 'docs/images/']
-const FORBIDDEN_FILES = ['lib/knowledge/embed-worker.mjs', 'lib/knowledge/embed-worker.mjs.map', 'lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map',
-  'lib/knowledge/ocr-process.mjs', 'lib/knowledge/ocr-process.mjs.map']
+const bundles = REQUIRED_FILES.filter(file => file.startsWith('lib/') && /\.m?js$/.test(file))
+const allowed = new Set([...REQUIRED_FILES, ...bundles.map(file => `${file}.map`)])
 
 function executable(name) {
   return process.platform === 'win32' ? `${name}.cmd` : name
@@ -106,10 +111,10 @@ async function main() {
     const entry = report[0]
     if (entry?.name !== pkg.name || entry?.version !== pkg.version) errors.push('npm pack metadata differs from package.json')
     const files = new Set((entry?.files ?? []).map(file => String(file.path).replaceAll('\\', '/')))
-    for (const path of REQUIRED_FILES) if (!files.has(path)) errors.push(`packed artifact is missing ${path}`)
+    for (const path of allowed) if (!files.has(path)) errors.push(`packed artifact is missing ${path}`)
     for (const path of files) {
       if (FORBIDDEN_PREFIXES.some(prefix => path.startsWith(prefix))) errors.push(`packed artifact exposes forbidden path ${path}`)
-      if (FORBIDDEN_FILES.includes(path)) errors.push(`packed artifact exposes obsolete runtime ${path}`)
+      if (disallowedArtifact(path, allowed)) errors.push(`packed artifact exposes unexpected output ${path}`)
       if (path.endsWith('.tgz')) errors.push(`packed artifact contains nested tarball ${path}`)
       // A real evaluation set is built from private study material, so only the
       // templates may ship. Keeping one in `scripts/` (which is in `files`) was a
@@ -138,20 +143,18 @@ async function main() {
   }
 
   const workspace = resolve('.').replaceAll('\\', '/')
-  // Derive the emitted bundles from build.mjs instead of listing four by hand: a
-  // new companion bundle used to be outside this check the day it was added. The
-  // assertion below fails loudly if the parse stops finding the entries.
-  const buildSource = await readFile('build.mjs', 'utf8')
-  const emitted = [...buildSource.matchAll(/\['src\/([^']+)',\s*'([^']+)'\]/g)].map(match => match[2])
-  if (emitted.length < 7) errors.push(`build.mjs parse found ${emitted.length} host entries; expected at least 7`)
-  for (const path of [...emitted.map(file => `${file}.map`), 'lib/client.js.map']) {
-    const content = (await readFile(path, 'utf8')).replaceAll('\\', '/')
-    // Both forms: the scrub in build.mjs only recognises Windows drive paths, so a
-    // Linux-built artifact would leak `/home/runner/...` past it, and CI builds on
-    // ubuntu. Check the POSIX shape here as well.
-    if (content.includes(workspace)) errors.push(`${path} contains the build machine workspace path`)
-    if (/\/home\/runner\/|\/Users\/runner\//.test(content)) {
-      errors.push(`${path} contains a CI runner absolute path`)
+  for (const path of bundles) {
+    const [js, data] = await Promise.all([readFile(path, 'utf8'), readFile(path + '.map', 'utf8')])
+    const map = JSON.parse(data)
+    if (!Array.isArray(map.sources) || map.sources.some(absoluteSource) || (map.sourceRoot && absoluteSource(map.sourceRoot))) {
+      errors.push(`${path}.map contains an absolute source path`)
+    }
+    if (portableBundle(js) !== js) errors.push(`${path} contains an absolute module path`)
+    for (const [file, source] of [[path, js], [path + '.map', data]]) {
+      const content = source.replace(/\\+/g, '/')
+      if (content.includes(workspace) || /\/home\/runner\/|\/Users\/runner\//.test(content)) {
+        errors.push(`${file} contains the build machine workspace path`)
+      }
     }
   }
   if (errors.length > 0) throw new Error(errors.join('\n'))

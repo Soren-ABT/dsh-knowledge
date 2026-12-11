@@ -1,5 +1,6 @@
 node_modules/
 lib/
+.kb-build-*/
 *.tsbuildinfo
 *.tgz
 .DS_Store
