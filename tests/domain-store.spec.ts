@@ -1229,6 +1229,9 @@ describe('local-path import source tracking', () => {
     await mkdir(source)
     const domain = fakeDomain()
     let service = await mount(dir, domain)
+    // This HTTP contract checks a specific cursor while the second file is
+    // held. A concurrent rescan is free to start that file before the first.
+    await service.setConfig({ importConcurrency: 1 })
     const route = knowledgeRoute(service)
     if (route.kind !== 'prefix') throw new Error('expected knowledge route')
     const server = createServer((req, res) => { void route.handler(req, res) })

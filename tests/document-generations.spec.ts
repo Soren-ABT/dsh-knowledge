@@ -55,7 +55,7 @@ async function storage(fixture = domainFixture()) {
 describe('generation staging and atomic publication', () => {
   it('reads recovery metadata and artifact pins without decoding staged vectors', async () => {
     const { store } = await storage()
-    const next = { ...document, rawText: 'large candidate body', rawFilePath: 'pending.txt' }
+    const next = { ...nextDocument, rawText: 'large candidate body', rawFilePath: 'pending.txt' }
     await store.stageDocumentGeneration(next, [newChunk])
     const full = vi.spyOn(ChunkDatabase.prototype, 'getStagedDocumentGeneration').mockImplementation(() => { throw new Error('decoded vectors') })
     try {
