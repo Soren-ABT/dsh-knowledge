@@ -55,14 +55,14 @@ allowBuilds:
   sharp: true
 ```
 
-安装 npm 稳定版，或指定当前 beta 版本（示例 0.9.1；以 npm 或本地 tgz 实际发布的版本为准）。把 `<profile>` 换成实际名称，选择一条命令即可。
+安装 npm 稳定版，也可在当前源码版本已发布到 npm 时指定该版本。把 `<profile>` 换成实际名称，选择一条命令即可。
 
 ```sh
 dsh plugin --profile <profile> add dsh-knowledge
-dsh plugin --profile <profile> add dsh-knowledge@0.9.1
+dsh plugin --profile <profile> add dsh-knowledge@0.9.21
 ```
 
-本地测试发布候选包时，运行 `dsh plugin --profile <profile> add ./dsh-knowledge-0.9.1.tgz`。重启 DSH 的 Web 服务并刷新页面。
+本地测试发布候选包时，运行 `dsh plugin --profile <profile> add ./dsh-knowledge-0.9.21.tgz`。重启 DSH 的 Web 服务并刷新页面。
 
 1. 打开侧边栏底部的「知识库」，新建一个库并导入一份熟悉的资料。支持 PDF、Word、PowerPoint、Excel、EPUB、Markdown、HTML、CSV、JSON 和纯文本等格式。
 2. 在「召回测试」中输入资料里的一句话，查看命中段落和相邻原文。关键词检索可直接使用。

@@ -53,14 +53,14 @@ allowBuilds:
   sharp: true
 ```
 
-Choose one command and replace `<profile>` with your profile name. The first installs the npm stable release. The second installs the current beta version (0.9.1 in this checkout; use the version actually published to npm or your local tarball).
+Choose one command and replace `<profile>` with your profile name. The first installs the npm stable release. The second pins the version in this checkout. Use it only if that version has been published.
 
 ```sh
 dsh plugin --profile <profile> add dsh-knowledge
-dsh plugin --profile <profile> add dsh-knowledge@0.9.1
+dsh plugin --profile <profile> add dsh-knowledge@0.9.21
 ```
 
-To try a locally packed release candidate, run `dsh plugin --profile <profile> add ./dsh-knowledge-0.9.1.tgz`. Restart the DSH web service and refresh the page.
+To try a locally packed release candidate, run `dsh plugin --profile <profile> add ./dsh-knowledge-0.9.21.tgz`. Restart the DSH web service and refresh the page.
 
 1. Open **Knowledge** at the bottom of the sidebar. Create a base and import a document you know. Supported formats include PDF, Word, PowerPoint, Excel, EPUB, Markdown, HTML, CSV, JSON, and plain text.
 2. Enter a phrase from the document in **Recall Test**. Inspect the matching passage and its neighbors. Keyword search works immediately.
