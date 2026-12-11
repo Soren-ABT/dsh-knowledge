@@ -9,6 +9,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { Capacity } from './shared-work.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -367,7 +368,7 @@ function ensureLocalWorker(): ChildProcess {
       if (pending !== undefined) {
         localPending.delete(id)
         pending.reject(new Error('local embedding process returned an invalid response envelope'))
-        void terminateLocalWorker(new Error('local embedding process returned an invalid response envelope'))
+        void terminateLocalWorker(new Error('local embedding process returned an invalid response envelope')).catch(reportStopError)
       }
       return
     }
@@ -376,7 +377,7 @@ function ensureLocalWorker(): ChildProcess {
     localPending.delete(message.id)
     if (message.operation !== pending.operation) {
       pending.reject(new Error('local embedding process returned an invalid response operation'))
-      void terminateLocalWorker(new Error('local embedding process returned an invalid response operation'))
+      void terminateLocalWorker(new Error('local embedding process returned an invalid response operation')).catch(reportStopError)
       return
     }
     if (message.ok === false) {
@@ -389,7 +390,7 @@ function ensureLocalWorker(): ChildProcess {
       // embedLocal's "one clean restart" a real restart. A failed `download` is a
       // transport problem and keeps its child (and its resumable staging cache).
       if (pending.operation === 'load' || pending.operation === 'embed') {
-        void terminateLocalWorker(failure)
+        void terminateLocalWorker(failure).catch(reportStopError)
       }
       pending.reject(failure)
       return
@@ -409,7 +410,7 @@ function ensureLocalWorker(): ChildProcess {
     } catch (error) {
       const invalid = error instanceof Error ? error : new Error(String(error))
       pending.reject(invalid)
-      void terminateLocalWorker(invalid)
+      void terminateLocalWorker(invalid).catch(reportStopError)
     }
   })
   const onWorkerFailure = (error: Error): void => {
@@ -491,9 +492,10 @@ function postToWorker(message: unknown): void {
 
 // Interactive queries get their own worker so document-indexing batches can
 // never queue ahead of a search's embedding request.
+const querySlots = new Capacity(1, LOCAL_PROCESS_MAX_PENDING)
 let queryWorker: ChildProcess | null = null
 let queryWorkerModel: string | null = null
-const queryPending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
+const queryPending = new Map<number, { operation: 'embed' | 'load'; count: number; resolve: (value: unknown) => void; reject: (error: Error) => void }>()
 let querySeq = 0
 
 function ensureQueryWorker(): ChildProcess {
@@ -510,14 +512,17 @@ function ensureQueryWorker(): ChildProcess {
     const pending = queryPending.get(record.id)
     if (pending === undefined) return
     queryPending.delete(record.id)
-    const failure = (message as { error?: { message?: string }; ok?: boolean }).error
-    if ((message as { ok?: boolean }).ok === false || failure !== undefined) {
-      pending.reject(new Error(failure?.message ?? 'query embedding failed'))
-    } else {
-      pending.resolve((message as { result?: unknown }).result)
+    try {
+      if (!isLocalEmbedResponse(message) || message.operation !== pending.operation) throw new Error('Invalid query worker reply')
+      if (!message.ok) throw new Error(message.error?.message ?? 'Query embedding failed')
+      pending.resolve(pending.operation === 'embed' ? validateEmbeddingResponse(message, pending.count) : undefined)
+    } catch (error) {
+      pending.reject(error instanceof Error ? error : new Error(String(error)))
+      void disposeQueryWorker().catch(reportStopError)
     }
   })
   const fail = (): void => {
+    if (queryWorker !== child) return
     for (const entry of queryPending.values()) entry.reject(new Error('query embedding process exited'))
     queryPending.clear()
     queryWorker = null
@@ -531,21 +536,22 @@ function ensureQueryWorker(): ChildProcess {
 
 function callQueryWorker(operation: 'load' | 'embed', payload: { modelId: string; texts?: string[]; cacheDir?: string; pooling?: Pooling; revision?: string }): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    if (queryPending.size >= LOCAL_PROCESS_MAX_PENDING) { reject(new Error('query embedding process is busy')); return }
     const child = ensureQueryWorker()
     const id = ++querySeq
-    queryPending.set(id, { resolve, reject })
     const timer = setTimeout(() => {
       queryPending.delete(id)
-      child.kill('SIGKILL')
       reject(new Error('query embedding timed out'))
+      if (queryWorker === child) void disposeQueryWorker().catch(reportStopError)
     }, 180_000)
     timer.unref()
     const settle = (fn: (value: unknown) => void, value: unknown): void => { clearTimeout(timer); fn(value) }
     queryPending.set(id, {
+      operation, count: payload.texts?.length ?? 0,
       resolve: value => settle(resolve, value),
       reject: error => settle(reject, error),
     })
-    child.send({
+    try { child.send({
       protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
       id,
       operation,
@@ -555,18 +561,34 @@ function callQueryWorker(operation: 'load' | 'embed', payload: { modelId: string
       texts: payload.texts,
       pooling: payload.pooling,
       revision: payload.revision,
-    })
+    }, error => {
+      if (error && queryWorker === child) void disposeQueryWorker().catch(reportStopError)
+    }) } catch (error) {
+      queryPending.delete(id); clearTimeout(timer); reject(error)
+      if (queryWorker === child) void disposeQueryWorker().catch(reportStopError)
+    }
   })
 }
 
 /** Embed a search query on a dedicated worker (never queued behind indexing). */
-export async function embedQueryTexts(modelId: string, texts: readonly string[], source?: { cacheDir: string; revision: string }): Promise<number[][]> {
-  const selected = JSON.stringify([modelId, source?.cacheDir, source?.revision])
-  if (queryWorkerModel !== selected) {
-    await callQueryWorker('load', { modelId, ...source })
-    queryWorkerModel = selected
-  }
-  return await callQueryWorker('embed', { modelId, ...source, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
+export async function embedQueryTexts(modelId: string, texts: readonly string[], source?: { cacheDir: string; revision: string }, signal?: AbortSignal): Promise<number[][]> {
+  const release = await querySlots.acquire(1, signal)
+  try {
+    signal?.throwIfAborted()
+    const child = ensureQueryWorker()
+    const abandon = () => { if (queryWorker === child) void disposeQueryWorker().catch(reportStopError) }
+    signal?.addEventListener('abort', abandon, { once: true })
+    try {
+      const selected = JSON.stringify([modelId, source?.cacheDir, source?.revision])
+      if (queryWorkerModel !== selected) {
+        await callQueryWorker('load', { modelId, ...source })
+        signal?.throwIfAborted()
+        queryWorkerModel = selected
+      }
+      return await callQueryWorker('embed', { modelId, ...source, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
+    } catch (error) { signal?.throwIfAborted(); throw error }
+    finally { signal?.removeEventListener('abort', abandon) }
+  } finally { release() }
 }
 
 function callWorker(
@@ -591,7 +613,7 @@ function callWorker(
         localPending.delete(id)
         // An expired active inference could be holding a native session in an
         // unknown state. Destroy only the child, never the DSH host process.
-        void terminateLocalWorker(new Error('local embedding process timed out'))
+        void terminateLocalWorker(new Error('local embedding process timed out')).catch(reportStopError)
         reject(new Error('local embedding process timed out'))
       }, LOCAL_WORKER_REQUEST_TIMEOUT_MS)
       requestTimer.unref?.()
@@ -823,17 +845,32 @@ async function terminateLocalWorker(error: Error): Promise<void> {
   clearIdleTimer()
   failAllPending(error)
   if (worker === null) return
-  const processToStop = worker
-  await new Promise<void>(resolve => {
-    const timer = setTimeout(done, LOCAL_RELEASE_ACK_TIMEOUT_MS)
-    timer.unref?.()
-    function done(): void {
-      clearTimeout(timer)
-      processToStop.removeListener('exit', done)
-      resolve()
-    }
-    processToStop.once('exit', done)
-    try { processToStop.kill('SIGTERM') } catch { done() }
+  await stopChild(worker, 'SIGTERM')
+}
+
+const retiring = new Set<ChildProcess>()
+const stopAttempts = new Map<ChildProcess, Promise<void>>()
+function reportStopError(error: unknown): void { console.warn('knowledge: could not confirm embedding worker exit', String(error)) }
+
+function stopChild(worker: ChildProcess, initial: NodeJS.Signals): Promise<void> {
+  const previous = stopAttempts.get(worker)
+  if (previous) return previous
+  retiring.add(worker)
+  const attempt = stopChildAndWait(worker, initial).then(() => { retiring.delete(worker) }).finally(() => { stopAttempts.delete(worker) })
+  stopAttempts.set(worker, attempt)
+  return attempt
+}
+
+async function stopChildAndWait(worker: ChildProcess, initial: NodeJS.Signals): Promise<void> {
+  if (worker.exitCode != null || worker.signalCode != null) return
+  await new Promise<void>((resolve, reject) => {
+    const escalate = setTimeout(() => { try { worker.kill('SIGKILL') } catch { /* final timer reports failure */ } }, LOCAL_RELEASE_ACK_TIMEOUT_MS)
+    const timeout = setTimeout(() => { cleanup(); reject(new Error('Local embedding worker did not exit')) }, LOCAL_RELEASE_ACK_TIMEOUT_MS * 2)
+    escalate.unref?.(); timeout.unref?.()
+    const cleanup = () => { clearTimeout(escalate); clearTimeout(timeout); worker.removeListener('exit', done) }
+    const done = () => { cleanup(); resolve() }
+    worker.once('exit', done)
+    try { worker.kill(initial) } catch (error) { cleanup(); reject(error) }
   })
 }
 
@@ -852,15 +889,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 /** Terminate the dedicated interactive-query process, if one was started. */
-function disposeQueryWorker(): void {
+async function disposeQueryWorker(): Promise<void> {
   const worker = queryWorker
   queryWorker = null
   queryWorkerModel = null
   for (const entry of queryPending.values()) entry.reject(new Error('query embedding process disposed'))
   queryPending.clear()
-  if (worker !== null) {
-    try { worker.kill('SIGKILL') } catch { /* already gone */ }
-  }
+  if (worker) await stopChild(worker, 'SIGKILL')
 }
 
 /** Gracefully terminate the isolated embedding process during plugin teardown. */
@@ -871,7 +906,8 @@ export async function disposeLocalModelWorker(): Promise<void> {
   for (const load of loads) load.controller.abort(reason)
   // The query worker is a separate child that never idles out; without this it
   // survives plugin teardown (and cache migration) holding a loaded model.
-  disposeQueryWorker()
+  const queryStopped = disposeQueryWorker()
+  await Promise.all([queryStopped, ...[...retiring].map(child => stopChild(child, `SIGKILL`))])
   const worker = localWorker
   if (worker !== null) {
     await withTimeout(callWorker('shutdown', { modelId: localActiveModelId ?? '' }), LOCAL_RELEASE_ACK_TIMEOUT_MS).catch(() => {})

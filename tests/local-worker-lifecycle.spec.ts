@@ -9,7 +9,7 @@ interface ProcessDouble {
   killed: boolean
 }
 
-type ProcessMode = 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
+type ProcessMode = 'hold_load' | 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
 const processState = vi.hoisted(() => ({ instances: [] as ProcessDouble[], mode: 'success' as ProcessMode }))
 
 /** Simulated Windows scanner lock on the staging promotion rename. */
@@ -51,6 +51,7 @@ vi.mock('node:child_process', async () => {
       this.messages.push(message)
       const request = message as { protocolVersion?: number; id?: number; operation?: string; cacheDir?: string; modelId?: string }
       if (request.id !== undefined && request.operation !== undefined) {
+        if (request.operation === 'load' && processState.mode === 'hold_load') return true
         if (request.operation === 'embed' && processState.mode === 'crash_once') {
           processState.mode = 'success'
           queueMicrotask(() => this.emit('exit', 1, 'SIGKILL'))
@@ -243,10 +244,33 @@ describe('local embedding process lifecycle', () => {
   })
 
   it('disposes the dedicated interactive-query process with the model worker', async () => {
-    await embedQueryTexts('test/model', ['query'])
+    await expect(embedQueryTexts('test/model', ['query'])).resolves.toEqual([[1, 0]])
     expect(processState.instances).toHaveLength(1)
     await disposeLocalModelWorker()
     expect(processState.instances[0]?.killed).toBe(true)
+  })
+
+  it('rejects a malformed query vector and recovers on the next request', async () => {
+    processState.mode = 'invalid_vectors'
+    await expect(embedQueryTexts('test/model', ['query'])).rejects.toThrow(/invalid vector/)
+    processState.mode = 'success'
+    await expect(embedQueryTexts('test/model', ['again'])).resolves.toEqual([[1, 0]])
+    expect(processState.instances).toHaveLength(2)
+  })
+
+  it('cancels queued and cold queries without submitting abandoned inference', async () => {
+    processState.mode = 'hold_load'
+    const first = new AbortController(), waiting = new AbortController()
+    const a = embedQueryTexts('test/model', ['cold'], undefined, first.signal)
+    await vi.waitFor(() => expect(processState.instances[0]?.messages).toHaveLength(1))
+    const b = embedQueryTexts('test/model', ['waiting'], undefined, waiting.signal)
+    waiting.abort()
+    await expect(b).rejects.toMatchObject({ name: 'AbortError' })
+    first.abort()
+    await expect(a).rejects.toMatchObject({ name: 'AbortError' })
+    expect(processState.instances[0]!.messages.map(item => (item as { operation: string }).operation)).toEqual(['load'])
+    processState.mode = 'success'
+    await expect(embedQueryTexts('test/model', ['live'])).resolves.toEqual([[1, 0]])
   })
 
   it('promotes a fully probed staging download without overwriting the final cache mid-download', async () => {

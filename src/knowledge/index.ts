@@ -755,7 +755,7 @@ export class KnowledgeService extends Service {
       if (!identity) { this.cpuBindings.delete(root); return undefined }
       const source = { cacheDir: cache, revision: identity.identity }
       const runtime: EmbeddingRuntime = { ...identity, embed: (texts, priority, cancel) => priority === 'query'
-        ? embedQueryTexts(model, texts, source) : embedLocal(model, texts, cancel, source) }
+        ? embedQueryTexts(model, texts, source, cancel) : embedLocal(model, texts, cancel, source) }
       this.cpuBindings.set(root, runtime)
       return runtime
     })
