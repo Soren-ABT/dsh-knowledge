@@ -70,6 +70,7 @@ import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
+import { Capacity, SharedResources } from './shared-work.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { CitationLineIndex, citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
@@ -583,14 +584,15 @@ export class KnowledgeService extends Service {
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
   private readonly citationPageTextPending = new Map<string, Promise<(PdfPageText & { pageCount: number }) | undefined>>()
-  private readonly citationImagePending = new Map<string, Promise<PdfPageImage | undefined>>()
+  private readonly citationImagePending = new SharedResources<PdfPageImage | undefined>()
   // Cache the recognized page, not a chunk-specific highlight: two chunks on
   // the same scanned page must not inherit each other's boxes.
   private readonly citationOcr = new Map<string, { at: number; page: OcrPage }>()
-  private readonly citationOcrPending = new Map<string, Promise<OcrPage | undefined>>()
+  private readonly citationOcrPending = new SharedResources<OcrPage | undefined>()
   private activeCitationScans = 0
-  private activeRawReads = 0
-  private readonly rawReadWaiters: Array<() => void> = []
+  private readonly rawReadSlots = new Capacity(2, 32)
+  private readonly citationSources = new SharedResources<{ bytes: Uint8Array; pageCount: number } | undefined>()
+  private readonly recentCitationSources = new Map<string, { at: number; bytes: Uint8Array; pageCount: number }>()
 
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
@@ -6540,20 +6542,33 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /**
-   * Render one PDF page for the original-document sidebar. View-time only:
-   * no ingestion code calls this, and the PNG is cached per document revision.
-   */
-  /** Limit concurrent raw-source reads from the citation viewer. */
-  private async acquireRawRead(): Promise<void> {
-    if (this.activeRawReads < 2) { this.activeRawReads += 1; return }
-    await new Promise<void>(resolve => { this.rawReadWaiters.push(resolve) })
-  }
-
-  private releaseRawRead(): void {
-    const next = this.rawReadWaiters.shift()
-    if (next !== undefined) next()
-    else this.activeRawReads = Math.max(0, this.activeRawReads - 1)
+  /** Share bytes and the page count through the last render using them.
+   * Keep up to two small recent PDFs for the next viewport request. */
+  private withCitationPdf<R>(id: string, revision: string, signal: AbortSignal | undefined,
+    use: (source: { bytes: Uint8Array; pageCount: number } | undefined) => R | Promise<R>): Promise<R> {
+    const key = id + ':' + revision
+    const prune = () => pruneBoundedCache(this.recentCitationSources, entry => entry.bytes.byteLength,
+      { maxEntries: 2, maxBytes: 32 * 1024 * 1024, ttlMs: 20_000 })
+    return this.citationSources.with(key, signal, async owner => {
+      const release = await this.rawReadSlots.acquire(1, owner)
+      try {
+        owner.throwIfAborted()
+        this.assertCitationRevision(id, revision)
+        prune()
+        const cached = this.recentCitationSources.get(key)
+        if (cached) { cached.at = Date.now(); return { value: cached, release } }
+        const raw = await this.getRawFile(id, owner)
+        owner.throwIfAborted()
+        if (!raw || !isPdfBytes(raw.bytes)) return { value: undefined, release }
+        let pageCount: number
+        try { pageCount = await pdfPageCount(raw.bytes) } catch { return { value: undefined, release } }
+        owner.throwIfAborted()
+        this.assertCitationRevision(id, revision)
+        const source = { at: Date.now(), bytes: raw.bytes, pageCount }
+        if (source.bytes.byteLength <= 32 * 1024 * 1024) { this.recentCitationSources.set(key, source); prune() }
+        return { value: source, release }
+      } catch (error) { release(); throw error }
+    }, use)
   }
 
   getCitationText(documentId: string, options: {
@@ -6591,7 +6606,7 @@ export class KnowledgeService extends Service {
     if (citationRevision(current) !== revision) throw new ConflictError('This source changed. Reload the citation.')
   }
 
-  async getDocumentPageImage(documentId: string, pageIndex: number, expectedRevision?: string): Promise<PdfPageImage | undefined> {
+  async getDocumentPageImage(documentId: string, pageIndex: number, expectedRevision?: string, signal?: AbortSignal): Promise<PdfPageImage | undefined> {
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) return undefined
     const revision = citationRevision(document)
@@ -6599,53 +6614,26 @@ export class KnowledgeService extends Service {
     // Revisiting a page must not read or parse the PDF again. The requested
     // index is safe to use as a fast key; an out-of-range page simply misses.
     const earlyKey = `${documentId}:${revision}:${pageIndex}`
+    signal?.throwIfAborted()
     const early = this.citationPageImages.get(earlyKey)
     if (early !== undefined) { early.at = Date.now(); return early.image }
-    // Read the PDF for this render but do not retain it: the rendered page
-    // cache makes scrolling cheap, and a large source PDF must not be pinned in
-    // memory for every document the sidebar has viewed.
-    await this.acquireRawRead()
-    let raw: Awaited<ReturnType<KnowledgeService['getRawFile']>>
-    try { raw = await this.getRawFile(documentId) } finally { this.releaseRawRead() }
-    if (raw === undefined || !isPdfBytes(raw.bytes)) return undefined
-    let pageCount: number
-    try {
-      pageCount = await pdfPageCount(raw.bytes)
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: invalid PDF for ${documentId}: ${error instanceof Error ? error.message : String(error)}`)
-      return undefined
-    }
-    if (!validPageIndex(pageIndex, pageCount)) return undefined
-    this.assertCitationRevision(documentId, revision)
-    const key = earlyKey
-    const cached = this.citationPageImages.get(key)
-    if (cached !== undefined) { cached.at = Date.now(); return cached.image }
-    const pending = this.citationImagePending.get(key)
-    if (pending !== undefined) {
-      const image = await pending
-      this.assertCitationRevision(documentId, revision)
-      return image
-    }
-    const work = (async (): Promise<PdfPageImage | undefined> => {
-      try {
-        return await renderPdfPage(raw.bytes, pageIndex)
-      } catch (error) {
-        this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
-        return undefined
-      }
-    })()
-    this.citationImagePending.set(key, work)
-    try {
-      const image = await work
-      this.assertCitationRevision(documentId, revision)
-      if (image !== undefined) {
-        this.citationPageImages.set(key, { at: Date.now(), image })
+    const image = await this.citationImagePending.run(earlyKey, signal, async owner =>
+      this.withCitationPdf(documentId, revision, owner, async source => {
+        if (!source || !validPageIndex(pageIndex, source.pageCount)) return undefined
+        let page: PdfPageImage
+        try { page = await renderPdfPage(source.bytes, pageIndex, owner) } catch (error) {
+          owner.throwIfAborted()
+          this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
+          return undefined
+        }
+        owner.throwIfAborted()
+        this.assertCitationRevision(documentId, revision)
+        this.citationPageImages.set(earlyKey, { at: Date.now(), image: page })
         this.pruneCitationImages()
-      }
-      return image
-    } finally {
-      this.citationImagePending.delete(key)
-    }
+        return page
+      }))
+    this.assertCitationRevision(documentId, revision)
+    return image
   }
 
   /**
@@ -6653,7 +6641,7 @@ export class KnowledgeService extends Service {
    * for the client overlay, or an honest scan/no-match state. Text extraction
    * and matching happen only when a citation is opened.
    */
-  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, quote?: string): Promise<{
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, quote?: string, signal?: AbortSignal): Promise<{
     kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
     page: number
     pageCount: number
@@ -6675,153 +6663,154 @@ export class KnowledgeService extends Service {
     const wanted = quote !== undefined && quote.trim() !== '' ? quote.trim().slice(0, 2_000) : chunkText
     const spanPage = chunk?.docId === documentId ? chunk.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex : undefined
     const requested = pageIndex ?? spanPage ?? 0
-    await this.acquireRawRead()
-    let raw: Awaited<ReturnType<KnowledgeService['getRawFile']>>
-    try { raw = await this.getRawFile(documentId) } finally { this.releaseRawRead() }
-    if (raw === undefined || !isPdfBytes(raw.bytes)) {
-      return {
-        kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
-        reason: 'The original file is not a PDF. The Markdown view highlights the cited passage.',
-      }
-    }
     const revision = citationRevision(document)
-    this.assertCitationRevision(documentId, revision)
-    const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
-      const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
-      const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
-      const pendingFor = new Array<Promise<(PdfPageText & { pageCount: number }) | undefined> | undefined>(pages.length)
-      const missing = new Map<number, number[]>()
-      for (let index = 0; index < pages.length; index += 1) {
-        const page = pages[index]!
-        const cached = this.citationPageTexts.get(keyOf(page))
-        if (cached !== undefined) { cached.at = Date.now(); results[index] = cached.page; continue }
-        const pending = this.citationPageTextPending.get(keyOf(page))
-        if (pending !== undefined) {
-          // A page another request already failed to load must resolve to
-          // undefined here, never reject this citation view into an HTTP 500.
-          pendingFor[index] = pending.then(value => value, () => undefined)
-          continue
+    return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
+      if (!raw) {
+        return {
+          kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
+          reason: 'The original file is not a PDF. The Markdown view highlights the cited passage.',
         }
-        const slots = missing.get(page)
-        if (slots === undefined) missing.set(page, [index])
-        else slots.push(index)
       }
-      if (missing.size > 0) {
-        const unique = [...missing.keys()]
-        const unavailable = (error?: unknown): Array<undefined> => {
-          if (error !== undefined) {
-            this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${unique.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
+      this.assertCitationRevision(documentId, revision)
+      const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
+        signal?.throwIfAborted()
+        const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
+        const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
+        const pendingFor = new Array<Promise<(PdfPageText & { pageCount: number }) | undefined> | undefined>(pages.length)
+        const missing = new Map<number, number[]>()
+        for (let index = 0; index < pages.length; index += 1) {
+          const page = pages[index]!
+          const cached = this.citationPageTexts.get(keyOf(page))
+          if (cached !== undefined) { cached.at = Date.now(); results[index] = cached.page; continue }
+          const pending = this.citationPageTextPending.get(keyOf(page))
+          if (pending !== undefined) {
+            // A page another request already failed to load must resolve to
+            // undefined here, never reject this citation view into an HTTP 500.
+            pendingFor[index] = pending.then(value => value, () => undefined)
+            continue
           }
-          return unique.map(() => undefined)
+          const slots = missing.get(page)
+          if (slots === undefined) missing.set(page, [index])
+          else slots.push(index)
         }
-        const batch = Promise.resolve().then(() => readPdfPagesText(raw.bytes, unique)).then(loaded => loaded, error => unavailable(error))
-        unique.forEach((page, index) => {
-          const promise = batch.then(loaded => loaded[index])
-          this.citationPageTextPending.set(keyOf(page), promise)
-          const observed = promise.finally(() => {
-            if (this.citationPageTextPending.get(keyOf(page)) === promise) this.citationPageTextPending.delete(keyOf(page))
+        if (missing.size > 0) {
+          const unique = [...missing.keys()]
+          const unavailable = (error?: unknown): Array<undefined> => {
+            if (error !== undefined) {
+              this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${unique.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
+            }
+            return unique.map(() => undefined)
+          }
+          const batch = Promise.resolve().then(() => readPdfPagesText(raw.bytes, unique)).then(loaded => loaded, error => unavailable(error))
+          unique.forEach((page, index) => {
+            const promise = batch.then(loaded => loaded[index])
+            this.citationPageTextPending.set(keyOf(page), promise)
+            const observed = promise.finally(() => {
+              if (this.citationPageTextPending.get(keyOf(page)) === promise) this.citationPageTextPending.delete(keyOf(page))
+            })
+            void observed.catch(() => undefined)
+            for (const slot of missing.get(page)!) pendingFor[slot] = promise
           })
-          void observed.catch(() => undefined)
-          for (const slot of missing.get(page)!) pendingFor[slot] = promise
-        })
-        const loaded = await batch
-        unique.forEach((page, index) => {
-          const text = loaded[index]
-          if (text === undefined) return
-          this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
-        })
-        this.pruneCitationTexts()
-      }
-      const resolved = await Promise.all(pendingFor.map(promise => promise ?? Promise.resolve(undefined)))
-      return pages.map((_page, index) => results[index] ?? resolved[index])
-    }
-    const first = (await loadMany([requested]))[0]
-    if (first === undefined) {
-      return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
-    }
-    let page = Math.max(0, Math.min(first.pageCount - 1, requested))
-    let match: CitationMatch = matchCitation(first, wanted)
-    // A scanned body can share a page with a native footer. Prefer a
-    // verified OCR hit on the cited page to a repeated quote elsewhere.
-    const knownPage = pageIndex !== undefined || spanPage !== undefined || first.pageCount === 1
-    const tryKnown = knownPage && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
-    const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!) : undefined
-    const onScan = !!located?.boxes.length
-    // Only an initial citation click (no explicit page) searches other pages.
-    // Explicit page links should never snap back to a different match.
-    if (!onScan && pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
-      // Search outward from the cited page in both directions, nearest page
-      // first, under one total budget (the current page counts toward it).
-      const limit = Math.min(first.pageCount, 200)
-      const order: number[] = []
-      for (let step = 1; order.length < limit - 1 && step < first.pageCount; step += 1) {
-        const forward = page + step
-        if (forward < first.pageCount) order.push(forward)
-        if (order.length >= limit - 1) break
-        const backward = page - step
-        if (backward >= 0) order.push(backward)
-      }
-      // Load a few pages at a time, check them, and yield to the event loop.
-      // Opening every candidate at once blocks other requests and mupdf work
-      // cannot be preempted once a batch is in flight.
-      const batchSize = 8
-      const scanDeadline = Date.now() + 4_000
-      let timedOut = false
-      this.activeCitationScans += 1
-      try {
-        for (let start = 0; start < order.length && match.kind !== 'match'; start += batchSize) {
-          if (Date.now() >= scanDeadline) { timedOut = true; break }
-          const batch = order.slice(start, start + batchSize)
-          const texts = await loadMany(batch)
-          for (let index = 0; index < batch.length; index += 1) {
-            const text = texts[index]
-            if (text === undefined) continue
-            const found = matchCitation(text, wanted)
-            if (found.kind === 'match') { page = batch[index]!; match = found; break }
-          }
-          if (match.kind !== 'match' && start + batchSize < order.length) {
-            await new Promise<void>(resolve => setImmediate(resolve))
-          }
+          const loaded = await batch
+          unique.forEach((page, index) => {
+            const text = loaded[index]
+            if (text === undefined) return
+            this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
+          })
+          this.pruneCitationTexts()
         }
-      } finally {
-        this.activeCitationScans = Math.max(0, this.activeCitationScans - 1)
+        const resolved = await Promise.all(pendingFor.map(promise => promise ?? Promise.resolve(undefined)))
+        signal?.throwIfAborted()
+        return pages.map((_page, index) => results[index] ?? resolved[index])
       }
-      if (match.kind !== 'match' && timedOut) {
-        match = { ...match, reason: `The page scan reached its 4-second budget before finding the passage. Scroll to inspect the document.` }
-      } else if (match.kind !== 'match' && first.pageCount > limit) {
-        match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Scroll to inspect the rest.` }
+      const first = (await loadMany([requested]))[0]
+      if (first === undefined) {
+        return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
       }
-    }
-    let boxes = match.boxes
-    let reason = match.reason
-    let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
-    if ((onScan || match.kind === 'scan' || (knownPage && match.kind === 'no-match')) && wanted !== undefined) {
-      const ocr = tryKnown ? located : this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted)
-      if (ocr !== undefined && ocr.boxes.length > 0) {
-        boxes = ocr.boxes
-        source = 'ocr'
-        reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
-      } else {
-        reason = this.processingGate.paused
-          ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
-          : 'The cited passage could not be located on this page. Scroll the document or use the extracted text.'
+      let page = Math.max(0, Math.min(first.pageCount - 1, requested))
+      let match: CitationMatch = matchCitation(first, wanted)
+      // A scanned body can share a page with a native footer. Prefer a
+      // verified OCR hit on the cited page to a repeated quote elsewhere.
+      const knownPage = pageIndex !== undefined || spanPage !== undefined || first.pageCount === 1
+      const tryKnown = knownPage && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
+      const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!, signal) : undefined
+      const onScan = !!located?.boxes.length
+      // Only an initial citation click (no explicit page) searches other pages.
+      // Explicit page links should never snap back to a different match.
+      if (!onScan && pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
+        // Search outward from the cited page in both directions, nearest page
+        // first, under one total budget (the current page counts toward it).
+        const limit = Math.min(first.pageCount, 200)
+        const order: number[] = []
+        for (let step = 1; order.length < limit - 1 && step < first.pageCount; step += 1) {
+          const forward = page + step
+          if (forward < first.pageCount) order.push(forward)
+          if (order.length >= limit - 1) break
+          const backward = page - step
+          if (backward >= 0) order.push(backward)
+        }
+        // Load a few pages at a time, check them, and yield to the event loop.
+        // Opening every candidate at once blocks other requests and mupdf work
+        // cannot be preempted once a batch is in flight.
+        const batchSize = 8
+        const scanDeadline = Date.now() + 4_000
+        let timedOut = false
+        this.activeCitationScans += 1
+        try {
+          for (let start = 0; start < order.length && match.kind !== 'match'; start += batchSize) {
+            if (Date.now() >= scanDeadline) { timedOut = true; break }
+            const batch = order.slice(start, start + batchSize)
+            const texts = await loadMany(batch)
+            for (let index = 0; index < batch.length; index += 1) {
+              const text = texts[index]
+              if (text === undefined) continue
+              const found = matchCitation(text, wanted)
+              if (found.kind === 'match') { page = batch[index]!; match = found; break }
+            }
+            if (match.kind !== 'match' && start + batchSize < order.length) {
+              await new Promise<void>(resolve => setImmediate(resolve))
+            }
+          }
+        } finally {
+          this.activeCitationScans = Math.max(0, this.activeCitationScans - 1)
+        }
+        if (match.kind !== 'match' && timedOut) {
+          match = { ...match, reason: `The page scan reached its 4-second budget before finding the passage. Scroll to inspect the document.` }
+        } else if (match.kind !== 'match' && first.pageCount > limit) {
+          match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Scroll to inspect the rest.` }
+        }
       }
-    }
-    const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
-    const result = {
-      kind: source === 'ocr' || match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
-      page,
-      pageCount: first.pageCount,
-      width: finalPage.width,
-      height: finalPage.height,
-      boxes,
-      ...(reason === undefined ? {} : { reason }),
-      ...(source === undefined ? {} : { source }),
-      revision,
-      imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}&revision=${revision}`,
-    }
-    this.assertCitationRevision(documentId, revision)
-    return result
+      let boxes = match.boxes
+      let reason = match.reason
+      let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
+      if ((onScan || match.kind === 'scan' || (knownPage && match.kind === 'no-match')) && wanted !== undefined) {
+        const ocr = tryKnown ? located : this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted, signal)
+        if (ocr !== undefined && ocr.boxes.length > 0) {
+          boxes = ocr.boxes
+          source = 'ocr'
+          reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
+        } else {
+          reason = this.processingGate.paused
+            ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
+            : 'The cited passage could not be located on this page. Scroll the document or use the extracted text.'
+        }
+      }
+      const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
+      const result = {
+        kind: source === 'ocr' || match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
+        page,
+        pageCount: first.pageCount,
+        width: finalPage.width,
+        height: finalPage.height,
+        boxes,
+        ...(reason === undefined ? {} : { reason }),
+        ...(source === undefined ? {} : { source }),
+        revision,
+        imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}&revision=${revision}`,
+      }
+      this.assertCitationRevision(documentId, revision)
+      return result
+    })
   }
 
   /**
@@ -6833,6 +6822,7 @@ export class KnowledgeService extends Service {
     page: number,
     revision: string,
     chunkText: string,
+    signal?: AbortSignal,
   ): Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined> {
     // Key on the installed selection tesseract will actually run, not on the
     // requested script: a host with only `eng` recognizes both an English and
@@ -6840,44 +6830,35 @@ export class KnowledgeService extends Service {
     // traineddata is installed the selection differs and the CJK quote gets its
     // own recognition (the selection is included in the returned OcrPage too).
     const epoch = this.processingGate.signal
+    signal?.throwIfAborted()
     const languages = await selectedTesseractLanguages(chunkText)
+    signal?.throwIfAborted()
     const key = `${documentId}:${revision}:${page}:${languages.join('+')}`
     const cached = this.citationOcr.get(key)
     if (cached !== undefined) {
       cached.at = Date.now()
       return { boxes: matchOcrCitation(cached.page, chunkText), width: cached.page.width, height: cached.page.height }
     }
-    const pending = this.citationOcrPending.get(key)
-    if (pending !== undefined) {
-      const pageResult = await pending
-      return pageResult === undefined
-        ? undefined
-        : { boxes: matchOcrCitation(pageResult, chunkText), width: pageResult.width, height: pageResult.height }
-    }
-    const work = (async () => {
+    const pageResult = await this.citationOcrPending.run(key, signal, async owner => {
+      const combined = AbortSignal.any([epoch, owner])
       try {
-        const image = await this.getDocumentPageImage(documentId, page, revision)
-        if (image === undefined) return undefined
-        const ocr = await ocrPageWords(image.png, chunkText, languages, epoch)
-        if (ocr === undefined) return undefined
+        if (combined.aborted) return undefined
+        const image = await this.getDocumentPageImage(documentId, page, revision, combined)
+        if (!image || combined.aborted) return undefined
+        const ocr = await ocrPageWords(image.png, chunkText, languages, combined)
+        if (!ocr || combined.aborted) return undefined
         this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()
         return ocr
       } catch (error) {
-        // Capacity pressure is a caller-visible retry signal (429), not a
-        // reason to pretend this page has no OCR boxes.
+        owner.throwIfAborted()
+        if (epoch.aborted) return undefined
         if (error instanceof OcrCapacityError) throw error
         this.ctx.logger.warn(`knowledge: OCR citation boxes failed for ${documentId} page ${page}: ${error instanceof Error ? error.message : String(error)}`)
         return undefined
       }
-    })()
-    this.citationOcrPending.set(key, work)
-    try {
-      const pageResult = await work
-      return pageResult === undefined
-        ? undefined
-        : { boxes: matchOcrCitation(pageResult, chunkText), width: pageResult.width, height: pageResult.height }
-    } finally { this.citationOcrPending.delete(key) }
+    })
+    return !pageResult ? undefined : { boxes: matchOcrCitation(pageResult, chunkText), width: pageResult.width, height: pageResult.height }
   }
 
   private pruneCitationOcr(): void {
@@ -6907,7 +6888,7 @@ export class KnowledgeService extends Service {
   /** Drop every cached view of a document (delete or a new revision). */
   private evictCitationCaches(documentId: string): void {
     const prefix = `${documentId}:`
-    for (const map of [this.citationLines, this.citationPageTexts, this.citationPageImages, this.citationOcr]) {
+    for (const map of [this.recentCitationSources, this.citationLines, this.citationPageTexts, this.citationPageImages, this.citationOcr]) {
       for (const key of map.keys()) {
         if (key.startsWith(prefix)) map.delete(key)
       }
@@ -6915,12 +6896,13 @@ export class KnowledgeService extends Service {
   }
 
   /** Original source bytes of a file document (for the download route). */
-  async getRawFile(id: string): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
+  async getRawFile(id: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined || doc.rawFilePath === undefined) return undefined
     const fileName = doc.fileName ?? doc.title
-    const bytes = await store.raw?.read(doc.rawFilePath)
+    const bytes = await store.raw?.read(doc.rawFilePath, signal)
+    signal?.throwIfAborted()
     if (bytes !== null && bytes !== undefined) {
       return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
     }
@@ -7253,14 +7235,14 @@ export class KnowledgeService extends Service {
     return () => policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, store.getDocument(id))
   }
 
-  async canAccessDocument(user: SessionUser | undefined, documentId: string): Promise<boolean> {
+  async canAccessDocument(user: SessionUser | undefined, documentId: string, signal?: AbortSignal): Promise<boolean> {
     const store = this.requireStore()
     const document = store.getDocument(documentId)
     if (document === undefined) return false
-    if (!(user ? await this.canAccessBase(user, document.baseId) : this.baseVisibleToService(document.baseId))) return false
+    if (!(user ? await this.canAccessBase(user, document.baseId, signal) : this.baseVisibleToService(document.baseId))) return false
     if (this.authMode !== 'ad') return true
     const policy = accessPolicy(store.getBase(document.baseId))
-    return (await this.access.allowedRows(user, [document])).has(documentId)
+    return (await this.access.allowedRows(user, [document], signal)).has(documentId)
       && policy === accessPolicy(store.getBase(document.baseId))
       && samePublication(document, store.getDocument(documentId))
   }

@@ -1,3 +1,4 @@
+import { Capacity } from './shared-work.js'
 /**
  * PDF page rendering and citation-box matching for the original-document
  * viewer. Runs at view time only: ingestion never calls this module, so the
@@ -174,35 +175,14 @@ export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number
 }
 
 /** Render one page at 1.5x for the sidebar image. */
-let activeRenders = 0
-const renderWaiters: Array<() => void> = []
-const MAX_RENDER_WAITERS = 8
+const renderSlots = new Capacity(2, 8, () => new Error('too many page renders queued (8); try again when a page finishes'))
 
-async function acquireRenderSlot(): Promise<void> {
-  // Cap concurrent page rasterization: each large page holds a substantial
-  // RGB buffer, and several sidebar tabs can request images at once. A woken
-  // waiter receives the slot from release() rather than incrementing again,
-  // so the cap cannot leak to 3 during hand-off.
-  if (activeRenders < 2) { activeRenders += 1; return }
-  if (renderWaiters.length >= MAX_RENDER_WAITERS) {
-    throw new Error(`too many page renders queued (${MAX_RENDER_WAITERS}); try again when a page finishes`)
-  }
-  await new Promise<void>(resolve => { renderWaiters.push(resolve) })
-}
-
-function releaseRenderSlot(): void {
-  const next = renderWaiters.shift()
-  if (next !== undefined) next()
-  else activeRenders = Math.max(0, activeRenders - 1)
-}
-
-export async function renderPdfPage(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
-  await acquireRenderSlot()
+export async function renderPdfPage(bytes: Uint8Array, pageIndex: number, signal?: AbortSignal): Promise<PdfPageImage> {
+  const release = await renderSlots.acquire(1, signal)
   try {
+    signal?.throwIfAborted()
     return await renderPdfPageUnlocked(bytes, pageIndex)
-  } finally {
-    releaseRenderSlot()
-  }
+  } finally { release() }
 }
 
 const MAX_PAGE_PIXELS = 12_000_000

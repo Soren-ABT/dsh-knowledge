@@ -469,14 +469,14 @@ function requireExistingGroup(service: KnowledgeService, user: SessionUser, grou
   }
 }
 
-async function canAccessDocument(service: KnowledgeService, user: SessionUser, documentId: string): Promise<boolean> {
+async function canAccessDocument(service: KnowledgeService, user: SessionUser, documentId: string, signal?: AbortSignal): Promise<boolean> {
   if (typeof service.canAccessDocument !== 'function') return true
-  return service.canAccessDocument(user, documentId)
+  return service.canAccessDocument(user, documentId, signal)
 }
 
-async function canAccessBase(service: KnowledgeService, user: SessionUser, baseId: string): Promise<boolean> {
+async function canAccessBase(service: KnowledgeService, user: SessionUser, baseId: string, signal?: AbortSignal): Promise<boolean> {
   if (typeof service.canAccessBase !== 'function') return true
-  return service.canAccessBase(user, baseId)
+  return service.canAccessBase(user, baseId, signal)
 }
 
 async function filterDocuments<T extends { id: string }>(service: KnowledgeService, user: SessionUser, documents: readonly T[]): Promise<T[]> {
@@ -646,7 +646,7 @@ async function route(
     const visibleSettings = async () => {
       const ids = service.getEnabledBaseIds()
       const enabledBaseIds = authModeOf(service) !== 'ad' ? ids : (await Promise.all(ids.map(async id =>
-        await canAccessBase(service, user, id) ? id : undefined))).filter(id => id !== undefined)
+        await canAccessBase(service, user, id, disconnect) ? id : undefined))).filter(id => id !== undefined)
       return { enabled: service.isEnabled(), enabledBaseIds }
     }
     if (method === 'GET') return visibleSettings()
@@ -775,7 +775,7 @@ async function route(
     if (baseId === null || baseId === '') throw new InvalidRequestError('pipeline requires a baseId query parameter')
     // Progress carries document titles, file names and counts: a base the
     // caller cannot read must answer exactly like a missing one.
-    if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+    if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
     return service.pipelineSnapshot(baseId, user)
   }
 
@@ -793,7 +793,7 @@ async function route(
     if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return jobs
     const visible = new Set<string>()
     for (const baseId of new Set(jobs.map(job => job.baseId))) {
-      if (await canAccessBase(service, user, baseId)) visible.add(baseId)
+      if (await canAccessBase(service, user, baseId, disconnect)) visible.add(baseId)
     }
     return jobs
       .filter(job => visible.has(job.baseId))
@@ -936,7 +936,7 @@ async function route(
     if (method === 'GET') {
       const job = service.directoryImportStatus(jobId)
       // A job records the file names and failures of its base.
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('import job not found')
+      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('import job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
       return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
         cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
@@ -944,7 +944,7 @@ async function route(
     if (segments[2] === 'cancel' && method === 'POST') {
       const job = service.directoryImportStatus(jobId)
       // Same visibility rule as the status route: a job belongs to its base.
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('import job not found')
+      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('import job not found')
       await service.cancelDirectoryImport(jobId)
       return { cancelled: true }
     }
@@ -956,7 +956,7 @@ async function route(
     const jobId = segments[1]
     if (method === 'GET') {
       const job = service.reindexJobStatus(jobId)
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId))) throw new NotFoundError('reindex job not found')
+      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('reindex job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
       return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
         cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
@@ -975,7 +975,7 @@ async function route(
       if (method === 'GET') {
         const baseId = service.getDefaultBaseId()
         // A reader must not learn about a default base their account cannot read.
-        if (baseId !== undefined && !(await canAccessBase(service, user, baseId))) {
+        if (baseId !== undefined && !(await canAccessBase(service, user, baseId, disconnect))) {
           return { baseId: null, base: null }
         }
         if (baseId === undefined) return { baseId: null, base: null }
@@ -998,7 +998,7 @@ async function route(
         throw new InvalidRequestError('nameHint must be a string')
       }
       const resolved = await service.ensureDefaultBase(body.nameHint as string | undefined)
-      if (!await canAccessBase(service, user, resolved.base.id)) throw new NotFoundError('knowledge base not found')
+      if (!await canAccessBase(service, user, resolved.base.id, disconnect)) throw new NotFoundError('knowledge base not found')
       const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === resolved.base.id)
       if (!summary) throw new NotFoundError('knowledge base not found')
       return {
@@ -1129,7 +1129,7 @@ async function route(
       return undefined
     }
     if (segments.length === 4 && segments[2] === 'sharepoint') {
-      if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+      if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
       if (segments[3] === 'status' && method === 'GET') {
         const status = service.sharePointStatus(baseId)
         if (user.permissions.includes('settings')) return status
@@ -1152,11 +1152,11 @@ async function route(
     }
     if (segments.length === 3) {
       if (segments[2] === 'stats' && method === 'GET') {
-        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+        if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         return service.statsForUser(baseId, user)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
-        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+        if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         const damagedOnly = typeof body === 'object' && body !== null && (body as { damagedOnly?: unknown }).damagedOnly === true
         return service.startReindexBase(baseId, { damagedOnly })
       }
@@ -1164,7 +1164,7 @@ async function route(
         if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, baseId)) {
           throw new AuthError(403, 'forbidden', 'You can only add files to your own private base')
         }
-        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+        if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         const bodyRequest = body as Partial<AddFilesRequest>
         // A malformed body is a client mistake, not a missing endpoint: returning
         // `undefined` here fell through to the "no route" 404, which sends the
@@ -1241,7 +1241,7 @@ async function route(
         // Restore re-embeds every document and copies its raw bytes into a new
         // base, so it reads the source: a base the caller cannot read must not
         // be restorable (private bases are owner-only).
-        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+        if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         const config = typeof body.config === 'object' && body.config !== null
           ? body.config as BaseConfig
           : undefined
@@ -1251,7 +1251,7 @@ async function route(
         // `sync` is deployment-wide; the base still has to be visible to this
         // account, so a sync operator cannot write into another user's private
         // base by guessing its id.
-        if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+        if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         const path = await service.authorizedImportPath(user, baseId, typeof body.path === 'string' ? body.path : '')
         const start = (): unknown => {
           // Persist the importer on every created document. usageOverview
@@ -1288,7 +1288,7 @@ async function route(
       }
       if (segments[2] === 'documents') {
         if (method === 'GET') {
-          if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+          if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
           const documents = await filterDocuments(service, user, service.listDocuments(baseId))
           // Absolute source paths are server layout, not reader information.
           if (user.permissions.includes('settings')) return documents
@@ -1300,7 +1300,7 @@ async function route(
             ? { ...doc, childCount: counts.get(doc.id) ?? 0 } : doc, user))
         }
         if (method === 'POST') {
-          if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
+          if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
           if (typeof body.url === 'string') {
             return service.addUrlDocument({
               baseId,
@@ -1355,13 +1355,13 @@ async function route(
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
-      for (const id of ids) if (!(await canAccessDocument(service, user, id))) throw new NotFoundError('document not found')
+      for (const id of ids) if (!(await canAccessDocument(service, user, id, disconnect))) throw new NotFoundError('document not found')
       return service.reindexDocuments(ids)
     }
     const documentId = segments[1]
     // Citations, chunk previews, evidence and the original file all flow
     // through here: a document the user may not read does not exist for them.
-    if (method !== 'DELETE' && !(await canAccessDocument(service, user, documentId))) {
+    if (method !== 'DELETE' && !(await canAccessDocument(service, user, documentId, disconnect))) {
       throw new NotFoundError('document not found')
     }
     if (segments.length === 4 && segments[2] === 'artifacts' && method === 'GET') {
@@ -1452,11 +1452,11 @@ async function route(
         }
         const page = strictIntQuery(query, 'page', 0, 100_000)
         const quote = query.get('quote') ?? undefined
-        return service.getCitationView(documentId, chunkId, page, quote)
+        return service.getCitationView(documentId, chunkId, page, quote, disconnect)
       }
       if (segments[2] === 'page-image' && method === 'GET') {
         const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0
-        const image = await service.getDocumentPageImage(documentId, page, query.get('revision') ?? undefined)
+        const image = await service.getDocumentPageImage(documentId, page, query.get('revision') ?? undefined, disconnect)
         if (image === undefined) throw new SourceUnavailableError()
         return {
           rawDownload: true,
@@ -1472,7 +1472,7 @@ async function route(
         // let a missing file surface as a clear "source unavailable" page for
         // browser navigation instead of the generic JSON no-route envelope.
         if (!isValidDocumentId(documentId)) throw new SourceUnavailableError()
-        const raw = await service.getRawFile(documentId)
+        const raw = await service.getRawFile(documentId, disconnect)
         if (raw === undefined) throw new SourceUnavailableError()
         // `?inline=1` serves the bytes for in-panel embedding (Cherry's file
         // preview); the default stays an attachment download.

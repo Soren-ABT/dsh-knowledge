@@ -1,3 +1,4 @@
+import { Capacity } from './shared-work.js'
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -26,22 +27,7 @@ export class OcrCapacityError extends Error {
   }
 }
 
-let activeTesseract = 0
-const tesseractWaiters: Array<() => void> = []
-
-async function acquireTesseractSlot(): Promise<void> {
-  if (activeTesseract < MAX_TESSERACT_PROCESSES) { activeTesseract += 1; return }
-  if (tesseractWaiters.length >= MAX_TESSERACT_WAITERS) throw new OcrCapacityError()
-  await new Promise<void>(resolve => { tesseractWaiters.push(resolve) })
-}
-
-function releaseTesseractSlot(): void {
-  // A woken waiter already owns the slot; only a release with no waiter
-  // decrements, so the cap cannot leak during hand-off.
-  const next = tesseractWaiters.shift()
-  if (next !== undefined) next()
-  else activeTesseract = Math.max(0, activeTesseract - 1)
-}
+const tesseractSlots = new Capacity(MAX_TESSERACT_PROCESSES, MAX_TESSERACT_WAITERS, () => new OcrCapacityError())
 
 /** Cache the `tesseract --version` probe so an absent binary is not spawned
  *  (and does not create a temp directory) on every citation click. */
@@ -419,9 +405,10 @@ export async function ocrPageWords(
 ): Promise<OcrPage | undefined> {
   if (signal?.aborted) return undefined
   if (!(await tesseractAvailable())) return undefined
-  await acquireTesseractSlot()
+  const release = await tesseractSlots.acquire(1, signal)
   let directory: string | undefined
   try {
+    signal?.throwIfAborted()
     directory = await mkdtemp(join(tmpdir(), 'kb-citation-ocr-'))
     const imagePath = join(directory, 'page.png')
     await writeFile(imagePath, png)
@@ -440,7 +427,7 @@ export async function ocrPageWords(
   } catch (error) {
     return undefined
   } finally {
-    await releaseTesseractSlot()
+    release()
     if (directory !== undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined)
   }
 }

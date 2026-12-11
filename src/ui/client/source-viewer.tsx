@@ -339,7 +339,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const pendingScrollPage = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (docId === undefined) { setError('The citation did not include a document.'); return }
-    let cancelled = false
+    const request = new AbortController()
     const query = new URLSearchParams()
     if (requestedPage !== undefined) query.set('page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
@@ -350,17 +350,17 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     setRatios({})
     setPageWidth(0)
     setError(undefined)
-    void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`)
+    void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`, request.signal)
       .then(next => {
-        if (cancelled) return
+        if (request.signal.aborted) return
         setView(next)
         displayPageRef.current = next.page
         setDisplayPageState(next.page)
         setMounted(pageWindow(next.page, next.pageCount))
         pendingScrollPage.current = next.page
       })
-      .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
-    return () => { cancelled = true }
+      .catch((failure: unknown) => { if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) })
+    return () => request.abort()
   }, [docId, chunkId, requestedPage, target?.quote, reload])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)

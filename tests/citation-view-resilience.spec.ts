@@ -18,7 +18,7 @@ import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const pdfState = vi.hoisted(() => ({ fail: false, pages: 1, footer: false }))
-const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[] }))
+const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[], hold: undefined as undefined | { start(signal: AbortSignal): void; wait: Promise<void> } }))
 
 vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-pdf.js')>()
@@ -38,7 +38,8 @@ vi.mock('../src/knowledge/citation-ocr.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-ocr.js')>()
   return {
     ...actual,
-    ocrPageWords: async (_png: Uint8Array, quotedText = '') => {
+    ocrPageWords: async (_png: Uint8Array, quotedText = '', _languages?: readonly string[], signal?: AbortSignal) => {
+      if (ocrState.hold && signal) { ocrState.hold.start(signal); await ocrState.hold.wait }
       ocrState.calls.push(quotedText)
       if (ocrState.error !== undefined) throw ocrState.error
       // Delay so two citation views actually overlap on the pending promise.
@@ -202,6 +203,31 @@ describe('citation view resilience', () => {
       ocrState.page = undefined
     }
   })
+  it('shares a PDF and OCR attempt until the last viewer leaves', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const raw = vi.spyOn(knowledge, 'getRawFile')
+    let start!: (signal: AbortSignal) => void
+    const started = new Promise<AbortSignal>(resolve => { start = resolve })
+    let finish!: () => void
+    ocrState.hold = { start, wait: new Promise<void>(resolve => { finish = resolve }) }
+    try {
+      const first = new AbortController(), second = new AbortController()
+      const open = (signal: AbortSignal) => knowledge.getCitationView(docId, undefined, 0, 'scanned quote', signal)
+      const one = open(first.signal), two = open(second.signal)
+      const worker = await started
+      first.abort()
+      await expect(one).rejects.toMatchObject({ name: 'AbortError' })
+      expect(worker.aborted).toBe(false)
+      second.abort()
+      await expect(two).rejects.toMatchObject({ name: 'AbortError' })
+      expect(worker.aborted).toBe(true)
+      finish()
+      ocrState.hold = undefined
+      await knowledge.getCitationView(docId, undefined, 0)
+      expect(raw).toHaveBeenCalledTimes(1)
+    } finally { finish(); ocrState.hold = undefined; raw.mockRestore() }
+  })
+
   it('locates a scanned quote on a page with an unrelated native footer', async () => {
     pdfState.footer = true
     const { knowledge, docId } = await serviceFixture()
