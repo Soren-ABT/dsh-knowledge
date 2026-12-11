@@ -107,7 +107,7 @@ import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStor
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
 import { runEmbeddingWindow } from './embedding-window.js'
-import { DOCUMENT_ROW_BYTES, storedDocumentBytes } from './storage-estimate.js'
+import { DOCUMENT_ROW_BYTES, estimateFileStorageBytes, storedDocumentBytes } from './storage-estimate.js'
 import {
   activeOllamaPulls as activeOllamaPullsHelper,
   cancelOllamaPull as cancelOllamaPullHelper,
@@ -4206,12 +4206,13 @@ export class KnowledgeService extends Service {
    * rounding one aggregate. This only stats files/directories — it never
    * parses or copies them.
    */
-  async estimatePathImport(path: string, baseId?: string): Promise<{
+  async estimatePathImport(path: string, baseId?: string, userId?: string): Promise<{
     kind: 'file' | 'directory'
     files: number
     directories: number
     bytes: number
     fileBytes: number[]
+    replacementCredit?: number
   }> {
     this.assertProcessingActive()
     const trimmed = path.trim()
@@ -4239,11 +4240,23 @@ export class KnowledgeService extends Service {
         && document.fileMtime === mtime
         && hasCompleteIndex(document)
     }
+    const size = baseId ? this.getConfigFor(baseId).chunkSize : undefined
+    const baseOwner = baseId ? this.store?.getBase(baseId)?.config?.ownerId : undefined
+    const replacementCredit = async (file: string, bytes: number): Promise<number> => {
+      const doc = existing.get(this.sourcePathKey(file))
+      if (!userId || !doc || doc.sourceType !== 'file' || !hasCompleteIndex(doc)
+        || (doc.quotaUserId || doc.importedBy || baseOwner || 'public') !== userId) return 0
+      const oldRaw = await this.rawBytesOf(doc.rawFilePath)
+      const actual = storedDocumentBytes(oldRaw, doc.charCount, doc.chunkCount)
+      const previousEstimate = estimateFileStorageBytes(oldRaw ?? doc.fileSize ?? 0, size)
+      return Math.min(estimateFileStorageBytes(bytes, size), Math.max(actual, previousEstimate))
+    }
     if (st.isDirectory()) {
       const canonical = await this.canonicalDirectoryPath(trimmed)
       let files = 0
       let directories = 0
       let bytes = 0
+      let credit = 0
       const fileBytes: number[] = []
       // Mirror scanDirectory's bounds exactly: the estimate must not walk
       // deeper or count more importable files than the flat importer would
@@ -4277,13 +4290,14 @@ export class KnowledgeService extends Service {
             files += 1
             bytes += info.size
             fileBytes.push(info.size)
+            credit += await replacementCredit(full, info.size)
           } catch {
             // A file removed between scan and stat is skipped by the import too.
           }
         }
       }
       await walk(canonical, 0)
-      return { kind: 'directory', files, directories, bytes, fileBytes }
+      return { kind: 'directory', files, directories, bytes, fileBytes, ...(credit ? { replacementCredit: credit } : {}) }
     }
     if (st.isFile()) {
       const sourcePath = await this.canonicalSourcePath(trimmed)
@@ -4291,7 +4305,7 @@ export class KnowledgeService extends Service {
       if (unchanged(sourcePath, st.size, mtime)) {
         return { kind: 'file', files: 0, directories: 0, bytes: 0, fileBytes: [] }
       }
-      return { kind: 'file', files: 1, directories: 0, bytes: st.size, fileBytes: [st.size] }
+      return { kind: 'file', files: 1, directories: 0, bytes: st.size, fileBytes: [st.size], replacementCredit: await replacementCredit(sourcePath, st.size) }
     }
     throw new Error(`not a file or directory: ${trimmed}`)
   }
@@ -4758,11 +4772,16 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: failed to discard uncommitted raw source ${rebuilt.candidateRawFilePath}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    const bypassCeiling = quota === undefined
+    const owner = document.quotaUserId || document.importedBy || store.getBase(document.baseId)?.config?.ownerId || 'public'
     let generationStarted = false
     let candidateCommitted = false
     let reservedBytes = 0
     let markerAt: number | undefined
     try {
+      if (document.quotaUserId && quota?.userId !== owner || !quota && (this.storageQuotaLedgers.has(owner) || this.storageLimitFor(owner) !== undefined)) {
+        quota = await this.beginStorageQuota(owner)
+      }
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
@@ -4823,9 +4842,8 @@ export class KnowledgeService extends Service {
       // a changed file; a smaller rebuild credits the difference back after the
       // commit succeeds. The charge runs before the atomic publish, so an
       // over-limit change rejects and the caller's catch restores the marker.
-      // The marker only changes when this rebuild actually settles a charge or
-      // credit; a quota-less admin reindex preserves the previous marker and
-      // never invents headroom.
+      // Administrator rebuilds reconcile the same owner ledger, even when
+      // they bypass its admission ceiling.
       let quotaDelta = 0
       let quotaCredit = 0
       let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
@@ -4837,7 +4855,7 @@ export class KnowledgeService extends Service {
         quotaDelta = nextBytes - previousBytes
         const previousCredit = this.quotaCreditOf(document)
         if (quotaDelta > 0) {
-          await this.chargeStorageQuota(quota, quotaDelta)
+          await this.chargeStorageQuota(quota, quotaDelta, !bypassCeiling)
           reservedBytes = quotaDelta
           const alreadyCharged = previousCredit?.userId === quota.userId ? previousCredit.bytes : 0
           quotaMarker = { quotaUserId: quota.userId, quotaChargedBytes: alreadyCharged + quotaDelta }
@@ -7710,12 +7728,12 @@ export class KnowledgeService extends Service {
    * actual bytes are added only when they fit, and a rejection leaves the
    * ledger untouched so the next job sees the same remaining allowance.
    */
-  private async chargeStorageQuota(quota: ImportQuota, bytes: number): Promise<void> {
+  private async chargeStorageQuota(quota: ImportQuota, bytes: number, enforceCeiling = true): Promise<void> {
     if (!(bytes > 0)) return
     const ledger = this.quotaLedgerOf(quota)
     await this.withStorageQuotaLock(ledger, async () => {
       await this.seedStorageQuotaLedger(ledger, quota.userId)
-      if (ledger.usedBytes + bytes > quota.limit) {
+      if (enforceCeiling && ledger.usedBytes + bytes > quota.limit) {
         throw new AuthError(413, 'storage_quota_exceeded',
           `This account's storage limit does not allow ${bytes} more bytes of imported content (${ledger.usedBytes} of ${quota.limit} bytes already used)`)
       }

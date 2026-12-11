@@ -3,7 +3,7 @@
  * The old `files-batch`/path estimate charged only twice the raw bytes, so a
  * text-heavy import passed the pre-check and then consumed 3-4x its estimate.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -199,6 +199,40 @@ describe('storage estimate', () => {
     expect(changed.bytes).toBe(Buffer.byteLength(added))
     expect(changed.fileBytes).toEqual([Buffer.byteLength(added)])
   }, 30_000)
+
+  it('estimates the change in owned source storage without crediting another account', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-estimate-replace-'))
+    dirs.push(dir)
+    const path = join(dir, 'memo.md')
+    await writeFile(path, 'first text')
+    const base = await service.createBase({ name: 'replace' })
+    await service.importFileFromPath(base.id, path, 'dave')
+    await writeFile(path, 'newer text ')
+    const estimate = await service.estimatePathImport(path, base.id, 'dave')
+    expect(estimate.files).toBe(1)
+    expect(estimate.replacementCredit).toBeGreaterThanOrEqual(estimateFileStorageBytes(10, service.getConfigFor(base.id).chunkSize))
+    expect((await service.estimatePathImport(path, base.id, 'other')).replacementCredit).toBe(0)
+  })
+
+  it('reconciles an administrator rechunk with the charged owner and credits deletion even when sidecar cleanup fails', async () => {
+    const service = await mount()
+    const base = await service.createBase({ name: 'manual-reindex', config: { chunkSize: 1024 } })
+    const quota = (await service.beginStorageQuota('dave'))!
+    const { id } = await service.addTextDocument({ baseId: base.id, title: 'Document',
+      content: Array.from({ length: 1100 }, (_, i) => 'Unique sentence number ' + i + '.').join(' ') }, quota)
+    const previous = quota.usedBytes
+    service.setUserControls('dave', { storageLimitBytes: previous })
+    await service.renameBase(base.id, { config: { chunkSize: 120, chunkOverlap: 0 } })
+    const current = await service.reindexDocument(id, { mode: 'rechunk' })
+    expect(current.quotaChargedBytes).toBeGreaterThan(previous)
+    expect(quota.usedBytes).toBe(current.quotaChargedBytes)
+    const artifacts = (service as unknown as { artifacts: { deleteDocument(baseId: string, id: string): Promise<void> } }).artifacts
+    vi.spyOn(artifacts, 'deleteDocument').mockRejectedValueOnce(new Error('sidecar temporarily unavailable'))
+    await service.deleteDocument(id)
+    expect(quota.usedBytes).toBe(0)
+    expect(service.listDocuments(base.id)).toHaveLength(0)
+  })
 
   it('bounds the path pre-scan with the same depth cap as the importer', async () => {
     const service = await mount()

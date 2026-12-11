@@ -540,7 +540,7 @@ async function assertPathImportQuota(
 ): Promise<void> {
   const limit = service.storageLimitFor(user.id)
   if (limit === undefined) return
-  const estimate = await service.estimatePathImport(path, baseId)
+  const estimate = await service.estimatePathImport(path, baseId, user.id)
   if (estimate.files === 0 && (estimate.directories === 0 || !includesDirectories)) return
   const chunkSize = service.getConfigFor(baseId).chunkSize
   const incoming = estimatePathImportBytes(estimate.files, estimate.bytes, chunkSize, {
@@ -550,8 +550,9 @@ async function assertPathImportQuota(
     fileBytes: estimate.fileBytes,
   })
   const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
-  if (used + incoming > limit) {
-    throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${incoming} more bytes`)
+  const additional = Math.max(0, incoming - (estimate.replacementCredit ?? 0))
+  if (additional > 0 && used + additional > limit) {
+    throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${additional} more bytes`)
   }
 }
 
