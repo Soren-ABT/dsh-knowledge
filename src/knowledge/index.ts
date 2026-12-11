@@ -3717,6 +3717,16 @@ export class KnowledgeService extends Service {
     }
   }
 
+  private encoderForStats(config: KnowledgeConfig): { key?: string; issue?: BaseStats['encoderIssue'] } {
+    if (config.embeddingProvider !== 'local') return { key: embeddingKey(config) }
+    try {
+      const key = embeddingKey(config, this.runtimeFor(config))
+      return key ? { key } : { issue: 'unavailable' }
+    } catch (error) {
+      return { issue: error instanceof EmbeddingChangedError ? 'changed' : 'unavailable' }
+    }
+  }
+
   /** Base statistics restricted to the documents this reader may see. */
   async statsForUser(baseId: string, user: SessionUser, signal?: AbortSignal): Promise<BaseStats> {
     if (user.permissions.includes('settings')) return this.stats(baseId)
@@ -3727,7 +3737,7 @@ export class KnowledgeService extends Service {
     const documents = all.filter(doc => visible.has(doc.id))
     const stats = store.chunkStats([baseId], [...visible])
     const config = this.getConfigFor(baseId)
-    const key = embeddingKey(config, this.runtimeFor(config))
+    const { key, issue } = this.encoderForStats(config)
     const stale = key === undefined ? 0 : stats.embeddingModelCounts.reduce((n, row) => n + (row.model === key ? 0 : row.count), 0)
     return {
       baseId,
@@ -3740,6 +3750,7 @@ export class KnowledgeService extends Service {
       tokenCount: documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0),
       embedded: stats.embedded,
       embeddingDimensions: stats.dimensions,
+      ...(issue ? { encoderIssue: issue } : {}),
       ...(stale ? { staleEmbeddings: true, staleChunkCount: stale } : {}),
     }
   }
@@ -6749,6 +6760,9 @@ export class KnowledgeService extends Service {
     // A public probe target may be controlled by a models-only account.
     const credential = options.apiKey ?? (provider === config.embeddingProvider && endpoint === config.embeddingBaseUrl
       ? config.embeddingApiKey : '')
+    const requested = { ...config, embeddingProvider: provider, embeddingModel: model }
+    const runtime = provider === 'local' ? await this.prepareEncoder(requested, false, this.processingGate.signal) : undefined
+    if (provider === 'local' && !runtime) throw new Error('The requested local embedding model is not installed')
     const [vector] = await embedTexts(
       provider,
       endpoint,
@@ -6756,7 +6770,7 @@ export class KnowledgeService extends Service {
       credential,
       ['test'],
       this.processingGate.signal,
-      options.redirect, this.runtimeFor(config), 'query',
+      options.redirect, runtime, 'query',
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
     return vector.length
@@ -6870,9 +6884,12 @@ export class KnowledgeService extends Service {
     return cancelLocalModelDownload(id)
   }
 
-  deleteLocalModel(id: string): Promise<LocalModelSummary> {
+  async deleteLocalModel(id: string): Promise<LocalModelSummary> {
     this.assertCacheAvailable()
-    return deleteLocalModel(id)
+    const root = join(localModelCacheDir(), id)
+    const summary = await deleteLocalModel(id)
+    this.cpuBindings.delete(root)
+    return summary
   }
 
   // ── local OCR (scanned-PDF recognition, Cherry's local-document posture) ──
@@ -7741,9 +7758,11 @@ export class KnowledgeService extends Service {
     // embedding source than the base's currently resolved configuration.
     let staleChunkCount = 0
     let hasCurrentKey = false
+    let encoderIssue: BaseStats['encoderIssue']
     for (const base of bases) {
       const effective = this.getConfigFor(base.id)
-      const key = embeddingKey(effective, this.runtimeFor(effective))
+      const { key, issue } = this.encoderForStats(effective)
+      if (issue && (!encoderIssue || issue === 'changed')) encoderIssue = issue
       if (key === undefined) continue
       hasCurrentKey = true
       for (const entry of chunkStats.embeddingModelCounts) {
@@ -7760,6 +7779,7 @@ export class KnowledgeService extends Service {
       tokenCount,
       embedded: chunkStats.embedded,
       ...(chunkStats.dimensions !== undefined ? { embeddingDimensions: chunkStats.dimensions } : {}),
+      ...(encoderIssue ? { encoderIssue } : {}),
       ...(hasCurrentKey && staleChunkCount > 0 ? { staleEmbeddings: true, staleChunkCount } : {}),
     }
   }

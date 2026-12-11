@@ -374,6 +374,8 @@ export type KnowledgeKey =
   | 'lexicalOnlyHint'
   | 'embeddingNotConfigured'
   | 'rebuildBase'
+  | 'encoderChanged'
+  | 'encoderUnverified'
   | 'rebuildHint'
   | 'previewTruncated'
   | 'chunksTruncated'
@@ -867,6 +869,8 @@ export const zh: Record<KnowledgeKey, string> = {
   lexicalOnlyHint: '未配置向量化模型，当前仅关键词检索。点右上角「设置」配置嵌入模型可启用语义检索',
   embeddingNotConfigured: '本知识库未配置向量化，目前仅关键词检索。点「去设置」选择嵌入模型（OpenAI / Ollama / 本地模型），保存后重新索引即可启用语义召回。',
   rebuildBase: '重建知识库',
+  encoderChanged: '本地模型文件已更改。仍可使用关键词搜索。',
+  encoderUnverified: '尚未验证本地模型。仍可使用关键词搜索。',
   rebuildHint: '嵌入模型已更改，现有向量与新模型不匹配，请重建知识库以重新生成向量。',
   previewTruncated: '内容过大，仅显示前 {count} 字符。',
   chunksTruncated: '仅加载前 {loaded} 个分块（共 {total} 个）。',
@@ -1350,6 +1354,8 @@ export const en: Record<KnowledgeKey, string> = {
   lexicalOnlyHint: 'No embedding model configured — search is lexical only. Use the Settings button (top right) to configure an embedding model and enable semantic retrieval.',
   embeddingNotConfigured: 'This base has no embedding configured, so search is lexical only. Open Settings to pick an embedding model (OpenAI / Ollama / local), save, then reindex to enable semantic recall.',
   rebuildBase: 'Rebuild base',
+  encoderChanged: 'The local model files changed. Keyword search is available.',
+  encoderUnverified: 'The local model has not been verified. Keyword search is available.',
   rebuildHint: 'The embedding model has changed; existing vectors no longer match. Rebuild the base to regenerate vectors.',
   previewTruncated: 'Content too large; showing the first {count} characters.',
   chunksTruncated: 'Showing the first {loaded} of {total} chunks.',

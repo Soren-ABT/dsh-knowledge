@@ -1866,6 +1866,7 @@ function KnowledgeWorkspace(props: {
                   )}
                 </span>
                 <span style={style.actionsRow}>
+                  {stats?.encoderIssue && <span role="status" style={{ fontSize: 12 }}>{t(stats.encoderIssue === 'changed' ? 'encoderChanged' : 'encoderUnverified')}</span>}
                   {canManage && stats?.staleEmbeddings === true ? (
                     <button
                       className="kb-row"

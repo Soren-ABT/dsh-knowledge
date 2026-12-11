@@ -518,6 +518,7 @@ export interface BaseStats {
   tokenCount: number
   embedded: boolean
   embeddingDimensions?: number
+  encoderIssue?: 'unavailable' | 'changed'
   staleEmbeddings?: boolean
   staleChunkCount?: number
 }

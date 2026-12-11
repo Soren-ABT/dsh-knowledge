@@ -806,6 +806,7 @@ export interface BaseStats {
   readonly embedded: boolean
   readonly embeddingDimensions?: number
   /** True when some embedded chunks were produced by a different embedding model than the one now configured. */
+  readonly encoderIssue?: 'unavailable' | 'changed'
   readonly staleEmbeddings?: boolean
   /** Number of embedded chunks whose model differs from the current configuration. */
   readonly staleChunkCount?: number
