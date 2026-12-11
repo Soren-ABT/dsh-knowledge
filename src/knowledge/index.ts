@@ -416,6 +416,13 @@ export class DirectorySourceError extends Error {
   }
 }
 
+/** A tree-sync pass used every file slot this pass may create/update. Kept
+ *  separate from {@link DirectorySourceError}: it is a per-item budget result,
+ *  not a stable source-identity conflict the HTTP layer should map. */
+class DirectoryFileLimitError extends Error {
+  readonly code = 'max_files'
+}
+
 /** Blank provider secrets before a base summary leaves the service in an HTTP
  * response; the original values stay in storage and are used server-side. */
 /** URL for display: no credentials, query string, or fragment. */
@@ -4459,7 +4466,9 @@ export class KnowledgeService extends Service {
   }
 
   private directoryItemError(error: unknown): { code: string; message: string } {
-    if (error instanceof DirectorySourceError) return { code: error.code, message: error.message }
+    if (error instanceof DirectorySourceError || error instanceof DirectoryFileLimitError) {
+      return { code: error.code, message: error.message }
+    }
     return {
       code: 'sync_failed',
       message: error instanceof Error ? error.message : String(error),
@@ -4618,16 +4627,14 @@ export class KnowledgeService extends Service {
       // Same ceiling as scanDirectory/estimatePathImport. The budget counts
       // only rows this pass actually creates or updates: an unchanged file (the
       // common case for a scheduled resync) must not consume a slot, or a tree
-      // larger than the cap could never pick up a later change.
-      if (budget.files >= this.directoryMaxFiles) {
-        budget.capReached = true
-        items.push({
-          relativePath,
-          kind: 'file',
-          action: 'failed',
-          error: { code: 'max_files', message: `directory scan exceeds the ${this.directoryMaxFiles} file limit` },
-        })
-        return
+      // larger than the cap could never pick up a later change. The check runs
+      // after an existing file is known to have changed, so an unchanged file
+      // at the cap is not reported as a failure.
+      const reserveFileSlot = (): void => {
+        if (budget.files >= this.directoryMaxFiles) {
+          budget.capReached = true
+          throw new DirectoryFileLimitError(`directory scan exceeds the ${this.directoryMaxFiles} file limit`)
+        }
       }
       const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name)
       if (resolved.ambiguous !== undefined) {
@@ -4643,13 +4650,14 @@ export class KnowledgeService extends Service {
         let document = resolved.document
         let action: DirectorySyncItem['action']
         if (document === undefined) {
+          reserveFileSlot()
           document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, importedBy, quota)
           action = 'created'
           budget.files += 1
           children.push(document)
           childrenByParent.set(directory.id, children)
         } else {
-          action = await this.syncDirectoryFile(document, fullPath, quota)
+          action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot)
           if (action === 'updated') budget.files += 1
           const refreshed = this.requireStore().getDocument(document.id)
           if (refreshed !== undefined) {
@@ -4745,7 +4753,12 @@ export class KnowledgeService extends Service {
    * snapshot. A changed source is parsed once up front so an invalid on-disk
    * replacement cannot be silently treated as a successful old-snapshot
    * rebuild. */
-  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string, quota?: ImportQuota): Promise<'updated' | 'unchanged'> {
+  private async syncDirectoryFile(
+    document: KnowledgeDocument,
+    sourcePath: string,
+    quota?: ImportQuota,
+    beforeRebuild?: () => void,
+  ): Promise<'updated' | 'unchanged'> {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const buffer = await readFile(sourcePath)
@@ -4757,6 +4770,9 @@ export class KnowledgeService extends Service {
     // and an embedding/parse error is a settled failure that still needs a
     // retry. Only a complete row may take the unchanged shortcut.
     if (unchanged && hasCompleteIndex(bound)) return bound === document ? 'unchanged' : 'updated'
+    // Only a changed row consumes a tree-sync file slot; the caller's check
+    // throws `max_files` before the rebuild when the budget is exhausted.
+    beforeRebuild?.()
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
     await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true, ...(quota !== undefined ? { quota } : {}) })

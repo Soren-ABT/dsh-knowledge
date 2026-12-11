@@ -314,6 +314,17 @@ describe('F3 tree-sync file cap', () => {
     expect(scan.sync?.updated).toBe(1)
     const changed = service.listDocuments(base.id).find(document => document.fileName === 'z-changed.md')!
     expect(service.getDocument(changed.id).rawText).toContain('changed after rescan')
+
+    // A later pass hits the cap on a real change; unchanged files before that
+    // change must not be reported as `max_files` failures.
+    ;(service as unknown as { directoryMaxFiles: number }).directoryMaxFiles = 1
+    await writeFile(join(dir, 'a.md'), 'a changed at the cap')
+    await writeFile(join(dir, 'z-changed.md'), 'z must stay at the capped generation')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const capped = await service.reindexDocument(rootId)
+    const limitFailures = (capped.sync?.items ?? []).filter(item => item.error?.code === 'max_files')
+    expect(limitFailures.map(item => item.relativePath)).toEqual(['z-changed.md'])
+    expect(service.getDocument(changed.id).rawText).toContain('changed after rescan')
   }, 30_000)
 })
 
