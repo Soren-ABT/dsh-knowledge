@@ -329,7 +329,7 @@ interface StorageQuotaLedger {
   seeded: boolean
   revision: number
   scanned: number
-  /** Pre-policy rows counted by the snapshot have no durable charge marker. */
+  /** Exact snapshot contribution for rows with absent or stale charge markers. */
   readonly baseline: Map<string, number>
   /** Single-flight seed read shared by callers that start together. */
   seed?: Promise<void>
@@ -7736,7 +7736,7 @@ export class KnowledgeService extends Service {
             // On renewal only add settled unmarked rows, never all usage again.
             if (!initial && (doc.quotaUserId || ledger.baseline.has(doc.id) || doc.incomplete || this.indexing.has(doc.id))) continue
             const bytes = storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
-            if (!doc.quotaUserId) baseline.set(doc.id, bytes)
+            if (!doc.quotaUserId || doc.quotaChargedBytes !== bytes) baseline.set(doc.id, bytes)
             added += bytes
           }
         }
@@ -7787,12 +7787,11 @@ export class KnowledgeService extends Service {
 
   /** Credit only bytes from a published charge or the initial usage snapshot. */
   private quotaCreditOf(document: KnowledgeDocument): PendingQuotaCredit | undefined {
-    const userId = document.quotaUserId
-    const bytes = document.quotaChargedBytes
-    if (userId && bytes && bytes > 0) return { userId, bytes: Math.floor(bytes) }
-    const owner = document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+    const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
     const baseline = this.storageQuotaLedgers.get(owner)?.baseline.get(document.id)
-    return baseline ? { userId: owner, bytes: baseline, baselineIds: [document.id] } : undefined
+    if (baseline !== undefined) return { userId: owner, bytes: baseline, baselineIds: [document.id] }
+    const bytes = document.quotaChargedBytes
+    return document.quotaUserId && bytes && bytes > 0 ? { userId: owner, bytes: Math.floor(bytes) } : undefined
   }
 
   /**
@@ -7803,10 +7802,12 @@ export class KnowledgeService extends Service {
    */
   private async captureQuotaCredits(documents: readonly KnowledgeDocument[]): Promise<PendingQuotaCredit[]> {
     const byUser = new Map<string, { bytes: number; baselineIds: string[] }>()
+    const handles = new Map<string, ImportQuota | undefined>()
     for (const document of documents) {
       const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
-      const ledger = this.storageQuotaLedgers.get(owner)
-      if (ledger?.seed) await ledger.seed
+      if (!handles.has(owner) && (document.quotaUserId || this.storageQuotaLedgers.has(owner) || this.storageLimitFor(owner) !== undefined)) {
+        handles.set(owner, await this.quotaForRemovedStorage(owner))
+      }
       const credit = this.quotaCreditOf(document)
       if (!credit) continue
       const entry = byUser.get(credit.userId) ?? { bytes: 0, baselineIds: [] }
@@ -7814,9 +7815,7 @@ export class KnowledgeService extends Service {
       if (credit.baselineIds) entry.baselineIds.push(...credit.baselineIds)
       byUser.set(credit.userId, entry)
     }
-    const credits = [...byUser].map(([userId, value]): PendingQuotaCredit => ({ userId, ...value }))
-    for (const credit of credits) credit.quota = await this.quotaForRemovedStorage(credit.userId)
-    return credits
+    return [...byUser].map(([userId, value]): PendingQuotaCredit => ({ userId, quota: handles.get(userId), ...value }))
   }
 
   /** Apply the captured credits after the rows are gone. Never throws. */

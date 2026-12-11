@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { Context } from '@deepseek-ai/cordis'
+import type { Store } from '../src/knowledge/store.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { Config } from '../src/knowledge/config.js'
@@ -116,6 +117,20 @@ describe('storage estimate', () => {
       .toBe(20_000 + 10 * 512 + 10 * CHUNK_STORAGE_BYTES)
     // Empty content stores no chunks but keeps the per-file row overhead.
     expect(estimateFileStorageBytes(0, 800)).toBe(512)
+  })
+
+  it.each([512, 5_000_000])('releases the seeded bytes when an older rebuild left a stale marker of %i', async oldCharge => {
+    const service = await mount()
+    const base = await service.createBase({ name: 'previous release', config: { ownerId: 'alice' } })
+    const kept = await service.addTextDocument({ baseId: base.id, title: 'kept', content: 'still present' })
+    const changed = await service.addTextDocument({ baseId: base.id, title: 'changed', content: 'expanded text '.repeat(500) })
+    await service.waitForIdle()
+    const store = (service as unknown as { requireStore(): Store }).requireStore()
+    const before = store.getDocument(changed.id)!
+    await store.putDocument({ ...before, quotaUserId: 'alice', quotaChargedBytes: oldCharge })
+    const remaining = store.getDocument(kept.id)!
+    await service.deleteDocument(changed.id)
+    expect((await service.beginStorageQuota('alice'))?.usedBytes).toBe(storedDocumentBytes(undefined, remaining.charCount, remaining.chunkCount))
   })
 
   it('keeps the owner/public fallback for documents without importedBy', async () => {
