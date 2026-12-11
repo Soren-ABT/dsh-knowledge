@@ -709,6 +709,11 @@ describe('directory import resume', () => {
     expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, unprocessed: 3, imported: 0 })
     expect(service.importJobs().find(job => job.jobId === jobId)).toMatchObject({ partial: true, unprocessed: 3 })
     expect(await pendingRecords()).toContain(jobId + '.json')
+    const history = service as unknown as { jobs: Map<string, unknown>; pruneJobs(): void }
+    for (let i = 0; i < 50; i++) history.jobs.set('completed-' + i, { done: true })
+    history.pruneJobs()
+    expect(history.jobs.has('completed-0')).toBe(false)
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, done: true })
     await service.cancelDirectoryImport(jobId)
     expect(await pendingRecords()).not.toContain(jobId + '.json')
   })

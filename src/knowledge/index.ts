@@ -4067,7 +4067,7 @@ export class KnowledgeService extends Service {
   private pruneJobs(): void {
     if (this.jobs.size < 50) return
     for (const [id, job] of this.jobs) {
-      if (job.done && !job.cancelCleanupPending && !this.waitingForSignIn.has(id)) this.jobs.delete(id)
+      if (job.done && !job.retainResumeRecord && !job.cancelCleanupPending && !this.waitingForSignIn.has(id)) this.jobs.delete(id)
     }
   }
 
