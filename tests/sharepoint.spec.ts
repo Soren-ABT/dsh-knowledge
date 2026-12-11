@@ -292,6 +292,24 @@ describe('SharePoint Graph ingestion', () => {
     expect(aliceHits.hits.map(hit => hit.docId)).toEqual([policy.id])
     const carolHits = await service.searchAuthorized(toUser('u-carol', ['g-eng']), { query: 'deploy', baseId: base.id, mode: 'lexical' })
     expect(carolHits.hits.map(hit => hit.docId)).toEqual([handbook.id])
+    const queryEngine = (service as unknown as { searchEngine: import('../src/knowledge/search.js').KnowledgeSearch }).searchEngine
+    const originalSearch = queryEngine.search.bind(queryEngine)
+    const refresh = (service as unknown as { sharePointHost(base: string, drive: string): SharePointSyncHost })
+      .sharePointHost(base.id, 'drive-hr')
+    const replace = (principal: string, text: string) => refresh.ingest({
+      baseId: base.id, driveId: 'drive-hr', itemId: 'item1', name: 'policy.md', relPath: 'Policies/policy.md',
+      bytes: Buffer.from(text), acl: [{ kind: 'user', principal, permission: 'read' }],
+    })
+    const race = vi.spyOn(queryEngine, 'search').mockImplementationOnce(async (request, execution) => {
+      await replace('u-bob', 'Travel classified for Bob')
+      expect(execution?.accepts?.(policy.id)).toBe(false)
+      const ranked = await originalSearch(request, execution)
+      expect(ranked.hits).toEqual([])
+      return ranked
+    })
+    expect((await service.searchAuthorized(toUser('u-alice'), { query: 'Travel', baseId: base.id, mode: 'lexical' })).hits).toEqual([])
+    race.mockRestore()
+    await replace('u-alice', FILES.item1.text)
     const bobHits = await service.searchAuthorized(toUser('u-bob'), { query: 'Board', baseId: base.id, mode: 'lexical' })
     expect(bobHits.hits.map(hit => hit.docId)).toEqual([secret.id])
 

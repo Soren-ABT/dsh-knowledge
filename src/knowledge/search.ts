@@ -18,6 +18,8 @@ import type {
  * reranker. */
 export interface SearchExecutionOptions {
   readonly rerank?: 'configured' | 'skip'
+  /** Revalidate the exact publication authorized before asynchronous work. */
+  readonly accepts?: (documentId: string) => boolean
   readonly signal?: AbortSignal
   /** Absolute deadline for synchronous retrieval lanes. Internal callers use
    * this alongside signal so SQLite can interrupt itself while JS is blocked. */
@@ -64,7 +66,7 @@ export class KnowledgeSearch {
     const variants = normalizeQueryVariants(query, request.queries)
     const allowRerank = execution.rerank !== 'skip'
     if (variants.length === 1) {
-      return this.searchSingle({ ...request, query, queries: undefined }, allowRerank, startedAt, execution.signal, execution.deadlineAt)
+      return this.searchSingle({ ...request, query, queries: undefined }, allowRerank, startedAt, execution.signal, execution.deadlineAt, execution.accepts)
     }
 
     const config = this.getConfigFor(request.baseId)
@@ -76,9 +78,9 @@ export class KnowledgeSearch {
       query: variant,
       queries: undefined,
       topK: subTopK,
-    }, false, startedAt, execution.signal, execution.deadlineAt)))
+    }, false, startedAt, execution.signal, execution.deadlineAt, execution.accepts)))
     throwIfAborted(execution.signal)
-    return this.finishMultiQuerySearch(config, query, requestedMode, results, topK, request.threshold, startedAt, allowRerank, execution.signal)
+    return this.finishMultiQuerySearch(config, query, requestedMode, results, topK, request.threshold, startedAt, allowRerank, execution.signal, execution.accepts)
   }
 
   /** One retrieval pass. Multi-query orchestration lives in search() so each
@@ -89,6 +91,7 @@ export class KnowledgeSearch {
     startedAt: number,
     signal?: AbortSignal,
     deadlineAt?: number,
+    accepts?: SearchExecutionOptions['accepts'],
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     throwIfDeadline(deadlineAt)
@@ -231,7 +234,7 @@ export class KnowledgeSearch {
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal)
+      return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -276,7 +279,7 @@ export class KnowledgeSearch {
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
-    return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal)
+    return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
@@ -290,6 +293,7 @@ export class KnowledgeSearch {
     startedAt: number,
     allowRerank: boolean,
     signal?: AbortSignal,
+    accepts?: SearchExecutionOptions['accepts'],
   ): Promise<SearchResult> {
     const store = this.getStore()
     throwIfAborted(signal)
@@ -301,11 +305,12 @@ export class KnowledgeSearch {
       for (const hit of result.hits) if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
     }
     let hits = [...byId.values()]
+      .filter(hit => !accepts || accepts(hit.docId))
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, Math.max(topK * 4, 20)))
     const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal)
-    hits = applied.hits
+    hits = applied.hits.filter(hit => !accepts || accepts(hit.docId))
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
     const mode = retrieval.effectiveMode
@@ -349,10 +354,16 @@ export class KnowledgeSearch {
     retrieval: RetrievalStatus,
     allowRerank = true,
     signal?: AbortSignal,
+    accepts?: SearchExecutionOptions['accepts'],
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     const ranked = initial
     const candidates = ranked
+      .filter(hit => {
+        if (!accepts) return true
+        const chunk = byId.get(hit.id)
+        return chunk !== undefined && accepts(chunk.docId)
+      })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
     const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal)
@@ -365,6 +376,7 @@ export class KnowledgeSearch {
     const hits = attachContextWindows(
       store,
       applied.hits
+        .filter(hit => !accepts || accepts(hit.docId))
         .filter(hit => (relevanceScores ? hit.score >= threshold : true))
         .slice(0, topK),
       query,

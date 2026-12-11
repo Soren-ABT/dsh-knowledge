@@ -7008,7 +7008,10 @@ export class KnowledgeService extends Service {
     if (this.authMode !== 'ad') return this.searchEngine.search(request, execution)
     // Remove unreachable bases before selecting endpoints or invoking inference.
     const scope = request.baseId !== undefined ? [request.baseId] : request.baseIds ?? this.requireStore().listBases().map(base => base.id)
+    const store = this.requireStore()
+    const policies = new Map(scope.map(id => [id, accessPolicy(store.getBase(id))]))
     const visible = await this.accessibleBases(user, scope)
+    for (const id of visible) if (policies.get(id) !== accessPolicy(store.getBase(id))) visible.delete(id)
     if (request.baseId === undefined || !visible.has(request.baseId)) {
       request = { ...request, baseId: undefined, baseIds: scope.filter(id => visible.has(id)) }
     }
@@ -7019,11 +7022,19 @@ export class KnowledgeService extends Service {
     // cross-encoder and exposed passage titles in its score path.
     const documents = this.scopeDocuments(request)
     const allowed = await this.access.allowedRows(user, documents)
-    const checked = new Set(documents.map(doc => doc.id)).size
+    const revisions = new Map(documents.map(doc => [doc.id, doc]))
+    const checked = revisions.size
+    const accepts = (id: string) => {
+      const doc = revisions.get(id)
+      return !!doc && allowed.has(id) && visible.has(doc.baseId)
+        && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
+        && samePublication(doc, store.getDocument(id))
+    }
     const filter = intersectFilter(request.filter, allowed)
-    const result = await this.searchEngine.search({ ...request, filter }, execution)
+    const result = await this.searchEngine.search({ ...request, filter }, { ...execution, accepts })
+    const hits = result.hits.filter(hit => accepts(hit.docId))
     return {
-      ...result,
+      ...result, hits,
       acl: {
         mode: 'prefilter',
         // Non-admins get a boolean "something was hidden" signal, not the size
@@ -7088,7 +7099,10 @@ export class KnowledgeService extends Service {
     if (document === undefined) return false
     if (!(user ? await this.canAccessBase(user, document.baseId) : this.baseVisibleToService(document.baseId))) return false
     if (this.authMode !== 'ad') return true
-    return (await this.access.allowed(user, [documentId])).has(documentId)
+    const policy = accessPolicy(store.getBase(document.baseId))
+    return (await this.access.allowedRows(user, [document])).has(documentId)
+      && policy === accessPolicy(store.getBase(document.baseId))
+      && samePublication(document, store.getDocument(documentId))
   }
 
   async canAccessBase(user: SessionUser | undefined, baseId: string): Promise<boolean> {
@@ -7096,7 +7110,7 @@ export class KnowledgeService extends Service {
     if (base === undefined) return false
     if (!this.ownerAllows(user, base)) return false
     if (this.authMode !== 'ad') return true
-    return this.access.baseVisible(user, base)
+    return await this.access.baseVisible(user, base) && accessPolicy(base) === accessPolicy(this.requireStore().getBase(baseId))
   }
 
   /** Best-effort in-app notification for long-running work. */
@@ -8256,6 +8270,23 @@ function sha256Bytes(bytes: Uint8Array): string {
 }
 
 /** Permission snapshots are equal when every entry (and order) matches. */
+function accessPolicy(base: KnowledgeBase | undefined): string | undefined {
+  if (!base) return undefined
+  const config = base.config
+  return JSON.stringify([base.id, config?.ownerId, config?.shared, config?.smb, config?.sharepoint?.driveId, config?.sharepoint?.target])
+}
+
+/** ID reuse is intentional for a new revision of a Graph item. A prior
+ * authorization is valid for exactly the same bytes, location and grants. */
+function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | undefined): boolean {
+  return after !== undefined && before.baseId === after.baseId && before.id === after.id
+    && before.createdAt === after.createdAt && before.updatedAt === after.updatedAt
+    && before.sourceHash === after.sourceHash && before.contentHash === after.contentHash
+    && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath
+    && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId
+    && before.processing?.revision === after.processing?.revision && sameAcl(before.acl, after.acl)
+}
+
 function sameAcl(
   left: readonly SharePointAclEntry[] | undefined,
   right: readonly SharePointAclEntry[] | undefined,
