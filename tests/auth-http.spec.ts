@@ -464,6 +464,29 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await call(root, 'GET', '/auth/status', { cookie: alice })).body.value).toMatchObject({ signedIn: false })
   }, 30_000)
 
+  it('counts visible children and hides live scan paths and signed URLs from readers', async () => {
+    const { root, service, engineeringBaseId: baseId, secretId, noteId } = await adFixture()
+    const directory = await service.createDirectory(baseId, 'Public')
+    const data = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    for (const id of [secretId, noteId]) {
+      const doc = data.store.getDocument(id)!
+      await data.store.putDocument({ ...doc, parentDirectoryId: directory.id,
+        ...(id === noteId ? { url: 'https://example.org/guide?token=hidden#secret' } : {}) })
+    }
+    const active = { sourceId: directory.id, runId: 'one', title: 'Public', processed: 2, lastPath: 'private-file.md' }
+    vi.spyOn(service, 'getDirectoryRescan').mockReturnValue({ active })
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const docs = await call(root, 'GET', `/bases/${baseId}/documents`, { cookie })
+    const rows = docs.body.value as Array<{ id: string; childCount?: number; url?: string }>
+    expect(rows.find(row => row.id === directory.id)?.childCount).toBe(1)
+    expect(rows.find(row => row.id === noteId)?.url).toBe('https://example.org/guide')
+    const scan = await call(root, 'GET', `/documents/${directory.id}/rescan`, { cookie })
+    expect(scan.status).toBe(200)
+    expect(JSON.stringify(scan.body)).not.toContain(active.lastPath)
+    const detail = await call(root, 'GET', `/documents/${noteId}`, { cookie })
+    expect(JSON.stringify(detail.body)).not.toContain('token=hidden')
+  })
+
   it('redacts absolute source paths from readers while administrators keep them', async () => {
     const { root, engineeringBaseId, pubId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')

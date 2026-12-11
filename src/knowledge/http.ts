@@ -41,6 +41,9 @@ import type {
   BaseSummary,
   CreateBaseRequest,
   DefaultImportRequest,
+  DirectoryScanSnapshot,
+  DocumentDetail,
+  DocumentSummary,
   EmbeddingProvider,
   ImportUrlRequest,
   SearchRequest,
@@ -1228,7 +1231,13 @@ async function route(
           if (!(await canAccessBase(service, user, baseId))) throw new NotFoundError('knowledge base not found')
           const documents = await filterDocuments(service, user, service.listDocuments(baseId))
           // Absolute source paths are server layout, not reader information.
-          return documents.map(document => redactDocumentForReader(document, user))
+          if (user.permissions.includes('settings')) return documents
+          const counts = new Map<string, number>()
+          for (const doc of documents) {
+            if (doc.parentDirectoryId) counts.set(doc.parentDirectoryId, (counts.get(doc.parentDirectoryId) ?? 0) + 1)
+          }
+          return documents.map(doc => redactDocumentForReader(doc.sourceType === 'directory'
+            ? { ...doc, childCount: counts.get(doc.id) ?? 0 } : doc, user))
         }
         if (method === 'POST') {
           if (typeof body.url === 'string') {
@@ -1662,25 +1671,41 @@ function redactDirectorySyncRun<T extends { error?: string }>(run: T): T {
   return rest as T
 }
 
-/** The rescan snapshot is a bare `lastDirectorySync` run, so it needs the same
- *  error redaction as a document DTO; counts and the active progress stay. */
-function redactDirectoryScanSnapshot<T extends { last?: { error?: string } }>(snapshot: T, user: SessionUser | undefined): T {
-  if (user?.permissions.includes('settings') === true || snapshot.last?.error === undefined) return snapshot
-  return { ...snapshot, last: redactDirectorySyncRun(snapshot.last) } as T
+function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot, user: SessionUser | undefined): DirectoryScanSnapshot {
+  if (user?.permissions.includes('settings')) return snapshot
+  const { lastPath: _path, ...active } = snapshot.active ?? {}
+  return {
+    ...(snapshot.last ? { last: redactDirectorySyncRun(snapshot.last) } : {}),
+    ...(snapshot.active ? { active: active as NonNullable<DirectoryScanSnapshot['active']> } : {}),
+  }
 }
 
-/** Absolute source paths, the importing account and raw sync errors are
- *  administrative detail; readers only need the document identity and display
- *  metadata. `settings` callers keep them for path/source management and usage. */
-function redactDocumentForReader<T extends { sourcePath?: string; importedBy?: string; lastDirectorySync?: { error?: string } }>(document: T, user: SessionUser | undefined): T {
-  if (user?.permissions.includes('settings') === true) return document
-  const { sourcePath: _sourcePath, importedBy: _importedBy, lastDirectorySync, ...rest } = document
-  const run = lastDirectorySync === undefined ? undefined : redactDirectorySyncRun(lastDirectorySync)
+// Explicit projection for both summary and detail. A new persistence field
+// must never silently become part of the reader API.
+function redactDocumentForReader(document: DocumentDetail | DocumentSummary, user: SessionUser | undefined): unknown {
+  if (user?.permissions.includes('settings')) return document
+  const fields = [
+    'id', 'baseId', 'title', 'sourceType', 'fileName', 'parentDirectoryId', 'syncIntervalMinutes',
+    'charCount', 'tokenCount', 'chunkCount', 'childCount', 'embedded', 'errorCode', 'status',
+    'indexingProgress', 'indexingPhase', 'createdAt', 'updatedAt', 'rawText', 'rawTextTruncated', 'chunks',
+  ]
+  const summary = 'embedded' in document ? document : undefined
+  const scan = summary?.directoryScan
+  const processing = document.processing
+  const safeUrl = document.url ? safeSourceText(document.url) : undefined
   return {
-    ...rest,
-    ...(_sourcePath !== undefined ? { sourceBound: true } : {}),
-    ...(run !== undefined ? { lastDirectorySync: run } : {}),
-  } as T
+    ...Object.fromEntries(Object.entries(document).filter(([key]) => fields.includes(key))),
+    ...(safeUrl ? { url: safeUrl, ...(document.title === document.url ? { title: safeUrl } : {}) } : {}),
+    ...(document.sourcePath ? { sourceBound: true } : {}),
+    ...(document.lastDirectorySync ? { lastDirectorySync: redactDirectorySyncRun(document.lastDirectorySync) } : {}),
+    ...(scan ? { directoryScan: redactDirectoryScanSnapshot({ active: scan }, user).active } : {}),
+    ...(summary?.embeddingError ? { embeddingError: summary.errorCode ?? 'indexing_failed' } : {}),
+    ...(processing ? { processing: {
+      revision: processing.revision, provider: processing.provider, parsedAt: processing.parsedAt,
+      completeness: processing.completeness, pageCount: processing.pageCount, processedPages: processing.processedPages,
+      warnings: processing.warnings.map(warning => ({ code: warning.code, message: warning.code })),
+    } } : {}),
+  }
 }
 
 /** Strip absolute paths, URL query strings and raw sync errors from a summary

@@ -310,6 +310,10 @@ describe('SharePoint Graph ingestion', () => {
     expect((await call('GET', `/documents/${secret.id}/raw`)).status).toBe(404)
     const listed = await call('GET', `/bases/${base.id}/documents`)
     expect((listed.body.value as Array<{ id: string }>).map(row => row.id)).toEqual([policy.id])
+    const detail = await call('GET', `/documents/${policy.id}`)
+    expect(detail.status).toBe(200)
+    expect(detail.body.value).not.toHaveProperty('acl')
+    expect(detail.body.value).not.toHaveProperty('rawFilePath')
     const searched = await call('POST', '/search', { query: 'Board', baseId: base.id, mode: 'lexical' })
     // The forbidden document never appears; a zero-score fallback may still
     // return an allowed document (existing retrieval behaviour).
