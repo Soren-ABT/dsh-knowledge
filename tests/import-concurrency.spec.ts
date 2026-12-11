@@ -383,6 +383,19 @@ describe('directory import concurrency', () => {
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(job.imported)
   })
 
+  it('rebuilds unchanged sources when the synchronous whole-base tool changes chunk size', async () => {
+    const dir = await makeScanDir('full-tool', { 'a.md': Array.from({ length: 900 }, (_, i) => 'A different sentence ' + i + '.').join(' ') })
+    const { service } = await mount(3)
+    const base = await service.createBase({ name: 'tool', config: { chunkSize: 1200, chunkOverlap: 0 } })
+    await service.importDirectoryTree(base.id, dir)
+    const doc = service.listDocuments(base.id).find(row => row.sourceType === 'file')!
+    const previous = service.listChunks(doc.id).length
+    await service.renameBase(base.id, { config: { chunkSize: 120, chunkOverlap: 0 } })
+    const result = await service.reindexBase(base.id)
+    expect(result.failed).toBe(0)
+    expect(service.listChunks(doc.id).length).toBeGreaterThan(previous)
+  })
+
   it('reindexes a tree file whose bytes match but whose row is incomplete', async () => {
     const scanDir = await makeScanDir('tree-incomplete', { 'a.md': markdownFor(7) })
     const { service } = await mount(2)

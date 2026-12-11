@@ -5846,7 +5846,7 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        const result = await this.reindexDocument(id)
+        const result = await this.reindexDocument(id, { rebuildTree: true })
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {
