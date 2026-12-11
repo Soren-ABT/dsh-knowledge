@@ -72,6 +72,8 @@ interface SessionRecord {
 export class SessionRegistry {
   private readonly sessions = new Map<string, SessionRecord>()
 
+  constructor(private readonly onRemove?: (record: SessionRecord) => void) {}
+
   create(user: SessionUser, ttlMs: number, now = Date.now()): SessionRecord {
     for (let attempt = 0; attempt < 4; attempt++) {
       const token = randomBytes(32).toString('base64url')
@@ -79,7 +81,10 @@ export class SessionRegistry {
       const record = { user, token, expiresAt: now + Math.max(1_000, ttlMs) }
       this.sessions.set(token, record)
       // Bound the registry even under a pathological login loop.
-      if (this.sessions.size > 2_048) this.sweep(now)
+      if (this.sessions.size > 2_048) {
+        this.sweep(now)
+        while (this.sessions.size > 2_048) this.delete(this.sessions.keys().next().value)
+      }
       return record
     }
     throw new Error('could not allocate a session token')
@@ -90,7 +95,7 @@ export class SessionRegistry {
     const record = this.sessions.get(token)
     if (record === undefined) return undefined
     if (record.expiresAt <= now) {
-      this.sessions.delete(token)
+      this.delete(token)
       return undefined
     }
     return record
@@ -99,7 +104,10 @@ export class SessionRegistry {
   delete(token: string | undefined): SessionRecord | undefined {
     if (!token) return undefined
     const record = this.sessions.get(token)
-    if (record !== undefined) this.sessions.delete(token)
+    if (record !== undefined) {
+      this.sessions.delete(token)
+      this.onRemove?.(record)
+    }
     return record
   }
 
@@ -108,16 +116,22 @@ export class SessionRegistry {
     const expired: SessionRecord[] = []
     for (const [token, record] of this.sessions) {
       if (record.expiresAt <= now) {
-        this.sessions.delete(token)
+        this.delete(token)
         expired.push(record)
       }
     }
     return expired
   }
 
+  revoke(userId: string): void {
+    for (const [token, record] of this.sessions) {
+      if (record.user.id === userId) this.delete(token)
+    }
+  }
+
   clear(): SessionRecord[] {
     const all = [...this.sessions.values()]
-    this.sessions.clear()
+    for (const record of all) this.delete(record.token)
     return all
   }
 

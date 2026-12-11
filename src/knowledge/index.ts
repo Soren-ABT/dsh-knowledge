@@ -1074,7 +1074,7 @@ export class KnowledgeService extends Service {
     // Sessions/tickets are process-local; disposing them removes every
     // Kerberos ticket cache this process created.
     await this.initializeAuth()
-    this.ctx.effect(() => () => { void this.authService.dispose() }, 'knowledge: dispose auth sessions')
+    this.ctx.effect(() => () => this.authService.dispose(), 'knowledge: dispose auth sessions')
     if (store === undefined) { this.resolveStore(); return }
     this.artifacts = new ArtifactRepository(store.raw !== undefined
       ? join(dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
@@ -7081,6 +7081,7 @@ export class KnowledgeService extends Service {
       ...(disabled === undefined ? {} : { disabled }),
       ...(limit === undefined ? {} : { storageLimitBytes: limit }),
     })
+    if (disabled === true) this.authService.revokeUser(id)
     this.ctx.logger.info(`knowledge: user controls changed for ${id} by ${actor?.id ?? 'system'} disabled=${String(disabled ?? 'unchanged')} limit=${limit === undefined ? 'unchanged' : limit === null ? 'none' : limit}`)
   }
 

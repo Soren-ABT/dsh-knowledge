@@ -708,6 +708,15 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await service.searchAuthorized(user, { query: 'needle', baseId: engineeringBaseId })).hits).toHaveLength(0)
   })
 
+  it('revokes all sessions when disabled, even if the user is immediately re-enabled', async () => {
+    const { service, root } = await adFixture()
+    const cookies = await Promise.all([login(root, 'alice', 'alice-pw'), login(root, 'alice', 'alice-pw')])
+    service.setUserControls('alice', { disabled: true })
+    service.setUserControls('alice', { disabled: false })
+    for (const cookie of cookies) expect((await call(root, 'GET', '/bases', { cookie })).status).toBe(401)
+    expect((await call(root, 'GET', '/bases', { cookie: await login(root, 'alice', 'alice-pw') })).status).toBe(200)
+  })
+
   it('keeps private-base progress, restore and ownership scoped to the owner', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
@@ -1346,7 +1355,7 @@ if (process.env.DSH_KB_AD_TEST_PASSWORD) {
       const cookie = await login(root, account, process.env.DSH_KB_AD_TEST_PASSWORD!)
       const permitted = account === 'alice'
       const status = await call(root, 'GET', '/auth/status', { cookie })
-      expect(status.body.value).toMatchObject({ signedIn: true, canConfigure: permitted, user: { id: account + '@lab.invalid' } })
+      expect(status.body.value).toMatchObject({ signedIn: true, canConfigure: permitted, user: { id: expect.stringMatching(/^ad-[a-f0-9]{64}$/) } })
       const session = service.requirePermission({ headers: { cookie } }, 'read')
       expect(session.directory?.userSid).toMatch(/^S-1-5-21-/)
       expect(session.directory?.groupSids.length).toBeGreaterThan(0)

@@ -8,7 +8,7 @@
  * @module dsh-knowledge/knowledge/auth/service
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { Config } from '../config.js'
 import type { Store } from '../store.js'
@@ -57,6 +57,8 @@ export interface AdFileConfig {
   domainController: string
   groupPolicyFile?: string
   sessionMinutes?: number
+  /** Administrator-pinned legacy UPN account IDs keyed by immutable object SID. */
+  legacyAccountIds?: Record<string, string>
   kinitPath?: string
   pythonPath?: string
   workerPath?: string
@@ -76,7 +78,16 @@ export class AuthError extends Error {
 }
 
 export class AuthService {
-  private readonly sessions = new SessionRegistry()
+  private readonly legacyIds = new Map<string, string>()
+  private readonly retiring = new Set<Promise<void>>()
+  private readonly sessions = new SessionRegistry(({ user }) => {
+    if (!user.ticket || !this.ad) return
+    const task = this.ad.dispose(user.ticket).catch(() => {
+      this.deps.logger.warn('knowledge: could not remove a retired Kerberos ticket cache')
+    })
+    this.retiring.add(task)
+    void task.finally(() => this.retiring.delete(task))
+  })
   private ad: AdBackend | undefined
   private policy: GroupPolicy = EMPTY_POLICY
   private adSessionMinutes = 10
@@ -115,6 +126,10 @@ export class AuthService {
   async initialize(): Promise<void> {
     if (this.ready) return
     this.ready = true
+    if (this.mode() !== 'none') {
+      this.timer = setInterval(() => this.sweep(), 30_000)
+      this.timer.unref()
+    }
     if (this.mode() === 'local') {
       this.printSetupTokenIfNeeded()
       return
@@ -139,6 +154,17 @@ export class AuthService {
       }
       this.policy = await this.loadPolicyFile(config.adGroupPolicyFile || adFile.groupPolicyFile)
       this.adSessionMinutes = clampMinutes(adFile.sessionMinutes)
+      const aliases = adFile.legacyAccountIds ?? {}
+      if (typeof aliases !== 'object' || Array.isArray(aliases)) throw new Error('Expected a SID to account ID map')
+      const assigned = new Set<string>()
+      for (const [key, value] of Object.entries(aliases)) {
+        const sid = key.toUpperCase()
+        const id = typeof value === 'string' ? value.toLowerCase() : ''
+        if (!/^S-1-5-21-(?:\d+-){3}\d+$/.test(sid) || !/^[^\s@\x00-\x1f]+@[^\s@\x00-\x1f]+$/.test(id)
+          || assigned.has(id) || this.legacyIds.has(sid)) throw new Error('Invalid or duplicate legacy account binding')
+        this.legacyIds.set(sid, id)
+        assigned.add(id)
+      }
       this.ad = new SambaAdBackend({
         realm: adFile.realm.trim(),
         domainController: adFile.domainController.trim(),
@@ -154,8 +180,6 @@ export class AuthService {
       this.initError = message
       this.deps.logger.error(`knowledge: AD authentication is unavailable: ${message}`)
     }
-    this.timer = setInterval(() => this.sweep(), 30_000)
-    this.timer.unref()
   }
 
   private async loadPolicyFile(path: string | undefined): Promise<GroupPolicy> {
@@ -167,14 +191,17 @@ export class AuthService {
   /** Resolve the caller from the session cookie (or the trusted local admin). */
   authenticate(req: { headers: { cookie?: string } }): SessionUser | undefined {
     if (this.mode() === 'none') return this.localAdminUser()
-    const user = this.sessions.get(tokenFromCookie(req.headers.cookie))?.user
-    if (user !== undefined && this.accountDisabled(user.id)) return undefined
-    return user
+    return this.userForToken(tokenFromCookie(req.headers.cookie))
   }
 
   /** Resolve a raw session token (internal callers/tests). */
   userForToken(token: string | undefined): SessionUser | undefined {
-    return this.sessions.get(token)?.user
+    const user = this.sessions.get(token)?.user
+    if (user && this.accountDisabled(user.id)) {
+      this.revokeUser(user.id)
+      return undefined
+    }
+    return user
   }
 
   authStatus(req: { headers: { cookie?: string } }): AuthStatus {
@@ -271,7 +298,11 @@ export class AuthService {
         this.recordFailure(throttleUser, peer, 'no_permissions')
         throw new AuthError(403, 'no_permissions', 'Your account is not in a Knowledge group')
       }
-      const accountId = result.principal.toLowerCase()
+      // Neither the supplied login spelling nor a reassigned UPN may select
+      // another account's controls, quota, usage history or private bases.
+      const sid = directory?.userSid.toUpperCase()
+      const accountId = sid === undefined ? result.principal.toLowerCase()
+        : this.legacyIds.get(sid) ?? 'ad-' + createHash('sha256').update(sid).digest('hex')
       if (this.accountDisabled(accountId)) {
         await this.ad.dispose(ticket).catch(() => undefined)
         throw new AuthError(403, 'account_disabled', 'Your account is disabled by an administrator')
@@ -303,13 +334,13 @@ export class AuthService {
     return this.deps.store()?.managedUser(userId)?.disabled === true
   }
 
-  /** Invalidate one session and its Kerberos ticket cache. */
+  /** Remove tokens synchronously, even when destroying ticket files takes time. */
+  revokeUser(userId: string): void { this.sessions.revoke(userId) }
+
   async logout(token: string | undefined): Promise<boolean> {
     const record = this.sessions.delete(token)
     if (record === undefined) return false
-    if (record.user.ticket !== undefined && this.ad !== undefined) {
-      await this.ad.dispose(record.user.ticket).catch(() => undefined)
-    }
+    await Promise.all(this.retiring)
     return true
   }
 
@@ -361,6 +392,7 @@ export class AuthService {
       throw new AuthError(400, 'invalid_request', error instanceof Error ? error.message : String(error))
     }
     await store.setAdminPasswordHash(hash)
+    this.revokeUser(this.localAdminUser().id)
     if (existing === undefined) {
       // The one-time token is spent once the password exists.
       this.setupToken = undefined
@@ -384,18 +416,12 @@ export class AuthService {
   async dispose(): Promise<void> {
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
-    const records = this.sessions.clear()
-    await Promise.all(records.map(record => record.user.ticket !== undefined && this.ad !== undefined
-      ? this.ad.dispose(record.user.ticket).catch(() => undefined)
-      : Promise.resolve()))
+    this.sessions.clear()
+    await Promise.all(this.retiring)
   }
 
   private sweep(): void {
-    for (const record of this.sessions.sweep()) {
-      if (record.user.ticket !== undefined && this.ad !== undefined) {
-        void this.ad.dispose(record.user.ticket).catch(() => undefined)
-      }
-    }
+    this.sessions.sweep()
     const now = Date.now()
     for (const [key, entry] of this.failures) if (entry.until <= now) this.failures.delete(key)
   }
@@ -440,7 +466,7 @@ export class AuthService {
         ? { count: entry.count + 1, until: entry.until }
         : { count: 1, until: now + LOGIN_WINDOW_MS })
     }
-    // Nothing sweeps this map in local/mock mode (no ticket timer), so keep
+    // Keep the failure map bounded even between scheduled sweeps. Keep
     // it bounded under a spray of distinct usernames/peers.
     if (this.failures.size > 10_000) {
       for (const [key, entry] of this.failures) if (entry.until <= now) this.failures.delete(key)

@@ -326,6 +326,7 @@ async function handleAuth(
       })
       return
     }
+    res.setHeader('set-cookie', sessionCookie('', 0, { secure: requestIsSecure(req) }))
     writeJson(res, 200, { ok: true, value: service.authStatus(req) })
     void user
     return

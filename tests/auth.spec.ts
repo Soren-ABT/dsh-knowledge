@@ -3,14 +3,14 @@
  * backend and the AuthService session lifecycle. No domain controller is
  * needed; the SMB path itself is covered by tests/acl.spec.ts.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AuthError, AuthService } from '../src/knowledge/auth/service.js'
 import { MockAdBackend, globMatch } from '../src/knowledge/auth/ad.js'
 import { hashPassword, verifyPassword } from '../src/knowledge/auth/local.js'
-import { sessionCookie } from '../src/knowledge/auth/session.js'
+import { SessionRegistry, sessionCookie } from '../src/knowledge/auth/session.js'
 import { loadPolicy, permissionsFor, policyGroups } from '../src/knowledge/auth/policy.js'
 import { openStore } from '../src/knowledge/store.js'
 import type { Store } from '../src/knowledge/store.js'
@@ -160,6 +160,7 @@ describe('AuthService local mode', () => {
     await expect(service.setAdminPassword('another long password')).rejects.toMatchObject({ status: 403 })
     const admin = await service.login('', 'a sufficiently long password')
     await service.setAdminPassword('another long password', admin.user)
+    expect(service.userForToken(admin.token)).toBeUndefined()
     await expect(service.login('', 'a sufficiently long password')).rejects.toMatchObject({ status: 401 })
     await expect(service.login('', 'another long password')).resolves.toBeDefined()
   })
@@ -243,6 +244,42 @@ describe('AuthService AD mode', () => {
     expect(bob.user.permissions).toEqual(['read', 'settings', 'sync', 'models', 'policy'])
     await expect(service.login('carol', 'carol-pw')).rejects.toMatchObject({ code: 'no_permissions', status: 403 })
     await expect(service.login('alice', 'wrong')).rejects.toMatchObject({ code: 'invalid_credentials', status: 401 })
+  })
+
+  it('releases expired and evicted tickets through every removal path', async () => {
+    const { service } = await adSetup()
+    const { user } = await service.login('alice', 'alice-pw')
+    const remove = vi.fn()
+    const registry = new SessionRegistry(remove)
+    const expired = registry.create(user, 1000, 1)
+    expect(registry.get(expired.token, 1001)).toBeUndefined()
+    registry.create(user, 1000, 1001)
+    registry.sweep(2001)
+    const oldest = registry.create(user, 1000, 2002)
+    for (let i = 0; i < 2048; i++) registry.create(user, 1000, 2002)
+    expect(registry.size).toBe(2048)
+    expect(registry.get(oldest.token, 2002)).toBeUndefined()
+    expect(remove).toHaveBeenCalledTimes(3)
+    registry.clear()
+    expect(remove).toHaveBeenCalledTimes(2051)
+    const dispose = vi.spyOn(service.backend!, 'dispose')
+    const short = service.createSession(user, 1)
+    const time = vi.spyOn(Date, 'now').mockReturnValue(short.expiresAt)
+    try { expect(service.userForToken(short.token)).toBeUndefined() } finally { time.mockRestore() }
+    expect(dispose).toHaveBeenCalledWith(user.ticket)
+  })
+
+  it('keys real accounts by verified SID across aliases and reassigned principal names', async () => {
+    const { service } = await adSetup()
+    const backend = service.backend!
+    let userSid = 'S-1-5-21-1-2-3-101'
+    backend.identity = async () => ({ groups: ['KB-Readers'], userSid, groupSids: [] })
+    const alice = await service.login('alice', 'alice-pw')
+    const alias = await service.login('bob', 'bob-pw')
+    expect(alias.user.id).toBe(alice.user.id)
+    expect(alice.user.id).toMatch(/^ad-[a-f0-9]{64}$/)
+    userSid = 'S-1-5-21-1-2-3-102'
+    expect((await service.login('alice', 'alice-pw')).user.id).not.toBe(alice.user.id)
   })
 
   it('keeps sessions process-local (a restart clears every AD session)', async () => {

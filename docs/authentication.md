@@ -45,7 +45,33 @@ sent to a model. Later changes require a signed-in administrator.
 
 `sessionMinutes` also bounds the Kerberos ticket lifetime. Sessions and ticket
 caches are process-local: restarting the server clears every AD session, and
-each session's credential cache is removed on logout/expiry.
+each session's credential cache is removed on logout, expiry or eviction.
+The registry holds at most 2,048 sessions and evicts the oldest first. Disabling
+an account invalidates its sessions immediately. Changing the local password
+requires a fresh login on each device.
+
+### Existing domain accounts
+
+Samba sign-in uses the verified object SID to derive a stable account ID
+(`ad-` followed by the SHA-256 of the uppercase SID). A renamed user keeps
+their bases and controls. A new user with a recycled sign-in name gets a
+different account. The panel shows the principal as a display name.
+
+Before upgrading a deployment that stored owners, usage or limits under UPNs,
+verify the original object SID for **each** retained account with the directory
+administrator. Add a permanent `legacyAccountIds` map to the protected AD
+configuration file. For example, a verified mapping could look like this.
+
+```json
+{ "legacyAccountIds": { "S-1-5-21-111-222-333-1001": "reader@example.org" } }
+```
+
+The mapping retains the old storage key for that SID only. Duplicate bindings
+fail closed. An unbound SID starts a new account without access to legacy
+private bases or the legacy account's quota and controls. Review the mapping
+and test disabled accounts before opening access. Remove mappings only after
+migrating the corresponding ownership, usage and controls. The offline mock
+backend continues to use fixture account names.
 
 ### Group policy file
 
