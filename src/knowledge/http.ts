@@ -494,9 +494,9 @@ async function canAccessBase(service: KnowledgeService, user: SessionUser, baseI
   return service.canAccessBase(user, baseId, signal)
 }
 
-async function filterDocuments<T extends { id: string }>(service: KnowledgeService, user: SessionUser, documents: readonly T[]): Promise<T[]> {
+async function filterDocuments<T extends { id: string }>(service: KnowledgeService, user: SessionUser, documents: readonly T[], signal?: AbortSignal): Promise<T[]> {
   if (typeof service.filterDocuments !== 'function') return [...documents]
-  return service.filterDocuments(user, documents)
+  return service.filterDocuments(user, documents, signal)
 }
 
 /** Read-only routes are open to `read`; administration routes default to
@@ -793,7 +793,7 @@ async function route(
     // Progress carries document titles, file names and counts: a base the
     // caller cannot read must answer exactly like a missing one.
     if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
-    return service.pipelineSnapshot(baseId, user)
+    return service.pipelineSnapshot(baseId, user, disconnect)
   }
 
   // /imports — progress of background imports/reindexes (queue position + ETA input).
@@ -942,7 +942,7 @@ async function route(
   if (segments[0] === 'indexing-status' && method === 'GET') {
     const items = service.indexingStatus()
     if (authModeOf(service) !== 'ad') return items
-    const visible = await filterDocuments(service, user, items.map(item => ({ id: item.docId })))
+    const visible = await filterDocuments(service, user, items.map(item => ({ id: item.docId })), disconnect)
     const allowed = new Set(visible.map(item => item.id))
     return items.filter(item => allowed.has(item.docId))
   }
@@ -996,7 +996,7 @@ async function route(
           return { baseId: null, base: null }
         }
         if (baseId === undefined) return { baseId: null, base: null }
-        const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === baseId) ?? null
+        const summary = (await service.listBasesFor(user, disconnect)).find(candidate => candidate.id === baseId) ?? null
         return { baseId: summary?.id ?? null, base: summary === null ? null : redactBaseSummary(summary, user) }
       }
       if (method === 'PUT') {
@@ -1005,7 +1005,7 @@ async function route(
         }
         const base = await service.setDefaultBase(body.baseId === null ? undefined : body.baseId)
         if (base === undefined) return { baseId: null, base: null }
-        const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === base.id) ?? null
+        const summary = (await service.listBasesFor(user, disconnect)).find(candidate => candidate.id === base.id) ?? null
         return { baseId: summary?.id ?? null, base: summary === null ? null : redactBaseSummary(summary, user) }
       }
       return undefined
@@ -1016,7 +1016,7 @@ async function route(
       }
       const resolved = await service.ensureDefaultBase(body.nameHint as string | undefined)
       if (!await canAccessBase(service, user, resolved.base.id, disconnect)) throw new NotFoundError('knowledge base not found')
-      const summary = (await service.listBasesFor(user)).find(candidate => candidate.id === resolved.base.id)
+      const summary = (await service.listBasesFor(user, disconnect)).find(candidate => candidate.id === resolved.base.id)
       if (!summary) throw new NotFoundError('knowledge base not found')
       return {
         baseId: summary.id,
@@ -1058,7 +1058,7 @@ async function route(
   if (segments[0] === 'bases') {
     if (segments.length === 1) {
       if (method === 'GET') {
-        const bases = typeof service.listBasesFor === 'function' ? await service.listBasesFor(user) : service.listBases()
+        const bases = typeof service.listBasesFor === 'function' ? await service.listBasesFor(user, disconnect) : service.listBases()
         // `sourceInfo` may carry an absolute server path; readers get only the
         // display basename (redactBaseSummary also drops sourcePath).
         return bases.map(base => redactBaseSummary(base, user))
@@ -1152,7 +1152,7 @@ async function route(
         if (user.permissions.includes('settings')) return status
         // Counts and source coordinates describe the whole drive; a reader gets
         // only what their own document filter can see.
-        const visible = await filterDocuments(service, user, service.listDocuments(baseId))
+        const visible = await filterDocuments(service, user, service.listDocuments(baseId), disconnect)
         return { configured: status.configured, documentCount: visible.filter(doc => doc.sourceType !== 'directory').length }
       }
       if (segments[3] === 'sync' && method === 'POST') {
@@ -1163,14 +1163,17 @@ async function route(
         if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, baseId)) {
           throw new AuthError(403, 'forbidden', 'Only an administrator or the base owner can sync a SharePoint/OneDrive base')
         }
-        return service.syncSharePointBase(baseId)
+        const result = await service.syncSharePointBase(baseId)
+        if (user.permissions.includes('settings')) return result
+        // A drive-wide report contains paths, IDs and totals outside the owner's grants.
+        return { completed: true }
       }
       return undefined
     }
     if (segments.length === 3) {
       if (segments[2] === 'stats' && method === 'GET') {
         if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
-        return service.statsForUser(baseId, user)
+        return service.statsForUser(baseId, user, disconnect)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
         if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
@@ -1303,7 +1306,7 @@ async function route(
       if (segments[2] === 'documents') {
         if (method === 'GET') {
           if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
-          const documents = await filterDocuments(service, user, service.listDocuments(baseId))
+          const documents = await filterDocuments(service, user, service.listDocuments(baseId), disconnect)
           // Absolute source paths are server layout, not reader information.
           if (user.permissions.includes('settings')) return documents
           const counts = new Map<string, number>()

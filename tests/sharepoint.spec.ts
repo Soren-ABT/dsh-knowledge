@@ -193,6 +193,7 @@ describe('SharePoint Graph ingestion', () => {
   it('keeps identical drive items separate and republishes renamed context with its new grant', async () => {
     const service = await mountService({ adMockFile: await adUserFile() })
     const { id: baseId } = await service.createBase({ name: 'items' })
+    await service.renameBase(baseId, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
     const host = (service as unknown as { sharePointHost(baseId: string, drive: string): SharePointSyncHost }).sharePointHost(baseId, 'drive')
     const ingest = (itemId: string, name: string, principal: string) => host.ingest({
       baseId, driveId: 'drive', itemId, name, relPath: name, bytes: Buffer.from('identical'),
@@ -211,6 +212,7 @@ describe('SharePoint Graph ingestion', () => {
   it('publishes new permissions, raw content and passages together for a changed Graph item', async () => {
     const service = await mountService({ adMockFile: await adUserFile() })
     const base = await service.createBase({ name: 'Changes' })
+    await service.renameBase(base.id, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
     const impl = service as unknown as {
       sharePointHost(baseId: string, driveId: string): SharePointSyncHost
       store: { getDocument(id: string): KnowledgeDocument; commitDocumentGeneration(doc: KnowledgeDocument, chunks: unknown[], options?: unknown): Promise<void> }
@@ -440,15 +442,33 @@ describe('SharePoint Graph ingestion', () => {
     }).store
     const baseBeforeOwnerTest = baseStore.getBase(base.id)
     await baseStore.putBase({ ...base, config: { ...base.config, ownerId: owner.id } })
-    const syncSpy = vi.spyOn(service, 'syncSharePointBase').mockResolvedValue({} as never)
+    const syncSpy = vi.spyOn(service, 'syncSharePointBase').mockResolvedValue({ items: [{ path: 'not-visible.md' }], failed: 1 } as never)
     try {
       const allowedSync = await call('POST', `/bases/${base.id}/sharepoint/sync`, undefined, ownerCookie)
       expect(allowedSync.status).toBe(200)
+      expect(allowedSync.body.value).toEqual({ completed: true })
       expect(syncSpy).toHaveBeenCalledWith(base.id)
     } finally {
       syncSpy.mockRestore()
       if (baseBeforeOwnerTest !== undefined) await baseStore.putBase(baseBeforeOwnerTest)
     }
+
+    for (const proposed of [null, { target: 'new', driveId: 'other-drive' }]) {
+      await expect(service.renameBase(base.id, { config: { sharepoint: proposed } as never })).rejects.toThrow(/previous drive/)
+    }
+    const originalBinding = baseStore.getBase(base.id) as typeof base
+    for (const sharepoint of [undefined, { target: 'other', driveId: 'other' }]) {
+      // Simulate a store created by an older release, including explicit sharing.
+      await baseStore.putBase({ ...originalBinding, config: { ...originalBinding.config, sharepoint, shared: true } })
+      expect(await service.canAccessDocument(toUser('u-nobody'), secret.id)).toBe(false)
+      expect(service.documentVisibleToService(secret.id)).toBe(false)
+      const internal = service as unknown as { recordSharePointSync(id: string, drive: string, report: object): Promise<void> }
+      await expect(internal.recordSharePointSync(base.id, originalBinding.config!.sharepoint!.driveId, {})).rejects.toThrow(/changed/)
+
+      expect(JSON.stringify(service.modelInventory(base.id, 0, 100, false))).not.toContain(secret.id)
+      expect(service.stats(base.id, true).documentCount).toBe(0)
+    }
+    await baseStore.putBase(originalBinding)
 
     // A shared base bypasses the per-item ACL entirely.
     await service.renameBase(base.id, { config: { shared: true } })

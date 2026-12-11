@@ -2441,6 +2441,7 @@ export class KnowledgeService extends Service {
     if (request.config && Object.keys(request.config).some(key => /^(?:embedding|localEmbedding|ovPython|ovModelDir)/.test(key))) {
       return this.processingGate.change(() => this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request)))
     }
+    if (request.config && 'sharepoint' in request.config) return this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request))
     return this.renameBaseChecked(id, request)
   }
 
@@ -2456,12 +2457,31 @@ export class KnowledgeService extends Service {
     const identity = checking ? await this.prepareEncoder(prospective, false) : undefined
     let backfill = false
     const next = await store.patchBase(id, current => {
+      let config = patch && mergeBaseConfig(current.config, patch)
+      if (config && patch && 'sharepoint' in patch) {
+        const proposed = config.sharepoint
+        const prior = current.config?.sharepoint
+        if (proposed != null && (!proposed.driveId?.trim?.() || !proposed.target?.trim?.())) throw new ConflictError('A SharePoint source needs a resolved drive ID and target')
+        if (prior && proposed && prior.driveId === proposed.driveId) {
+          // Only synchronization owns cursors, progress and reconciliation.
+          config = { ...config, sharepoint: prior }
+        } else if (prior || proposed) {
+          if (this.sharePointSyncChains.has(id) || this.hasForeignDriveDocuments(current.id, proposed?.driveId)) {
+            throw new ConflictError('Finish synchronization and remove documents from the previous drive before changing this source. A separate base can use the new drive immediately.')
+          }
+          const { sharepoint: _old, ...rest } = config
+          config = proposed ? { ...rest, sharepoint: { driveId: proposed.driveId, target: proposed.target, siteId: proposed.siteId, oneDrive: proposed.oneDrive } } : rest
+        } else {
+          const { sharepoint: _empty, ...rest } = config
+          config = rest
+        }
+      }
       const updated: KnowledgeBase = {
         ...current,
         name: request.name?.trim() || current.name,
         description: request.description?.trim() ?? current.description,
         ...(group !== undefined ? { group: group || undefined } : {}),
-        ...(patch ? { config: mergeBaseConfig(current.config, patch) } : {}),
+        ...(patch ? { config } : {}),
         updatedAt: Date.now(),
       }
       if (patch) {
@@ -2542,30 +2562,7 @@ export class KnowledgeService extends Service {
     for (const doc of documentHeaders(store)) {
       if (!forTools || this.authMode !== 'ad' || !graphPublicationPending(store.getBase(doc.baseId), doc)) byBase.get(doc.baseId)?.push(doc)
     }
-    return bases.map(base => {
-      const documents = byBase.get(base.id)!
-      const chunkCount = documents.reduce((sum, doc) => sum + doc.chunkCount, 0)
-      const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
-      const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
-      const storedDocCount = documents.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0)
-      const sourceInfo = baseSourceLines(base, documents)
-      return {
-        id: base.id,
-        name: base.name,
-        description: base.description,
-        ...(base.group !== undefined ? { group: base.group } : {}),
-        documentCount: documents.length,
-        storedDocCount,
-        chunkCount,
-        charCount,
-        tokenCount,
-        ...(base.config !== undefined ? { config: redactBaseConfig(base.config) } : {}),
-        ...(sourceInfo.length > 0 ? { sourceInfo } : {}),
-        ...(defaultBaseId === base.id ? { isDefault: true } : {}),
-        createdAt: base.createdAt,
-        updatedAt: base.updatedAt,
-      }
-    })
+    return bases.map(base => summarizeBase(base, byBase.get(base.id)!, defaultBaseId))
   }
 
   // ── SharePoint / OneDrive (Microsoft Graph) ───────────────────────────────
@@ -2650,7 +2647,7 @@ export class KnowledgeService extends Service {
           for (const doc of documentHeaders(store, baseId)) {
             if (doc.sharePointDriveId !== driveId || doc.sharePointReconciliation === source.reconciliation) continue
             await this.processingGate.wait(baseId, this.shutdown.signal)
-            await this.removeSharePointDocument(baseId, doc.id)
+            await this.removeSharePointDocument(baseId, doc.id, driveId)
             removed++
           }
           if (removed) outcome = { ...outcome, deleted: outcome.deleted + removed, status: 'synced' as const }
@@ -2658,7 +2655,7 @@ export class KnowledgeService extends Service {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         // Keep the previous cursor: the next sync re-reads the same window.
-        await this.recordSharePointSync(baseId, {
+        await this.recordSharePointSync(baseId, driveId, {
           startedAt,
           finishedAt: Date.now(),
           status: 'failed',
@@ -2671,7 +2668,7 @@ export class KnowledgeService extends Service {
         }).catch(() => {})
         throw new Error(`SharePoint sync failed: ${message}`)
       }
-      await this.recordSharePointSync(baseId, {
+      await this.recordSharePointSync(baseId, driveId, {
         startedAt,
         finishedAt: outcome.finishedAt,
         status: outcome.status,
@@ -2684,6 +2681,16 @@ export class KnowledgeService extends Service {
       const { deltaToken: _cursor, deltaLink: _link, continuation: _paging, ...result } = outcome
       return result
     })
+  }
+
+  private hasForeignDriveDocuments(baseId: string, driveId?: string): boolean {
+    const store = this.requireStore()
+    return store.hasForeignDriveDocuments?.(baseId, driveId) ?? documentHeaders(store, baseId).some(doc =>
+      (doc.sharePointDriveId !== undefined || doc.sharePointItemId !== undefined) && (!driveId || doc.sharePointDriveId !== driveId))
+  }
+
+  private requireCurrentDrive(baseId: string, driveId: string): void {
+    if (this.requireStore().getBase(baseId)?.config?.sharepoint?.driveId !== driveId) throw new ConflictError('Graph source changed during synchronization')
   }
 
   private withSharePointSyncLock<T>(baseId: string, task: () => Promise<T>): Promise<T> {
@@ -2699,6 +2706,7 @@ export class KnowledgeService extends Service {
 
   private async recordSharePointSync(
     baseId: string,
+    driveId: string,
     lastSync: NonNullable<SharePointSource['lastSync']>,
     deltaToken?: string,
     continuation?: SharePointSource['continuation'],
@@ -2706,7 +2714,7 @@ export class KnowledgeService extends Service {
   ): Promise<void> {
     const store = this.requireStore()
     await store.patchBase(baseId, current => {
-      if (!current.config?.sharepoint) return undefined
+      if (current.config?.sharepoint?.driveId !== driveId) throw new ConflictError('Graph source changed during synchronization')
       const nextSource: SharePointSource = {
         ...current.config.sharepoint,
         continuation,
@@ -2729,6 +2737,7 @@ export class KnowledgeService extends Service {
       if (doc.sharePointPath) byPath.set(doc.sharePointPath, doc.id)
     }
     const lookup = (item: string, path = ''): KnowledgeDocument | undefined => {
+      this.requireCurrentDrive(baseId, driveId)
       const id = item ? byItem.get(item) : byPath.get(path)
       const doc = id ? store.getDocument(id) : undefined
       if (doc?.baseId !== baseId || doc.sharePointDriveId !== driveId) return undefined
@@ -2740,6 +2749,7 @@ export class KnowledgeService extends Service {
         return doc === undefined ? undefined : { id: doc.id, sourceHash: doc.sourceHash }
       },
       ingest: async input => {
+        if (input.baseId !== baseId || input.driveId !== driveId) throw new ConflictError(`Graph item belongs to another source`)
         const result = await this.ingestSharePointItem(input, lookup(input.itemId))
         byItem.set(input.itemId, result.documentId)
         byPath.set(input.relPath, result.documentId)
@@ -2749,7 +2759,7 @@ export class KnowledgeService extends Service {
         const doc = lookup(item)
         if (doc?.acl?.length) await store.putDocument({ ...doc, acl: [], updatedAt: Date.now() })
       }),
-      remove: (base, documentId) => this.removeSharePointDocument(base, documentId),
+      remove: (base, documentId) => this.removeSharePointDocument(base, documentId, driveId),
     }
   }
 
@@ -2778,6 +2788,7 @@ export class KnowledgeService extends Service {
     let placeholder = false
     try {
       const marker = await this.withBaseWriteLock(input.baseId, async () => {
+        this.requireCurrentDrive(input.baseId, input.driveId)
         const current = store.getDocument(documentId)
         if (!store.getBase(input.baseId) || (existing && (!current || current.baseId !== input.baseId
           || current.sharePointDriveId !== input.driveId || current.sharePointItemId !== input.itemId))) {
@@ -2818,6 +2829,7 @@ export class KnowledgeService extends Service {
       const grant = input.refreshGrant ? await input.refreshGrant() : input.acl
       await this.withBaseWriteLock(input.baseId, async () => {
         signal.throwIfAborted()
+        this.requireCurrentDrive(input.baseId, input.driveId)
         const contentHash = sha256(extracted.text)
         // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
@@ -2854,7 +2866,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async removeSharePointDocument(baseId: string, documentId: string): Promise<void> {
+  private async removeSharePointDocument(baseId: string, documentId: string, driveId: string): Promise<void> {
     const store = this.requireStore()
     if (store.getDocument(documentId) === undefined) return
     // A delta-sync removal is a normal delete: capture the row's exact quota
@@ -2864,6 +2876,8 @@ export class KnowledgeService extends Service {
     await this.withBaseWriteLock(baseId, async () => {
       const doc = store.getDocument(documentId)
       if (doc === undefined || doc.baseId !== baseId) return
+      this.requireCurrentDrive(baseId, driveId)
+      if (doc.sharePointDriveId !== driveId) throw new ConflictError('Graph item belongs to another source')
       const credits = await this.captureQuotaCredits([doc])
       await this.removePublishedDocument(doc, credits)
       await this.touchBase(baseId)
@@ -3447,8 +3461,10 @@ export class KnowledgeService extends Service {
   }
 
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
-  async pipelineSnapshot(baseId: string, user?: SessionUser): Promise<unknown> {
+  async pipelineSnapshot(baseId: string, user?: SessionUser, caller?: AbortSignal): Promise<unknown> {
     const store = this.requireStore()
+    const signal = caller ? AbortSignal.any([this.shutdown.signal, caller]) : this.shutdown.signal
+    signal.throwIfAborted()
     // Local progress only needs an indexed aggregate and the few active titles.
     // AD callers must pass the document ACL before we count or name anything.
     const base = store.getBase(baseId)
@@ -3456,13 +3472,15 @@ export class KnowledgeService extends Service {
     const protectedMode = this.authMode === 'ad'
     if (!base || !this.ownerAllows(user, base)) throw new NotFoundError('knowledge base not found')
     const totals = protectedMode ? undefined : store.documentProgress?.(baseId)
+    const version = protectedMode ? store.headerGeneration?.() : undefined
     const allDocs = totals === undefined ? documentHeaders(store, baseId) : []
-    if (protectedMode && !(user ? await this.canAccessBase(user, baseId) : this.baseVisibleToService(baseId))) {
+    if (protectedMode && !(user ? await this.canAccessBase(user, baseId, signal) : this.baseVisibleToService(baseId))) {
       throw new NotFoundError('knowledge base not found')
     }
-    const grants = protectedMode ? await this.access.allowedRows(user, allDocs, this.shutdown.signal) : undefined
+    const grants = protectedMode ? await this.access.allowedRows(user, allDocs, signal) : undefined
+    signal.throwIfAborted()
     if (!store.getBase(baseId) || policy !== accessPolicy(store.getBase(baseId))) throw new NotFoundError('knowledge base not found')
-    const docs = grants ? allDocs.filter(doc => grants.has(doc.id) && samePublication(doc, documentHeaderById(store, doc.id))) : allDocs
+    const docs = grants ? currentGrantedRows(store, allDocs, grants, version) : allDocs
     const privileged = user?.permissions.includes('settings') ?? true
     // Parsing progress is removed when embedding starts. Include the live
     // indexing tasks as well so the embedding bar follows actual checkpoints.
@@ -3548,12 +3566,12 @@ export class KnowledgeService extends Service {
   }
 
   /** Base statistics restricted to the documents this reader may see. */
-  async statsForUser(baseId: string, user: SessionUser): Promise<BaseStats> {
+  async statsForUser(baseId: string, user: SessionUser, signal?: AbortSignal): Promise<BaseStats> {
     if (user.permissions.includes('settings')) return this.stats(baseId)
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     const all = documentHeaders(store, baseId)
-    const visible = new Set(await this.filterDocumentIds(user, all.map(doc => doc.id)))
+    const visible = new Set(await this.filterDocumentIds(user, all.map(doc => doc.id), signal))
     const documents = all.filter(doc => visible.has(doc.id))
     const stats = store.chunkStats([baseId], [...visible])
     const config = this.getConfigFor(baseId)
@@ -6313,7 +6331,7 @@ export class KnowledgeService extends Service {
   modelInventory(baseId: string, offset: number, limit: number, outline: boolean) {
     const store = this.requireStore(), base = store.getBase(baseId)
     if (!this.baseVisibleToService(baseId)) throw new NotFoundError('knowledge base not found')
-    const quarantine = this.authMode === 'ad' && !!base?.config?.sharepoint?.reconciliation
+    const quarantine = this.authMode === 'ad' && (!!base?.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(baseId, base?.config?.sharepoint?.driveId))
     let ids: Array<{ id: string; depth: number }>
     let totalItems: number
     if (!outline && !quarantine && store.documentPageIds) {
@@ -7463,7 +7481,7 @@ export class KnowledgeService extends Service {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
     }
     const bases = store.listBases().filter(base => (baseId === undefined || base.id === baseId) && (!forTools || this.baseVisibleToService(base.id)))
-    const project = forTools && this.authMode === 'ad' && bases.some(base => base.config?.sharepoint?.reconciliation)
+    const project = forTools && this.authMode === 'ad' && bases.some(base => base.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(base.id, base.config?.sharepoint?.driveId))
     const documents = bases.flatMap(base => {
       const rows = documentHeaders(store, base.id)
       return project ? rows.filter(doc => !graphPublicationPending(base, doc)) : rows
@@ -7706,26 +7724,26 @@ export class KnowledgeService extends Service {
   }
 
   /** Filter any id-bearing rows (document summaries, hits) through the ACL. */
-  async filterDocuments<T extends { id: string }>(user: SessionUser | undefined, documents: readonly T[]): Promise<T[]> {
+  async filterDocuments<T extends { id: string }>(user: SessionUser | undefined, documents: readonly T[], signal?: AbortSignal): Promise<T[]> {
     if (this.authMode !== 'ad') return [...documents]
-    const allowed = await this.filterDocumentIds(user, documents.map(document => document.id))
+    const allowed = await this.filterDocumentIds(user, documents.map(document => document.id), signal)
     return documents.filter(document => allowed.has(document.id))
   }
 
   async filterDocumentIds(user: SessionUser | undefined, documentIds: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
     const store = this.requireStore()
-    const wanted = new Set(documentIds)
-    const rows = wanted.size > 128
-      ? documentHeaders(store).filter(row => wanted.has(row.id))
-      : [...wanted].map(id => documentHeaderById(store, id)).filter((doc): doc is DocumentHeader => doc !== undefined)
+    signal?.throwIfAborted()
+    const version = store.headerGeneration?.()
+    const rows = documentHeadersByIds(store, documentIds)
     // Ownership is a separate boundary from folder and item ACLs.
     const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)))
     if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
     const policies = new Map([...new Set(candidates.map(doc => doc.baseId))].map(id => [id, accessPolicy(store.getBase(id))]))
     const visible = await this.accessibleBases(user, [...policies.keys()], signal)
     const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)), signal)
-    return new Set(candidates.filter(doc => allowed.has(doc.id) && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
-      && samePublication(doc, documentHeaderById(store, doc.id))).map(doc => doc.id))
+    signal?.throwIfAborted()
+    return new Set(currentGrantedRows(store, candidates, allowed, version)
+      .filter(doc => policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))).map(doc => doc.id))
   }
 
   private async accessibleBases(user: SessionUser | undefined, ids: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
@@ -8143,47 +8161,37 @@ export class KnowledgeService extends Service {
   }
 
   /** Base list visible to one principal (AD hides unreachable SMB bases). */
-  async listBasesFor(user: SessionUser | undefined): Promise<BaseSummary[]> {
-    const visibleIds = this.visibleBaseIds(user)
-    const bases = this.listBases().filter(base => visibleIds.has(base.id))
-    if (this.authMode !== 'ad') return bases
-    const visible: BaseSummary[] = []
-    for (let base of bases) {
-      const stored = this.store?.getBase(base.id)
-      if (stored === undefined || !(await this.access.baseVisible(user, stored))) continue
-      if (user === undefined || user.permissions.includes('settings')) { visible.push(base); continue }
-      // Drive coordinates and whole-drive sync statistics are administrative.
-      if (base.config?.sharepoint) {
-        const { sharepoint: _drive, ...config } = base.config
-        base = { ...base, config }
-      }
-      // Counts and source lines must reflect the documents this reader can
-      // actually open; the base-level SMB check alone is not enough for a
-      // mixed tree or private directory base.
-      const allDocs = documentHeaders(this.requireStore(), base.id)
-      const docs = await this.filterDocuments(user, allDocs)
-      // Absolute source paths are server layout; readers get basenames whether
-      // or not this particular base happens to be fully visible to them.
-      const sourceInfo = (stored.config?.sharepoint ? [] : baseSourceLines(stored, docs)).map(line => ({
-        ...line,
-        text: basename(line.text),
-        ...(line.sourcePath === undefined ? {} : { sourcePath: undefined, sourceBound: true }),
-      }))
-      if (docs.length === allDocs.length) {
-        visible.push({ ...base, sourceInfo: sourceInfo.length > 0 ? sourceInfo : undefined })
-        continue
-      }
-      visible.push({
-        ...base,
-        documentCount: docs.length,
-        storedDocCount: docs.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0),
-        chunkCount: docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
-        charCount: docs.reduce((sum, doc) => sum + doc.charCount, 0),
-        tokenCount: docs.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0),
-        sourceInfo: sourceInfo.length > 0 ? sourceInfo : undefined,
-      })
+  async listBasesFor(user: SessionUser | undefined, caller?: AbortSignal): Promise<BaseSummary[]> {
+    const store = this.requireStore()
+    const signal = caller ? AbortSignal.any([caller, this.shutdown.signal]) : this.shutdown.signal
+    signal.throwIfAborted()
+    if (this.authMode !== 'ad') return this.listBases([...this.visibleBaseIds(user)])
+    const reader = !user?.permissions.includes('settings')
+    const candidates = store.listBases().filter(base => this.ownerAllows(user, base))
+      .map(base => ({ id: base.id, base, policy: accessPolicy(base) }))
+    const admitted = []
+    for (const row of candidates) {
+      signal.throwIfAborted()
+      if (await this.access.baseVisible(user, row.base, signal)) admitted.push(row)
     }
-    return visible
+    const version = store.headerGeneration?.()
+    const headers = admitted.flatMap(({ id }) => documentHeaders(store, id))
+    const grants = reader ? await this.access.allowedRows(user, headers, signal) : undefined
+    signal.throwIfAborted()
+    const byBase = new Map<string, KnowledgeDocument[]>()
+    for (const doc of currentGrantedRows(store, headers, grants, version)) {
+      const list = byBase.get(doc.baseId)
+      if (list) list.push(doc)
+      else byBase.set(doc.baseId, [doc])
+    }
+    // Publish in one synchronous turn. A later probe can outlive revocation
+    // or deletion of a base that was admitted earlier in this same request.
+    const defaultId = store.getDefaultBaseId()
+    return admitted.flatMap(({ id, policy }) => {
+      const live = store.getBase(id)
+      return live && this.ownerAllows(user, live) && accessPolicy(live) === policy
+        ? [summarizeBase(live, byBase.get(id) ?? [], defaultId, reader)] : []
+    })
   }
 
   /** Synchronous visibility for model-facing tools (no browser session). */
@@ -8940,6 +8948,36 @@ function safeIndexingErrorMessage(message: string): string {
 /** Bounded list of a base's top-level sources (directory roots / files / URLs /
  *  text nodes), for the detail header. Nested children are covered by their
  *  root, so only `parentDirectoryId === undefined` items are listed. */
+function summarizeBase(base: KnowledgeBase, documents: KnowledgeDocument[], defaultBaseId: string | undefined, reader = false): BaseSummary {
+  const chunkCount = documents.reduce((sum, doc) => sum + doc.chunkCount, 0)
+  const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
+  const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
+  const storedDocCount = documents.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0)
+  let sourceInfo = reader && base.config?.sharepoint ? [] : baseSourceLines(base, documents)
+  let config = base.config && redactBaseConfig(base.config)
+  if (reader) {
+    if (config?.sharepoint) { const { sharepoint: _drive, ...rest } = config; config = rest }
+    sourceInfo = sourceInfo.map(line => ({ ...line, text: basename(line.text),
+      ...(line.sourcePath === undefined ? {} : { sourcePath: undefined, sourceBound: true }) }))
+  }
+  return {
+    id: base.id,
+    name: base.name,
+    description: base.description,
+    ...(base.group !== undefined ? { group: base.group } : {}),
+    documentCount: documents.length,
+    storedDocCount,
+    chunkCount,
+    charCount,
+    tokenCount,
+    ...(config !== undefined ? { config } : {}),
+    ...(sourceInfo.length > 0 ? { sourceInfo } : {}),
+    ...(defaultBaseId === base.id ? { isDefault: true } : {}),
+    createdAt: base.createdAt,
+    updatedAt: base.updatedAt,
+  }
+}
+
 function baseSourceLines(base: KnowledgeBase, documents: KnowledgeDocument[]): BaseSourceInfo[] {
   const MAX = 4
   // A graph-backed base is one origin, not a list of its first files: the
@@ -9006,6 +9044,13 @@ function accessPolicy(base: KnowledgeBase | undefined): string | undefined {
 
 /** ID reuse is intentional for a new revision of a Graph item. A prior
  * authorization is valid for exactly the same bytes, location and grants. */
+function currentGrantedRows(store: Store, rows: DocumentHeader[], grants: ReadonlySet<string> | undefined, version?: string): DocumentHeader[] {
+  const permitted = grants ? rows.filter(doc => grants.has(doc.id)) : rows
+  if (version !== undefined && store.headerGeneration?.() === version) return permitted
+  const live = new Map(documentHeadersByIds(store, permitted.map(doc => doc.id)).map(doc => [doc.id, doc]))
+  return permitted.filter(doc => samePublication(doc, live.get(doc.id)))
+}
+
 function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | undefined): boolean {
   return after !== undefined && before.baseId === after.baseId && before.id === after.id
     && before.createdAt === after.createdAt && before.updatedAt === after.updatedAt

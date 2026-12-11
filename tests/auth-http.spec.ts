@@ -887,6 +887,46 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(probe.mock.calls.flatMap(([, probes]) => probes.flatMap(p => p.parts)).includes('secret.md')).toBe(false)
   })
 
+  it('withholds a formerly shared base if a later directory check overlaps its withdrawal', async () => {
+    const { root, service } = await adFixture()
+    const privateBase = await service.createBase({ name: 'withdrawn', config: { ownerId: 'dave', shared: true } })
+    const cookie = await login(root, 'alice', 'alice-pw')
+    let entered!: () => void, resume!: () => void
+    const first = new Promise<void>(resolve => { entered = resolve })
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    vi.spyOn(service.auth.backend!, 'checkAccess').mockImplementationOnce(async (_ticket, probes) => {
+      entered(); await gate; return probes.map(() => true)
+    })
+    const pending = call(root, 'GET', '/bases', { cookie })
+    await first
+    try { await service.renameBase(privateBase.id, { config: { shared: false }, description: 'private description' }) }
+    finally { resume() }
+    const result = await pending
+    expect(result.status).toBe(200)
+    expect(JSON.stringify(result.body.value)).not.toContain(privateBase.id)
+  })
+
+  it.each(['bases', 'documents', 'pipeline'])('aborts the bulk SMB checks for %s when the session ends', async kind => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    let entered!: () => void, cancelled = false
+    const first = new Promise<void>(resolve => { entered = resolve })
+    vi.spyOn(service.auth.backend!, 'checkAccess').mockImplementation(async (_ticket, probes, signal) => {
+      if (!probes.some(probe => !probe.directory)) return probes.map(() => true)
+      if (!signal) throw new Error('Missing bulk ACL cancellation')
+      entered()
+      return new Promise<boolean[]>((_resolve, reject) => signal.addEventListener('abort', () => {
+        cancelled = true; reject(signal.reason)
+      }, { once: true }))
+    })
+    const path = kind === 'bases' ? '/bases' : kind === 'documents' ? '/bases/' + engineeringBaseId + '/documents' : '/pipeline?baseId=' + engineeringBaseId
+    const pending = call(root, 'GET', path, { cookie })
+    await first
+    await service.logout(tokenFromCookie(cookie))
+    expect((await pending).status).toBe(401)
+    expect(cancelled).toBe(true)
+  })
+
   it.each(['pause', 'logout'])('cancels an in-flight source SMB helper on %s', async action => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-pause-share-')), path = join(dir, 'allowed.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

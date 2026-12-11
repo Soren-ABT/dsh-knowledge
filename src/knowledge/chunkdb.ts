@@ -320,6 +320,9 @@ export interface UsageTimeseriesPoint {
 }
 
 /** The chunk store: bounded SQL reads, single-transaction writes. */
+const managedGraphRow = "json_extract(payload, '$.sharePointDriveId') IS NOT NULL OR json_extract(payload, '$.sharePointItemId') IS NOT NULL"
+const graphDriveKey = "coalesce(json_extract(payload, '$.sharePointDriveId'), '')"
+
 export class ChunkDatabase implements RetrievalLane {
   private readonly db: DatabaseSync
   private readonly reader: LexicalReader
@@ -443,6 +446,7 @@ export class ChunkDatabase implements RetrievalLane {
       CREATE INDEX IF NOT EXISTS document_folder_file_idx
         ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'),
                     json_extract(payload, '$.parentDirectoryId'));
+      CREATE INDEX IF NOT EXISTS document_graph_drive_idx ON document(base_id, ${graphDriveKey}) WHERE ${managedGraphRow};
       CREATE INDEX IF NOT EXISTS document_created_order_idx ON document(base_id, created_at);
       CREATE INDEX IF NOT EXISTS document_parent_idx ON document(base_id, json_extract(payload, '$.parentDirectoryId'));
       DROP INDEX IF EXISTS document_file_name_idx;
@@ -1007,6 +1011,18 @@ export class ChunkDatabase implements RetrievalLane {
   childDocumentIds(baseId: string, parentId: string): string[] {
     return (this.db.prepare("SELECT id FROM document WHERE base_id=? AND json_extract(payload,'$.parentDirectoryId')=?")
       .all(baseId, parentId) as { id: string }[]).map(row => row.id)
+  }
+
+  hasForeignDriveDocuments(baseId: string, driveId?: string): boolean {
+    // Check the endpoints of the partial index. Empty or homogeneous bases
+    // take at most two index seeks regardless of their document count.
+    for (const direction of ['ASC', 'DESC']) {
+      const row = this.db.prepare(`SELECT ${graphDriveKey} AS drive FROM document INDEXED BY document_graph_drive_idx
+        WHERE base_id = ? AND (${managedGraphRow}) ORDER BY ${graphDriveKey} ${direction} LIMIT 1`).get(baseId)
+      if (!row) return false
+      if (!driveId || row.drive !== driveId) return true
+    }
+    return false
   }
 
   documentPageIds(baseId: string, offset: number, limit: number) {

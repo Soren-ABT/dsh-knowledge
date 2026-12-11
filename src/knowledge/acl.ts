@@ -110,7 +110,9 @@ function splitParts(value: string | undefined): string[] | undefined {
 }
 
 export function graphPublicationPending(base: KnowledgeBase | undefined, doc: KnowledgeDocument): boolean {
-  return !!base?.config?.sharepoint?.reconciliation && !!doc.sharePointDriveId
+  if (doc.sharePointDriveId === undefined && doc.sharePointItemId === undefined) return false
+  const bound = base?.config?.sharepoint
+  return !bound?.driveId || bound.driveId !== doc.sharePointDriveId || !!bound.reconciliation
 }
 
 export class AccessController {
