@@ -436,10 +436,15 @@ export class DirectoryImportResumeStore {
       // The PID exists, but it may belong to a different process that reused
       // the crashed owner's number. Only a matching start identity proves the
       // original owner is still alive. Records from older builds have no
-      // startId and keep the PID-only behavior for backward compatibility.
+      // startId; they cannot prove ownership, so they fall through to the age
+      // fallback instead of staying live forever behind a recycled PID.
       const recorded = typeof parsed.startId === 'string' && parsed.startId !== '' ? parsed.startId : undefined
-      if (recorded === undefined) return false
+      if (recorded === undefined) return Date.now() - createdAt > LOCK_STALE_MS
       const current = await processStartIdentity(pid)
+      // On a Linux host the exact start identity decides: a mismatch is a
+      // recycled PID and an exact match is the live owner. If /proc is
+      // unreadable there is no proof either way; age is the bounded fallback.
+      if (current === undefined) return Date.now() - createdAt > LOCK_STALE_MS
       return current !== recorded
     }
     return Date.now() - createdAt > LOCK_STALE_MS
