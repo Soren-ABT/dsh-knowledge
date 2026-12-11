@@ -58,10 +58,21 @@ export async function sourceFileStat(path: string) {
   finally { await handle.close() }
 }
 
-export async function sourceDirectory(path: string): Promise<Dirent[]> {
+/** Use full-width identifiers. An empty mountpoint has the same realpath
+ * as the mounted share, but is a different filesystem object. */
+export async function sourceDirectoryIdentity(path: string, expected?: string): Promise<string> {
+  const info = await stat(path, { bigint: true })
+  if (!info.isDirectory()) throw changed()
+  const id = createHash('sha256').update([info.dev, info.ino, info.birthtimeNs].join(':')).digest('hex')
+  if (expected && expected !== id) throw new Error('The source directory was replaced or unmounted. Verify the mount and rebind the source path.')
+  return id
+}
+
+export async function sourceDirectory(path: string, expected?: string): Promise<Dirent[]> {
   if (process.platform !== 'linux') {
     if (!same(await realpath(path), path)) throw changed()
     const before = await stat(path)
+    if (expected) await sourceDirectoryIdentity(path, expected)
     const entries = await readdir(path, { withFileTypes: true })
     const [name, after] = await Promise.all([realpath(path), stat(path)])
     if (!same(name, path) || before.dev !== after.dev || before.ino !== after.ino) throw changed()
@@ -70,6 +81,7 @@ export async function sourceDirectory(path: string): Promise<Dirent[]> {
   const handle = await openSource(path, true)
   try {
     await verifySource(handle, path, true)
+    if (expected) await sourceDirectoryIdentity(`/proc/self/fd/${handle.fd}`, expected)
     const entries = await readdir(`/proc/self/fd/${handle.fd}`, { withFileTypes: true })
     await verifySource(handle, path, true)
     return entries

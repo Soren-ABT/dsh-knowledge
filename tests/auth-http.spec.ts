@@ -760,8 +760,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   })
 
   it('limits service-account directory schedules to settings administrators', async () => {
-    const { root, service, engineeringBaseId } = await adFixture()
-    const directory = await service.createDirectory(engineeringBaseId, 'Engineering', undefined, 'limited', undefined, '/srv/kb')
+    const pathRoot = await mkdtemp(join(tmpdir(), 'kb-scheduled-root-'))
+    cleanups.push(() => rm(pathRoot, { recursive: true, force: true }))
+    const { root, service, engineeringBaseId } = await adFixture(pathRoot)
+    const directory = await service.createDirectory(engineeringBaseId, 'Engineering', undefined, 'limited', undefined, pathRoot)
     const path = `/documents/${directory.id}/sync-settings`
     const update = async (user: string) => call(root, 'PUT', path, { cookie: await login(root, user, user + '-pw'), body: { intervalMinutes: 60 } })
     expect((await update('limited')).status).toBe(403)

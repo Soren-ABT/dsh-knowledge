@@ -172,6 +172,7 @@ const documentSchema = z.object({
    *  picks up new/removed files. Absent on legacy/created containers. */
   sourcePath: z.string().optional(),
   relocatingSource: z.boolean().optional(),
+  directoryIdentity: z.string().optional(),
   /** Size and floor(mtime) of the live local source at the last import. */
   fileSize: z.number().int().gte(0).optional(),
   fileMtime: z.number().int().gte(0).optional(),

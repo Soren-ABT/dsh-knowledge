@@ -18,7 +18,7 @@ import { documentGrep } from './document-grep.js'
 import { migrateModelFiles } from './model-migration.js'
 import { lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { sourceDirectory, sourceFileStat, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
+import { sourceDirectory, sourceDirectoryIdentity, sourceFileStat, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -2389,7 +2389,7 @@ export class KnowledgeService extends Service {
             baseId: base.id,
             title: doc.title,
             sourceType: 'directory',
-            sourcePath: doc.sourcePath,
+            sourcePath: doc.sourcePath, directoryIdentity: doc.directoryIdentity,
             ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
               ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
               : {}),
@@ -4158,7 +4158,7 @@ export class KnowledgeService extends Service {
       baseId,
       title: title.trim() || 'directory',
       sourceType: 'directory',
-      ...(sourcePath !== undefined ? { sourcePath } : {}),
+      ...(sourcePath !== undefined ? { sourcePath, directoryIdentity: await sourceDirectoryIdentity(sourcePath) } : {}),
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
       ...(importedBy !== undefined ? { importedBy } : {}),
       // The 512-byte row is a real quota charge: record the exact marker so a
@@ -4418,9 +4418,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async sourceEntries(baseId: string, dir: string, caller?: AbortSignal) {
+  private async sourceEntries(baseId: string, dir: string, caller?: AbortSignal, expected?: string) {
     const actor = this.sourceActor.getStore()
-    if (!actor) return sourceDirectory(dir)
+    if (!actor) return sourceDirectory(dir, expected)
     const session = this.authService.sessionSignal(actor)
     return this.processingGate.parse(baseId, caller ? AbortSignal.any([session, caller]) : session, async attempt => {
       await this.checkImportPath(actor, baseId, dir, attempt)
@@ -4429,7 +4429,7 @@ export class KnowledgeService extends Service {
       if (!base || !root) throw new AuthError(403, 'forbidden', 'The import source is unavailable')
       // Probe the directory before reading names, and each name before traversal,
       // quota estimation or work scheduling. A denial is never a deletion.
-      const entries = (await sourceDirectory(dir)).filter(entry => (entry.isDirectory()
+      const entries = (await sourceDirectory(dir, expected)).filter(entry => (entry.isDirectory()
         || (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())))
         && (sep === '\\' || !entry.name.includes('\\')))
       const decisions = await this.access.canImportPaths(actor, base, entries.map(entry => ({
@@ -4811,7 +4811,7 @@ export class KnowledgeService extends Service {
         )
       }
       await sourceDirectory(canonical)
-      const bound = await this.bindDocumentSourcePath(source, canonical)
+      const bound = await this.bindDocumentSourcePath(source, canonical, true)
       if (bound.relocatingSource) {
         const outcome = await this.syncDirectorySource(bound, canonical, 'synced', [], undefined, bound.importedBy)
         if (outcome.failed) throw new Error(`Moved directory has ${outcome.failed} unresolved items. Retry the scan.`)
@@ -5753,7 +5753,7 @@ export class KnowledgeService extends Service {
     try {
       const actor = this.sourceActor.getStore()
       if (actor) await this.authorizedImportPath(actor, root.baseId, canonicalSource)
-      else await sourceDirectory(canonicalSource)
+      else await sourceDirectory(canonicalSource, root.directoryIdentity)
     } catch (error) {
       if (error instanceof AuthError) throw error
       throw new Error(`source directory is unreadable: ${error instanceof Error ? error.message : String(error)}`)
@@ -5818,8 +5818,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async bindDocumentSourcePath(document: KnowledgeDocument, sourcePath: string): Promise<KnowledgeDocument> {
-    if (document.sourcePath === sourcePath) return document
+  private async bindDocumentSourcePath(document: KnowledgeDocument, sourcePath: string, rebind = false): Promise<KnowledgeDocument> {
+    if (!rebind && document.sourcePath === sourcePath) return document
+    const directoryIdentity = await sourceDirectoryIdentity(sourcePath)
     return this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
       // A rescan may hold only a header. Never replace stored text with that
       // projection or bind a stale id after a concurrent deletion.
@@ -5828,7 +5829,7 @@ export class KnowledgeService extends Service {
         throw new Error('directory source changed during scan')
       }
       if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
-      const next = { ...current, sourcePath, updatedAt: Date.now(),
+      const next = { ...current, sourcePath, directoryIdentity, updatedAt: Date.now(),
         ...(current.sourcePath ? { relocatingSource: true } : {}) }
       await this.requireStore().putDocument(next)
       return next
@@ -5905,7 +5906,7 @@ export class KnowledgeService extends Service {
     const scannedEpoch = this.processingGate.signal
     let entries
     try {
-      entries = await this.sourceEntries(directory.baseId, diskPath)
+      entries = await this.sourceEntries(directory.baseId, diskPath, undefined, directory.directoryIdentity)
     } catch (error) {
       items.push({
         relativePath: this.relativeSourcePath(rootPath, diskPath),
@@ -5940,7 +5941,11 @@ export class KnowledgeService extends Service {
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
       if (expectedKind === undefined || actualKind === expectedKind) continue
       try {
-        await this.deleteTrackedSyncSubtree(child, rootPath, items, { path: candidate, kind: expectedKind, epoch: scannedEpoch })
+        // A pre-upgrade binding carries no proof of the old mount. Do not
+        // adopt an empty replacement or remove anything until verified.
+        if (!directory.directoryIdentity) throw new Error('Verify the source directory and rebind its path before removing missing items.')
+        await this.deleteTrackedSyncSubtree(child, rootPath, items, { path: candidate, kind: expectedKind,
+          epoch: scannedEpoch, identity: directory.directoryIdentity })
         removed.add(child.id)
       } catch (error) {
         items.push({
@@ -6103,7 +6108,7 @@ export class KnowledgeService extends Service {
           child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota, fullPath)
           action = 'created'
         }
-        const bound = await this.bindDocumentSourcePath(child, fullPath)
+        const bound = await this.bindDocumentSourcePath(child, fullPath, directory.relocatingSource)
         args.directoryPaths.set(key, bound.id)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
@@ -6321,7 +6326,7 @@ export class KnowledgeService extends Service {
 
   private async deleteTrackedSyncSubtree(
     document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[],
-    missing?: { path: string; kind: 'directory' | 'file'; epoch: AbortSignal },
+    missing?: { path: string; kind: 'directory' | 'file'; epoch: AbortSignal; identity: string },
   ): Promise<void> {
     const store = this.requireStore(), base = document.baseId, signal = this.shutdown.signal
     const children = (id: string) => store.childDocumentIds?.(base, id)
@@ -6349,8 +6354,10 @@ export class KnowledgeService extends Service {
     let examined = missing?.epoch
     const renew = async () => {
       const epoch = this.processingGate.signal
-      if (!missing || examined === epoch) return
-      const entries = await this.sourceEntries(base, dirname(missing.path), signal)
+      if (!missing) return
+      await sourceDirectoryIdentity(dirname(missing.path), missing.identity)
+      if (examined === epoch) return
+      const entries = await this.sourceEntries(base, dirname(missing.path), signal, missing.identity)
       const entry = entries.find(e => this.sourcePathKey(e.name) === this.sourcePathKey(basename(missing.path)))
       if (missing.kind === 'file' ? entry?.isFile() : entry?.isDirectory()) throw new ConflictError('The source reappeared during the rescan')
       examined = epoch
@@ -9586,7 +9593,7 @@ function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | u
     && before.createdAt === after.createdAt && before.updatedAt === after.updatedAt
     && before.sourceHash === after.sourceHash && before.contentHash === after.contentHash
     && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
-    && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource
+    && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource && before.directoryIdentity === after.directoryIdentity
     && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
     && before.sharePointWithheld === after.sharePointWithheld && before.sharePointReconciliation === after.sharePointReconciliation
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId

@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, relative, resolve } from 'node:path'
 import { clampRawTextLimit, KnowledgeService, MAX_RAW_TEXT_LIMIT, NotFoundError } from '../src/knowledge/index.js'
@@ -1476,6 +1476,29 @@ describe('KnowledgeService', () => {
     expect(deleted.deleted).toBe(4)
     expect(deleted.roots).toBe(2)
     expect(service.listDocuments(base.id)).toHaveLength(0)
+  })
+
+  it('keeps a bound tree when an empty mountpoint replaces its source until an explicit rebind', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'mounted tree' })
+    const parent = await mkdtemp(join(tmpdir(), 'kb-replaced-'))
+    const root = join(parent, 'share')
+    try {
+      await mkdir(root)
+      await writeFile(join(root, 'policy.md'), 'Keep this original')
+      const { sourceId } = await service.importDirectoryTree(base.id, root)
+      const original = service.listDocuments(base.id).find(doc => doc.fileName === 'policy.md')!
+      await rename(root, join(parent, 'offline'))
+      await mkdir(root)
+      await expect(service.importDirectoryTree(base.id, root)).rejects.toThrow(/replaced or unmounted/)
+      expect(service.getDocument(original.id).rawText).toContain('Keep this original')
+      await service.setBaseSourcePath(base.id, sourceId, root)
+      expect(service.listDocuments(base.id).some(doc => doc.id === original.id)).toBe(false)
+      await writeFile(join(root, 'new.md'), 'current mount')
+      await service.importDirectoryTree(base.id, root)
+      await rm(join(root, 'new.md'))
+      expect((await service.importDirectoryTree(base.id, root)).sync.deleted).toBe(1)
+    } finally { await rm(parent, { recursive: true, force: true }) }
   })
 
   it('advances a capped directory scan past a completed markup-only file', async () => {
