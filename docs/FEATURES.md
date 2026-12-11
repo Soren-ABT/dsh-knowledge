@@ -424,9 +424,12 @@ SharePoint/OneDrive:
 - Changed bytes reuse the existing document id, parse through the normal
   processor chain, and replace the previous raw copy.
 - Deleted items remove chunks, raw bytes, the document row, and touch the base.
-- The delta token is committed only when the run had no failures, was not
-  truncated, and produced a delta link. Otherwise the same window is re-read
-  on the next sync.
+- A bounded run persists its continuation separately from the committed delta.
+  If an item fails, the old delta remains authoritative while later pages
+  are checked for access changes. Only a completed, successful pass commits.
+  Replacements publish content and ACLs together. Direct, non-expiring
+  grants can be mapped to synchronized SIDs. Invitations, links and expiring
+  grants convey no access through a restricted base.
 - Graph paging links must share the configured Graph origin and must not embed
   credentials.
 
@@ -636,27 +639,27 @@ directly. Markers are stripped before `ParsedDocument.text`, chunk text, and
 
 | Surface | Data |
 |---|---|
-| `GET /knowledge/pipeline?baseId=` | `processing` pause snapshot, `scanning`, `import` job (counts, current file, ETA seconds, queue position, first 50 errors), `reindex` job (counts, current file, ETA seconds, queue position), `embedding` totals and chunkless count, `active` per-document stage and percentage. |
+| `GET /knowledge/pipeline?baseId=` | Processing state, scanning, import, reindex, active work, published chunk and vector counts, and repairable documents. |
 | `GET /knowledge/imports` | All live and recent background jobs with base, kind, imported, skipped, total, current, error count, done, cancelled, start time, and `queuePosition` (1-based among active jobs by start time, null when finished). |
 | `GET /knowledge/indexing-status` | Live per-document phase (`parsing` or `embedding`), progress, current processing stage, lingering final progress for 60 s, and terminal failures for 10 minutes. |
 | `GET /knowledge/import-directory/:jobId` | One import job record. |
 | `GET /knowledge/reindex/:jobId` | One reindex job record. |
 
-ETA in `pipelineSnapshot` is `round((total - done) / rate)` where rate is
-`done / elapsed`, and `done` is `max(imported + skipped, documentCount)`. It is
-`null` when the job is done or no work has completed. The panel formats the
-seconds as seconds, minutes, hours, or days.
+ETA uses completed outcomes per second, excluding time spent paused.
+`doneCount` includes imported, skipped and failed items, capped at the job
+total. The ETA is absent for a paused, finished or cancelled job and before
+the first outcome. `failed` is the full count and `errors` samples up to 50.
 
-The pipeline panel header shows the global **Running**/**Paused** badge and (for
-an administrator) the Pause/Resume button. The body polls every 2 seconds and
-shows bars for scanning folders,
-importing documents, rebuilding the index, extracting/OCR pages, and vectorizing
-chunks; the current document; up to three failures; and a chunkless warning with
-a "Rebuild missing chunks" button that posts `damagedOnly: true`. When an import
-or rebuild is behind another active job, its detail line ends with
-`queue #N`. Each poll carries a sequence number and aborts the previous request;
-only the newest response may publish, so a slow earlier response cannot replace
-a newer snapshot after a base switch.
+The header shows **Running** or **Paused** and offers the administrator
+**Pause all** or **Resume all**. While a poll is pending the panel skips
+the next two-second tick. A base switch cancels the previous request.
+A response started before a confirmed control action cannot overwrite it.
+
+The panel shows scan, import, reindex, parsing and actual vector coverage.
+It displays the total failures and examples from at most three files.
+**Rebuild missing chunks** targets repairable documents only. A completed
+empty document and a terminal parse failure never trigger this prompt.
+AD totals use visible document headers and indexed chunk counts.
 
 ### 2.13 Failure states
 
@@ -690,7 +693,7 @@ acknowledged state.
 | Route | Result |
 |---|---|
 | `GET /knowledge/processing` | Pause state and time, active job counts and per-worker backend, completion, pending and availability data. |
-| `POST /knowledge/processing/pause` | Returns `{paused: true, disposedEmbedder}` after requesting worker shutdown. |
+| `POST /knowledge/processing/pause` | Returns `{paused: true, disposedEmbedder}` after local worker shutdown. |
 | `POST /knowledge/processing/resume` | Returns `{paused: false, embedderRestored}`. Workers load lazily. |
 
 All three routes require `settings`. Trusted-local mutations also require
@@ -700,7 +703,10 @@ embedding and reindex operations retain their cursors and document ownership.
 The gate interrupts repeatable inference work and lets an atomic write finish.
 It releases OpenVINO, CUDA, ONNX, local reranking, parsing and OCR workers.
 Search continues in lexical mode without reranking. Resume retries interrupted
-work under its original job ID. Explicit cancellation and deletion still apply.
+local work under its original job ID. Remote submissions already accepted
+are allowed to settle without replay. The service suspends polling, retains
+accepted task IDs and freezes processing timeouts. Restart cancelled model
+downloads explicitly. Explicit cancellation and deletion still apply.
 
 Pause state lives in the server process. A restart starts unpaused and uses
 the normal durable import recovery rules.
@@ -842,16 +848,17 @@ boot.
 | Cache | Key | Limit | Invalidation |
 |---|---|---|---|
 | Document payload cache | document id | 1,000 entries LRU | `PRAGMA data_version` change from another connection; own writes update in place |
-| Vector cache | base id | 400,000 vectors per base by default (`KB_VECTOR_CACHE_LIMIT`) | `data_version`, own writes, 30 s maximum staleness during imports |
-| Binary coarse cache | base id | one sign bit per dimension for every embedded chunk in the base | Same version/staleness rule |
-| Query vector cache | provider, base URL, model, query | 256 entries LRU | Process-local; no TTL |
+| Vector cache | base and document ID | 400,000 vectors per base by default (`KB_VECTOR_CACHE_LIMIT`) | Publication, deletion and cross-connection `data_version` changes |
+| Binary coarse cache | base, document and width | One sign bit per dimension with exact rescoring | Same invalidation rules |
+| Query vector cache | runtime fingerprint, provider, base URL, model, query | 256 entries LRU | Process-local with no TTL |
 | OCR discovery | `DSH_HOME`, configured root generation | one install | 30 s cache; reset after install |
 | ACL decisions | user, document, probe digest | 50,000-entry sweep threshold | 60 s TTL; `access.clear()` on base config changes |
 | Auto-retrieve history | agent id | 2 recent queries, 50 injected chunk ids | Agent disposal or service teardown |
 
-The vector cache is exact per document and base, never a whole-store flush.
-`PRAGMA data_version` changes when another connection commits, so a second
-process cannot leave a stale vector cache serving deleted rows.
+Publication updates the affected document's segments. A legacy batch upsert
+can move chunk IDs between bases and invalidates all cached segments.
+A cold cache streams vector columns only. If a search times out, the next
+query can continue the scan while the underlying snapshot is unchanged.
 
 ### 3.8 Delete and space reclamation
 
@@ -859,9 +866,9 @@ A base delete:
 
 1. Cancels jobs and aborts indexing for the base.
 2. Clears the default-base pointer when it points at the base.
-3. Deletes chunks by base in batches of 2,000 rowids, yielding after 50 ms.
-4. Deletes the base's raw directory.
-5. Deletes the base row and its document rows.
+3. Deletes the base row, then its document rows and recovery records in batches.
+4. Returns recorded quota charges and deletes chunks in bounded batches.
+5. Deletes the base's raw directory.
 6. Deletes the base's artifact directory.
 7. Clears ACL decisions and runs orphan-chunk cleanup plus reclamation.
 
@@ -1238,14 +1245,15 @@ same resolved href, so a model that copied both links does not get a third.
 Both a PDF citation and its **↗ original** link open the continuous PDF
 reader at the cited passage. **Extracted text** opens the Markdown view.
 Non-PDF citations use that view directly. The reader checks same-origin
-document links and asks for the specific chunk using
-`GET /knowledge/documents/:id/chunks?chunkId=<id>&includeEmbeddings=false`.
-The lookup is scoped to the requested document and covers chunks past 2,000.
+document links. `GET /knowledge/documents/:id/text-window` locates the
+requested chunk and optional quote. Repeated passages use the stored chunk
+order to disambiguate occurrences, including overlaps. If the location is
+unknown, the reader shows a notice without highlighting an unrelated block.
 
-The text view highlights the matching Markdown blocks using exact, then
-whitespace-normalized offsets. Its gutter shows line numbers. When the source
-has changed and no match exists, the viewer reports that it cannot locate
-the passage. It leaves the first paragraph unhighlighted.
+The text pane loads at most 65,536 UTF-16 code units at a time. It starts
+near the match and fetches adjacent windows as the user scrolls. It keeps
+at most five rendered windows, preserving the scroll anchor as it replaces
+off-screen content. All windows use the same document revision.
 
 ### 5.6 Scanned pages: OCR word boxes
 
@@ -1283,11 +1291,13 @@ the Markdown Source tab.
 
 The `↗ original` link opens `dsh-knowledge-original`. For a PDF, the tab renders
 the cited page as a PNG and overlays the cited text with normalized amber boxes.
-The page image comes from `GET /knowledge/documents/:id/page-image?page=N`
+The page image comes from `GET /knowledge/documents/:id/page-image?page=N&revision=R`
 (`image/png`). The geometry comes from
 `GET /knowledge/documents/:id/citation-view?chunkId=<id>&page=N`, which returns
-`{kind, page, pageCount, width, height, boxes, reason?, imageUrl?}`. Both routes
-use the same document read-access check as `/documents/:id`.
+`{kind, page, pageCount, width, height, boxes, reason?, imageUrl?, revision?}`. Both routes
+use the same document read-access check as `/documents/:id`. The viewer
+displays boxes only after a successful image load. If a revision changes
+or a page fails to render, the reader can reload the citation.
 
 Matching runs at view time: mupdf extracts the page's line boxes and joins the
 line text; the plugin finds the chunk text exactly, or falls back to the
@@ -1551,10 +1561,10 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 `GET /knowledge/admin/auth-events` returns recent sign-in attempts with user id, outcome, and reason; the administration panel lists the latest ten under **Recent sign-ins**. `PATCH /knowledge/admin/users/:id` accepts `disabled` and/or
 `storageLimitBytes` (a non-negative number or null to clear).
 
-- Disabled AD accounts cannot sign in and lose existing sessions on the next
-  request because `authenticate` rejects them. Local mode ignores the flag:
-  `authenticate` returns the local admin directly, and local login does not
-  check `managed_user`.
+- Real AD accounts use a stable SID-derived key. Before upgrading old
+  principal-based records, follow [the explicit migration](authentication.md#existing-domain-accounts).
+  Disabling an AD account ends existing sessions and releases its tickets.
+  A local password change invalidates local sessions.
 - A storage limit is enforced on `POST /bases/:id/files-batch` when the caller
   lacks `settings` and owns the base, and on server-side path imports for
   non-settings sync operators. The pre-checks are fast rejects under the
@@ -1752,14 +1762,14 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/import-path` | `sync` | `{path}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
 | `POST /knowledge/bases/:id/source-path` | `settings` | `{sourceId, path}` | `{set: 1}`. Repoints one top-level source. |
 | `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?}` | Created directory container. |
-| `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | `{configured, documentCount, source?, lastSync?}` with the delta cursor removed. |
+| `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | Readers see configuration availability and the authorized document count. Full diagnostics require `settings`. |
 | `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | `SharePointSyncResult`: status, counts, `deltaCommitted`, `truncated`, times, items. |
 
 ### 7.5 Document routes
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `GET /knowledge/documents/:id` | `read` + document access | query `includeChunks` (default true), `rawTextLimit` | `DocumentDetail`. `rawText` is untruncated when no limit is passed; a limit is clamped to 5,000,000. |
+| `GET /knowledge/documents/:id` | `read` + document access | query `includeChunks` (default false), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
 | `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | query `recursive=true` or body `{recursive}` | `{deleted: true}`. Non-empty directory requires the flag. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. |
@@ -1775,8 +1785,9 @@ never as filesystem paths.
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same non-`settings` error redaction; starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `sync` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
-| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?` (alphanumeric, `_`, `-`; max 160), `page?` (0–100,000) | Citation view: page, pageCount, width, height, normalized boxes, kind (`pdf`, `scan`, `no-match`, `unsupported`), reason, imageUrl. |
-| `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?` (0–100,000; default 0) | `image/png` render of the page. |
+| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `quote?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
+| `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. |
 
 ### 7.6 Search, import, pipeline, jobs, notifications
 
@@ -2500,8 +2511,9 @@ operator step. The `GPU.1` worker is a separate process; compiling `GPU.1` and
 `GPU.0` in one process degrades both. Pause the discrete-GPU lane before
 interactive GPU work with `POST /knowledge/embeddings/main-gpu` body
 `{"allowed": false}` (service helpers `pauseMainGpu`/`resumeMainGpu`); paused
-lanes pull no new work and finish their current batch. Changing the layout or
-model path does not rebuild the pool; restart the service.
+lanes stop taking new work. Saving a changed global model or layout
+rebuilds the worker pool. Only matching local model and device settings
+use it. Other local configurations use the Node ONNX path.
 
 ### 11.3 OCR and the discrete GPU
 
@@ -2568,9 +2580,8 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 - Reranking and embedding are local model calls or external APIs; the plugin
   does not batch across documents beyond the import concurrency and embedding
   batch limits.
-- Graph sync is delta based but has no retry, backoff, throttling, or
-  dead-letter handling. One failing item prevents cursor commit, so the same
-  window is retried on every sync.
+- Graph sync persists a continuation across bounded passes. It has no
+  automatic throttling backoff or dead-letter queue.
 - An unowned internal catalog base is readable by authenticated readers.
   Reader-owned bases remain private unless explicitly shared.
 - Tool writes are disabled in AD mode. Administration must use the panel.
@@ -2595,9 +2606,9 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
 | Multi-query cap | HTTP accepts 16 variants; the engine keeps 4 and silently drops the rest. |
 | Orphan raw cleanup | Guarded like the chunk pass: it refuses when document metadata is empty (or base metadata is empty while chunk rows exist) and caps one pass at `max(50, 10% of documents)`. A restore that fails after copying raw bytes removes the copied file. |
-| iGPU scope | The iGPU decision is global at startup. A per-base `localEmbeddingDevice: igpu` does not change routing, and a runtime change requires a restart. |
+| Accelerator scope | The service owns its pool. Only matching settings and model fingerprints are eligible. See [local embeddings](local-embeddings.md). |
 | Structured chunking | Only applies to `mineru-local` results with parsed blocks. Cloud MinerU output is chunked by the regular chunker. |
-| Dead code | `ChunkDatabase.vectorScanOrCache` is not called. The legacy embedded-raster helpers remain for tests. |
+| Legacy raster helpers | Retained for tests. Current scan recognition uses OvisOCR3. |
 
 ### 12.3 Unverified or environment-dependent
 
@@ -2611,8 +2622,8 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
   `docs/STATUS.md` have not been rerun against the live profile.
 - [Performance notes](performance.md) separate the hardware gate from earlier
   search and reranking measurements.
-- Real SMB3 per-file denies, Windows paths, multi-process contention, and
-  backup/restore consistency were not exercised.
+- Windows and macOS deployment and sustained multi-process writes remain
+  unverified. Restore was tested with a quiescent isolated snapshot.
 
 ### 12.4 Documentation discrepancies
 

@@ -95,18 +95,33 @@ labeled relevance set.
   The operator controls the server lifecycle. Never aim the client at a
   production instance.
 
+Create a private output directory and supply absolute paths. Snapshots
+contain the source text and vectors. Restrict access to the operator and
+remove them after comparison. Save A, stop its server and start the
+main-disabled server before running B. Python with NumPy is required for
+the last step.
+
 ```sh
+umask 077
 node scripts/benchmark-hardware.mjs manifest "$CORPUS"
-# With the isolated main-enabled profile running:
-DSH_HOME="$HOME_A" node scripts/benchmark-hardware.mjs A "$CORPUS"
-# Stop A and start the empty main-disabled profile:
-DSH_HOME="$HOME_B" node scripts/benchmark-hardware.mjs B "$CORPUS"
+DSH_HOME="$HOME_A" node scripts/benchmark-hardware.mjs A "$CORPUS" "$OUT/A.sqlite" > "$OUT/A.json"
+# After switching to the B profile
+DSH_HOME="$HOME_B" node scripts/benchmark-hardware.mjs B "$CORPUS" "$OUT/B.sqlite" > "$OUT/B.json"
+for arm in A B; do
+  id=$(node -p "require(process.argv[1]).baseId" "$OUT/$arm.json")
+  node scripts/verify-corpus.mjs "$CORPUS" "$id" "$OUT/$arm.sqlite" || exit 1
+done
+python3 scripts/compare-hardware.py "$OUT/A.json" "$OUT/A.sqlite" "$OUT/B.json" "$OUT/B.sqlite"
 ```
 
-The client emits per-device counts and checks database coverage. For
-pairwise comparison the test harness also saved read-only SQLite snapshots
-before removing the scratch bases. A full source tree can be checked
-separately with [the corpus verifier](USAGE.md#98-verify-corpus-completeness).
+Each arm requires all five four-thread OpenVINO CPU workers, the Intel GPU
+and the NPU. A also requires a calibrated native CUDA worker on GPU.1.
+The client runs 40 labeled hybrid queries against 24 separate documents
+before timing. It rejects device changes and checks that every worker
+advanced. The comparator checks both manifests, search text, source hashes,
+stored model generations, finite unit vectors, cosine similarity, neighborhood
+agreement and hybrid rankings. See [the corpus verifier](USAGE.md#98-verify-corpus-completeness)
+for additional source-tree checks.
 
 ## What changed the result
 
@@ -136,6 +151,24 @@ separately with [the corpus verifier](USAGE.md#98-verify-corpus-completeness).
   was 631 ms before and 318 ms after batching. Generated WAL bytes fell
   from 40,565,552 to 20,727,752 with auto-checkpoint disabled for measurement.
   These are logical journal bytes, not physical device writes.
+
+### Publication and retrieval on a populated base
+
+SQLite originally chose the base index for a publication check, scanning
+every stored passage for a new document. A covering index on document and
+base ID avoids that scan. On a copy of the 50,304-chunk database, 32 absent
+document lookups took 2,046 ms before and 0.03 ms after the change. Five
+counts across 500 authorized document IDs took 222 ms before and 6.8 ms
+after. These figures are medians of three warm runs.
+
+An additional cache test searched five fixed vectors, repeated the first
+query, then added five documents of 64 vectors each. The initial top-ten
+IDs agreed across the compared builds and both cache modes. With a warm
+full-vector cache the writes took 3,079 ms before the index and cache changes
+and 75 ms afterward. Forcing the compact mode on this small corpus also
+exposed a stale-cache bug. The updated implementation immediately retrieved
+the newly added document. These storage checks ran on the reserved CPU
+cores during the hardware comparison and are separate from import rates.
 
 ### Full export metadata
 

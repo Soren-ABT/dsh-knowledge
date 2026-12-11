@@ -2,6 +2,11 @@
 
 ### Processing and indexing
 
+- SQLite now looks up old passages by document when publishing a replacement. Large bases use segmented vector caches that update after imports and enforce access filters before ranking.
+- Whole-base reindex plans survive restart. Upload replacements retain the prior version until publication, including when parsing or quota checks fail. Changed tracked files retain their IDs.
+- The panel reports published vector coverage, skipped items and full failure counts. Only repairable rows trigger the missing-chunks action.
+- A pause stops local workers and new remote submissions, preserves accepted remote jobs and suspends their polling budgets. Workers requalify after restart.
+
 - Administrators can pause and resume processing for the whole profile. The panel shows paused jobs and worker state. Pausing releases local inference workers, keeps queued work and supports lexical search. New processing requests return HTTP 409 while paused.
 - The Blackwell lane now claims pending work after waking. The optional native CUDA worker loads local Qwen3 weights, checks passage isolation and replays validated graph shapes. Intel GPU, NPU and CPU workers share the queue. Long NPU inputs go to full-length inference without truncation.
 - Cold OCR takes priority. A warm OCR engine can share the NVIDIA card with one memory-limited CUDA worker. The scheduler still yields to local interactive generation.
@@ -10,9 +15,12 @@
 
 ### Reading and access
 
+- Extracted text opens at the cited occurrence, including beyond the document preview limit. PDF images and text windows stay on one revision. Reloading an unavailable page refreshes its coordinates.
+- Samba accounts use stable SID-derived IDs. Existing deployments should [bind legacy accounts](docs/authentication.md#existing-domain-accounts) before sign-in. Disabling an account or changing a local password revokes its existing sessions.
+- Restricted Graph sources accept direct, non-expiring grants. Large syncs save continuations separately from their committed delta. Reader responses omit private ACL, storage and upstream diagnostics.
+
 - Path imports by sync operators are confined to the configured SMB mount and checked with their own ticket. Arbitrary host paths require administrative access.
 - Changed Graph items publish new permissions, file content and passages together. A failed replacement stays inaccessible until a successful retry.
-
 - PDF citations open a continuous, scrollable document at the match. Page-local boxes move with the text while scrolling and resizing. **Return to citation** jumps back to the original evidence.
 - Samba AD resolves verified user and nested group SIDs. Restricted SharePoint sync maps synchronized Graph grants, refreshes old snapshots and clears stale grants on failed permission refresh. Ticketless tools exclude private and restricted sources.
 - The panel respects administrative permissions, scopes acknowledgement and automatic retrieval by base, and disables invocation when the last base is unchecked. Upload requests split at 90 MiB of raw files.

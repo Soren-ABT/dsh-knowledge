@@ -310,33 +310,23 @@ Graph resolves the site and default drive before the base row is written. Press 
 
 ### 2.6 Read the pipeline panel
 
-The pipeline panel header shows a green **Running** or amber **Paused** badge for
-the global processing state. Administrators also get a Pause/Resume button; see
-section 4.12. The rest of the panel polls `/knowledge/pipeline?baseId=<id>` every
-2 seconds and shows four bars:
+The pipeline header shows **Running** or **Paused** for the whole profile.
+Administrators can [pause or resume](#412-pause-all-processing) from there.
+The panel polls every two seconds, with only one request outstanding.
 
 | Bar | What it means |
 | --- | --- |
-| Scanning folders | Number of files found by the current or most recent directory scan |
-| Importing documents | Completed count, total, remaining count, and an ETA computed from the observed rate |
-| Extracting / OCR pages | Parsing, checking, or normalizing documents currently active |
-| Vectorizing chunks | Chunk count and whether the base reports embedded vectors |
+| Scanning folders | Files found during the directory scan |
+| Importing documents | Imported, skipped and failed files counted toward the total |
+| Rebuilding index | Progress, remaining work and failures for the reindex job |
+| Extracting / OCR pages | Active parsing, checking and normalization |
+| Vectorizing chunks | Published chunks with vectors divided by published chunks |
 
-Below the bars:
-
-- `Now:` shows the active document and stage with a percentage when the stage reports one.
-- A failure count shows up to three file/error pairs. These are the import job's errors and are retried on the next sync.
-- `Index incomplete` appears when one or more non-directory documents have zero chunk rows.
-
-`Index incomplete` does not always mean a fault. A large directory import can show a high count while documents are still being processed. Check the import bar first. If the import is complete and the count remains, click Rebuild missing chunks. That button posts:
-
-```json
-{ "damagedOnly": true }
-```
-
-to `/knowledge/bases/<id>/reindex`. The service selects only non-directory documents whose `chunkCount` is 0 and rebuilds them. It does not reindex healthy documents.
-
-Do not delete a base or a document while its import is running. The generation commit can fail with `document_generation_target_missing` if its target base or document row disappears mid-import.
+The panel lists up to three examples alongside the full failure count.
+ETA excludes paused time. **Index incomplete** counts only documents eligible
+for **Rebuild missing chunks**. The action uses `damagedOnly: true` and skips
+terminal parse failures, completed empty results and active work. For a
+failed scan, correct the source or processor issue and retry the import.
 
 ## 3. Everyday use
 
@@ -421,8 +411,11 @@ The reader checks the cited page first, then searches nearby pages within a
 200-page budget. For scanned material it can use local Tesseract word boxes.
 If the text cannot be located, the viewer explains why. The whole PDF remains
 scrollable. Non-PDF sources open as extracted text with line highlights.
-The reader requests the cited chunk by ID, including in documents with more
-than 2,000 chunks.
+The reader starts at the cited occurrence even beyond the normal document
+preview limit. More text loads automatically near either edge. Every PDF
+image and text window is tied to one revision. If the source changes, choose
+**Reload citation** to fetch fresh coordinates. A page that failed to load
+never displays a highlight on its own.
 
 ### 3.4 The document viewer
 
@@ -706,15 +699,17 @@ Base creation, deletion, sharing, document uploads, and downloads are not writte
 
 ### 4.12 Pause all processing
 
-Use **Pause** in the pipeline header to free the machine. The amber **Paused**
+Use **Pause all** in the pipeline header to free the machine. The amber **Paused**
 badge applies across every base. Running imports, OCR, embedding and reindex
 jobs keep their progress. Inference workers shut down. An in-progress database
 write can finish. Existing documents and lexical search remain available.
 The service rejects new processing requests with HTTP 409 and
 `processing_paused`.
 
-Choose **Resume** to continue the same jobs. A batch interrupted during
-inference runs again. An explicitly cancelled job stays cancelled. The
+Choose **Resume all** to continue the same jobs. Local batches can restart.
+Remote calls already submitted may finish on the provider. Pausing preserves
+accepted requests and stops new submissions and polls. Restart cancelled
+model pulls and installation jobs separately. An explicitly cancelled job stays cancelled. The
 pause lasts until resume or process shutdown. Normal durable import recovery
 applies after a restart.
 
@@ -740,6 +735,12 @@ settings, worker counts, CPU reserve and fallback policy.
 ## 5. Active Directory
 
 ### 5.1 Prerequisites
+
+**Upgrading an existing domain** requires a one-time review of historical
+account keys. Map each verified object SID to its old UPN in
+[`legacyAccountIds`](authentication.md#existing-domain-accounts) before
+enabling sign-in. Without that explicit binding a user receives a separate
+account. This also affects private bases, storage limits and disabled users.
 
 | Requirement | Detail |
 | --- | --- |
@@ -981,7 +982,9 @@ The status response contains `configured`, `documentCount`, the stored `source` 
 ### 6.4 Sync behavior and limits
 
 - Delta pages are followed until a delta link is returned.
-- The cursor is committed only when the run had zero item failures and was not truncated. A failed or partial run keeps the previous cursor so the next sync re-reads the same delta window and retries.
+- The delta cursor advances only after a full pass without item failures.
+  A partial pass records a separate continuation. The next sync checks
+  subsequent changes, including revocations, before retrying a failed pass.
 - The ceiling is 100 pages or 2,000 delta items per run. Reaching either returns `partial` with `truncated: true` and does not commit the cursor.
 - Each file is capped at 50 MiB.
 - Supported extensions are the same as the knowledge parser: `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`, `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub`.
@@ -1005,7 +1008,8 @@ Graph roles map as follows:
 - `write` becomes `write`;
 - `owner` or `fullControl` becomes `full`.
 
-All three roles grant read access. For Samba AD, the sync resolves Entra IDs
+Only direct, non-expiring role assignments grant access. A sharing link,
+invitation or temporary grant is insufficient. For Samba AD, the sync resolves Entra IDs
 with the Graph [user](https://learn.microsoft.com/en-us/graph/api/resources/user?view=graph-rest-1.0)
 and [group](https://learn.microsoft.com/en-us/graph/api/resources/group?view=graph-rest-1.0)
 endpoints. The app needs permission to read the selected directory property
@@ -1458,8 +1462,8 @@ pnpm test
 pnpm run build
 ```
 
-The behavioral panel tests require React, React DOM and jsdom from the host
-checkout or a test-only `NODE_PATH`. Linux skips the Windows path-casing
+React, React DOM and jsdom are pinned development dependencies. Missing
+browser test dependencies fail the suite. Linux skips the Windows path-casing
 regression. The real Kerberos test is opt-in and requires its disposable
 domain, test users and share. Never supply production credentials to tests.
 
@@ -1479,11 +1483,11 @@ domain, test users and share. Never supply production credentials to tests.
 ### 9.8 Verify corpus completeness
 
 Use a folder containing only the source files you expect to be searchable
-with vectors. The read-only check compares paths, saved chunk counts and
-actual rows. An empty tree, a missing or duplicate source, an unfinished or
-failed document, a count mismatch, zero chunks or a missing vector fails
-the check. Other bases and paths outside that folder are ignored. It checks
-coverage, not the semantic accuracy of the vectors.
+with vectors. The read-only check compares source paths, SHA-256 digests,
+declared counts and actual chunk rows. It rejects missing, duplicate,
+changed or deleted sources, unfinished or empty indexes and absent vectors.
+Each vector must be finite, normalized within 0.002 and the expected width.
+Other bases and paths outside the chosen folder are ignored.
 
 ```sh
 node scripts/verify-corpus.mjs "/path/to/articles" "$BASE_ID" "$DSH_HOME/storages/knowledge-chunks.sqlite"
@@ -1491,4 +1495,5 @@ node scripts/verify-corpus.mjs "/path/to/articles" "$BASE_ID" "$DSH_HOME/storage
 
 The third argument can be omitted when `DSH_HOME` is set and the profile
 uses its default database path. Pass the actual database path for a custom
-`chunkStorePath`. Use [the hardware benchmark](performance.md) for timing.
+`chunkStorePath`. The default width is 1,024 float32 values. Pass a fourth
+argument for other models. Use [the hardware benchmark](performance.md) for timing.

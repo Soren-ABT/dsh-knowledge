@@ -13,6 +13,8 @@ the [profile checks](GUIDE.md#34-smoke-test-checklist) and, for AD, the
 | GPU validation | The isolated native CUDA smoke test compared 67 vectors against eager attention. The minimum cosine was 0.99999455, including reordered, repeated, multilingual and long inputs. |
 | Pause | Pausing during an active scan released all inference children. The job cursor held. Lexical search worked, new indexing returned 409 and the same job finished on resume. A separate reindex paused and resumed. |
 | Viewer | Chromium opened an actual OCR match on page 12 of 24, with a box at 44.87% of the page height versus 44.89% expected. Scroll, resize, return to citation and the extracted-text view passed. A separate 90-page mixed-aspect test checked virtualization. |
+| Extracted text | Headless Chromium opened a repeated sentence at offset 5,904,943 of 6,405,496 characters using the real viewer and window logic with intercepted requests. Fourteen windows loaded across both directions. Returning to the citation restored the same vertical position. HTTP tests cover permissions and stale revisions. |
+| Package | An isolated build with deliberately stale runtime and bytecode files produced a clean tarball. The gate checks both bundles and source maps. |
 | Restore | After the timed run, a group, a Markdown upload and a three-page text PDF were added. Conflict detection worked. A quiescent snapshot of the stores and a SQLite backup restored into a separate profile. All 704 articles and 50,304 vectors, group assignment and both raw hashes survived. Hybrid search, forced reparse, lexical retrieval and page-two PDF boxes passed. |
 | Active Directory | A disposable Samba domain in an isolated network tested Kerberos login, nested groups, sealed LDAP, signed encrypted SMB, digest verification, user-specific allow and deny cases for bases, search and raw files, administrative controls, and logout. |
 | Graph | HTTP fixtures exercise sync, per-item grants, identity translation, failures and retries. Tenant consent, production directory policy, HTTPS and the actual share must be verified at the installation site. |
@@ -42,7 +44,7 @@ was observed; unrun checks are listed separately rather than assumed.
 | 2026-12-09 | Search parks CPU lanes | Live searches under matrix and rebuild load: 4.2–9.0 s end to end, rerank 2.8–5.3 s, versus 9–13 s before the pause |
 | 2026-12-09 | OCR parks the discrete-GPU lane | One-page raster upload: `ocrActive` true and `mainGpuAllowed` false within 3 s, held for the ~80 s OCR pass, resumed after completion |
 | 2026-12-09 | Interactive preemption | A real DSH model request parked CPU and GPU.1 lanes within 1 s and killed their in-flight batches; the turn going idle resumed them 2 s later, with iGPU/NPU work uninterrupted |
-| 2026-12-09 | Seven-lane embedding | iGPU, NPU, GPU.1, and five pinned CPU workers active together; 1,166 chunks/min versus 1,065 with four lanes |
+| 2026-12-09 | Eight-lane embedding | iGPU, NPU, GPU.1, and five pinned CPU workers active together; 1,166 chunks/min versus 1,065 with four lanes |
 | 2026-12-09 | Mixed text and scan PDF | 11-page PDF, 10 text pages plus one raster sentinel: all text retained and the raster page recognized without a text layer |
 | 2026-12-09 | Citation integrity after rebuild | 250 lexical + 50 hybrid queries: every top hit had an existing document and chunk, and chunk text matched the stored raw text |
 | 2026-12-09 | Browser citation click on rebuilt corpus | `Abbey Road` answer carried three chunk links; the first opened the Source sidebar at Lines 3–5 with the paragraph highlighted and the document rendered as Markdown |
@@ -52,10 +54,10 @@ was observed; unrun checks are listed separately rather than assumed.
 | 2026-12-09 | OCR citation click | `mixed-raster.pdf` answer cited the OCR document; the Source sidebar showed Lines 1–21 including `MIXED OCR SENTINEL`, highlighted, with working `Open original` |
 | 2026-12-09 | Full test suite | 894 passing, 7 skipped; the panel suite skips itself when jsdom is absent in this checkout |
 
-## Open items at that time
+## Historical limits of the December 8–10 checks
 
 - The complete 50,255-file Wikipedia import. The base held 5,695 documents during
-  these checks; the import continues in the background.
+  those checks. The recorded job was still running then.
 - Live SharePoint or OneDrive against a Microsoft tenant. The Graph connector is
   fixture-tested only.
 - Page-level OCR progress. Progress is reported per document; the Ovis worker
@@ -71,8 +73,10 @@ was observed; unrun checks are listed separately rather than assumed.
 of competing with an interactive model for the discrete GPU. The document stays
 unprocessed and can be rescanned when the model is unloaded. No iGPU or CPU
 fallback exists for OvisOCR3, so this is a pause, not a downgrade. The guard was
-added on 2026-12-08 while a 22 GB model server held the GPU; it has not yet been
-exercised with a scanned PDF under that condition.
+added on 2026-12-08 while a 22 GB model server held the GPU; that specific low-memory test was pending at the time.
+
+| Date | Check | Result |
+|---|---|---|
 | 2026-12-09 | Lane calibration and GPU admission | GPU.0 cosine 0.999698 and GPU.1 0.999734 against the CPU reference; main lane queued correctly below reserve |
 | 2026-12-09 | SIGTERM with calibrated lanes | 157,038 chunks before and after a graceful restart; all eight lanes re-enabled and recalibrated on the next embed (GPU.0 0.999698, GPU.1 0.999734, NPU 0.999731) |
 | 2026-12-09 | Corpus completeness gate | `scripts/verify-corpus.mjs` walked 50,255 files: 5,644 file documents indexed, 44,611 missing, 3,113 without chunks, 0 chunks without vectors (exit 1 while gaps remain) |
