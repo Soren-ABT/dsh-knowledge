@@ -1,9 +1,10 @@
+import { splitMarkedPages } from '../src/knowledge/page-markers.js'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
-function makePdf(text: string, scan = false): Buffer {
+function makePdf(text: string, scan = false, imageSize = 0): Buffer {
   const objects: string[] = []
   const add = (body: string): number => {
     objects.push(body)
@@ -11,10 +12,11 @@ function makePdf(text: string, scan = false): Buffer {
   }
   add('<< /Type /Catalog /Pages 2 0 R >>')
   add(scan ? '<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>' : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
-  const stream = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
-  add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`)
+  const stream = (imageSize ? `q ${imageSize} 0 0 ${imageSize} 0 0 cm /Im Do Q ` : '') + `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
+  add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> ${imageSize ? '/XObject << /Im 6 0 R >>' : ''} >> >>`)
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  if (imageSize) add('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream')
   if (scan) {
     const image = '12 20 60 60 re f'
     add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Contents 7 0 R >>')
@@ -109,6 +111,38 @@ describe('parseDocumentBuffer — PDF', () => {
     const pdf = makePdf('Hello PDF World')
     const text = await parseDocumentBuffer(pdf, 'doc.pdf', 'application/pdf')
     expect(text).toContain('Hello PDF World')
+  })
+
+  it('distinguishes page-sized raster under dense watermark text from a logo on native text', async () => {
+    const body = 'watermark '.repeat(23)
+    await expect(parseDocumentBuffer(makePdf(body, false, 600), 'overlay.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
+    const native = await parseDocumentBuffer(makePdf('An invoice heading', false, 32), 'logo.pdf')
+    expect(splitMarkedPages(native)).toMatchObject([{ pageIndex: 0, text: 'An invoice heading' }])
+  })
+
+  it('keeps exact page ids for repeated native text beyond the fallback scan window', async () => {
+    const lib = await import('mupdf')
+    const source = lib.Document.openDocument(makePdf('A repeated native citation'), 'application/pdf').asPDF()!
+    const doc = new lib.PDFDocument()
+    try {
+      for (let i = 0; i < 204; i++) doc.graftPage(-1, source, 0)
+      const output = doc.saveToBuffer()
+      try {
+        const text = await parseDocumentBuffer(Uint8Array.from(output.asUint8Array()), 'native.pdf')
+        const pages = splitMarkedPages(text)
+        expect(pages).toHaveLength(204)
+        expect(pages?.at(-1)).toMatchObject({ pageIndex: 203, text: 'A repeated native citation' })
+      } finally { output.destroy() }
+    } finally { doc.destroy(); source.destroy() }
+  })
+
+  it('cancels one PDF parse while an independent request completes', async () => {
+    const controller = new AbortController()
+    const pending = parseDocumentBuffer(makePdf('first document'), 'first.pdf', undefined, controller.signal)
+    const other = parseDocumentBuffer(makePdf('second document'), 'second.pdf')
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(other).resolves.toContain('second document')
   })
 
   it('rejects a corrupt PDF with a clear error', async () => {

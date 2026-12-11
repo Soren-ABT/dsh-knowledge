@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
-import { existsSync } from 'node:fs'
+import { createPageToken, pageMarker } from './page-markers.js'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 import { ocrError } from './ocr-protocol.js'
@@ -234,7 +234,7 @@ export function averageLineLength(text: string): number {
  * x within a line — the same line-reassembly Cherry's OCR pipeline applies
  * to detected text boxes.
  */
-async function extractTextWithLayout(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+async function extractTextWithLayout(bytes: Uint8Array, signal?: AbortSignal): Promise<string[]> {
   const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as {
     getDocument(input: Record<string, unknown>): {
       promise: Promise<{ numPages: number; getPage(n: number): Promise<unknown> }>
@@ -261,9 +261,12 @@ async function extractTextWithLayout(bytes: Uint8Array, signal?: AbortSignal): P
     useSystemFonts: true,
     ...(cMapUrl !== undefined ? { cMapUrl, cMapPacked: true } : {}),
   })
+  const abort = () => { void loadingTask.destroy().catch(() => {}) }
+  signal?.addEventListener('abort', abort, { once: true })
   try {
+    signal?.throwIfAborted()
     const doc = await loadingTask.promise as { numPages: number; getPage(n: number): Promise<unknown> }
-    const pages: string[] = []
+    const pages: string[] = Array(doc.numPages).fill('')
     for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
       signal?.throwIfAborted()
       const page = await doc.getPage(pageNumber) as {
@@ -290,15 +293,21 @@ async function extractTextWithLayout(bytes: Uint8Array, signal?: AbortSignal): P
         bands.set(band, list)
       }
       const lines = [...bands.entries()]
-        .sort((a, b) => a[0] - b[0])
+        .sort((a, b) => b[0] - a[0])
         .map(([, list]) => list.sort((a, b) => a.x - b.x).map(entry => entry.str).join(''))
         .filter(line => line.trim().length > 0)
-      if (lines.length > 0) pages.push(lines.join('\n'))
+      if (lines.length > 0) pages[pageNumber - 1] = lines.join('\n')
     }
-    return pages.join('\n\n')
+    return pages
   } finally {
+    signal?.removeEventListener('abort', abort)
     await loadingTask.destroy().catch(() => {})
   }
+}
+
+function markNativePages(pages: readonly string[]): string {
+  const token = createPageToken()
+  return pages.map((text, i) => text.trim() ? `${pageMarker(i + 1, token)}\n${text.trim()}` : '').filter(Boolean).join('\n\n')
 }
 
 /** OCR fallback shared by the empty-text and corrupt-text-layer paths. */
@@ -310,19 +319,19 @@ async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal): Promise<str
 }
 
 async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
-  // Primary engine: pdf-parse (pdf.js). On failure or an empty extraction,
-  // fall back to @firecrawl/anydoc (Cherry's AnydocReader fallback posture):
-  // anydoc detects the format by content signature and returns structured
-  // Markdown, so an unusual/corrupt-ish PDF that pdf.js rejects can still be
-  // indexed. Only when both engines fail does the import fail.
+  // Preserve page identity across native extraction and OCR recovery.
   let primaryError: Error | null = null
   let text = ''
   let pages: PdfParseResult['pages']
+  let scannedSubset: Uint8Array | undefined
   try {
-    const parsed = await parsePdfInWorker(buffer)
+    const parsed = await parsePdfInWorker(buffer, signal)
+    scannedSubset = parsed.scannedSubset
     text = parsed.text
     pages = parsed.pages
   } catch (error) {
+    signal?.throwIfAborted()
+    if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) throw error
     primaryError = error instanceof Error ? error : new Error(String(error))
   }
   signal?.throwIfAborted()
@@ -343,17 +352,20 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
     const { isOcrReady, ocrPdfText } = await import('./ocr.js')
     signal?.throwIfAborted()
     if (!isOcrReady()) throw ocrError('ocr_incomplete', 'PDF contains pages with no extractable text. Install OCR or use MinerU.')
-    return ocrPdfText(buffer, signal, pages)
+    return ocrPdfText(buffer, signal, pages, scannedSubset)
   }
   if (text.trim().length > 0) {
-    if (averageLineLength(text) >= 5) return text
-    let reassembled = ''
+    const native = () => pages?.length ? markNativePages(pages.map(page => page.text)) : text
+    if (averageLineLength(text) >= 5 || !text.trim().includes('\n')) return native()
+    let reassembled: string[] = []
     try {
       reassembled = await extractTextWithLayout(buffer, signal)
     } catch {
-      // reassembly unavailable — fall through to OCR
+      signal?.throwIfAborted()
     }
-    if (averageLineLength(reassembled) >= 12 && reassembled.trim().length > 0) return reassembled
+    if (averageLineLength(reassembled.join('\n')) >= 12 && (!pages || pages.length === reassembled.length)) {
+      return markNativePages(reassembled.map((body, i) => body.trim() || pages?.[i]?.text || ''))
+    }
     let recognized = ''
     try {
       recognized = await ocrFallback(buffer, signal)
@@ -363,6 +375,7 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
       // continue to anydoc
     }
     if (recognized.trim().length > 0) return recognized
+    if (pages && pages.length > 1) return native()
     // anydoc as the last resort before the fragmented original.
     try {
       signal?.throwIfAborted()
@@ -372,7 +385,7 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
     } catch {
       // fallback failed — report the primary engine's error below
     }
-    return text
+    return native()
   }
   signal?.throwIfAborted()
   try {
@@ -588,111 +601,103 @@ function stripXmlText(xml: string, tag: string): string {
 /** Per-request ceiling; a PDF the engine cannot finish must not block an import. */
 const PDF_PARSE_WORKER_TIMEOUT_MS = 120_000
 
-let pdfParseWorker: Worker | null = null
-let pdfParseRequestSeq = 0
-/** Set once the worker bundle is known to be absent (a partial install). */
-let pdfParseWorkerMissing = false
-const pdfParsePending = new Map<number, { resolve(result: PdfParseResult): void; reject(error: Error): void }>()
-
-function failAllPdfParsePending(error: Error): void {
-  for (const { reject } of pdfParsePending.values()) reject(error)
-  pdfParsePending.clear()
-}
-
-/** Terminate the lazy pdf-parse thread on plugin teardown. The thread is
- *  unref'd, but an idle worker still owns its WASM heap for the life of the
- *  host process (and survives a plugin reload). */
-let pdfTermination: Promise<void> = Promise.resolve()
-export function disposePdfParseWorker(): Promise<void> {
-  const worker = pdfParseWorker
-  pdfParseWorker = null
-  failAllPdfParsePending(new Error('pdf-parse worker disposed'))
-  if (worker !== null) pdfTermination = Promise.all([pdfTermination, worker.terminate()]).then(() => {})
-  return pdfTermination
-}
-
-function ensurePdfParseWorker(): Worker {
-  if (pdfParseWorker !== null) return pdfParseWorker
-  const worker = new Worker(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))
-  worker.unref()
-  worker.on('message', (message: { id?: number; ok?: boolean; text?: string; pages?: Array<{ text: string; scan: boolean }>; error?: string }): void => {
-    if (message.id === undefined) return
-    const pending = pdfParsePending.get(message.id)
-    if (pending === undefined) return
-    pdfParsePending.delete(message.id)
-    if (message.ok === true) pending.resolve({ text: message.text ?? '', pages: message.pages })
-    else pending.reject(new Error(message.error ?? 'pdf-parse worker failed'))
-  })
-  const onFailure = (error: Error): void => {
-    if (pdfParseWorker !== worker) return
-    failAllPdfParsePending(error)
-    pdfParseWorker = null
-  }
-  worker.on('error', error => onFailure(error instanceof Error ? error : new Error(String(error))))
-  worker.on('exit', () => onFailure(new Error('pdf-parse worker exited')))
-  pdfParseWorker = worker
-  return worker
-}
-
 interface PdfParseResult {
   text: string
   pages?: Array<{ text: string; scan: boolean }>
+  scannedSubset?: Uint8Array
 }
 
-function postPdfParseRequest(bytes: Uint8Array): Promise<PdfParseResult> {
-  return new Promise((resolve, reject) => {
-    const id = ++pdfParseRequestSeq
-    const timer = setTimeout(() => {
-      pdfParsePending.delete(id)
-      const worker = pdfParseWorker
-      pdfParseWorker = null
-      failAllPdfParsePending(new Error('pdf-parse worker timed out'))
-      void worker?.terminate()
-      reject(new Error('PDF parsing failed: pdf-parse timed out'))
-    }, PDF_PARSE_WORKER_TIMEOUT_MS)
-    timer.unref?.()
-    pdfParsePending.set(id, {
-      resolve: result => { clearTimeout(timer); resolve(result) },
-      reject: error => { clearTimeout(timer); reject(error) },
-    })
+interface PdfTask {
+  id: number
+  bytes: Uint8Array
+  finish: (error?: Error, value?: PdfParseResult) => void
+}
+interface PdfSlot { worker: Worker; current?: PdfTask }
+
+// One owner per thread. A timeout, cancellation or parser crash can retire
+// that thread without invalidating another document's result.
+const pdfSlots = new Set<PdfSlot>()
+const pdfWaiting = new Set<PdfTask>()
+const retiringPdfs = new Set<Promise<number>>()
+let pdfParseRequestSeq = 0
+
+function retirePdf(slot: PdfSlot, error: Error): void {
+  if (!pdfSlots.delete(slot)) return
+  const stopped = slot.worker.terminate()
+  retiringPdfs.add(stopped)
+  const clear = () => { retiringPdfs.delete(stopped); dispatchPdfs() }
+  void stopped.then(clear, clear)
+  slot.current?.finish(error)
+}
+
+export async function disposePdfParseWorker(): Promise<void> {
+  const error = new DOMException('PDF parser disposed', 'AbortError')
+  for (const task of pdfWaiting) task.finish(error)
+  for (const slot of pdfSlots) retirePdf(slot, error)
+  await Promise.all([...retiringPdfs])
+}
+
+function createPdfSlot(): PdfSlot {
+  const worker = new Worker(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))
+  const slot: PdfSlot = { worker }
+  pdfSlots.add(slot)
+  worker.on('message', (message: PdfParseResult & { id?: number; ok?: boolean; error?: string }) => {
+    const task = slot.current
+    if (!task || message.id !== task.id) return
+    slot.current = undefined
+    worker.unref()
+    if (message.ok) task.finish(undefined, message)
+    else task.finish(new Error(message.error ?? 'PDF parser failed'))
+    dispatchPdfs()
+  })
+  worker.on('error', error => retirePdf(slot, error instanceof Error ? error : new Error(String(error))))
+  worker.on('exit', () => retirePdf(slot, new Error('PDF worker exited')))
+  return slot
+}
+
+function dispatchPdfs(): void {
+  for (const task of pdfWaiting) {
+    let slot = [...pdfSlots].find(entry => !entry.current)
+    if (!slot && pdfSlots.size + retiringPdfs.size >= 2) return
+    pdfWaiting.delete(task)
     try {
-      // postMessage structured-clones the bytes, so the caller's buffer stays
-      // usable (an import reuses the same bytes for raw storage and OCR).
-      ensurePdfParseWorker().postMessage({ id, data: Uint8Array.from(bytes) })
+      slot ??= createPdfSlot()
+      slot.current = task
+      slot.worker.ref()
+      const data = Uint8Array.from(task.bytes)
+      slot.worker.postMessage({ id: task.id, data }, [data.buffer])
     } catch (error) {
-      pdfParsePending.delete(id)
-      clearTimeout(timer)
-      reject(error instanceof Error ? error : new Error(String(error)))
+      const reason = error instanceof Error ? error : new Error(String(error))
+      if (slot) retirePdf(slot, reason)
+      else task.finish(reason)
     }
-  })
-}
-
-/** Degraded path for an install with no worker bundle: parsing still works, but
- *  pdf-parse's stray rejection is no longer contained. */
-async function parsePdfInProcess(bytes: Uint8Array): Promise<PdfParseResult> {
-  const mod = await import('pdf-parse')
-  const pages = new Map<number, { text: string; scan: boolean }>()
-  const result = await mod.default(Buffer.from(bytes), {
-    pagerender: async (page: {
-      pageNumber: number; getTextContent(): Promise<{ items: { str: string }[] }>; getOperatorList(): Promise<{ fnArray: number[] }>
-    }) => {
-      const text = (await page.getTextContent()).items.map(item => item.str).join(' ').trim()
-      const scan = text.length < 128 && (await page.getOperatorList()).fnArray.some(op =>
-        (op >= 82 && op <= 90) || (!text && op >= 20 && op <= 27))
-      pages.set(page.pageNumber, { text, scan })
-      return text
-    },
-  })
-  return { text: result.text ?? '', pages: Array.from({ length: result.numpages }, (_, i) =>
-    pages.get(i + 1) ?? { text: '', scan: true }) }
-}
-
-async function parsePdfInWorker(bytes: Uint8Array): Promise<PdfParseResult> {
-  if (!pdfParseWorkerMissing && !existsSync(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))) {
-    pdfParseWorkerMissing = true
-    console.warn('[dsh-knowledge] pdf-parse worker bundle is missing; parsing PDFs in-process')
   }
-  return pdfParseWorkerMissing ? parsePdfInProcess(bytes) : postPdfParseRequest(bytes)
+}
+
+async function parsePdfInWorker(bytes: Uint8Array, signal?: AbortSignal): Promise<PdfParseResult> {
+  signal?.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const cancel = (error: Error) => {
+      const slot = [...pdfSlots].find(entry => entry.current === task)
+      if (slot) retirePdf(slot, error)
+      else task.finish(error)
+    }
+    const abort = () => cancel(signal?.reason ?? new DOMException('PDF cancelled', 'AbortError'))
+    const timer = setTimeout(() => cancel(new DOMException('PDF parsing timed out', 'TimeoutError')), PDF_PARSE_WORKER_TIMEOUT_MS)
+    const task: PdfTask = {
+      id: ++pdfParseRequestSeq, bytes,
+      finish(error, result) {
+        pdfWaiting.delete(task)
+        signal?.removeEventListener('abort', abort)
+        clearTimeout(timer)
+        if (error) reject(error)
+        else resolve(result!)
+      },
+    }
+    pdfWaiting.add(task)
+    signal?.addEventListener('abort', abort, { once: true })
+    dispatchPdfs()
+  })
 }
 
 async function loadMammoth(): Promise<{ extractRawText(input: { buffer: Buffer }): Promise<{ value?: string }> }> {

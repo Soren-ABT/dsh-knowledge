@@ -93,8 +93,8 @@ input.on('line', line => {
   let request
   try { request = JSON.parse(line) } catch { return }
   const page_results = [
-    { page: 1, text: 'Refund policy applies to every purchase.' },
-    { page: 2, text: 'Scanned appendix states the retention period is seven years.' },
+    { page: 1, method: 'ovisocr3', finish_reason: 'stop', text: 'Refund policy applies to every purchase.' },
+    { page: 2, method: 'ovisocr3', finish_reason: 'stop', text: 'Scanned appendix states the retention period is seven years.' },
   ]
   process.stdout.write(JSON.stringify({ version: 1, id: request.id, status: 'ok', pages: page_results.length, page_results, review_pages: [] }) + '\\n')
 })

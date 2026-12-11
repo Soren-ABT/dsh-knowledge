@@ -115,11 +115,11 @@ describe('search citation -> original raw route', () => {
     const hit = result.hits[0]!
     const citation = knowledge.citationFor(hit)
     expect(citation).toBeDefined()
-    expect(citation!.href).toBe(`${origin}/knowledge/documents/${doc.id}/raw?inline=1&chunk=${hit.chunkId}`)
-    expect(citation!.label).toBe('scan.pdf')
+    expect(citation!.href).toBe(`${origin}/knowledge/documents/${doc.id}/raw?inline=1&chunk=${hit.chunkId}#page=1`)
+    expect(citation!.label).toBe('scan.pdf, p. 1')
 
     const rendered = renderKnowledgeSearchResult(result, () => 'scans', candidate => knowledge.citationFor(candidate))
-    expect(rendered).toContain(`source: [scan.pdf](${citation!.href})`)
+    expect(rendered).toContain(`source: [scan.pdf, p. 1](${citation!.href})`)
 
     const response = await fetch(citation!.href)
     expect(response.status).toBe(200)

@@ -17,7 +17,7 @@ export interface ProcessedFile {
 export function processorFingerprint(config: KnowledgeConfig): string {
   // Credentials are neither persisted nor used as an artifact identity.
   return hash(JSON.stringify({
-    version: 1, provider: config.documentProcessorProvider,
+    version: 2, provider: config.documentProcessorProvider,
     host: config.documentProcessorProvider === 'mineru-local' ? config.mineruLocalUrl : config.mineruApiHost,
     tier: config.mineruTier ?? 'basic',
     caption: { provider: config.imageCaptionProvider, model: config.imageCaptionModel, host: config.imageCaptionBaseUrl },
