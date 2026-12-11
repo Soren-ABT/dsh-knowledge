@@ -59,8 +59,12 @@ each session's credential cache is removed on logout/expiry.
 }
 ```
 
-Group values may be sAMAccountName values or SIDs. Membership is resolved at
-sign-in from the user's own ticket (nested groups included). A user with no
+Group values may be sAMAccountName values or SIDs. At sign-in the Samba
+worker checks the authenticated identity and intersects the ticket’s groups
+with the current directory membership, including nested groups, over sealed
+LDAP. The verified user and group SIDs can match [synchronized Graph
+grants](sharepoint.md#identity-matching). Sign in again after a policy or
+group change. A user with no
 matching group cannot sign in. `read` is required for retrieval, document
 lists, citation/raw downloads; `settings` gates base/content administration;
 `sync` gates directory imports/rescans; `models` gates local model/processor
@@ -112,20 +116,20 @@ settings panel.
 
 ### Model-facing tools
 
-Tool calls have no browser session and therefore no Kerberos ticket. In
-`authMode: ad`, model tools only see shared bases and bases without SMB
-coordinates; SMB-backed bases are hidden from tools and must be searched from
-the signed-in panel. `authMode: none`/`local` keep the previous trusted-local
-behaviour.
+In AD mode, tools have no browser ticket. They can read explicitly shared
+bases and unowned internal catalog bases. They cannot search private bases
+or restricted SMB and Graph sources. Mutating tools are disabled in AD mode.
+Use the signed-in panel for changes. An administrator can pause or resume
+processing for the entire profile using the `settings` permission.
 
 ## Samba worker requirements
 
 The Python worker (`src/runtime/ad/check_access.py`, copied to
 `lib/runtime/ad/` by the build) needs `python3-samba` and a working
-`krb5.conf`. A disposable Samba AD lab recipe is available in the sibling
-kb-v2 reference checkout at `docs/ad-lab.md`; the mock backend
-(`adBackend: mock` + `adMockFile`) exercises the same authentication, policy
-and ACL paths without a domain controller:
+`krb5.conf`. The opt-in test in `tests/auth-http.spec.ts` needs a disposable
+domain and share. See the [deployment checklist](GUIDE.md#79-deployment-checklist)
+for site verification. For an offline unit test, use `adBackend: mock` and a
+private temporary `adMockFile` with synthetic users.
 
 ```json
 {

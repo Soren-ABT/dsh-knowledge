@@ -1,32 +1,17 @@
 # Using and operating dsh-knowledge
 
-This guide covers `dsh-knowledge` 0.9.17 on the `ovis-integration` branch. It is written for three readers:
-
-- end users who import documents and ask questions in chat;
-- DSH administrators who install the plugin, manage models and OCR, and run a server;
-- developers who call the plugin's HTTP surface or extend its tools.
-
-The source of truth is the code in this checkout. Commands that were actually run are marked in the verification table below. Steps that depend on a domain controller, a Microsoft 365 tenant, a managed OCR download, or a live backup are marked **not validated in this environment**.
+This guide describes the unreleased `ovis-integration` changes on top of
+`dsh-knowledge` 0.9.21. Use the tarball from the reviewed checkout to try them.
+The registry version alone does not identify these changes.
 
 ## Verification status
 
-| Item | Result |
-| --- | --- |
-| `pnpm run typecheck` | Passed |
-| `pnpm exec vitest run tests/config.spec.ts tests/working-collapse.spec.ts` | 28 tests passed |
-| `pnpm test` | 868 passed, 7 skipped; the panel interaction suite skips itself when `jsdom` is absent. See [Tests and known environment failures](#96-tests-and-known-environment-failures) |
-| `pnpm run verify:workspace` | Passed, 5 explicit build decisions |
-| `pnpm run verify:package` | Passed, packed artifact verified for 0.9.17 |
-| `pnpm run verify:release` | Failed on stale release metadata and README version strings. See [Known inconsistencies](#known-inconsistencies) |
-| Live `GET /knowledge/setup-status`, `GET /knowledge/ocr/install-status`, `GET /knowledge/bases`, `POST /knowledge/search` | Passed against the running DSH 0.2.2-rc.4 server on port 3095 |
-| Live `session/list` and `session/page` RPC | Passed; the request envelope and cookie handoff below are taken from that run |
-| Fresh profile creation with `dsh --profile web --dump-config` | Passed in an isolated `DSH_HOME` |
-| Full tarball install | Passed through `scripts/install-plugin.sh` with a warm offline pnpm store: install, boot, and official removal completed |
-| Real Active Directory, SMB file server, SharePoint/OneDrive tenant | Not validated in this environment. The repository records a Samba AD validation on 0.9.1; SharePoint is fixture-tested |
-| Managed OvisOCR3 download and install | Not validated. The live server reports a legacy install and does not modify it |
-| `VACUUM INTO` backup | Command reviewed, not executed during a live 50k-document import |
-
-The live server used for the HTTP checks was already running. No server was restarted or stopped while writing this guide.
+[Performance measurements](performance.md) cover a fixed Wikipedia import,
+scanned documents, concurrent OCR and embedding, and the pause and resume tests.
+[Verification notes](verification.md) distinguish isolated tests from checks
+that remain specific to your deployment. The Active Directory tests use a
+disposable Samba domain. Graph coverage uses an HTTP fixture. Validate tenant
+consent, HTTPS and site-specific ACLs before using real data.
 
 ## 1. Install and first boot
 
@@ -44,7 +29,7 @@ The install commands below use the profile name `web`. Replace it if you use ano
 Fast path: one command writes the build approvals, installs the tarball, and adds the profile bundles.
 
 ```sh
-sh scripts/install-plugin.sh web dsh-knowledge-0.9.17.tgz
+sh scripts/install-plugin.sh web dsh-knowledge-0.9.21.tgz
 dsh web
 ```
 
@@ -86,19 +71,12 @@ Back up the profile file before editing it. If a first `add` fails, the profile 
 
 ### 1.3 Install from the tarball
 
-The repository contains `dsh-knowledge-0.9.7.tgz`. The package gate verifies that this tarball includes `lib/index.js`, `lib/knowledge/index.js`, `lib/tool-knowledge/index.js`, `lib/client.js`, `cordis.patch.yml`, and `pnpm-workspace.yaml`.
+After building a clean checkout, run `pnpm pack` and `pnpm run verify:package`.
+For the current package version, install the resulting local archive with
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-knowledge-0.9.7.tgz
+dsh plugin --profile web add /absolute/path/to/dsh-knowledge-0.9.21.tgz
 ```
-
-For a published npm version, the equivalent form is:
-
-```sh
-dsh plugin --profile web add dsh-knowledge@0.9.7
-```
-
-The tarball is the artifact that was checked by `pnpm run verify:package` in this environment. The repository's npm publication state is outside this checkout, so use the tarball when you need the checked build.
 
 A source checkout needs a build before it can be installed:
 
@@ -204,7 +182,7 @@ If `ready` is false:
 - `ocr` pending: install the managed OCR pipeline, or accept that scanned PDFs cannot be indexed. The current banner keeps showing until OCR is ready.
 - A step shows `error`: open Local Models or the OCR card and read its message. The setup banner shows only state, not the full error.
 
-The live server used for this guide reports `ready: true` and `"detected (legacy install)"`, which is the expected result of a legacy OCR install.
+The status message `detected (legacy install)` means the service found an existing OCR environment. Check the selected interpreter and model paths before running a scan.
 
 ### 1.7 Upgrade
 
@@ -277,17 +255,17 @@ The menu has five entries:
 
 | Entry | What it does |
 | --- | --- |
-| Files | Opens the file picker. The panel accepts up to 20 files per selection and 22 MB per file. Supported extensions: `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`, `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub` |
-| Directory | Opens a folder picker and imports the supported files in that folder tree. This is an upload copy, not a persistent binding. The 22 MB per-file panel limit applies |
+| Files | Opens the file picker. The panel accepts up to 20 files per selection and 90 MiB per file. Supported extensions: `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`, `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub` |
+| Directory | Opens a folder picker and imports the supported files in that folder tree. This is an upload copy, not a persistent binding. The 90 MiB per-file panel limit applies |
 | Path | Accepts an absolute path on the DSH host. A directory path binds a source that can be rescanned and synced. A file path imports one server-side file |
 | Link | Imports one HTML page or raw Markdown URL, up to 8 MiB and 30 seconds per fetch |
 | Note | Creates a text document from typed content |
 
-The 22 MB panel limit is a client-side pre-check. The HTTP upload route accepts a 128 MiB JSON body, which is roughly 96 MiB of base64-encoded file data. Files larger than 22 MB can be imported through Path when the DSH process can read them from disk.
+The panel allows 90 MiB per file. It splits a selection into requests of at most 90 MiB of raw data. Base64 expands that to about 120 MiB, leaving room for names and JSON within the server’s 128 MiB request limit. For larger files use Path on a host that can read them.
 
-Same-name conflicts are resolved with Keep both, Replace, or Rename, depending on the dialog and the configured `conflictStrategy`. Directory imports skip unsupported extensions.
+Same-name conflicts are resolved with Keep existing and skip upload, Replace, or Rename, depending on the dialog and the configured `conflictStrategy`. Directory imports skip unsupported extensions.
 
-A base-less drop uses the default base. If no default exists, the service creates one named after the first file and stores it as the default. The name is sanitized and bounded to 120 characters; the fallback is `Knowledge`. The readback in the panel is `Created knowledge base “<name>” and set it as default`.
+When you drop files with no base selected, the panel creates a new base named after the first accepted file. Reader-created bases start private. The trusted API’s default-base import remains a separate route. It uses the configured default and can create a first base from the first file name.
 
 ### 2.3 Add directories and paths
 
@@ -298,7 +276,7 @@ Directory and Path are different operations:
 
 To bind an existing uploaded directory to a server path later, open the directory row menu and choose Bind disk directory or Edit source path. Binding does not move bytes; it records the path used for later rescans and, in AD mode, for SMB path mapping.
 
-The DSH process must be able to read the path. A path import is not limited by the 22 MB browser cap; it is still subject to parser limits and the document processor timeout.
+The DSH process must be able to read the path. A path import is not limited by the 90 MiB browser cap; it is still subject to parser limits and the document processor timeout.
 
 ### 2.4 Add URLs
 
@@ -324,7 +302,10 @@ Graph resolves the site and default drive before the base row is written. Press 
 
 ### 2.6 Read the pipeline panel
 
-The pipeline panel polls `/knowledge/pipeline?baseId=<id>` every 2 seconds and shows four bars:
+The pipeline panel header shows a green **Running** or amber **Paused** badge for
+the global processing state. Administrators also get a Pause/Resume button; see
+section 4.12. The rest of the panel polls `/knowledge/pipeline?baseId=<id>` every
+2 seconds and shows four bars:
 
 | Bar | What it means |
 | --- | --- |
@@ -377,12 +358,16 @@ Automatic retrieval runs before a model step and folds a bounded evidence block 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `autoRetrieve` | `true` | Enables or disables automatic retrieval |
-| `autoRetrieveMode` | `every` | `every` searches each user message, `first` only the first message, `manual` disables automatic injection |
+| `autoRetrieveMode` | `every` | `every` searches each user message, `first` until the first committed injection, `manual` disables automatic injection |
 | `autoRetrieveWeight` | `3` per base | Maximum chunks this base may contribute to one injection; `0` excludes the base |
 | `acknowledgeFirst` | `true` | Adds an instruction to say what the model understood before searching |
 | `notificationWebhookUrl` | empty | Optional http(s) URL that receives import/reindex completion notices as JSON |
 | `autoRetrieveCitation` | `true` | Adds the instruction to cite the injected source labels |
 | `injectUsagePrompt` | `true` | Lists available base names in the system prompt |
+
+A base may further restrict the profile mode. For example, a manual base
+never contributes automatic evidence. Naming it in a message will not cause a
+search of unrelated bases. Explicit search still respects the access policy.
 
 The automatic path is deliberately cheaper than an explicit search:
 
@@ -418,20 +403,18 @@ The structured citation form is a blockquote followed by the base and chunk iden
 - the title link carries `&chunk=<chunkId>`;
 - the `↗ original` link is the same raw-file URL with `chunk` removed.
 
-Clicking the title link opens the right sidebar tab named Source. The viewer:
+Click either the citation title or **↗ original** to open a PDF at the
+highlighted passage. Scroll up or down to read adjacent pages in the same
+pane. The boxes stay attached to the words, including after a resize. The
+toolbar shows the current page. Choose **Return to citation** to jump back,
+**Extracted text** for Markdown, or **Open file** for the original PDF.
 
-1. fetches the document metadata and its chunks;
-2. locates the cited chunk text inside the stored raw text using whitespace-normalized matching;
-3. renders the surrounding text as Markdown (headings, lists, tables, code, blockquotes) rather than raw text;
-4. scrolls the cited block into view and applies an amber highlight;
-5. shows the line range and an Open original link;
-6. shows a line badge (for example `L83`) in the left margin while the pointer is over a block, so any passage's line number can be read; the badge clears on mouse-out.
-
-If the client sees a chunk link without an adjacent original link, it inserts the `↗ original` link. This keeps older model output usable.
-
-Citations scale with the amount of source material. A sentence can carry more than one link when it draws on more than one passage. When several bullets come from the same passage or section, the model is instructed to cite once at the section heading or once at the end of the section instead of repeating the same link after every bullet.
-
-Clicking the `↗ original` link opens the Original tab in the right sidebar. For a PDF, the tab renders the cited page and overlays the cited passage; the header shows the document, page number, Prev/Next, and Open file. If the page has no text layer, the tab runs local Tesseract on the rendered page (when the `tesseract` binary is installed), matches the cited words, and overlays their word boxes. Without Tesseract it says exact highlighting is unavailable and points at the Markdown Source tab for the extracted OCR text. Non-PDF files open the Original tab with an unsupported-file note and no page image; the Markdown Source tab remains available for extracted text. PDF links can also include `#page=N` for the cited page. The first click searches outward from that page in both directions, nearest first, within a 200-page total budget including the clicked page; if the passage is outside that window, the note says so and Prev/Next reaches the rest.
+The reader checks the cited page first, then searches nearby pages within a
+200-page budget. For scanned material it can use local Tesseract word boxes.
+If the text cannot be located, the viewer explains why. The whole PDF remains
+scrollable. Non-PDF sources open as extracted text with line highlights.
+The reader requests the cited chunk by ID, including in documents with more
+than 2,000 chunks.
 
 ### 3.4 The document viewer
 
@@ -488,11 +471,12 @@ curl -sS -X PUT http://127.0.0.1:3095/knowledge/config \
 
 ### 4.2 Acknowledge before searching
 
-The toggle is under Global defaults, Advanced Settings. It is on by default.
-
-When on, the system prompt asks the model to say briefly what it understood and that it will look into it before searching. It adds one sentence to the prompt. It does not add a model call, block retrieval, or change the search itself.
-
-Set it off when you want answers to start with the result instead of a preamble. The setting is `acknowledgeFirst`. The base config schema also accepts it, but the panel exposes only the global switch.
+Under Advanced Settings, set `acknowledgeFirst` for the global defaults or a
+single base. The default is on. It asks the model to tell you briefly what it
+understood before searching. When enabled bases have different preferences,
+the prompt marks the ones that request this acknowledgement. A base excluded
+from the prompt cannot change the instruction. This setting adds no model
+call and leaves retrieval unchanged.
 
 ### 4.3 Collapse working details
 
@@ -501,8 +485,6 @@ The toggle is under Global defaults, Advanced Settings. The effective default is
 - `src/knowledge/config.ts` defaults `collapseWorking` to `false`;
 - `shouldCollapseWorking()` returns true only when the value is exactly `true`;
 - `tests/config.spec.ts` asserts the off default.
-
-The panel copy and a source comment say "the default" as if it were on. That copy is stale. The checkbox uses `values.collapseWorking !== false`, so a missing or undefined value renders checked, but `GET /knowledge/config` returns the resolved `false` and the box renders unchecked.
 
 When enabled, the client folds per-turn context injections, reasoning rows, tool calls, and progress lines into one small non-expandable Working row. Answer content is never hidden. A per-conversation Show working details action in the chat header can reveal rows for that conversation, but it cannot turn folding back on when the global setting is off.
 
@@ -714,6 +696,39 @@ The plugin has no durable audit log API or table. What exists:
 
 Base creation, deletion, sharing, document uploads, and downloads are not written to a durable plugin audit trail. If you need an audit record, pair the plugin with DSH host logs and the file server or Microsoft 365 audit source. For AD, the SMB server's own access logs are the authoritative record of file reads.
 
+### 4.12 Pause all processing
+
+Use **Pause** in the pipeline header to free the machine. The amber **Paused**
+badge applies across every base. Running imports, OCR, embedding and reindex
+jobs keep their progress. Inference workers shut down. An in-progress database
+write can finish. Existing documents and lexical search remain available.
+The service rejects new processing requests with HTTP 409 and
+`processing_paused`.
+
+Choose **Resume** to continue the same jobs. A batch interrupted during
+inference runs again. An explicitly cancelled job stays cancelled. The
+pause lasts until resume or process shutdown. Normal durable import recovery
+applies after a restart.
+
+The status route and both controls require `settings`. These examples use an
+isolated trusted-local instance. The panel supplies the management header.
+
+```bash
+curl -s http://127.0.0.1:3098/knowledge/processing
+curl -s -X POST -H 'x-dsh-knowledge-management: 1' http://127.0.0.1:3098/knowledge/processing/pause
+curl -s -X POST -H 'x-dsh-knowledge-management: 1' http://127.0.0.1:3098/knowledge/processing/resume
+```
+
+### 4.13 Check accelerator use
+
+The pipeline shows completed texts per device. **GPU.1 CUDA** identifies native
+Blackwell inference. A parked worker reports its reason. Check the completed
+count over several polls during an import, since a single utilization sample
+can fall between batches. An administrator can inspect per-worker calibration,
+throughput and available memory at `GET /knowledge/embeddings/status`.
+See [local embedding setup](local-embeddings.md) for the trusted process
+settings, worker counts, CPU reserve and fallback policy.
+
 ## 5. Active Directory
 
 ### 5.1 Prerequisites
@@ -797,7 +812,7 @@ The policy file maps permissions to AD group names or SIDs:
 | `models` | Local model and processor management |
 | `policy` | Read-only group policy snapshot |
 
-Membership is resolved from the user's Kerberos PAC `tokenGroups`, then matched against configured names or SIDs. Nested groups are included. A user with no matching group gets 403 `no_permissions` with `Your account is not in a Knowledge group`.
+At sign-in the worker checks the authenticated user SID and intersects the Kerberos PAC groups with current AD `tokenGroups` over sealed LDAP. It matches these effective groups, including nested membership, against the configured names or SIDs. A user with no matching group gets 403 `no_permissions` with `Your account is not in a Knowledge group`.
 
 An empty policy denies every AD sign-in. An unreadable policy file also fails initialization. The worker lowercases group names for matching, so group names are case-insensitive.
 
@@ -982,9 +997,22 @@ Graph roles map as follows:
 - `write` becomes `write`;
 - `owner` or `fullControl` becomes `full`.
 
-All roles grant read access. A reader matches a `user` entry by exact account id or a `group` entry by one of their group ids, case-insensitive. A missing or empty snapshot on a non-shared Graph base is denied for every reader. A base marked shared bypasses the Graph check entirely.
+All three roles grant read access. For Samba AD, the sync resolves Entra IDs
+with the Graph [user](https://learn.microsoft.com/en-us/graph/api/resources/user?view=graph-rest-1.0)
+and [group](https://learn.microsoft.com/en-us/graph/api/resources/group?view=graph-rest-1.0)
+endpoints. The app needs permission to read the selected directory property
+`onPremisesSecurityIdentifier` for both object types in addition to drive
+access. Confirm consent in the target tenant. Only a verified AD user or
+group SID can match the corresponding grant. Cloud-only identities without
+a synchronized SID receive no implicit grant. Group display names are ignored.
 
-Identity limitation: AD session ids and group names are AD values, while Graph entries contain Entra object ids. Matching is exact id-to-id. A deployment whose AD names differ from Entra object ids needs a mapping layer; on-premises SIDs are not translated automatically. Group permissions can therefore over-deny when the session carries an AD group name rather than an Entra object id.
+Run a full drive sync when migrating old permission snapshots. The first
+SID-aware pass ignores the old delta cursor. A failed item refresh clears
+the stale grant and leaves the sync eligible for retry. A missing or empty
+snapshot denies access. A **shared** base deliberately bypasses these checks.
+Graph permissions are snapshots as of sync. Group changes require a fresh
+sign-in. Keep a restricted base private and verify allow and deny cases before
+making it available to readers.
 
 ### 6.6 Known gaps
 
@@ -1046,9 +1074,9 @@ The model-facing `knowledge_list_bases` tool returns the same ids. The system pr
 Imports are resumable when the document carries an `incomplete` marker and a raw text or raw file source. On startup:
 
 1. `openStore` and the SQLite recovery pass look for documents left mid-import.
-2. The service checks `resumeInterruptedOnStartup` (default `true`). Document recovery uses the global value; a directory-import resume uses the base's effective value.
-3. It checks the recovery ceiling `autoRepairMaxDocuments` (default `2,000`, `0` disables the ceiling).
-4. If allowed, it logs `knowledge: resuming <n> interrupted import(s)` and runs recovery in the background.
+2. For each base, the service checks its effective `resumeInterruptedOnStartup` value (default `true`). The directory job journal uses the same preference.
+3. Each base’s `autoRepairMaxDocuments` ceiling applies to its unfinished rows. The profile ceiling then applies to all remaining eligible rows combined. The default is 2,000. A value of 0 removes that ceiling.
+4. Eligible rows resume in the background at that base’s `importConcurrency`. A single recovery pass covers interrupted work and older chunkless rows with surviving sources. Healthy documents stay indexed.
 5. If `resumeInterruptedOnStartup` is `false`, it marks the documents failed with the message `import was interrupted by a shutdown; reindex to resume` and does not re-spend embedding work.
 6. If the ceiling is exceeded, it logs the skip and waits for a manual reindex.
 
@@ -1076,7 +1104,7 @@ Measured in this environment, not a general promise:
 | Qwen3-Embedding-0.6B local model | about 600 MB |
 | bge-reranker-base local model | about 280 MB |
 | Legacy OvisOCR3 install | about 8.8 GB on disk; the managed download payload is about 1.7 GB before the private Python environment is added |
-| Live chunk database with 5,695 documents and 22,849 chunks | about 2.4 GB |
+| Earlier sample database with 5,695 documents and 22,849 chunks | about 2.4 GB |
 
 The chunk database stores document rows, chunk text, FTS5 indexes, and float32 vectors. Its size depends on chunk count, vector dimensions, and stale rows; deleting documents does not shrink the file until SQLite is vacuumed. Use `du` on the actual files:
 
@@ -1089,17 +1117,10 @@ du -sh \
   "$DSH_HOME/storages/knowledge-ocr3" 2>/dev/null
 ```
 
-Throughput and latency numbers recorded in the repository:
-
-- 50k-document Wikipedia import: about 14 documents per minute after the storage fix, with single-thread orchestration and serial embedding. At that rate, 50k documents take roughly 2.5 days.
-- 5,000 document metadata writes: about 350 ms after document metadata moved to SQLite.
-- Warm hybrid search on a mixed corpus: 1.3 to 1.5 seconds while indexing; 0.13 seconds on a small base; about 3.5 seconds cold after a restart.
-- Lexical search needs no embedding model, but a configured reranker can still add latency.
-- OvisOCR3 warm: about 10 pages in 0.93 seconds; the first document after a cold start is about 35 seconds.
-- AD SMB folder probe: about 0.22 seconds, cached for 60 seconds; `kinit` about 54 ms.
-- Bases above 400,000 chunks use a 1-bit coarse vector cache; document payload cache is capped at 1,000 entries, keeping 50k-document libraries memory-bounded.
-
-These numbers come from the project's development machine and test corpus. Your corpus, model, CPU, GPU, and storage will differ. The running 50k-document import in the environment where this guide was written is a separate workload and is not a benchmark.
+See [Performance measurements](performance.md) for timed imports,
+verified coverage, vector comparisons, scanned pages and peak memory.
+Documents per minute depend on document length and content. Compare
+chunks per minute and count incomplete or failed rows before extrapolating.
 
 `importConcurrency` (durable 1 through 64, runtime clamp 1 through 8; default 2) controls how many documents one directory import parses, chunks, and embeds at once. A stored value above 8 is accepted so a legacy store opens and is clamped to 8. It overlaps independent documents; it does not make a single embedding provider faster. Each document still commits atomically.
 
@@ -1119,17 +1140,22 @@ Back up all of these together:
 
 `knowledge.json` can contain the local admin password hash and the Graph client secret in runtime overrides. Treat the backup as sensitive.
 
-For a consistent copy of the live SQLite database, use `VACUUM INTO` instead of copying the main file while WAL is active:
+For a complete backup, stop the chosen instance, copy its profile and stores
+as one set and record any configured external locations. Include the
+`knowledge-resume` directory if unfinished directory jobs should restart.
+Restore saved imports only with the intended source paths and permissions
+available. SQLite may still have a write-ahead log. Copy the whole stopped
+storage directory or use SQLite’s backup API for the database.
+
+To make a separate SQLite snapshot for inspection, give a new output path
+to `VACUUM INTO`. This snapshot alone omits raw files, artifacts and settings.
 
 ```sh
-SRC="$DSH_HOME/storages/knowledge-chunks.sqlite" \
-OUT="/backup/knowledge-chunks.sqlite" \
-node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.env.SRC);db.exec("VACUUM INTO '\''"+process.env.OUT+"'\''");db.close()'
+SRC="$DSH_HOME/storages/knowledge-chunks.sqlite" OUT="/backup/knowledge-chunks.sqlite" \
+node -e 'const { DatabaseSync } = require("node:sqlite")
+const db = new DatabaseSync(process.env.SRC, { readOnly: true })
+try { db.prepare("VACUUM INTO ?").run(process.env.OUT) } finally { db.close() }'
 ```
-
-`VACUUM INTO` writes a compact, consistent copy and fails if the target already exists. Use a new target name for each run. The command reads while the service is running; it still takes time proportional to the database size and competes for I/O. For a quiet backup, stop the service first and copy the database after the WAL has been checkpointed.
-
-For the config unit, prefer a stopped service. If you copy it while running, a settings save that is in progress may be missed; re-read `GET /knowledge/config` after restore to confirm the expected values.
 
 Restore procedure:
 
@@ -1164,8 +1190,8 @@ These guards refuse destructive or surprising actions instead of repairing them 
 | Recovery removal cap | Stops after `max(50, 10% of documents)` removals | A recovery pass must not become the largest deleter in the database |
 | Orphan-chunk cleanup with empty document metadata | Refuses to remove chunks | A metadata hiccup would otherwise wipe the index |
 | Orphan-chunk cleanup cap | Refuses to remove more than `max(50, 10% of documents)` chunk sets in one pass | Larger cleanup needs an explicit operator decision |
-| Chunkless repair ceiling | Skips automatic repair when the affected base exceeds `autoRepairMaxDocuments` | Startup repair must not compete with a large import or flood the embedder |
-| Interrupted-document recovery ceiling | Skips automatic document recovery when the count exceeds `autoRepairMaxDocuments` | Same reason; the log tells the operator to run a manual reindex. Directory-import resume is not bounded by this ceiling |
+| Per-base document recovery ceiling | Defers a base if the number of unfinished rows exceeds its effective `autoRepairMaxDocuments` | Use a manual repair to control when that base runs |
+| Profile document recovery ceiling | Defers all eligible rows if their combined count exceeds the profile limit | Prevents an unexpected full-library recovery on startup |
 | Directory-import resume path | Drops a record with a relative path or a path that exists but is not a directory | A stored path is canonical at write; a non-directory can never re-enter the import |
 | Directory-import resume attempts | Stops after 3 failed attempts, keeping the record | A permanent failure must not retry every boot forever |
 | OCR root validation | Refuses the filesystem root, DSH home, the `storages` root, the legacy root, a relative path, or an overlapping path | Recursive removal could delete the library or someone else's install |
@@ -1418,14 +1444,10 @@ pnpm test
 pnpm run build
 ```
 
-The full suite in this checkout produced:
-
-- 848 passed;
-- 3 failed in `tests/startup-storage-failure.spec.ts`, all in the startup recovery with unavailable metadata storage group;
-- 1 skipped;
-- 1 suite failed to load: `tests/panel-interaction.spec.mjs` cannot resolve `jsdom` from the sibling `dsh` package.
-
-The three startup failures are the known environment failures recorded in the changelog. They exercise permission-denied metadata writes and do not reproduce when the test fixture can write the temporary paths. The `jsdom` failure is an environment dependency, not a plugin assertion. Do not treat either set as a release regression without rerunning in the intended CI environment.
+The behavioral panel tests require React, React DOM and jsdom from the host
+checkout or a test-only `NODE_PATH`. Linux skips the Windows path-casing
+regression. The real Kerberos test is opt-in and requires its disposable
+domain, test users and share. Never supply production credentials to tests.
 
 ### 9.7 Packaging and verification scripts
 
@@ -1440,41 +1462,19 @@ The three startup failures are the known environment failures recorded in the ch
 | `pnpm run release:check` | Full preflight: build policy, release metadata, production audit, typecheck, tests, benchmark, build, package verify, worker smoke, clean tree |
 | `pnpm run audit:prod` | Production dependency advisories; high and critical findings fail |
 
-`pnpm run verify:package` passed in this checkout. `pnpm run verify:release` did not; it reported:
+### 9.8 Verify corpus completeness
 
-```text
-stable releases must clear the npm beta tag
-release notes heading does not name v0.9.7
-README.md install example names dsh-knowledge-0.9.1.tgz, expected 0.9.7
-README.md npm install example names 0.9.1, expected 0.9.7
-README.en.md install example names dsh-knowledge-0.9.1.tgz, expected 0.9.7
-README.en.md npm install example names 0.9.1, expected 0.9.7
-bug report template placeholder is 0.6.0-beta.1, expected 0.9.7
-```
-
-Use the install commands in this guide rather than the README examples until those files are updated. `pnpm run smoke:packed` was not run end to end because the isolated install stopped on registry timeouts.
-
-## Known inconsistencies
-
-These are source and documentation mismatches found while writing this guide. They are recorded so a reader does not copy a stale value.
-
-1. **README install policy and version.** `README.md` and `README.en.md` still show `dsh-knowledge-0.9.1.tgz` and an `allowBuilds` snippet with `onnxruntime-node: false` and `protobufjs: false`. The committed `pnpm-workspace.yaml`, the packaged tarball, and `scripts/verify-build-policy.mjs` require `true` for both and the package version is 0.9.7. `pnpm run verify:release` fails on the version strings.
-2. **OCR required versus optional.** `src/knowledge/index.ts` adds the OCR step unconditionally to `setupStatus`, so OCR keeps the setup banner alive. A comment in `src/ui/client/source-viewer.tsx` still describes OCR as optional, and `docs/GUIDE.md` says the managed OCR pipeline does not keep the banner alive. The code wins: current readiness includes OCR.
-3. **Collapse-working default.** `src/knowledge/config.ts` defaults `collapseWorking` to `false`, and `shouldCollapseWorking()` only folds when the value is `true`. The panel hint and a comment in `src/ui/client/working-collapse.ts` describe collapsing as the default. The effective default is off.
-4. **Upload size comments.** `src/ui/client/dialogs.tsx` says the JSON upload API limits bodies to 32 MB and uses a 22 MB client pre-check. The server's `UPLOAD_BODY_BYTES` is 128 MiB. The client limit is still 22 MB, so the comment describes an older server limit.
-5. **Performance defaults.** `docs/performance.md` describes a 12-candidate rerank default and a tesseract fallback. `src/knowledge/config.ts` defaults `rerankCandidates` to `0`, and the runtime OCR path in this checkout is OvisOCR3. Treat the performance table as historical measurements, not a description of current defaults.
-6. **DSH version in the README.** The README references DSH `0.2.2-rc.5`, while the runtime used for the live checks is `0.2.2-rc.4`. The plugin's Node engine range is the authoritative compatibility statement in this checkout.
-
-### 9.7 Verify corpus completeness
-
-`scripts/verify-corpus.mjs` compares a source tree with the documents indexed
-for one base and reports files with no document, documents without chunks, and
-chunks without vectors. It exits non-zero while any gap remains, so it can gate
-a release.
+Use a folder containing only the source files you expect to be searchable
+with vectors. The read-only check compares paths, saved chunk counts and
+actual rows. An empty tree, a missing or duplicate source, an unfinished or
+failed document, a count mismatch, zero chunks or a missing vector fails
+the check. Other bases and paths outside that folder are ignored. It checks
+coverage, not the semantic accuracy of the vectors.
 
 ```sh
-node scripts/verify-corpus.mjs "/mnt/media/AI/Wikipedia Export/articles" <baseId>
+node scripts/verify-corpus.mjs "/path/to/articles" "$BASE_ID" "$DSH_HOME/storages/knowledge-chunks.sqlite"
 ```
 
-The optional third argument is the SQLite path; the default is
-`$DSH_HOME/storages/knowledge-v2/knowledge-chunks.sqlite`.
+The third argument can be omitted when `DSH_HOME` is set and the profile
+uses its default database path. Pass the actual database path for a custom
+`chunkStorePath`. Use [the hardware benchmark](performance.md) for timing.

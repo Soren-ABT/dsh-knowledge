@@ -1,48 +1,73 @@
-# Hardware-aware scheduler — findings and design
+# How Knowledge schedules local work
 
-Status: **design + device probe only** (no runtime device selection shipped yet).
+Choose the [local embedding configuration](local-embeddings.md) and check
+the worker counters in the pipeline panel. The service creates one pool per
+plugin instance. Jobs share it across bases. Changing the Python interpreter,
+model directory or lane layout requires a restart of the isolated profile.
 
-## This machine
+## Who takes the next passage
 
-| Device | Present | Usable by current stack |
+The queue holds individual passages. Every worker takes another batch when it
+finishes. Each passage keeps its original request and result index. This lets
+a slow device finish its current work while faster devices take new requests.
+The service keeps up to four batches and 128 outstanding passages per document.
+Imports and reindex jobs each respect the selected base's concurrency limit.
+
+| Device | Work assigned | Limits |
 |---|---|---|
-| NVIDIA RTX PRO 5000 (24 GB) | yes | OvisOCR3 (vLLM/CUDA). Embeddings/rerank currently bypass it (CPU only). |
-| Intel Arrow Lake iGPU | yes | No OpenVINO/oneAPI runtime installed; not plumbed into onnxruntime-node. |
-| Intel Arrow Lake NPU (`/dev/accel0`) | yes | No OpenVINO runtime; onnxruntime-node has no NPU execution provider. |
-| CPU | yes | Qwen3-Embedding-0.6B + bge-reranker-base via onnxruntime-node. |
+| NVIDIA GPU.1 | Native CUDA when configured, otherwise OpenVINO | First chance at pending bulk work after idle. The default CUDA batch is 16. |
+| Intel GPU.0 | OpenVINO dynamic shapes | Up to eight passages. |
+| Intel NPU | Single passages, with priority for queries | With a CPU or iGPU companion, only passages that fit 128 tokens. Longer inputs return intact to a full-length worker. A standalone NPU uses 512. |
+| CPU | OpenVINO workers on disjoint Linux CPU sets | Up to eight passages, or one with an admitted native CUDA worker to reduce tail latency. |
 
-`python3 -c "import openvino"` fails on the system interpreter; onnxruntime-node exposes only CPU execution in this build.
+On the 24-core test machine, five four-thread CPU workers leave four cores
+outside the CPU embedding sets. The operating system also schedules parsing,
+tokenization, driver work, OCR and the server. This is a thread budget for CPU
+inference, not a system-wide CPU limit.
 
-### OpenVINO probe (2026-12-07, venv with openvino 2026.5.0)
+When no native CUDA worker is active, the scheduler groups similarly sized
+passages in a bounded window. This reduces padding for the Intel and CPU
+workers. With native CUDA active, the queue stays in arrival order. The CUDA
+worker packs independent passages into one attention call and can replay
+validated shapes. Grouping short items for the smaller workers made the
+whole import slower on the measured host.
 
-```
-devices: ['CPU', 'GPU.0', 'GPU.1']
-CPU    Intel(R) Core(TM) Ultra 9 285HX
-GPU.0  Intel(R) Graphics (iGPU)
-GPU.1  NVIDIA RTX PRO 5000 ... (dGPU)
-```
+## Quality and recovery
 
-- The **iGPU is visible to OpenVINO** (`GPU.0`), so iGPU embeddings are a viable next step (convert Qwen3/bge to IR, run a Python worker on `GPU.0`).
-- The **NPU is not exposed**: `/dev/accel0` exists but OpenVINO lists no `NPU` device, and Ubuntu has no `intel-npu-driver`/`level-zero-npu` packages in its repositories. NPU support needs the Intel NPU driver + OpenVINO NPU plugin installed outside apt; until then NPU inference cannot be claimed.
-- `python3-venv` was missing and was installed; the venv lives at `/tmp/ov` for probes (not a product dependency).
+All workers use the same embedding contract, with a 512-token limit,
+last-token pooling and 1,024-dimensional normalized output. Alternate weights
+require CPU calibration at cosine 0.99 or better. Packed CUDA inference checks
+passage isolation against the padded model. Short NPU routing uses actual token
+counts. The 128-token graph never shortens an input. If all CPU and iGPU
+companions fail, it releases its graph before rebuilding at 512 tokens. This
+also avoids a driver failure seen with two resident NPU graphs on the test host.
 
-## Intended policy
+The service checkpoints completed batches independently. SQLite groups
+concurrent saves into bounded transactions with per-item savepoints. Identical
+model inputs can reuse an existing vector. The job publishes a document only
+once its generation is ready. A failed lane gets disabled and its outstanding
+passages may be reassigned once. Preemption does not consume that retry.
 
-1. **OCR (OvisOCR3)** — prefer the dGPU, but yield it:
-   - before a request, read `nvidia-smi --query-gpu=memory.total,memory.used --format=csv` and a configurable reserve;
-   - if free memory is below the reserve or another process owns the GPU, do not start Ovis; OCR the page with the CPU fallback (tesseract) or an external endpoint;
-   - when the foreign process ends, the next OCR request may use the GPU again.
-   - This is the existing "GPU busy fallback" idea from the v2 build, adapted to the managed Ovis worker.
-2. **Embeddings / retrieval** — NPU first (keep Qwen3-Embedding hot on the NPU), then iGPU, then CPU; never the dGPU.
-3. **Reranking** — CPU by default (measured ~0.4–0.7 s for 12 candidates); NPU if OpenVINO conversion proves faster; never dGPU.
+## GPU ownership
 
-## What must be built
+A cold OvisOCR3 engine takes priority while it builds its model and cache.
+Pending embedding work remains available to the Intel devices and CPU.
+When the OCR model is already resident, one native worker may share the
+NVIDIA card after a free-memory check. During sharing it takes at most eight
+passages. A zero reserve disables probing and concurrent OCR sharing. A warm
+engine unloads after 30 seconds without work. OCR recognition requires
+OvisOCR3. Tesseract supplies optional view-time word boxes for scans.
 
-- Install OpenVINO runtime + `optimum-intel` conversion of `Qwen3-Embedding-0.6B` and `bge-reranker-base` to OpenVINO IR (or use ONNX + OpenVINO EP if supported).
-- Add a device abstraction in `src/knowledge/embed.ts` / `local-rerank.ts`: `auto | npu | igpu | cpu | cuda`, with capability probing and fallback.
-- Ovis worker: GPU admission check (`nvidia-smi`) + preemption signal; fallback to CPU OCR for the current document.
-- Metrics: record chosen device and time per OCR page / embedding batch so the admin dashboard can show device utilization.
+The embedding scheduler parks CPU bulk work for local reranking and yields
+CPU and NVIDIA bulk inference to local interactive generation. A remote model
+request leaves these workers running. The operator's GPU switch is independent
+of these holds. Global pause stops the inference workers, retains job cursors
+and keeps lexical retrieval available. Resume retries interrupted local steps
+with newly qualified workers.
 
-## Why it is not shipped yet
+## Verification
 
-NPU/iGPU inference requires a runtime and model conversion that are not present, and a wrong execution provider silently falls back to CPU. Shipping device flags without the runtime would claim capability the host does not have. The remaining work is a scoped port, not a config toggle.
+Use the [performance procedure](performance.md) on a disposable profile.
+Measure a complete import using changes in per-worker completed counts.
+GPU utilization is a short sample that includes OCR and other applications.
+It cannot distinguish which worker produced a stored embedding.

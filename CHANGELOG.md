@@ -1,21 +1,21 @@
-## 0.9.21
-
-- Scanned-PDF OCR citations select `eng+chi_sim`/`eng+jpn`/`eng+kor` from the installed traineddata; character matching is limited to Han/Kana so short Latin quotes do not match inside unrelated words.
-- Per-run page-marker tokens prevent document text from spoofing citation pages or disappearing from `rawText`.
-- `citation-view` returns the matched page's dimensions.
-- Ollama tags, rerank, and SharePoint JSON bodies are byte-capped.
-- AD login throttle keys by account name, so aliases share one budget.
-- Import duplicate checks use indexed SQLite lookups instead of full document scans.
-
-## 0.9.20
-
-- Scanned PDF citations resolve the cited page through page markers on OCR text and page-indexed chunks.
-- Concurrent citation requests match their own chunk; failed page reads return the unsupported view.
-- CJK scans match characters; Tesseract runs at most two at a time (HTTP 429 beyond that).
-- Embedding and caption JSON bodies cap at 8 MiB.
-- Successful sign-in clears the account-wide failure counter.
-
 ## Unreleased
+
+### Processing and indexing
+
+- Administrators can pause and resume processing for the whole profile. The panel shows paused jobs and worker state. Pausing releases local inference workers, keeps queued work and supports lexical search. New processing requests return HTTP 409 while paused.
+- The Blackwell lane now claims pending work after waking. The optional native CUDA worker loads local Qwen3 weights, checks passage isolation and replays validated graph shapes. Intel GPU, NPU and CPU workers share the queue. Long NPU inputs go to full-length inference without truncation.
+- Cold OCR takes priority. A warm OCR engine can share the NVIDIA card with one memory-limited CUDA worker. The scheduler still yields to local interactive generation.
+- Directory scanning, import and reindex use bounded concurrency. Reindex visits files under manual folders. Recovery honors each base’s startup preference and applies per-base and profile limits to affected rows.
+- SQLite batches checkpoint writes, publishes complete generations and caches document metadata without retaining full article text. The corpus verifier checks the published rows and flags incomplete or duplicated sources.
+
+### Reading and access
+
+- PDF citations open a continuous, scrollable document at the match. Page-local boxes move with the text while scrolling and resizing. **Return to citation** jumps back to the original evidence.
+- Samba AD resolves verified user and nested group SIDs. Restricted SharePoint sync maps synchronized Graph grants, refreshes old snapshots and clears stale grants on failed permission refresh. Ticketless tools exclude private and restricted sources.
+- The panel respects administrative permissions, scopes acknowledgement and automatic retrieval by base, and disables invocation when the last base is unchecked. Upload requests split at 90 MiB of raw files.
+- Local package checks cover the CUDA worker and current installation metadata. See [performance measurements](docs/performance.md) and [operating instructions](docs/USAGE.md).
+
+### Additional fixes
 
 - A successful actual-bytes charge now persists its exact account (`quotaUserId`) and amount (`quotaChargedBytes`) on the document. Deleting a document, a selected batch, or a whole base credits only that recorded marker; rows that never charged (admin/URL/legacy rows, failed placeholders) and incomplete placeholders credit nothing, so a delete cannot manufacture headroom. `conflict: 'replace'` credits the old row's marker before the new generation is charged, and directory rows record their 512-byte charge too. Reindex updates the marker by the charged/credited delta. Marker capture and credit run under the per-base write lock, so a delete racing a replace or a base delete credits once; SharePoint delta removals use the same marker credit. Regressions cover a failed path import, an uncharged row delete, a corrupt rescan followed by valid files, replacement marker arithmetic, SharePoint removal, delete-vs-replace and delete-vs-base-delete races, plus the existing delete-then-import and delete-base-then-import cases.
 - `GET`/`POST /knowledge/documents/:id/rescan` now return a redacted `lastDirectorySync` to non-`settings` callers: counts, status and active progress remain, but the free-form error (which can embed an absolute server path) is removed. Administrators keep the diagnostic. A reader-vs-settings HTTP regression covers both methods.
@@ -71,6 +71,23 @@
 - A rejected PDF page-text batch no longer turns the citation viewer into HTTP 500; it degrades to `unsupported` with a static reason. A full OCR queue answers 429 `ocr_busy`, and an absent `tesseract` is probed once and cached.
 - Embedding and caption JSON bodies are read through an 8 MiB cap instead of unbounded `response.json()`.
 - A successful sign-in clears the account-wide login failure counter as well as the peer counter.
+
+## 0.9.21
+
+- Scanned-PDF OCR citations select `eng+chi_sim`/`eng+jpn`/`eng+kor` from the installed traineddata; character matching is limited to Han/Kana so short Latin quotes do not match inside unrelated words.
+- Per-run page-marker tokens prevent document text from spoofing citation pages or disappearing from `rawText`.
+- `citation-view` returns the matched page's dimensions.
+- Ollama tags, rerank, and SharePoint JSON bodies are byte-capped.
+- AD login throttle keys by account name, so aliases share one budget.
+- Import duplicate checks use indexed SQLite lookups instead of full document scans.
+
+## 0.9.20
+
+- Scanned PDF citations resolve the cited page through page markers on OCR text and page-indexed chunks.
+- Concurrent citation requests match their own chunk; failed page reads return the unsupported view.
+- CJK scans match characters; Tesseract runs at most two at a time (HTTP 429 beyond that).
+- Embedding and caption JSON bodies cap at 8 MiB.
+- Successful sign-in clears the account-wide failure counter.
 
 ## 0.9.19
 

@@ -1,16 +1,9 @@
-# dsh-knowledge 0.8.x: user, administrator, and developer guide
+# dsh-knowledge user, administrator and developer guide
 
-This guide describes the plugin as implemented in this checkout (`package.json`
-version `0.9.1`, branch `ovis-integration`). **Review snapshot:** HEAD
-`5ec5372` (`5ec53727ff8a2c006c3b398a12a7e9055c0a7cd2`), 2026-12-07 13:11 PT,
-with a dirty working tree: a parallel code-review loop was landing changes in
-`src/` and `tests/` while this guide was written. Findings describe that
-snapshot; later commits may fix them. See [REVIEW.md](./REVIEW.md) for the
-review and known contradictions.
-
-The guide is written from the source, tests, and the documents in `docs/`;
-where a behaviour has not been exercised against real infrastructure, the guide
-says so instead of presenting it as verified.
+This guide covers the `ovis-integration` checkout. [Features](FEATURES.md)
+describes current behavior, [Usage](USAGE.md) covers setup and verification,
+and [Performance](performance.md) reports the isolated hardware tests.
+[The December 7 review](REVIEW.md) describes an earlier snapshot.
 
 > **Scope.** The plugin is a DSH bundle with three host rows
 > (`knowledge`, `tool-knowledge`, and the browser client entry) plus a browser
@@ -21,25 +14,23 @@ says so instead of presenting it as verified.
 
 ## 0. Read this first
 
-### 0.1 Current state in this checkout
+### 0.1 Verification scope
 
-| Check | Result |
-|---|---|
-| `pnpm run typecheck` | passes at the snapshot |
-| Targeted tests (`tests/acl.spec.ts`, `tests/auth-http.spec.ts`, `tests/auto-retrieve.spec.ts`, `tests/sharepoint.spec.ts`, `tests/citations.spec.ts`, `tests/tool-contract.spec.ts`) | At the snapshot run: ACL/auth/auto-retrieve/SharePoint pass; citations and tool-contract fail (4 failures). A parallel loop later edited those tests/src, so re-run before release — see [REVIEW.md](./REVIEW.md#3-test-status) |
-| Real Active Directory / SMB3 domain | not available in this checkout; ACL tests use the mock AD backend |
-| Live SharePoint/OneDrive tenant | not available; the integration test uses a local Graph fixture |
-| Real Windows OvisOCR3 install | not exercised; the discovery code is Unix-path based |
+Sections 3.4 and 7.9 are repeatable checklists for each deployment. Check them
+against that site's identity provider, network policy, host and backups.
+The integration tests use an isolated DSH home, a disposable Samba AD domain
+and a Graph fixture. Windows installation and a production Microsoft 365
+tenant remain site checks.
 
 ### 0.2 Version and artifacts
 
-- Package version: `0.9.1` (`package.json`).
+- Package version: `0.9.21` (`package.json`).
 - Bundle patch: `cordis.patch.yml` inserts the three rows and deployment
   defaults.
 - Client bundle: `lib/client.js`, built from `src/ui/client/index.tsx` and
   declared through `package.json` → `dsh.client`.
-- `dsh.plugin.json` still says `0.6.0-beta.1`; treat `package.json` as the
-  authoritative version. This mismatch is listed in the review.
+- `node scripts/verify-release.mjs` checks `dsh.plugin.json`, package version,
+  install examples, release notes and the issue template.
 
 ### 0.3 Conventions in this guide
 
@@ -319,8 +310,9 @@ The client bundle is built as a `window.__ModuleLoader__.load({...})` factory
    (`src/knowledge/index.ts`).
 3. The service returns hits with a `contextWindow`; the recall panel renders
    scores, timing, and a copyable citation.
-4. Clicking a citation with `chunk=` opens the source reader, which fetches the
-   document and its first 2,000 chunks and highlights the cited chunk.
+4. A PDF citation opens the entire document in one scrollable pane centered on
+   the match. Boxes move with the page. **Return to citation** restores the
+   reading position. The extracted text view looks up the exact chunk ID.
 
 **Agent search**
 
@@ -380,7 +372,7 @@ then installs cleanly. This was observed with 0.9.1 on a fresh profile.
 dsh plugin --profile kb-test add dsh-knowledge
 
 # 2. If testing a locally packed candidate:
-dsh plugin --profile kb-test add ./dsh-knowledge-0.9.1.tgz
+dsh plugin --profile kb-test add ./dsh-knowledge-0.9.21.tgz
 
 # 3. Start the profile's Web service, then open its URL and refresh the page.
 ```
@@ -470,8 +462,7 @@ Use a disposable profile and a small, non-sensitive corpus.
 
 - `0.7.x → 0.8.x`: no storage migration is described for these changes. New
   runtime keys (`autoRetrieveMode`, `acknowledgeFirst`) default safely; old
-  configs continue to load. `acknowledgeFirst` is present in the working tree
-  but not yet reflected in `cordis.patch.yml`.
+  configs continue to load.
 - `0.6.x → 0.7.x`: OvisOCR3 replaced the Paddle/Tesseract path; scanned PDFs
   now require the managed Ovis install. Citations became chunk-aware. The SMB
   folder-probe default and `smb.verifyFiles` opt-in arrived in 0.7.1.
@@ -520,10 +511,11 @@ Use a disposable profile and a small, non-sensitive corpus.
 | Group header | Collapse/expand; group menu: rename, create base in group, delete group (bases become ungrouped). |
 | Base row | Select; shows default star, document count, total characters. |
 | Base menu | Set as default, rename, move to group, create group, delete (with confirmation). |
-| Bottom toggle | Knowledge invocation on/off and per-base scope. An empty scope means **all** bases, not none — important when trying to disable every base. |
+| Bottom toggle | Enable knowledge and choose the bases available in chat. Unchecking the last base disables invocation. |
 
-The first base created becomes the default import target; a base-less drop
-creates a default base named after the first file if none exists.
+The default-base API chooses the saved import target. In the panel, dropping
+files with no selection creates a new base named after the first accepted file.
+A reader’s new base is private.
 
 ### 4.3 Base detail header
 
@@ -545,8 +537,8 @@ The **Add source** menu has five entries:
 
 | Entry | What it creates | Notes |
 |---|---|---|
-| File | A file document with a stored raw copy | Interactive picker caps at 20 files; each file is pre-checked at 22 MiB by the client; unsupported extensions are skipped with a warning. |
-| Directory | A nested directory tree uploaded as file copies | No item cap; hidden/unsupported files skipped; each file is still limited by the client 22 MiB check. |
+| File | A file document with a stored raw copy | Interactive picker caps at 20 files; each file is pre-checked at 90 MiB by the client; unsupported extensions are skipped with a warning. |
+| Directory | A nested directory tree uploaded as file copies | No item cap; hidden/unsupported files skipped; each file is still limited by the client 90 MiB check. |
 | Path | A file or directory imported from an absolute path on the DSH host | Requires `settings`; directories are scanned recursively (depth 8); a path-bound directory can be rescanned later and deleted files are removed. |
 | URL | One HTML page or raw Markdown URL | 8 MiB / 30 s; SSRF policy; stores a Markdown snapshot. |
 | Text | A plain-text note | Title + body; chunked/embedded like any document. |
@@ -692,11 +684,11 @@ panel is visible to readers in AD mode, but saves return 403; see the review.
 | Move a base between groups | Base menu → **Move to group**; create a group inline if needed. |
 | Rebuild after changing embedding model | Base header **Rebuild base** → confirm; the new base re-embeds sources with the chosen config. |
 | Repair one failed document | Row menu → **Reindex** (or **Reparse** if parsing failed). |
-| Follow a citation | Click the `[title](…chunk=…)` link; use the `↗ original` link to open the file. |
+| Follow a citation | Click the passage or original link. Supported PDFs scroll continuously with the matching page and highlights in view. Use **Return to citation** to jump back. |
 | Keep a model answer auditable | Use **Copy citation** from Recall Test or ask the model to quote the supplied source line. |
 | Reduce prompt size | Turn off automatic retrieval or the usage prompt, lower `autoRetrieveWeight`, lower `siblingChunks`, or disable reranking. |
 | Search a subset of bases | Ask the model to pass `baseIds`, or restrict the invocation scope in the panel toggle. |
-| Disable one base for chat | Panel toggle → uncheck it. To disable all, turn knowledge off; unchecking the last base is interpreted as "all" (known UI issue). |
+| Disable one base for chat | Uncheck it in the panel. Unchecking the last selected base turns knowledge off. |
 
 ---
 
@@ -932,9 +924,11 @@ internal/shared bases (see review, high severity).
 
 `autoRetrieve: false` disables the feature entirely. `autoRetrieveWeight`
 (0–5, default 3) is a per-base seat cap: 0 excludes that base from injections;
-the cap prevents one library from monopolising the block. Per-base
-`autoRetrieve` and `autoRetrieveWeight` are honoured; per-base
-`autoRetrieveMode`/`acknowledgeFirst` are not (see review).
+the cap prevents one library from monopolising the block. A base can restrict
+the profile mode. A manual base cannot supply automatic evidence. A first-only
+base becomes ineligible after the first committed injection for that agent.
+`acknowledgeFirst` has a profile default and a per-base override. Only visible
+bases that participate in the usage prompt influence this preference.
 
 Pipeline (`src/tool-knowledge/auto-retrieve.ts`):
 
@@ -1042,9 +1036,8 @@ Precedence, highest last:
 
 `authMode`, `adConfigPath`, `adBackend`, `adMockFile`,
 `adGroupPolicyFile`, and `chunkStorePath` are deployment settings; the runtime
-override schema does not include them. `rerankCandidates` is **not** in the
-runtime override schema either: it can be set in `cordis.patch.yml` or per base
-via the API, but not from the panel. `sharepoint*` values are runtime-settable
+override schema does not include them. `rerankCandidates` is available through
+the deployment configuration, runtime override API and per-base API. `sharepoint*` values are runtime-settable
 by a `settings` administrator and are persisted in the domain.
 
 The panel's "Global defaults" scope writes runtime overrides; "Base" scope
@@ -1066,7 +1059,7 @@ the panel.
 | `embeddingModel` | `onnx-community/Qwen3-Embedding-0.6B-ONNX` | Per-base. |
 | `embeddingApiKey` | `''` | Falls back to `KNOWLEDGE_API_KEY`; per-base. |
 | `rerankModel` | `local:Xenova/bge-reranker-base` | `''` disables; `local:` selects the local cross-encoder; per-base. |
-| `rerankCandidates` | `0` (all) | Patch also `0`; docs say 12. Deployment/per-base only. |
+| `rerankCandidates` | `0` (all) | Limits the number of candidates sent to reranking when positive. |
 | `rerankBaseUrl` / `rerankApiKey` | `''` | Remote rerank endpoint; `KNOWLEDGE_RERANK_API_KEY` fallback. |
 | `localRerankTimeoutMs` | `60000` | 10–300 s; includes queue wait. |
 | `searchMode` | `auto` | `auto`/`hybrid`/`vector`/`lexical`. |
@@ -1084,7 +1077,7 @@ the panel.
 | `semanticChunkThreshold` | `0.75` | Lower merges more. |
 | `chunkTokenLimit` | `0` | 0 = off; oversized chunks split at boundaries. |
 | `structuredChunking` | `true` | Preserve table/header/formula boundaries for structured results. |
-| `conflictStrategy` | `rename` | `rename`/`replace`/`keep`; per-base. The UI's "keep both" label does not match `keep`'s skip semantics. |
+| `conflictStrategy` | `rename` | `rename`/`replace`/`keep`; per-base. `keep` skips the incoming file. |
 | `urlRefreshHours` | `0` | Per-base; hourly sweep refreshes stale URL docs. |
 
 **Processing and models**
@@ -1109,12 +1102,13 @@ the panel.
 | Key | Default | Notes |
 |---|---|---|
 | `autoRetrieve` | `true` | Per-base flag exists. |
-| `autoRetrieveMode` | `every` | `every`/`first`/`manual`; runtime reads the global value. |
-| `acknowledgeFirst` | `true` | Adds "briefly tell the user what you understood" to the prompt; global only at present. |
+| `autoRetrieveMode` | `every` | `every`/`first`/`manual`; a base may further restrict the profile mode. |
+| `acknowledgeFirst` | `true` | Ask for an acknowledgement before searching. Configurable per base. |
 | `autoRetrieveCitation` | `true` | Adds the "cite source labels" instruction; global only. |
 | `injectUsagePrompt` | `true` | Include base names/ids in the system prompt; per-base flag. |
 | `autoRetrieveWeight` | `3` | Per-base seat cap 0–5; 0 excludes. |
-| `resumeInterruptedOnStartup` | `true` | Re-embed interrupted imports on boot. Document recovery reads the global value; directory-import resume reads the base's effective value. |
+| `resumeInterruptedOnStartup` | `true` | Resume unfinished documents and directory jobs under the effective base setting. |
+| `autoRepairMaxDocuments` | `2000` | Limit unfinished document recovery per base and across the profile. Zero removes the corresponding limit. |
 
 **Auth and SharePoint (deployment / runtime)**
 
@@ -1482,8 +1476,8 @@ the problem is visible.
 ```
 
 Values may be `sAMAccountName` or SID strings; matching is case-insensitive.
-Membership is resolved at sign-in from the user's Kerberos PAC `tokenGroups`
-(nested groups included). A user with no matching group gets 403 and cannot
+At sign-in, a group must appear in both the Kerberos PAC and the current AD
+`tokenGroups` (including nested groups). A user with no matching group gets 403 and cannot
 sign in.
 
 | Permission | Gates |
@@ -1494,9 +1488,9 @@ sign in.
 | `models` | Local model/OCR/processor management, model suggestions, embedding probe, Ollama management. |
 | `policy` | `GET /knowledge/auth/policy` (read-only policy snapshot). |
 
-`canConfigure` in the UI is true for `settings` **or** `policy`; a policy-only
-user can see some admin controls but saves will 403. This is a UI/permission
-mismatch, not a privilege grant.
+The panel exposes administrative controls when the user has `settings`.
+A policy reader can inspect the group policy independently. Owners can
+maintain their own private bases. Directory scheduling requires `sync`.
 
 ### 7.4 Base SMB coordinates
 
@@ -1544,8 +1538,8 @@ Rules (`src/knowledge/acl.ts`):
    password on stdin and `KRB5CCNAME=FILE:<ticket>`. The password is not logged
    or stored.
 3. `groups(ticket)` runs the Python worker with `action: "groups"`, passing the
-   policy's group names and the DC. The worker reads the user's PAC
-   `tokenGroups` and resolves the wanted names/SIDs.
+   policy's group names and the DC. Over sealed LDAP, the worker verifies the
+   user SID, intersects PAC and current group SIDs, and resolves policy groups.
 4. `permissionsFor(groups, policy)` maps groups to permissions. If none, the
    ticket cache is removed and login returns 403.
 5. The session is stored in memory with a random 32-byte token; the cookie is
@@ -1558,14 +1552,15 @@ Rules (`src/knowledge/acl.ts`):
    again. Local-admin sessions also clear on restart; the password hash is
    durable.
 
-Rate limiting: 10 failed attempts per 60-second window per username+peer and
-per peer; successful login clears the counter. Group-resolution outages return
-503 rather than being reported as bad credentials.
+Ten failed attempts in a 60-second window trigger a temporary block. The
+service tracks both the account across peers and the account at a given peer.
+Successful sign-in clears the relevant counters. A group-resolution outage
+returns 503.
 
 ### 7.6 Shared bases
 
 `config.shared: true` means "any authenticated reader may read this base" and
-**skips the SMB probe**. Only a user with `settings` can set/clear it. It is a
+**bypasses SMB and Graph filters**. Only a user with `settings` can set/clear it. It is a
 deliberate publication action: the SMB server's per-file ACLs are no longer
 consulted for that base. Use it for a genuinely public library, not as a
 performance shortcut for a sensitive one.
@@ -1635,7 +1630,7 @@ performance shortcut for a sensitive one.
 | Login returns 503 `auth_unavailable` | AD backend/policy not initialized, missing `adConfigPath`, unreadable policy, Python/Samba missing, LDAP down. | Check DSH logs; run the worker manually; verify `import samba`; check policy path/permissions. |
 | Login returns 401 `invalid_credentials` | Wrong password, wrong realm, account format, clock skew, KDC unreachable. | `kinit` manually; check `krb5.conf`, DNS, time. |
 | Login returns 403 `no_permissions` | User not in any policy group (nested membership not resolved). | Check `tokenGroups` and policy names/SIDs; test with a direct group. |
-| Login returns 429 | 10 failures/minute per username+peer. | Wait a minute; check for a stale password loop. |
+| Login returns 429 | 10 failures in a minute for the account or account and peer. | Wait a minute; check for a stale password loop. |
 | Panel signs in but bases are empty | User cannot list the SMB base prefix; base is hidden. | Check share/folder ACLs; test the probe manually. |
 | Documents disappear | Folder/file probe denied; `localRoot` wrong; `verifyFiles` digest missing/changed; SMB error. | Check base source paths; reindex; run the worker with a ticket; inspect the cache window. |
 | All documents hidden with `verifyFiles: true` | Documents lack `sourceHash` (legacy/path edge), or file bytes changed. | Reindex from source; verify digest; temporarily use folder probes only if acceptable. |
@@ -1657,15 +1652,14 @@ printf '%s' '{"action":"access","items":[{"server":"files01","share":"Data","par
 
 ### 7.11 AD limitations and untested claims
 
-- No real domain controller or SMB server is exercised by the repository tests;
-  `tests/acl.spec.ts` and `tests/auth.spec.ts` use the mock backend. The worker's
-  real SMB/LDAP behaviour (including the `base=""` tokenGroups query) needs a
-  lab validation before production.
-- The worker uses sealed LDAP on 389, not LDAPS; some environments require
-  LDAPS or a firewall exception for 389.
-- The session's `groups` include the policy groups plus every AD group the
-  account holds. A Graph group ACL still needs the Entra group name to equal
-  the AD `sAMAccountName`; Samba does not return Entra object ids.
+- The opt-in HTTP integration test uses a disposable Samba domain with
+  Kerberos, sealed LDAP, nested groups and signed, encrypted SMB. Site DNS,
+  HTTPS termination and real group membership remain deployment checks.
+- Samba uses sealed LDAP on port 389. Check the site's directory requirements.
+- The worker derives effective group SIDs from the ticket and current LDAP
+  membership. They stay on the server. Graph permission snapshots match
+  synchronized on-premises SIDs by principal kind. Display names and email
+  suffixes do not authorize a real Samba session. See [Graph setup](USAGE.md#6-sharepoint-and-onedrive).
 - Session lifetime is fixed; there is no refresh/renewal. Restart clears all.
 - Cookie has no `Secure` attribute; use HTTPS and consider HSTS.
 - `smb` coordinates are editable through the API by a `settings` administrator;
@@ -1807,7 +1801,7 @@ From `docs/performance.md` and the implementation:
 | Prefilter on a large scope | One probe per candidate document (batched 64 per worker call), first search can be seconds; cached after |
 | Postfilter on a normal query | Probes only ranked docs; usually one batch; expansion to 50 when short |
 | `verifyFiles` | Full file read + SHA-256 per uncached doc; much slower than a folder probe |
-| 128 MiB HTTP body | ~96 MiB file after base64; panel client is capped at 22 MiB (contradiction) |
+| 128 MiB HTTP body | The panel groups up to 90 MiB of raw input per request, about 120 MiB after base64. |
 
 These numbers are from a development machine and a small/mixed corpus; they are
 not capacity guarantees. A 60-second cache means repeated panel/search calls are
@@ -1834,7 +1828,7 @@ summary.
 | Browser session | Cookie `dsh_kb_session` (local/AD) | No `Secure`; password sent to login; SameSite Strict. |
 | Model tools | Service principal, no session | Can read internal/shared content; mutating tools not permission-checked. |
 | SMB probe | Signed-in user's ticket | Folder-level default; `verifyFiles` for per-file; fail closed. |
-| Graph | App-only client credentials | Per-item snapshot; no live tenant test; group-id mapping limitations. |
+| Graph | App-only client credentials | Per-item permission snapshots and verified AD SIDs. Confirm directory consent and test the target tenant. |
 | Storage | DSH_HOME files | Secrets plaintext; raw documents on disk; backups sensitive. |
 
 ### 9.2 Recommended deployment baseline
@@ -1859,7 +1853,7 @@ summary.
 |---|---|---|
 | Sidebar has no Knowledge entry | Plugin row enabled? `lib/client.js` built and served? Browser console errors? | Rebuild/reinstall, refresh, check the DSH plugin row and client bundle. |
 | 401 on every panel call | `authMode` local/ad and no session; expired cookie. | Sign in; check `/knowledge/auth/status`. |
-| 403 on save | User lacks `settings`; policy-only user sees controls. | Use an admin group; the UI remains visible for readers (review). |
+| 403 on save | The account lacks `settings`. | Check group membership and sign in again. |
 | 503 `storage_unavailable` | Domain open or SQLite open failed; disk full/permissions/locked file. | Check DSH logs, file permissions, disk; stop other processes; back up before repair. |
 | Library empty after restart | Storage-domain absent (memory fallback) or wrong `DSH_HOME`/profile. | Check storage backend and `DSH_HOME`; see review. |
 | Search returns nothing | Embedding model not ready; mode lexical with no term match; all docs hidden by ACL; disabled scope. | Check Recall Test with a literal term; check model status; check AD visibility; check toggle. |
@@ -1868,7 +1862,7 @@ summary.
 | Import fails on Office file | Zip corruption/unsupported legacy; parser dependency missing. | Try another file; check logs; use MinerU for complex PDFs. |
 | "file exceeds 22MB" | Panel client cap (not the server 128 MiB). | Use a smaller file, or a server-side path import; see review. |
 | "source unavailable" | Original deleted; text/URL doc has no original; stale citation id. | Re-import/reindex; search again; open the document in the panel. |
-| Citation opens top of document | Chunk not in the first 2,000 or text normalization failed; page metadata stale. | Reindex/refresh; open the original and search manually; see source-viewer limitation. |
+| Citation opens top of document | Source changed or passage not located. | Check the extracted text and refresh the index if the source changed. |
 | SharePoint sync always partial | One failed/oversized item or page/item ceiling; cursor not committed. | Fix/remove the item; split large files; check Graph permissions; retry. |
 | AD documents all hidden | No ticket in tool context; `localRoot` wrong; SMB error; shared flag off. | Use the panel; check `localRoot`; run the worker manually; consider `shared` only if public. |
 | AD sign-in 503/403 | Backend init, policy file, Python/Samba, LDAP, group membership. | See §7.10. |
@@ -1993,7 +1987,7 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 ## Deleting bases and recovering from interruptions
 
 - **Delete cancels its own work first.** Deleting a base marks every directory-import and reindex job for that base `cancelled`, aborts active index/processing controllers, then waits only for the current file boundary on the base lock. A base that is mid-import therefore deletes in milliseconds instead of waiting for the whole import; chunks, raw files and artifacts are swept by base id.
-- **Interrupted writes self-heal at boot.** If a hard shutdown interrupts a chunk/vector write, the document rows remain in the SQLite store but may have zero chunks. With `resumeInterruptedOnStartup` enabled (default), startup finds genuine damage candidates — file documents with `chunkCount === 0` that are not a completed-empty index and not a terminal parse/embedding failure — and launches a reindex for their base, rebuilding chunks and embeddings from the stored text. Completed-empty documents and terminal failures are skipped so a healthy library does not reindex on every boot. Directory container documents are skipped because they legitimately have no chunks.
+- **Interrupted writes can resume at boot.** Recovery identifies unfinished rows and reuses matching vectors. Each base can opt out with `resumeInterruptedOnStartup`. A per-base limit and an aggregate profile limit apply to eligible rows. If the log reports a skipped recovery, use the manual repair action.
 - **Long imports can be interrupted at any time.** Committed documents stay; an uncommitted batch is discarded by SQLite's WAL recovery and reindexed. Re-running the same Path import is idempotent: unchanged files are skipped by content hash. A directory import also leaves one intent record under `<DSH_HOME>/storages/knowledge-resume/`; the next boot resumes the flat job or tree sync after document recovery, subject to the base's `resumeInterruptedOnStartup`. The chunkless-repair ceiling `autoRepairMaxDocuments` does not bound directory resume, so a large interrupted import is not blocked by it.
 - **Do not measure progress from an in-flight `stats` call alone.** The importing connection can report chunks that are not yet committed; after an abrupt stop those rows disappear. Verify with a reindex/status sweep before declaring an import complete.
 

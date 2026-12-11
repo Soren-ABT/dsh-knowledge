@@ -12,6 +12,10 @@ Create an Entra ID app registration with an **application** permission:
 - `Sites.Read.All` for every site the app may read, or
 - `Sites.Selected` scoped to the exact sites/OneDrive accounts you need.
 
+For restricted Samba AD access the app also needs directory permission to
+read `onPremisesSecurityIdentifier` for the users and groups in grants.
+Verify the permissions and consent with the target tenant before syncing.
+
 Grant admin consent. The sync uses the app-only client-credentials flow; it
 never stores or forwards a user token. Record the tenant id, client id and
 client secret as deployment configuration (or admin panel settings).
@@ -93,25 +97,27 @@ on the document:
 { "kind": "group", "principal": "<entra group object id>", "permission": "write" }
 ```
 
-Graph roles `read`, `write`, `owner`/`fullControl` map to `read`, `write`,
-`full`. A signed-in reader may read the document when the ACL contains a user
-entry whose principal equals their account id, or a group entry whose principal
-equals one of their group ids (case-insensitive). All roles grant read access.
+Graph roles `read`, `write` and `owner`/`fullControl` map to read, write
+and full access. Each includes read access. A missing or empty ACL denies
+access to a restricted item. A shared base deliberately bypasses item-level
+filtering. A model tool without a ticket cannot search a restricted drive.
 
-The existing ACL layer applies this snapshot to search hits (prefilter), base/document lists, document details, chunk/evidence access and the raw citation download. A base marked **Available to everyone** (`shared:
-true`) bypasses the graph check entirely. An absent or empty snapshot on a
-non-shared graph base is denied for every reader (fail closed), and the
-ticketless model-facing service context cannot read non-shared graph bases.
+### Identity matching
 
-### Identity limitation
+In Samba AD mode the sync resolves Entra object IDs through the Graph
+[user](https://learn.microsoft.com/en-us/graph/api/resources/user?view=graph-rest-1.0)
+and [group](https://learn.microsoft.com/en-us/graph/api/resources/group?view=graph-rest-1.0)
+endpoints. The snapshot adds `sid:` grants for synchronized directory
+objects. A user SID must match a verified user grant. A group SID must
+match a verified group grant. A display name, a login string or a cloud-only
+account with no synchronized SID cannot substitute for one. The mock backend
+supports exact object-ID fixtures.
 
-Session identities come from the deployment's auth backend. In AD mode the
-`SessionUser.id` is the AD account and `groups` are AD group names/SIDs. Graph
-permission entries contain **Entra object ids**. Matching is exact id-to-id; a
-deployment whose AD account/group names differ from Entra object ids needs a
-mapping layer (for example, store the Entra object id as the session id, or
-populate `groups` with Entra group ids). On-premises AD SIDs are not translated
-to Entra ids automatically.
+Lookups are cached within one sync. The first SID-aware pass re-reads old
+snapshots without using the old delta cursor. A failed permission refresh
+clears the stale grant and prevents cursor advancement. Sync after source
+permission changes and sign in again after an AD group change. Test an
+allowed and denied reader before making a restricted drive available.
 
 ## Not covered
 
@@ -122,5 +128,5 @@ to Entra ids automatically.
 - Sharing links, sensitivity labels, conditional-access policies, site-level
   permission inheritance edge cases and Graph throttling/backoff are not
   evaluated. Only the item role assignments returned by `/permissions` are.
-- The delta cursor is stored as `?token=`; a drive that only accepts a
-  `$deltatoken` link form would need the cursor form adjusted.
+- The reader accepts `token` and `$deltatoken` when extracting the cursor.
+  Check compatibility with the drive’s delta API before scheduling sync.

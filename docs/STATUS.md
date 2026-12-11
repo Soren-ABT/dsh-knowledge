@@ -1,4 +1,7 @@
-# Status — 2026-12-09 (0.9.20 pre-release)
+# Historical status — 2026-12-09 (0.9.20 pre-release)
+
+For the current integration checks, see [Usage](USAGE.md) and the
+[measured Wikipedia and OCR results](performance.md).
 
 ## Shipped and verified
 

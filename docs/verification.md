@@ -1,5 +1,10 @@
 # Verification log
 
+The tables below are historical results from earlier builds. See the
+[current performance checks](performance.md) for the isolated hardware runs.
+
+## Earlier development snapshots
+
 Evidence collected on the development host. Each row states what ran and what
 was observed; unrun checks are listed separately rather than assumed.
 
@@ -33,7 +38,7 @@ was observed; unrun checks are listed separately rather than assumed.
 | 2026-12-09 | OCR citation click | `mixed-raster.pdf` answer cited the OCR document; the Source sidebar showed Lines 1–21 including `MIXED OCR SENTINEL`, highlighted, with working `Open original` |
 | 2026-12-09 | Full test suite | 894 passing, 7 skipped; the panel suite skips itself when jsdom is absent in this checkout |
 
-## Not yet verified
+## Open items at that time
 
 - The complete 50,255-file Wikipedia import. The base held 5,695 documents during
   these checks; the import continues in the background.
@@ -45,7 +50,7 @@ was observed; unrun checks are listed separately rather than assumed.
   legacy install is detected, but a fresh 1.7 GB download was not exercised.
 - Windows and macOS.
 
-## OCR yields the GPU
+## Earlier OCR admission checks
 
 `ovisOcrPdfPages` reads `nvidia-smi` before starting the worker. If less than
 4096 MiB is free, it throws `ocr_gpu_busy` with the measured free memory instead

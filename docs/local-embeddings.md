@@ -1,17 +1,64 @@
-# Local embeddings: NPU, iGPU, CPU
+# Local embeddings on CUDA, Intel GPU, NPU and CPU
 
-The knowledge plugin embeds with Qwen3-Embedding-0.6B through OpenVINO. One
-worker serves every device; `localEmbeddingDevice` controls selection.
+Choose `embeddingProvider: local`, `localEmbeddingDevice: auto` and
+`localEmbeddingLanes: auto` for cooperative scheduling. The OpenVINO pool
+needs a trusted Python interpreter and a Qwen3-Embedding-0.6B IR with its
+tokenizer. Single-device settings `igpu`, `npu` and `cpu` exclude the discrete
+GPU. The explicit `cpu` setting uses the Node ONNX worker.
 
-| Value | Behaviour |
-|---|---|
-| `auto` (default) | Single-text calls (search queries) use the NPU; batches use the Intel iGPU. Falls back NPU → iGPU → CPU. |
-| `npu` | Require NPU; error if unavailable. |
-| `igpu` | Require Intel iGPU; error if unavailable. |
-| `cpu` | Use the pure-Node ONNX path, no Python runtime. |
+## Native NVIDIA inference
 
-The discrete GPU (`GPU.1`, NVIDIA) is rejected in every mode. The worker exits
-rather than embedding on it.
+Set these variables on the process that starts the **isolated** profile.
+Use absolute paths to an operator-managed Python environment with PyTorch,
+Transformers, NumPy and CUDA support, and to the local Qwen3-Embedding-0.6B
+safetensors directory with tokenizer files.
+
+```sh
+export DSH_KNOWLEDGE_CUDA_PYTHON=/opt/knowledge/venv/bin/python
+export DSH_KNOWLEDGE_CUDA_MODEL_DIR=/opt/knowledge/models/Qwen3-Embedding-0.6B
+export DSH_KNOWLEDGE_CUDA_BATCH=16
+export DSH_KNOWLEDGE_CUDA_WORKERS=1
+```
+
+The server accepts neither interpreter nor model paths from retrieval calls.
+Keep `localEmbeddingMainGpu: true` to admit the card. GPU.1 denotes the
+discrete worker and CUDA uses the first visible NVIDIA device. The primary
+worker tries native inference when configured, then the OpenVINO IR, then
+a sibling `<modelDir>-int8` or `model-int8` export if present. Alternate
+weights must reach 0.99 cosine against a CPU reference before serving texts.
+The native worker loads local safetensors, uses FP16 weights and last-token
+pooling, and normalizes 1,024-dimensional vectors in FP32. With compatible
+PyTorch and Transformers it packs variable-length passages together with
+separate causal attention and position IDs. It compares a mixed batch against
+the padded reference before processing documents. If the API or isolation
+check fails, it uses right-padded SDPA.
+
+With 16 inputs and fewer than 4,096 real tokens, a native packed worker can
+replay CUDA graphs. A separate dummy sequence rounds the total to the next
+multiple of 256. It never contributes a row to the result. Each of at most
+16 shapes is checked against an ordinary packed pass on first use. A capture
+failure disables replay for that worker. For a comparison run, set
+`DSH_KNOWLEDGE_CUDA_GRAPHS=0` before starting the isolated profile.
+
+The native batch setting accepts 1 to 64 texts and the worker setting accepts
+1 to 3 processes. Extra replicas require additional free VRAM. The default
+reserve is 2,048 MiB. A zero reserve disables probing and sharing during OCR.
+Cold OCR startup and local interactive requests can preempt CUDA work.
+Interrupted passages return to the queue. A single native worker may share a
+warm Ovis engine, with up to eight texts per batch and a fresh memory check.
+The primary worker can start in this reduced mode with 2,560 MiB above the
+reserve. The normal startup allowance per replica is 3,072 MiB for batches
+up to 16, 3,584 MiB through 32 and 4,608 MiB through 64.
+
+With 24 available cores, `localEmbeddingCpuReserve: 4`,
+`localEmbeddingCpuThreads: 4` and `localEmbeddingCpuInstances: 5` allocate
+20 inference threads. On Linux the five CPU processes get separate CPU sets
+within the host's affinity mask. The Intel GPU takes up to eight texts. The
+NPU takes single texts. In a mixed pool with CPU or iGPU it uses a static
+1 × 128 graph. The tokenizer returns longer inputs to a full-length worker
+without clipping them. A standalone NPU uses 1 × 512. If all CPU and iGPU
+companions fail, the NPU rebuilds at 512. The pool never needs two NPU
+graphs resident at once. The common model limit remains 512 tokens.
 
 ## Bundled components
 
@@ -37,37 +84,16 @@ The plugin auto-discovers the managed paths. If the model is missing while an
 accelerated device is requested, the service logs a warning and keeps the CPU
 `embed-process` path instead of failing requests.
 
-## Worker protocol
+## Worker protocol and diagnostics
 
-`src/runtime/embed/ov_embed.py` reads JSON lines
-`{"id":1,"texts":["..."]}` and answers
-`{"id":1,"vectors":[[...]],"dims":1024,"device":"NPU"}`. The NPU plugin only
-compiles static shapes, so the model is reshaped to one 512-token row and texts
-are embedded one at a time. iGPU and CPU keep dynamic batches.
+The bundled workers take JSON lines. A request with
+`{"id":1,"texts":["example"],"format":"f32le"}` returns `id`, `dims`,
+`device` and `vectorsF32` containing base64 row-major little-endian FP32.
+Clients omitting `format` receive nested JSON arrays in `vectors`.
 
-Measured on the development host: NPU 0.156 s/text (512-token rows, ~37 s first
-compile), Intel iGPU 0.122 s/text for 8-text batches, CPU 0.28 s/text. Bulk
-indexing therefore runs on the iGPU; single query embeddings run on the NPU,
-which keeps retrieval independent of OCR/GPU load. Forcing `npu` for bulk work
-works but is slower; `auto` is the intended setting.
-
-## Checking the active device
-
-`GET /knowledge/embeddings/status` returns the configured mode, model directory,
-the requested device and the device used by the last embedding batch:
-
-```
-{"configured":"auto","modelDir":"/home/user/.dsh/storages/knowledge-igpu/model","device":"auto","lastDevice":"NPU"}
-```
-
-`auto` routes a single query text to the NPU and document batches to the Intel
-iGPU. The service logs each device change as `[kb-embed] worker device NPU`
-(or `GPU.0`). Query embeddings use the same OpenVINO worker, so a search does
-not start a second ONNX process.
-
-## Query routing
-
-`embedQueryTexts` checks the OpenVINO override before starting the ONNX query
-worker. With a local provider and an OpenVINO backend configured, search queries
-therefore run on the NPU (one text, static 1x512 graph) instead of the CPU
-query worker.
+An administrator can inspect `GET /knowledge/embeddings/status`. Check every
+lane's `backend`, `qualified`, `calibrated`, `cosine`, `pending` and
+`completed` fields. Sum completion deltas across all CUDA replicas for GPU.1
+share. A blocked lane reports `blockedReason`. The main GPU's operator control
+only parks that lane. Use **Pause** in the pipeline header to release the
+whole inference pool.
