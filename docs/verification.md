@@ -10,6 +10,7 @@ the [profile checks](GUIDE.md#34-smoke-test-checklist) and, for AD, the
 | Area | Evidence |
 |---|---|
 | Embedding and OCR | [Import results](performance.md) include repeated matched main-enabled and main-disabled pairs, a separate fused CUDA run, a full-export metadata test and mixed OCR with real worker counters. |
+| Fresh managed OCR installation | On Linux, a disposable profile with empty runtime and model caches downloaded the pinned worker and 1,706,030,528-byte model, verified their identities and passed the installer's readiness check in 1,585 seconds. The existing legacy installation was not used. |
 | CPU allocation | During the `8c73af1` comparison the five OpenVINO CPU workers had disjoint affinity masks covering cores 4–7, 8–11, 12–15, 16–19 and 20–23. Cores 0–3 were outside those masks. |
 | GPU validation | The isolated native CUDA smoke test compared 67 vectors against eager attention. The minimum cosine was 0.99999455, including reordered, repeated, multilingual and long inputs. |
 | Pause | Pausing during an active scan released all inference children. The job cursor held. Lexical search worked, new indexing returned 409 and the same job finished on resume. A separate reindex paused and resumed. |
@@ -64,7 +65,7 @@ was observed; unrun checks are listed separately rather than assumed.
 - Page-level OCR progress. Progress is reported per document; the Ovis worker
   returns page results only when a PDF finishes.
 - Managed OvisOCR3 installation end to end. The installer is unit-tested and the
-  legacy install is detected, but a fresh 1.7 GB download was not exercised.
+  legacy install was detected. The December 11 verification above includes the fresh 1.7 GB download.
 - Windows and macOS.
 
 ## Earlier OCR admission checks
