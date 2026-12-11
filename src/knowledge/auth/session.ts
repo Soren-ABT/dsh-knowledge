@@ -90,6 +90,16 @@ export class SessionRegistry {
     throw new Error('could not allocate a session token')
   }
 
+  currentUser(id: string, now = Date.now()): SessionUser | undefined {
+    for (const record of this.sessions.values()) if (record.user.id === id && record.expiresAt > now) return record.user
+    return undefined
+  }
+
+  hasUser(user: SessionUser, now = Date.now()): boolean {
+    for (const record of this.sessions.values()) if (record.user === user && record.expiresAt > now) return true
+    return false
+  }
+
   get(token: string | undefined, now = Date.now()): SessionRecord | undefined {
     if (!token) return undefined
     const record = this.sessions.get(token)

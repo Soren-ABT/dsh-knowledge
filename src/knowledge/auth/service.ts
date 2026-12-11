@@ -195,6 +195,14 @@ export class AuthService {
     return this.userForToken(tokenFromCookie(req.headers.cookie))
   }
 
+  activeUser(id: string): SessionUser | undefined {
+    return this.accountDisabled(id) ? undefined : this.sessions.currentUser(id)
+  }
+
+  sessionActive(user: SessionUser): boolean {
+    return this.sessions.hasUser(user) && !this.accountDisabled(user.id)
+  }
+
   /** Resolve a raw session token (internal callers/tests). */
   userForToken(token: string | undefined): SessionUser | undefined {
     const user = this.sessions.get(token)?.user

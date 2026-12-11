@@ -174,6 +174,7 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
       alice: { password: 'alice-pw', groups: ['KB-Readers', 'Engineering'], paths: ['Engineering', 'Engineering/pub.md'] },
       bob: { password: 'bob-pw', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
       carol: { password: 'carol-pw', groups: ['KB-Readers'], paths: ['**'] },
+      limited: { password: 'limited-pw', groups: ['KB-Sync'], paths: ['Engineering', 'Engineering/allowed.md'] },
       dave: { password: 'dave-pw', groups: ['KB-Sync'], paths: ['Engineering', 'Engineering/**'] },
       erin: { password: 'erin-pw', groups: ['KB-Models'], paths: ['**'] },
     },
@@ -576,6 +577,27 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(read).not.toHaveBeenCalled()
     expect(service.listDocuments(privateBase.id)).toHaveLength(0)
     expect(service.importJobs()).toHaveLength(0)
+  })
+
+  it.each(['import-directory', 'import-directory-tree', 'import-path'])('filters denied descendants from %s before billing and reading', async operation => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-nested-rights-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await mkdir(join(dir, 'restricted'))
+    await writeFile(join(dir, 'restricted', 'private.md'), 'secret content '.repeat(8000))
+    await writeFile(join(dir, 'direct-denial.md'), 'another denial '.repeat(8000))
+    await writeFile(join(dir, 'allowed.md'), 'a small piece of allowed content')
+    const { root, service, engineeringBaseId: id } = await adFixture(dir)
+    service.setUserControls('limited', { storageLimitBytes: 24_000 })
+    const cookie = await login(root, 'limited', 'limited-pw')
+    const reply = await call(root, 'POST', `/bases/${id}/${operation}`, { cookie, body: { path: dir } })
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200)
+    expect(JSON.stringify(reply.body)).not.toMatch(/restricted|private\.md|direct-denial/)
+    if (operation === 'import-directory') expect(reply.body.value).toMatchObject({ total: 1 })
+    await service.waitForIdle()
+    const names = service.listDocuments(id).map(doc => doc.title)
+    expect(names).toContain('allowed.md')
+    expect(names).not.toContain('private.md')
+    expect(names).not.toContain('direct-denial.md')
   })
 
   it('applies a sync operator storage quota to server-side path imports', async () => {

@@ -1232,10 +1232,10 @@ async function route(
         // source and stay within their ceiling before a job is registered.
         // Settings administrators remain exempt (they administer the quota).
         if (user.permissions.includes('settings')) return start()
-        return withQuotaLock(user.id, async () => {
+        return service.withSourceAccess(user, () => withQuotaLock(user.id, async () => {
           await assertPathImportQuota(service, user, path, baseId, segments[2] !== 'import-directory')
           return start()
-        })
+        }))
       }
       if (segments[2] === 'source-path' && method === 'POST') {
         return service.setBaseSourcePath(
@@ -1377,7 +1377,7 @@ async function route(
       }
       if (segments[2] === 'reindex' && method === 'POST') {
         if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') throw new InvalidRequestError('mode must be reparse or rechunk')
-        return service.reindexDocument(documentId, { mode: body.mode as 'reparse' | 'rechunk' | undefined })
+        return service.withSourceAccess(user, () => service.reindexDocument(documentId, { mode: body.mode as 'reparse' | 'rechunk' | undefined }))
       }
       if (segments[2] === 'sync-settings' && method === 'PUT') {
         if (typeof body.intervalMinutes !== 'number' || ![0, 5, 15, 60].includes(body.intervalMinutes)) {
@@ -1391,7 +1391,7 @@ async function route(
           if (body.runId !== undefined && (typeof body.runId !== 'string' || body.runId.length === 0 || body.runId.length > 128)) {
             throw new InvalidRequestError('runId must be a non-empty string of at most 128 characters')
           }
-          return redactDirectoryScanSnapshot(service.startDirectoryRescan(documentId, body.runId as string | undefined), user)
+          return service.withSourceAccess(user, () => redactDirectoryScanSnapshot(service.startDirectoryRescan(documentId, body.runId as string | undefined), user))
         }
       }
       if (segments[2] === 'delete-impact' && method === 'GET') {

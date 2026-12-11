@@ -135,13 +135,29 @@ export class AccessController {
 
   /** Authorize a server-side sync against the actual share object before
    * reading local bytes. Retrieval still verifies the resulting digest. */
-  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean): Promise<boolean> {
+  async canImportPath(user: SessionUser, base: KnowledgeBase, relativePath: string, directory: boolean, digest?: string): Promise<boolean> {
+    return (await this.canImportPaths(user, base, [{ relativePath, directory, digest }]))[0] === true
+  }
+
+  async canImportPaths(user: SessionUser, base: KnowledgeBase,
+    entries: readonly { relativePath: string; directory: boolean; digest?: string }[]): Promise<boolean[]> {
     const smb = base.config?.smb
-    if (!smb || base.config?.shared || base.config?.sharepoint) return false
+    const result = entries.map(() => false)
+    if (!smb || base.config?.shared || base.config?.sharepoint) return result
     const prefix = splitParts(smb.prefix)
-    const path = splitParts(relativePath)
-    if (!prefix || !path || (!directory && !path.length)) return false
-    return (await this.check(user, [{ server: smb.server, share: smb.share, parts: [...prefix, ...path], directory }]))[0] === true
+    if (!prefix) return result
+    const probes: Probe[] = []
+    const indexes: number[] = []
+    for (const [index, entry] of entries.entries()) {
+      const path = splitParts(entry.relativePath)
+      if (!path || (!entry.directory && !path.length)) continue
+      probes.push({ server: smb.server, share: smb.share, parts: [...prefix, ...path],
+        directory: entry.directory, ...(entry.digest ? { digest: entry.digest } : {}) })
+      indexes.push(index)
+    }
+    const decisions = await this.check(user, probes)
+    for (const [i, index] of indexes.entries()) result[index] = decisions[i] === true
+    return result
   }
 
   /** Resolve which of `documentIds` the principal may read. Unknown documents

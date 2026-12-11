@@ -9,6 +9,7 @@
 import { fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { cp, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { sourceDirectory, readPathSnapshot } from './source-files.js'
@@ -516,6 +517,10 @@ export class KnowledgeService extends Service {
    *  hours of work it is about to discard. */
   private readonly deletingBases = new Set<string>()
   /** One durable intent file per in-flight directory import (flat or tree). */
+  /** Keep live Kerberos credentials out of durable jobs and public progress. */
+  private readonly sourceActor = new AsyncLocalStorage<SessionUser>()
+  private readonly waitingForSignIn = new Set<string>()
+  private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
   /** Startup recovery may still be listing records when the first HTTP
    * import starts. Never adopt a live job as a crashed one on this boot. */
@@ -659,8 +664,12 @@ export class KnowledgeService extends Service {
     return this.authService.requirePermission(req, permission)
   }
 
-  login(username: string, password: string, peer?: string) {
-    return this.authService.login(username, password, peer)
+  async login(username: string, password: string, peer?: string) {
+    const result = await this.authService.login(username, password, peer)
+    if (this.waitingForSignIn.delete(result.user.id)) {
+      this.runBackground('authenticated import recovery', this.queueResumePass(result.user.id))
+    }
+    return result
   }
 
   logout(token: string | undefined) {
@@ -1195,7 +1204,7 @@ export class KnowledgeService extends Service {
     // recovery pass above to settle first: both paths parse and ingest files,
     // and a resumed tree sync must not race a per-document re-parse. Scheduled
     // after init so the server can answer status calls while the scan runs.
-    this.runBackground('startup recovery', recoveryDone.then(() => this.resumePersistedDirectoryImports()).catch(error => {
+    this.runBackground('startup recovery', recoveryDone.then(() => this.queueResumePass()).catch(error => {
       this.ctx.logger.warn(`knowledge: interrupted-import resume failed: ${error instanceof Error ? error.message : String(error)}`)
     }).finally(() => { this.newJobsDuringRecovery = undefined }))
   }
@@ -1292,7 +1301,13 @@ export class KnowledgeService extends Service {
    * both passes, and holds the per-store resume lock so two processes sharing
    * a DSH_HOME cannot start the same job.
    */
-  private async resumePersistedDirectoryImports(): Promise<void> {
+  private queueResumePass(account?: string): Promise<void> {
+    const run = () => this.resumePersistedDirectoryImports(account)
+    this.resumePass = this.resumePass.then(run, run)
+    return this.resumePass
+  }
+
+  private async resumePersistedDirectoryImports(account?: string): Promise<void> {
     // Resume is meaningful only for the durable store; an in-memory library
     // disappears with the process and must not scan the operator's home.
     if (this.store?.raw === undefined || this.shutdown.signal.aborted) return
@@ -1314,9 +1329,20 @@ export class KnowledgeService extends Service {
       this.ctx.logger.info(`knowledge: found ${records.length} interrupted directory import record(s)`)
       for (const record of records) {
         if (this.shutdown.signal.aborted) return
+        if (account && (record.importedBy !== account || record.kind === 'reindex')) continue
         try {
           await this.processingGate.wait(record.baseId)
-          await this.resumeDirectoryImport(record)
+          if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
+            const actor = this.authService.activeUser(record.importedBy)
+            if (!actor) { this.waitingForSignIn.add(record.importedBy); continue }
+            if (!await this.canAccessBase(actor, record.baseId)) continue
+            await this.withSourceAccess(actor, async () => {
+              await this.authorizedImportPath(actor, record.baseId, record.path)
+              await this.resumeDirectoryImport(record)
+            })
+          } else {
+            await this.resumeDirectoryImport(record)
+          }
         } catch (error) {
           // One malformed target must not stop the other records on boot.
           this.ctx.logger.warn(`knowledge: interrupted-import resume failed for ${record.jobId}: ${error instanceof Error ? error.message : String(error)}`)
@@ -3138,9 +3164,10 @@ export class KnowledgeService extends Service {
     }
     // Persist the canonical source identity, never the caller's spelling.
     const path = await this.canonicalDirectoryPath(request.path)
-    if (resume && !this.sameSourcePath(request.path, path)) throw new Error('Interrupted directory source changed')
+    if (this.sourceActor.getStore()) await this.authorizedImportPath(this.sourceActor.getStore()!, request.baseId, request.path)
+    if ((resume || this.sourceActor.getStore()) && !this.sameSourcePath(request.path, path)) throw new Error('Interrupted directory source changed')
     const { files, limits } = await scanDirectory(path, () => this.processingGate.wait(request.baseId), this.directoryMaxFiles,
-      dir => sourceDirectory(dir))
+      dir => this.sourceEntries(request.baseId, dir))
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // One actual-storage reservation for the whole job, seeded from the
     // importer's current usage. A resumed job re-seeds from today's total, so
@@ -3443,7 +3470,7 @@ export class KnowledgeService extends Service {
           const trackedId = pathIds.get(this.sourcePathKey(file))
           if (options.resumed === true && trackedId === undefined) {
             try {
-              prefetched = await readPathSnapshot(file)
+              prefetched = await this.importSnapshot(job.baseId, file)
               const existing = store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
               if (existing !== undefined) {
                 if (hasCompleteIndex(existing)) {
@@ -3475,7 +3502,7 @@ export class KnowledgeService extends Service {
             }
           }
           try {
-            prefetched ??= await readPathSnapshot(file)
+            prefetched ??= await this.importSnapshot(job.baseId, file)
             const tracked = trackedId && store.getDocument(trackedId)
             if (tracked && tracked.sourceType === 'file') {
               const action = await this.syncDirectoryFile(tracked, file, job.quota, undefined, false, prefetched)
@@ -3627,7 +3654,7 @@ export class KnowledgeService extends Service {
     // even the 512-byte root row rejects the import instead of leaving an
     // uncharged container behind.
     const quota = await this.beginStorageQuota(importedBy)
-    const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy, quota)
+    const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy, quota, resume !== undefined)
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // Persist the canonical source identity (prepareDirectoryImport resolved
     // it) before the first file is read. The record carries the tree root id
@@ -3743,10 +3770,14 @@ export class KnowledgeService extends Service {
     parentDirectoryId?: string,
     importedBy?: string,
     quota?: ImportQuota,
+    resumed = false,
   ): Promise<{ root: KnowledgeDocument; sourcePath: string; mode: 'created' | 'synced' }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const sourcePath = await this.canonicalDirectoryPath(path)
+    const actor = this.sourceActor.getStore()
+    if ((resumed || actor) && !this.sameSourcePath(path, sourcePath)) throw new Error('Directory source changed')
+    if (actor) await this.authorizedImportPath(actor, baseId, sourcePath)
     if (parentDirectoryId !== undefined) {
       const parent = store.getDocument(parentDirectoryId)
       if (parent === undefined || parent.baseId !== baseId || parent.sourceType !== 'directory') {
@@ -3780,6 +3811,44 @@ export class KnowledgeService extends Service {
     return { root, sourcePath, mode: 'created' }
   }
 
+  /** Carry the initiating principal through quota scans, queued file reads
+   * and recursive syncs, including work continuing after the HTTP response. */
+  withSourceAccess<T>(user: SessionUser, run: () => T): T {
+    return this.authMode === 'ad' && !user.permissions.includes('settings') ? this.sourceActor.run(user, run) : run()
+  }
+
+  private async sourceEntries(baseId: string, dir: string) {
+    const actor = this.sourceActor.getStore()
+    if (!actor) return sourceDirectory(dir)
+    await this.authorizedImportPath(actor, baseId, dir)
+    const base = this.requireStore().getBase(baseId)
+    const root = base?.config?.smb?.localRoot
+    if (!base || !root) throw new AuthError(403, 'forbidden', 'The import source is unavailable')
+    // Probe the directory before reading names, and each name before traversal,
+    // quota estimation or work scheduling. A denial is never a deletion.
+    const entries = (await sourceDirectory(dir)).filter(entry => (entry.isDirectory()
+      || (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())))
+      && (sep === '\\' || !entry.name.includes('\\')))
+    const decisions = await this.access.canImportPaths(actor, base, entries.map(entry => ({
+      relativePath: relative(root, join(dir, entry.name)), directory: entry.isDirectory(),
+    })))
+    return entries.filter((_, i) => decisions[i])
+  }
+
+  private async importSnapshot(baseId: string, path: string): Promise<PathSnapshot> {
+    const actor = this.sourceActor.getStore()
+    if (!actor) return readPathSnapshot(path)
+    await this.authorizedImportPath(actor, baseId, path)
+    const snapshot = await readPathSnapshot(path)
+    const base = this.requireStore().getBase(baseId)
+    const root = base?.config?.smb?.localRoot
+    if (!base || !root || !this.authService.sessionActive(actor) || !withinLocalRoot(root, path)
+      || !await this.access.canImportPath(actor, base, relative(root, path), false, snapshot.sourceHash)) {
+      throw new AuthError(403, 'forbidden', 'The import source is unavailable')
+    }
+    return snapshot
+  }
+
   /** Only settings administrators can name arbitrary host files. A sync
    * role may target a mapped share that an administrator attached to this
    * base. Resolve once before quota scans and use only the approved spelling. */
@@ -3789,7 +3858,7 @@ export class KnowledgeService extends Service {
     const root = base?.config?.smb?.localRoot
     const denied = new AuthError(403, 'forbidden', 'Path imports require an authorized SMB source or settings permission')
     const requested = path.trim()
-    if (!base || !root || !isAbsolute(root) || !isAbsolute(requested)
+    if (!base || !root || !isAbsolute(root) || !isAbsolute(requested) || !this.authService.sessionActive(user)
       || base.config?.shared || base.config?.sharepoint || !user.permissions.includes('sync')) throw denied
     try {
       const approved = resolve(root)
@@ -3819,6 +3888,7 @@ export class KnowledgeService extends Service {
     // through different spellings is still one source.
     const name = basename(filePath)
     const sourcePath = await this.canonicalSourcePath(filePath)
+    if (this.sourceActor.getStore() && !this.sameSourcePath(filePath, sourcePath)) throw new AuthError(403, 'forbidden', 'Source changed')
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
@@ -3840,7 +3910,7 @@ export class KnowledgeService extends Service {
     }
     // Read once: the source-hash idempotency check needs the bytes anyway, and
     // passing them to the ingest avoids reading a large file twice.
-    const snapshot = await readPathSnapshot(sourcePath)
+    const snapshot = await this.importSnapshot(baseId, sourcePath)
     const quota = await this.beginStorageQuota(importedBy)
     if (existing) {
       const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, false, snapshot)
@@ -3954,7 +4024,7 @@ export class KnowledgeService extends Service {
         if (!existing.has(this.sourcePathKey(dir))) directories += 1
         let entries
         try {
-          entries = await sourceDirectory(dir)
+          entries = baseId ? await this.sourceEntries(baseId, dir) : await sourceDirectory(dir)
         } catch {
           // The import captures an unreadable subdirectory as a failed item.
           return
@@ -4651,7 +4721,7 @@ export class KnowledgeService extends Service {
     // ignored sourcePath. An unreadable path falls through to the stored copy.
     if (document.sourceType === 'file' && document.sourcePath !== undefined) {
       try {
-        const { bytes: buffer, fileSize, fileMtime } = snapshot ?? await readPathSnapshot(document.sourcePath)
+        const { bytes: buffer, fileSize, fileMtime } = snapshot ?? await this.importSnapshot(document.baseId, document.sourcePath)
         if (strictSource && !buffer.length) throw new Error('live source is empty')
         if (buffer.byteLength > 0) {
           const fileName = basename(document.sourcePath)
@@ -4885,7 +4955,9 @@ export class KnowledgeService extends Service {
       throw new Error('directory source identity changed; rebind it before resuming sync')
     }
     try {
-      await sourceDirectory(canonicalSource)
+      const actor = this.sourceActor.getStore()
+      if (actor) await this.authorizedImportPath(actor, root.baseId, canonicalSource)
+      else await sourceDirectory(canonicalSource)
     } catch (error) {
       throw new Error(`source directory is unreadable: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -5018,7 +5090,7 @@ export class KnowledgeService extends Service {
     }
     let entries
     try {
-      entries = await sourceDirectory(diskPath)
+      entries = await this.sourceEntries(directory.baseId, diskPath)
     } catch (error) {
       items.push({
         relativePath: this.relativeSourcePath(rootPath, diskPath),
@@ -5037,7 +5109,8 @@ export class KnowledgeService extends Service {
     // Remove only direct, path-bound children whose source really disappeared
     // or changed kind. User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
-    for (const child of children) {
+    // A restricted enumeration can never prove that a path disappeared.
+    for (const child of this.sourceActor.getStore() ? [] : children) {
       await this.processingGate.wait(directory.baseId)
       if (child.sourcePath === undefined || this.sourcePathKey(dirname(child.sourcePath)) !== this.sourcePathKey(diskPath)) continue
       const entry = entriesByName.get(this.sourcePathKey(child.sourcePath))
@@ -5226,7 +5299,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
     // reuse them instead of reading a large file twice.
-    const { bytes: buffer, sourceHash, fileSize, fileMtime } = prefetched ?? await readPathSnapshot(sourcePath)
+    const { bytes: buffer, sourceHash, fileSize, fileMtime } = prefetched ?? await this.importSnapshot(baseId, sourcePath)
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
@@ -5282,7 +5355,7 @@ export class KnowledgeService extends Service {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const [snapshot, stored] = await Promise.all([
-      prefetched ?? readPathSnapshot(sourcePath),
+      prefetched ?? this.importSnapshot(document.baseId, sourcePath),
       document.rawFilePath !== undefined ? store.raw?.read(document.rawFilePath) : undefined,
     ])
     if (document.sourcePath !== sourcePath) beforeRebuild?.()
