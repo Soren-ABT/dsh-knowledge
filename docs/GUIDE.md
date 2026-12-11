@@ -1388,12 +1388,16 @@ row has **Enable/Disable** and a **Limit** column.
   immediately; the user must be enabled again by an admin.
 - `storageLimitBytes` is enforced when a reader uploads files into their own
   private base and when a sync operator starts a server-side path import. The
-  estimate is the same one shown in the admin table (source bytes plus extracted
-  text + chunk text/vector allowance, with chunks converted from the token
-  budget at ~3.5 characters/token), so the number the admin sees is the number
-  enforced. Path-imported documents are attributed to the importing user even
-  in an unowned base, so repeated imports accumulate. Uploads that would exceed
-  the ceiling return `413 storage_quota_exceeded`.
+  pre-check uses the same estimate shown in the admin table (source bytes plus
+  extracted text + chunk text/vector allowance, with chunks converted from the
+  token budget at ~3.5 characters/token); path pre-scans charge only new or
+  changed files and add a row per new directory. Before each document commits,
+  the job's running total is charged with the ACTUAL raw bytes + source chars +
+  chunk vectors + 512-byte row, so a compressed DOCX/PDF cannot underpay; an
+  over-limit import returns `413 storage_quota_exceeded` and removes its staged
+  raw copy, chunks and placeholder row. Path-imported documents are attributed
+  to the importing user even in an unowned base, so repeated imports accumulate.
+  Uploads that would exceed the ceiling return `413 storage_quota_exceeded`.
 - Admin-created catalogue bases and directory imports run by an admin are not
   quota-gated; quotas protect per-user private storage.
 

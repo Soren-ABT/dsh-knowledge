@@ -804,7 +804,11 @@ boot.
   count is positive. It also refuses a single pass larger than
   `max(50, 10% of documents)` and asks for an explicit cleanup instead.
 - `reconcileOrphanRaws` removes raw files not referenced by a live document or
-  a valid staged header. Unlike the chunk pass, it has no empty-library guard.
+  a valid staged header. It has the same guards and ceiling as the chunk pass:
+  it refuses when the document table is empty while raw files exist, refuses
+  when base metadata is empty but chunk rows exist, and refuses a single pass
+  larger than `max(50, 10% of documents)` and asks for an explicit cleanup
+  instead.
 - `reconcileAfterDelete` runs the chunk pass and space reclamation after every
   document or base delete.
 - Artifact cleanup is detached from readiness: four workers scan live documents
@@ -1347,7 +1351,11 @@ not bind the listener, but every `/knowledge/*` request in this mode must have a
 loopback peer and a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`,
 optional port); a foreign `Host` is rejected with 403 `forbidden` even on GET.
 That closes DNS rebinding, where an attacker hostname resolves to 127.0.0.1 and
-then satisfies an `Origin == Host` comparison.
+then satisfies an `Origin == Host` comparison. A same-host reverse proxy that
+preserves its external `Host` must either rewrite it to a loopback name
+(`proxy_set_header Host 127.0.0.1:$server_port;`) or list its exact
+`host[:port]` in the comma-separated `DSH_KNOWLEDGE_TRUSTED_HOSTS` environment
+variable; the peer check still requires the proxy to connect from loopback.
 
 Because `none` has no session cookie, SameSite cannot protect its mutations.
 Every non-GET `/knowledge/*` request in this mode must also carry
@@ -1547,20 +1555,34 @@ return one.
   check `managed_user`.
 - A storage limit is enforced on `POST /bases/:id/files-batch` when the caller
   lacks `settings` and owns the base, and on server-side path imports for
-  non-settings sync operators (pre-scan under the per-user quota lock). The
-  whole batch is estimated and rejected before anything is added, so a stale
-  per-file reading cannot let part of an over-limit batch through. The incoming
-  estimate is the decoded upload bytes plus extracted text, its chunks
-  (`estimated chunks * (1024 * 4 + 256)`) and a 512-byte document row per file.
-  Because `chunkSize` is a token budget, chunks are estimated from characters
-  (`ceil(bytes / (3.5 * chunkSize))`); path imports use the aggregate
-  file count/bytes with the same chunk term. Usage is the same per-document
-  number shown in `usageOverview`: stored raw file bytes (or source chars when
-  no raw file exists) plus source chars plus `chunks * (1024 * 4 + 256)` plus
-  512 bytes per document. Directory/path-imported documents carry `importedBy`
-  and are charged to the importing user even when the base has no owner, so
-  repeated imports accumulate. URL imports and SharePoint sync are not
-  quota-checked.
+  non-settings sync operators. The pre-checks are fast rejects under the
+  per-user quota lock: the batch estimate covers the decoded upload bytes plus
+  extracted text, its chunks (`estimated chunks * (1024 * 4 + 256)`) and a
+  512-byte document row per file. Because `chunkSize` is a token budget, chunks
+  are estimated from characters (`ceil(bytes / (3.5 * chunkSize))`). A path
+  pre-scan charges only new or changed files (an unchanged `sourcePath` with
+  matching `fileSize`/`fileMtime` and a complete index contributes nothing),
+  adds 512 bytes per new directory container, and sums a chunk ceiling per file
+  instead of rounding one aggregate.
+- Actual enforcement runs before each document commit, after chunks are built:
+  the importer's per-job running total (seeded from `usageOverview(importedBy)`)
+  is increased by the document's actual raw bytes (or source chars when no raw
+  file exists) plus source chars, `chunks * (1024 * 4 + 256)`, and the 512-byte
+  row. If that total exceeds the limit, the import answers 413
+  `storage_quota_exceeded` and removes the staged generation, chunk rows, copied
+  raw source and placeholder row, so a rejected document is neither searchable
+  nor charged. This is what catches a compressed DOCX/PDF whose small file
+  extracts to a large text; the estimate alone would pass it. A queued upload is
+  parsed in the background, so an actual-bytes rejection happens after the
+  request returned: its placeholder and staging are removed instead of leaving
+  a charged, unsearchable row.
+- Usage is the same per-document number shown in `usageOverview`: stored raw
+  file bytes (or source chars when no raw file exists) plus source chars plus
+  `chunks * (1024 * 4 + 256)` plus 512 bytes per document.
+  Directory/path-imported documents carry `importedBy` and are charged to the
+  importing user even when the base has no owner, so repeated imports
+  accumulate; readers never receive `importedBy` in document or job DTOs. URL
+  imports and SharePoint sync are not quota-checked.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map
@@ -1660,9 +1682,10 @@ Body handling:
 Authentication runs before the body is buffered, except on `/auth/*`. A
 missing session is 401 `unauthorized`. A missing permission is 403 `forbidden`.
 In `authMode: none`, every request must come from a loopback peer with a
-loopback `Host` (403 otherwise), and every non-GET request must also carry
-`x-dsh-knowledge-management: 1`; cross-site fetch metadata or a foreign
-`Origin` is 403 `forbidden` (see §6.1).
+loopback `Host` (403 otherwise; an operator-listed proxy name in
+`DSH_KNOWLEDGE_TRUSTED_HOSTS` is also accepted), and every non-GET request must
+also carry `x-dsh-knowledge-management: 1`; cross-site fetch metadata or a
+foreign `Origin` is 403 `forbidden` (see §6.1).
 
 Path segments are percent-decoded individually and used only as store keys,
 never as filesystem paths.
@@ -1709,7 +1732,7 @@ never as filesystem paths.
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
 | `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
-| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). The whole batch is quota-checked atomically before anything is added. |
+| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | New base rebuilt from source documents, raw bytes copied. An override changes only the keys it names; SMB/Graph/security coordinates are merged from the source and ownership is stripped. |
 | `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?}` | `{jobId, total, documentTotal}`. Background reindex job. |
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
@@ -2565,7 +2588,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Tool base scope wording | `knowledge_list_bases` and `knowledge_stats` descriptions say every or all bases; they use the enabled, service-visible scope. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Local admin disable | `managed_user.disabled` is checked for AD login and for session authentication, but local-mode authentication returns the local admin without checking it. |
-| Quotas | Enforced on `files-batch` for non-settings owners, and on server-side path imports by non-settings sync operators through a pre-scan estimate (source bytes plus extracted text, per-chunk vector/row cost with chunks estimated from the `chunkSize` token budget at ~3.5 characters/token, and a 512-byte row per file, taken under the per-user quota lock). Path-imported rows record `importedBy` and are charged to the importer even in an unowned base. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a per-job running total seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | Base statistics in AD | Base stats and pipeline counts are not document-filtered. A reader who can see a base can infer hidden document and chunk counts, and pipeline active titles. |
 | UI permission gating | Settings gear, New group, group menus, and save buttons remain visible to readers without `settings`; their requests answer 403. `canConfigure` is true for a `policy`-only account, which then sees the admin usage panel load-failed. |
 | OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |
@@ -2574,7 +2597,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
 | Multi-query cap | HTTP accepts 16 variants; the engine keeps 4 and silently drops the rest. |
 | Graph group ACLs | Session groups carry AD group names, not Entra object ids; a Graph ACL must use the matching name to hit. |
-| Orphan raw cleanup | It has no empty-library guard, unlike orphan chunk cleanup. A restore that fails after copying raw bytes removes the copied file. |
+| Orphan raw cleanup | Guarded like the chunk pass: it refuses when document metadata is empty (or base metadata is empty while chunk rows exist) and caps one pass at `max(50, 10% of documents)`. A restore that fails after copying raw bytes removes the copied file. |
 | iGPU scope | The iGPU decision is global at startup. A per-base `localEmbeddingDevice: igpu` does not change routing, and a runtime change requires a restart. |
 | Structured chunking | Only applies to `mineru-local` results with parsed blocks. Cloud MinerU output is chunked by the regular chunker. |
 | Reindex concurrency | Directory imports use the base's `importConcurrency`; reindex jobs use the global value. |

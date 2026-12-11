@@ -592,9 +592,19 @@ That formula assumes 1024-dimensional float vectors. Quota pre-checks use the
 same chunk term and estimate chunks from characters, because `chunkSize` is a
 token budget: each chunk holds about `3.5 * chunkSize` characters, and the
 incoming source is charged as raw bytes plus extracted text (the byte count is
-the character proxy). The estimate also adds the 512-byte document row. It is
-not an exact SQLite file size; FTS indexes, WAL, raw files, and artifacts are
-separate.
+the character proxy). The estimate also adds the 512-byte document row. A path
+pre-scan charges only new or changed files (matching `sourcePath` +
+`fileSize`/`fileMtime` means unchanged), adds 512 bytes per new directory
+container, and sums a chunk ceiling per file. It is still only a fast reject.
+
+Actual quota enforcement runs before each document commit: the job's running
+total starts from `usageOverview(importedBy)` and is increased by the document's
+real raw bytes + source chars + `chunks * (1024 * 4 + 256)` + 512-byte row. If
+that exceeds the limit, the import answers 413 `storage_quota_exceeded` and the
+staged raw copy, chunks and placeholder row are removed. This is what catches a
+compressed DOCX/PDF: the file can be a few kilobytes while its extracted text
+and vectors are hundreds of kilobytes. The storage figure is still not an exact
+SQLite file size; FTS indexes, WAL, raw files, and artifacts are separate.
 
 Directory and path imports record the signed-in importer on every document they
 create. `usageOverview` charges those documents to the importer even when the
@@ -656,9 +666,10 @@ Use `null` to clear the limit. The value must be zero or a positive finite numbe
 Enforcement:
 
 - it applies when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns, and when a non-settings sync operator starts a server-side path import (the directory is pre-scanned before a job is registered);
-- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / (3.5 * chunkSize))`), and the 512-byte document row per file;
-- the used estimate is the same storage estimate shown in the usage dashboard;
-- the whole batch is checked before anything is added, and an over-limit request returns 413 `storage_quota_exceeded` with `This account's storage limit does not allow <n> more bytes`.
+- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / (3.5 * chunkSize))`), and the 512-byte document row per file; a path pre-scan charges only new/changed files, adds 512 bytes per new directory, and sums a per-file chunk ceiling;
+- the used value is the same storage estimate shown in the usage dashboard;
+- actual bytes are re-checked before every document commit: the job's running total starts at the importer's `usageOverview` storage and is charged with real raw bytes + source chars + chunk vectors + the row. A compressed DOCX/PDF that passes the estimate still returns 413 `storage_quota_exceeded` and has its staged raw copy, chunks and placeholder row removed;
+- the batch pre-check runs before anything is added; a queued upload's actual-bytes rejection happens in the background and removes the placeholder instead of leaving a charged, unsearchable row.
 
 The current check does not cover URL imports, administrator uploads, or SharePoint sync. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 
@@ -1212,7 +1223,7 @@ There are two HTTP surfaces:
 1. DSH Web Remote RPC at `/api/<namespace>/<method>`. This is how the browser drives sessions and prompts. It uses the DSH browser cookie minted from the startup token.
 2. The knowledge JSON API at `/knowledge/*`. It uses the DSH cookie for the page plus, in `local` or `ad` mode, the knowledge `dsh_kb_session` cookie.
 
-In `authMode: none`, the knowledge API needs no plugin cookie, but it is a trusted-local surface: every request must arrive from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port), which blocks DNS-rebinding pages. Non-GET requests also need `x-dsh-knowledge-management: 1`; the browser panel sends both, and a bare `curl` mutation must add the header explicitly (the examples above do).
+In `authMode: none`, the knowledge API needs no plugin cookie, but it is a trusted-local surface: every request must arrive from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port), which blocks DNS-rebinding pages. A same-host reverse proxy that keeps its external Host must rewrite it to a loopback name or list the exact `host[:port]` in `DSH_KNOWLEDGE_TRUSTED_HOSTS` (comma-separated). Non-GET requests also need `x-dsh-knowledge-management: 1`; the browser panel sends both, and a bare `curl` mutation must add the header explicitly (the examples above do).
 
 Get a DSH cookie from the startup URL with curl:
 
