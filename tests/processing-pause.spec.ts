@@ -200,6 +200,28 @@ describe('processing pause (service)', () => {
     expect(service.listDocuments(base.id)).toHaveLength(24)
   })
 
+  it('uses the selected base concurrency when reindexing independent documents', async () => {
+    const service = await mountService({ importConcurrency: 1 })
+    const base = await service.createBase({ name: 'parallel', config: { importConcurrency: 3 } })
+    for (let i = 0; i < 6; ++i) {
+      await service.addTextDocument({ baseId: base.id, title: 'item-' + i, content: 'content ' + i })
+    }
+    await service.waitForIdle()
+    const original = service.reindexDocument.bind(service)
+    let active = 0
+    let peak = 0
+    vi.spyOn(service, 'reindexDocument').mockImplementation(async id => {
+      peak = Math.max(peak, ++active)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        return await original(id)
+      } finally { active-- }
+    })
+    const started = await service.startReindexBase(base.id)
+    expect(await waitForJob(service, started.jobId)).toMatchObject({ imported: 6, errors: 0 })
+    expect(peak).toBe(3)
+  })
+
   it('resumes every remaining reindex root in place', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'reindex' })

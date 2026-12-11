@@ -5142,7 +5142,7 @@ export class KnowledgeService extends Service {
     const roots = damagedOnly ? selected.map(document => document.id) : this.outermostSelectedIds(selected.map(document => document.id))
     // Reindexing is I/O-and-parse bound more than embed bound on repaired
     // files; overlap independent roots the same way directory import does.
-    const concurrency = Math.max(1, Math.min(8, this.getConfig().importConcurrency ?? 2))
+    const concurrency = clampInt(this.getConfigFor(baseId).importConcurrency, 1, 8, 2)
     let cursor = 0
     const worker = async (): Promise<void> => {
       for (;;) {
