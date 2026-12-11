@@ -39,6 +39,7 @@ const REQUIRED_FILES = [
   'lib/knowledge/embed-process.mjs',
   'lib/knowledge/rerank-process.mjs',
   'lib/knowledge/pdf-parse-worker.mjs',
+  'lib/knowledge/citation-pdf-worker.mjs',
   'lib/knowledge/grep-worker.mjs',
   'lib/knowledge/lexical-worker.mjs',
   'lib/knowledge/sqlite-checkpoint.mjs',

@@ -69,6 +69,7 @@ export function renderKnowledgeEvidence(value: DocumentEvidence): string {
 export function renderKnowledgeReadResult(value: {
   documentId?: string
   title: string
+  approximate?: boolean
   totalChars?: number
   charStart?: number
   charEnd?: number
@@ -77,6 +78,7 @@ export function renderKnowledgeReadResult(value: {
   totalMatches?: number
   matches?: Array<{ line: number; charStart?: number; charEnd?: number; snippet: string }>
 }): string {
+  if (value.approximate) return 'Saved passage view. Positions refer to this view because the original text is unavailable.\n' + renderKnowledgeReadResult({ ...value, approximate: false })
   if (value.matches !== undefined) {
     if (value.matches.length === 0) return ensureWellFormed(`no matches in "${value.title}" (total ${value.totalMatches ?? 0})`)
     const first = value.matches[0]

@@ -231,6 +231,7 @@ function TextDocument({ target, title, revision, reload }: {
     <section style={{ display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minHeight: 0 }}>
       <header className="kb-original-bar">
         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{first?.title ?? title ?? 'Source'}</strong>
+        {first?.approximate && <span>Saved passages · original text positions unavailable</span>}
         {focus && <button type="button" onClick={back}>Return to citation</button>}
         {loading && <span role="status">Loading text…</span>}
         <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>

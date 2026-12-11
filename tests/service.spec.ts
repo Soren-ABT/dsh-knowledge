@@ -702,6 +702,25 @@ describe('KnowledgeService', () => {
     expect(window.text.slice(window.focus!.start, window.focus!.end)).toBe('unique paragraph')
   })
 
+  it('recovers original text and citation offsets from the matched artifact when stored passages overlap', async () => {
+    const service = await mountService(), base = await service.createBase({name: 'restored'})
+    const source = 'First chapter. Common boundary. Last chapter has a measured answer.'
+    const doc = await service.addFileDocument({ baseId: base.id, fileName: 'chapters.md', contentBase64: Buffer.from(source).toString('base64') })
+    await service.waitForIdle()
+    const store = (service as unknown as { store: Store }).store, row = store.getDocument(doc.id)!
+    expect(row.processing).toBeDefined()
+    await store.putDocument({ ...row, rawText: undefined, rawFilePath: undefined })
+    await store.putChunks([{ id: 'begin', baseId: base.id, docId: doc.id, index: 0, text: 'First chapter. Common boundary.' },
+      { id: 'end', baseId: base.id, docId: doc.id, index: 1, text: 'Common boundary. Last chapter has a measured answer.' }])
+    const read = await service.readDocumentText(doc.id)
+    expect(read.content).toBe(source)
+    expect(read.approximate).toBeUndefined()
+    const view = await service.getCitationText(doc.id, {chunkId: 'end', quote: 'measured answer'})
+    expect(view.focus?.start).toBe(source.indexOf('measured answer'))
+    await service.reindexDocument(doc.id, {mode:'reparse'})
+    expect(store.getDocument(doc.id)?.rawText).toBe(source)
+  })
+
   it('reads a bounded context window by a stable chunk anchor', async () => {
     const service = await mountService()
     const base = await service.createBase({
@@ -1400,7 +1419,7 @@ describe('KnowledgeService', () => {
     const base = await service.createBase({ name: 'read' })
     const doc = await service.addTextDocument({ baseId: base.id, title: 'r', content: 'the quick brown fox\njumps over the lazy dog' })
 
-    const slice = service.readDocumentText(doc.id, 4, 9)
+    const slice = await service.readDocumentText(doc.id, 4, 9)
     expect(slice.content).toBe('quick')
     expect(slice.truncated).toBe(true)
     expect(slice.totalChars).toBeGreaterThan(9)

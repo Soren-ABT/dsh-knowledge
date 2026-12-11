@@ -1,4 +1,5 @@
 import { namedSourceGrant, type SourceEvidence, type SourceGrant } from './source-grant.js'
+import { passageText, type PassageText } from './passage-text.js'
 import { withSourceRequestGuard } from './net.js'
 /**
  * The host knowledge service (`ctx.knowledge`): durable bases/documents/chunks
@@ -79,6 +80,7 @@ import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources } from './shared-work.js'
+import { PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { CitationLineIndex, citationTextWindow, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
@@ -618,11 +620,12 @@ export class KnowledgeService extends Service {
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
   private readonly omittedChunks = new Map<string, Set<string>>()
   /** View-time PDF page caches; ingestion never touches these. */
-  private readonly citationTextSources = new Map<string, { at: number; header: DocumentHeader; text: string; revision: string }>()
+  private readonly citationTextSources = new Map<string, { at: number; header: DocumentHeader; text: string; approximate?: true; revision: string }>()
   private readonly citationLines = new Map<string, CitationLineIndex>()
   private readonly citationPageTexts = new Map<string, { at: number; page: PdfPageText & { pageCount: number } }>()
   private readonly citationPageImages = new Map<string, { at: number; image: PdfPageImage }>()
-  private readonly citationPageTextPending = new Map<string, Promise<(PdfPageText & { pageCount: number }) | undefined>>()
+  private readonly pdfViewWorkers = new PdfViewWorkers()
+  private readonly citationTextBatches = new SharedResources<Array<(PdfPageText & { pageCount: number }) | undefined>>()
   private readonly citationImagePending = new SharedResources<PdfPageImage | undefined>()
   // Cache the recognized page, not a chunk-specific highlight: two chunks on
   // the same scanned page must not inherit each other's boxes.
@@ -1183,6 +1186,7 @@ export class KnowledgeService extends Service {
       this.storageError = error instanceof Error ? error : new Error(String(error))
       this.ctx.logger.error(`knowledge: ${this.storageError.message}`)
     }
+    this.ctx.effect(() => () => this.pdfViewWorkers.close(), 'knowledge: stop PDF viewer workers')
     const store = this.store
     const nonce = process.env.DSH_KNOWLEDGE_BENCHMARK_NONCE
     if (store?.raw && nonce && /^[0-9a-f]{64}$/.test(nonce)) {
@@ -2351,7 +2355,7 @@ export class KnowledgeService extends Service {
           await this.processingGate.wait(base.id, signal)
           await authorize([header])
           const doc = store.getDocument(header.id)!
-          const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
+          const text = await this.rebuildText(doc)
           if (!text.trim() || (doc.incomplete && !doc.rawText) || doc.processing?.completeness === 'partial') {
             failures.push(`${doc.title}: source is empty or incomplete`)
             continue
@@ -5147,7 +5151,7 @@ export class KnowledgeService extends Service {
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
           ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined
-        rebuilt = { text: parsed?.text ?? document.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false)),
+        rebuilt = { text: parsed?.text ?? await this.rebuildText(document),
           ...(parsed !== undefined && document.processing !== undefined ? { processed: { text: parsed.text, parsed, processing: { ...document.processing, reused: true } } } : {}),
         }
       } else {
@@ -5523,9 +5527,7 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
       }
     }
-    const text = document.rawText?.trim()
-      ? document.rawText
-      : reconstructFromChunks(this.requireStore().listChunksByDoc(document.id))
+    const text = await this.rebuildText(document)
     if (text.trim().length === 0) {
       const detail = sourceFailures.length > 0
         ? sourceFailures.join('; ')
@@ -7325,7 +7327,8 @@ export class KnowledgeService extends Service {
         owner.throwIfAborted()
         if (!raw || !isPdfBytes(raw.bytes)) return { value: undefined, release }
         let pageCount: number
-        try { pageCount = await pdfPageCount(raw.bytes) } catch { return { value: undefined, release } }
+        raw.bytes = sharePdfBytes(raw.bytes)
+        try { pageCount = await pdfPageCount(raw.bytes, owner, this.pdfViewWorkers) } catch { owner.throwIfAborted(); return { value: undefined, release } }
         owner.throwIfAborted()
         this.assertCitationRevision(id, revision)
         const source = { at: Date.now(), bytes: raw.bytes, pageCount }
@@ -7337,7 +7340,22 @@ export class KnowledgeService extends Service {
 
   /** The viewer walks neighboring windows of one immutable publication.
    * Limit the combined source strings independently of the document-row LRU. */
-  private citationTextSource(header: DocumentHeader): { text: string; revision: string } {
+  private async storedText(doc: KnowledgeDocument): Promise<PassageText> {
+    if (doc.rawText !== undefined) return { text: doc.rawText }
+    if (doc.processing) {
+      const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
+      if (parsed && (!doc.contentHash || sha256(parsed.text) === doc.contentHash)) return { text: parsed.text }
+    }
+    return passageText(this.requireStore().listChunksByDoc(doc.id, undefined, 0, false), doc.contentHash)
+  }
+
+  private async rebuildText(doc: KnowledgeDocument): Promise<string> {
+    const source = await this.storedText(doc)
+    if (source.approximate) throw new Error('Only saved passages are available. Restore the original or its matching parsed artifact to rebuild this document.')
+    return source.text
+  }
+
+  private async citationTextSource(header: DocumentHeader): Promise<PassageText & { revision: string }> {
     const store = this.requireStore()
     const prune = () => pruneBoundedCache(this.citationTextSources, entry => entry.text.length * 2 + 256,
       { maxEntries: 8, maxBytes: 256 * 1024 * 1024, ttlMs: 120_000 })
@@ -7349,17 +7367,25 @@ export class KnowledgeService extends Service {
     }
     const doc = store.getDocument(header.id)
     if (!doc) throw new NotFoundError('document not found')
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id, undefined, 0, false))
+    const source = await this.storedText(doc)
     const current = documentHeaderById(store, doc.id)
     if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
-    const entry = { at: Date.now(), header: current, text, revision: citationRevision(doc) }
+    const published = citationRevision(doc)
+    const revision = doc.rawText === undefined
+      ? sha256(JSON.stringify([published, source.approximate === true, sha256(source.text)])) : published
+    const entry = { at: Date.now(), header: current, ...source, revision }
     this.citationTextSources.set(doc.id, entry)
     prune()
     return entry
   }
 
   private citationHeaderRevision(header: DocumentHeader): string {
-    return !header.contentHash && header.hasRawText ? this.citationTextSource(header).revision : citationRevision(header)
+    if (!header.contentHash && header.hasRawText) {
+      const prior = this.citationTextSources.get(header.id)
+      if (prior?.header === header) return prior.revision
+      return citationRevision(this.requireStore().getDocument(header.id) ?? header)
+    }
+    return citationRevision(header)
   }
 
   async getCitationText(documentId: string, options: {
@@ -7368,7 +7394,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
     if (!doc) throw new NotFoundError('document not found')
-    const { text: source, revision } = this.citationTextSource(doc)
+    const { text: source, revision, approximate } = await this.citationTextSource(doc)
     const { before, after, chunkId, quote } = options
     const adjacent = before !== undefined || after !== undefined
     const offset = before ?? after
@@ -7384,7 +7410,8 @@ export class KnowledgeService extends Service {
       if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
           const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
-          this.assertCitationRevision(documentId, revision)
+          const current = documentHeaderById(store, documentId)
+          if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
       } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
@@ -7394,7 +7421,7 @@ export class KnowledgeService extends Service {
     this.citationLines.delete(key)
     this.citationLines.set(key, index)
     if (this.citationLines.size > 64) this.citationLines.delete(this.citationLines.keys().next().value!)
-    return citationTextWindow(source, revision, doc.fileName ?? doc.title, { before, after, focus }, index)
+    return { ...citationTextWindow(source, revision, doc.fileName ?? doc.title, { before, after, focus }, index), ...(approximate && { approximate }) }
   }
 
   private assertCitationRevision(documentId: string, revision: string): void {
@@ -7418,7 +7445,7 @@ export class KnowledgeService extends Service {
       this.withCitationPdf(documentId, revision, owner, async source => {
         if (!source || !validPageIndex(pageIndex, source.pageCount)) return undefined
         let page: PdfPageImage
-        try { page = await renderPdfPage(source.bytes, pageIndex, owner) } catch (error) {
+        try { page = await renderPdfPage(source.bytes, pageIndex, owner, this.pdfViewWorkers) } catch (error) {
           owner.throwIfAborted()
           this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
           return undefined
@@ -7481,52 +7508,31 @@ export class KnowledgeService extends Service {
         signal?.throwIfAborted()
         const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
         const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
-        const pendingFor = new Array<Promise<(PdfPageText & { pageCount: number }) | undefined> | undefined>(pages.length)
-        const missing = new Map<number, number[]>()
-        for (let index = 0; index < pages.length; index += 1) {
-          const page = pages[index]!
-          const cached = this.citationPageTexts.get(keyOf(page))
-          if (cached !== undefined) { cached.at = Date.now(); results[index] = cached.page; continue }
-          const pending = this.citationPageTextPending.get(keyOf(page))
-          if (pending !== undefined) {
-            // A page another request already failed to load must resolve to
-            // undefined here, never reject this citation view into an HTTP 500.
-            pendingFor[index] = pending.then(value => value, () => undefined)
-            continue
-          }
-          const slots = missing.get(page)
-          if (slots === undefined) missing.set(page, [index])
-          else slots.push(index)
-        }
-        if (missing.size > 0) {
-          const unique = [...missing.keys()]
-          const unavailable = (error?: unknown): Array<undefined> => {
-            if (error !== undefined) {
-              this.ctx.logger.warn(`knowledge: page text failed for ${documentId} pages ${unique.join(',')}: ${error instanceof Error ? error.message : String(error)}`)
-            }
+        const unique = [...new Set(pages.filter(page => !this.citationPageTexts.has(keyOf(page))))].sort((a, b) => a - b)
+        const loaded = unique.length ? await this.citationTextBatches.run(keyOf(unique[0]!) + '/' + unique.join(','), signal, async owner => {
+          try {
+            const values = await readPdfPagesText(raw.bytes, unique, owner, this.pdfViewWorkers)
+            owner.throwIfAborted()
+            this.assertCitationRevision(documentId, revision)
+            unique.forEach((page, i) => {
+              const text = values[i]
+              if (text) this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
+            })
+            this.pruneCitationTexts()
+            return values
+          } catch {
+            owner.throwIfAborted()
+            this.ctx.logger.warn('knowledge: PDF page text unavailable')
             return unique.map(() => undefined)
           }
-          const batch = Promise.resolve().then(() => readPdfPagesText(raw.bytes, unique)).then(loaded => loaded, error => unavailable(error))
-          unique.forEach((page, index) => {
-            const promise = batch.then(loaded => loaded[index])
-            this.citationPageTextPending.set(keyOf(page), promise)
-            const observed = promise.finally(() => {
-              if (this.citationPageTextPending.get(keyOf(page)) === promise) this.citationPageTextPending.delete(keyOf(page))
-            })
-            void observed.catch(() => undefined)
-            for (const slot of missing.get(page)!) pendingFor[slot] = promise
-          })
-          const loaded = await batch
-          unique.forEach((page, index) => {
-            const text = loaded[index]
-            if (text === undefined) return
-            this.citationPageTexts.set(keyOf(page), { at: Date.now(), page: text })
-          })
-          this.pruneCitationTexts()
-        }
-        const resolved = await Promise.all(pendingFor.map(promise => promise ?? Promise.resolve(undefined)))
+        }) : []
         signal?.throwIfAborted()
-        return pages.map((_page, index) => results[index] ?? resolved[index])
+        for (const [i, page] of pages.entries()) {
+          const cached = this.citationPageTexts.get(keyOf(page))
+          if (cached) { cached.at = Date.now(); results[i] = cached.page }
+          else results[i] = loaded[unique.indexOf(page)]
+        }
+        return results
       }
       const requested = pageIndex !== undefined || validPageIndex(initialPage, raw.pageCount) ? initialPage : 0
       const first = (await loadMany([requested]))[0]
@@ -7816,11 +7822,12 @@ export class KnowledgeService extends Service {
    */
   citationFor(hit: SearchHit): OriginalSourceCitation | undefined {
     if (this.store === undefined) return undefined
-    return originalCitationFor(hit, this.store.getDocument(hit.docId), this.citationOrigin())
+    return originalCitationFor(hit, documentHeaderById(this.store, hit.docId), this.citationOrigin())
   }
 
   /** Read one document's source text as a `[charStart, charEnd)` slice (kb_read read mode). */
-  readDocumentText(id: string, charStart?: number, charEnd?: number): {
+  async readDocumentText(id: string, charStart?: number, charEnd?: number): Promise<{
+    approximate?: true
     id: string
     baseId: string
     title: string
@@ -7830,11 +7837,12 @@ export class KnowledgeService extends Service {
     charEnd: number
     content: string
     truncated: boolean
-  } {
+  }> {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false))
+    const { text, approximate } = await this.storedText(doc)
+    if (!samePublication(doc, documentHeaderById(store, id))) throw new ConflictError('The document changed during this read')
     const total = text.length
     const rawStart = clampInt(charStart ?? 0, 0, total, 0)
     const start = snapSliceStart(text, rawStart)
@@ -7848,7 +7856,7 @@ export class KnowledgeService extends Service {
       baseId: doc.baseId,
       title: doc.title,
       sourceType: doc.sourceType,
-      totalChars: total,
+      totalChars: total, ...(approximate && { approximate }),
       charStart: start,
       charEnd: end,
       content: text.slice(start, end),
@@ -7863,10 +7871,11 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, 0, false))
+    const { text, approximate } = await this.storedText(doc)
     const cap = clampInt(maxMatches ?? 50, 1, 200, 50)
     const scan = await documentGrep(text, pattern, ignoreCase, cap, this.shutdown.signal)
-    return { id: doc.id, baseId: doc.baseId, title: doc.title, ...scan }
+    if (!samePublication(doc, documentHeaderById(store, id))) throw new ConflictError('The document changed during this read')
+    return { id: doc.id, baseId: doc.baseId, title: doc.title, ...scan, ...(approximate && { approximate }) }
   }
 
   // ── statistics ────────────────────────────────────────────────────────────
@@ -9531,13 +9540,7 @@ function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
 }
 
-function reconstructFromChunks(chunks: KnowledgeChunk[]): string {
-  return chunks
-    .slice()
-    .sort((a, b) => a.index - b.index)
-    .map(chunk => chunk.text)
-    .join('\n\n')
-}
+
 
 /**
  * Clamp a caller-supplied `rawTextLimit` to `[0, MAX_RAW_TEXT_LIMIT]`.

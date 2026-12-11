@@ -316,6 +316,7 @@ export function registerDocumentTools(ctx: Context): void {
           documentId: { type: 'string', required: true },
           title: { type: 'string', required: true },
           totalChars: { type: 'number' },
+          approximate: { type: 'boolean' },
           charStart: { type: 'number' },
           charEnd: { type: 'number' },
           content: { type: 'string' },
@@ -346,10 +347,13 @@ export function registerDocumentTools(ctx: Context): void {
         const guard = knowledge.documentReadGuard(args.documentId)
         const result = await knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
         if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
-        return { documentId: result.id, title: result.title, totalMatches: result.totalMatches, matches: result.matches }
+        return { documentId: result.id, title: result.title, ...(result.approximate && { approximate: true }), totalMatches: result.totalMatches, matches: result.matches }
       }
-      const result = knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
+      const guard = knowledge.documentReadGuard(args.documentId)
+      const result = await knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
+      if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
       return {
+        ...(result.approximate && { approximate: true }),
         documentId: result.id,
         title: result.title,
         totalChars: result.totalChars,

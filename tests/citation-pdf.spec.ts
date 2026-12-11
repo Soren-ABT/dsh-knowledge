@@ -1,3 +1,4 @@
+import { PdfViewWorkers } from '../src/knowledge/pdf-view-workers.js'
 import { parseDocumentBuffer, disposePdfParseWorker } from '../src/knowledge/parse.js'
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -7,6 +8,21 @@ import { citationRasterScale, isPdfBytes, matchCitation, pdfPageCount, readPdfPa
 const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
 
 describe('citation PDF matching', () => {
+  it('keeps the host event loop responsive and retires a cancelled page worker', async () => {
+    const pool = new PdfViewWorkers(), controller = new AbortController()
+    const drawing = '0 0 300 400 re f\n'.repeat(30000)
+    const bytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>> endobj\n4 0 obj <</Length ' + drawing.length + '>>stream\n' + drawing + 'endstream\nendobj\ntrailer <</Root 1 0 R>>\n%%EOF')
+    try {
+      expect(await pdfPageCount(bytes, undefined, pool)).toBe(1)
+      const rendering = renderPdfPage(bytes, 0, controller.signal, pool)
+      const rejected = expect(rendering).rejects.toMatchObject({ name: 'AbortError' })
+      await new Promise<void>(resolve => setTimeout(resolve, 10))
+      controller.abort()
+      await rejected
+      expect(await pdfPageCount(bytes, undefined, pool)).toBe(1)
+    } finally { await pool.close() }
+  })
+
   it('bounds both pixel area and sides for extreme sizes and aspect ratios', () => {
     for (const [w, h] of [[1e9, 1e9], [1, 1e9], [1e9, 2], [9200, 10400]]) {
       const scale = citationRasterScale(w, h)

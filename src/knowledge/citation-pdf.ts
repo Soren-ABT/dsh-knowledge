@@ -1,6 +1,7 @@
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
-import { Capacity } from './shared-work.js'
+import { PdfViewWorkers } from './pdf-view-workers.js'
+export { citationRasterScale } from './citation-raster.mjs'
 /**
  * PDF page rendering and citation-box matching for the original-document
  * viewer. Runs at view time only: ingestion never calls this module, so the
@@ -37,61 +38,10 @@ export interface PdfPageImage {
   readonly pageCount: number
 }
 
-/* mupdf is ESM with top-level await, so it must be imported dynamically. The
- * package has no bundled TypeScript types here, hence the narrow local shapes. */
-type MupdfModule = {
-  Document: { openDocument(bytes: Uint8Array, magic: string): MupdfDocument }
-  Matrix: { scale(x: number, y: number): unknown }
-  ColorSpace: { DeviceRGB: unknown }
-}
-type MupdfDocument = {
-  countPages(): number
-  loadPage(index: number): MupdfPage
-  destroy?(): void
-}
-type MupdfPage = {
-  getBounds(): number[] | { x: number; y: number; w: number; h: number }
-  toStructuredText(options: string): { asJSON(): string; destroy?(): void }
-  toPixmap(matrix: unknown, colorspace: unknown, alpha: boolean): { getWidth(): number; getHeight(): number; asPNG(): Uint8Array; destroy?(): void }
-  destroy?(): void
-}
-
-let modulePromise: Promise<MupdfModule> | undefined
-function mupdf(): Promise<MupdfModule> {
-  modulePromise ??= import('mupdf') as unknown as Promise<MupdfModule>
-  return modulePromise
-}
+const standalone = new PdfViewWorkers()
 
 function normalized(text: string): string {
   return text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
-}
-
-function boundsOf(page: MupdfPage): { x: number; y: number; w: number; h: number } {
-  const raw = page.getBounds()
-  if (Array.isArray(raw)) {
-    const [x0, y0, x1, y1] = raw
-    return { x: x0 ?? 0, y: y0 ?? 0, w: (x1 ?? 0) - (x0 ?? 0), h: (y1 ?? 0) - (y0 ?? 0) }
-  }
-  return { x: raw.x, y: raw.y, w: raw.w, h: raw.h }
-}
-
-function linesOf(page: MupdfPage): PdfTextLine[] {
-  const structured = page.toStructuredText('preserve-whitespace')
-  let json: string
-  try { json = structured.asJSON() } finally { structured.destroy?.() }
-  const parsed = JSON.parse(json) as {
-    blocks?: Array<{ lines?: Array<{ text?: string; bbox?: { x: number; y: number; w: number; h: number } }> }>
-  }
-  const lines: PdfTextLine[] = []
-  for (const block of parsed.blocks ?? []) {
-    for (const line of block.lines ?? []) {
-      const text = line.text ?? ''
-      const bbox = line.bbox
-      if (text.length === 0 || bbox === undefined) continue
-      lines.push({ text, x: bbox.x, y: bbox.y, w: bbox.w, h: bbox.h })
-    }
-  }
-  return lines
 }
 
 /** True when a zero-based page index names a page this document has. */
@@ -99,124 +49,17 @@ export function validPageIndex(pageIndex: number, pageCount: number): boolean {
   return Number.isInteger(pageIndex) && pageIndex >= 0 && pageIndex < pageCount
 }
 
-/** Page count without rasterizing or extracting text. */
-export async function pdfPageCount(bytes: Uint8Array): Promise<number> {
-  const lib = await mupdf()
-  const doc = lib.Document.openDocument(bytes, 'application/pdf')
-  try {
-    return doc.countPages()
-  } finally {
-    doc.destroy?.()
-  }
+export function pdfPageCount(bytes: Uint8Array, signal?: AbortSignal, workers = standalone): Promise<number> {
+  return workers.run('count', bytes, [], signal)
 }
-
-/** Read one page's text layer without rasterizing it. */
-export async function readPdfPageText(bytes: Uint8Array, pageIndex: number): Promise<PdfPageText & { pageCount: number }> {
-  const lib = await mupdf()
-  let doc: ReturnType<typeof lib.Document.openDocument> | undefined
-  let page: ReturnType<NonNullable<typeof doc>['loadPage']> | undefined
-  try {
-    doc = lib.Document.openDocument(bytes, 'application/pdf')
-    const pageCount = doc.countPages()
-    const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
-    page = doc.loadPage(index)
-    const bounds = boundsOf(page)
-    // Structured-text boxes are in page space; translate to the page's own
-    // origin so the renderer (which crops to that origin) and the overlay use
-    // one coordinate system.
-    const lines = linesOf(page).map(line => ({
-      ...line,
-      x: line.x - bounds.x,
-      y: line.y - bounds.y,
-    }))
-    return { width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount }
-  } finally {
-    page?.destroy?.()
-    doc?.destroy?.()
-  }
+export function readPdfPageText(bytes: Uint8Array, page: number, signal?: AbortSignal, workers = standalone): Promise<PdfPageText & { pageCount: number }> {
+  return workers.run('text', bytes, [page], signal)
 }
-
-/** Read several pages from one parsed document (one open per request). */
-export async function readPdfPagesText(bytes: Uint8Array, pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> {
-  const lib = await mupdf()
-  let doc: ReturnType<typeof lib.Document.openDocument> | undefined
-  const results: Array<(PdfPageText & { pageCount: number }) | undefined> = []
-  try {
-    try {
-      doc = lib.Document.openDocument(bytes, 'application/pdf')
-    } catch {
-      return pages.map(() => undefined)
-    }
-    const pageCount = doc.countPages()
-    for (const requested of pages) {
-      const index = Math.max(0, Math.min(pageCount - 1, requested))
-      let page: ReturnType<NonNullable<typeof doc>['loadPage']> | undefined
-      try {
-        page = doc.loadPage(index)
-        const bounds = boundsOf(page)
-        const lines = linesOf(page).map(line => ({ ...line, x: line.x - bounds.x, y: line.y - bounds.y }))
-        results.push({ width: bounds.w, height: bounds.h, lines, text: lines.map(line => line.text).join('\n'), pageCount })
-      } catch {
-        // One corrupt page must not abandon the rest of the scan.
-        results.push(undefined)
-      } finally {
-        page?.destroy?.()
-      }
-    }
-    return results
-  } finally {
-    doc?.destroy?.()
-  }
+export function readPdfPagesText(bytes: Uint8Array, pages: readonly number[], signal?: AbortSignal, workers = standalone): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> {
+  return workers.run('texts', bytes, pages, signal)
 }
-
-/** Render one page at 1.5x for the sidebar image. */
-const renderSlots = new Capacity(2, 8, () => new Error('too many page renders queued (8); try again when a page finishes'))
-
-export async function renderPdfPage(bytes: Uint8Array, pageIndex: number, signal?: AbortSignal): Promise<PdfPageImage> {
-  const release = await renderSlots.acquire(1, signal)
-  try {
-    signal?.throwIfAborted()
-    return await renderPdfPageUnlocked(bytes, pageIndex)
-  } finally { release() }
-}
-
-const MAX_PAGE_PIXELS = 12_000_000
-const MAX_PAGE_EDGE = 16_384
-
-/** Allow for device-space rounding at both ends of a translated MediaBox. */
-export function citationRasterScale(w: number, h: number): number {
-  if (![w, h].every(n => n > 0 && Number.isFinite(n))) throw new Error('Invalid PDF page bounds')
-  let scale = Math.min(1.5, (MAX_PAGE_EDGE - 2) / Math.max(w, h), Math.sqrt(MAX_PAGE_PIXELS / w / h))
-  if (!(scale > 0)) throw new Error('PDF page bounds exceed raster limits')
-  while ((Math.ceil(w * scale) + 1) * (Math.ceil(h * scale) + 1) > MAX_PAGE_PIXELS) scale *= 0.999
-  return scale
-}
-
-async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
-  const lib = await mupdf()
-  let doc: ReturnType<typeof lib.Document.openDocument> | undefined
-  let page: ReturnType<NonNullable<typeof doc>['loadPage']> | undefined
-  try {
-    doc = lib.Document.openDocument(bytes, 'application/pdf')
-    const pageCount = doc.countPages()
-    const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
-    page = doc.loadPage(index)
-    const bounds = boundsOf(page)
-    const scale = citationRasterScale(bounds.w, bounds.h)
-    const pixmap = page.toPixmap(lib.Matrix.scale(scale, scale), lib.ColorSpace.DeviceRGB, false)
-    try {
-      const width = pixmap.getWidth(), height = pixmap.getHeight()
-      if (width < 1 || height < 1 || Math.max(width, height) > MAX_PAGE_EDGE || width * height > MAX_PAGE_PIXELS) {
-        throw new Error('PDF raster dimensions exceed limits')
-      }
-      return { width, height, png: pixmap.asPNG(), pageCount }
-    } finally {
-      pixmap.destroy?.()
-    }
-  } finally {
-    page?.destroy?.()
-    doc?.destroy?.()
-  }
+export function renderPdfPage(bytes: Uint8Array, page: number, signal?: AbortSignal, workers = standalone): Promise<PdfPageImage> {
+  return workers.run('render', bytes, [page], signal)
 }
 
 function lineRect(line: PdfTextLine, page: PdfPageText): CitationRect | undefined {

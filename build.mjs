@@ -92,6 +92,7 @@ const hostEntries = [
   // escalates to a host-level unhandled rejection on every scanned/corrupt PDF.
   // Plain .mjs on purpose: a worker thread is started by Node's own loader, so
   // the same relative URL has to resolve in src/ (tests) and lib/ (runtime).
+  ['src/knowledge/citation-pdf-worker.mjs', 'lib/knowledge/citation-pdf-worker.mjs'],
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
 ]
 
