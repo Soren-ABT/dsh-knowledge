@@ -909,6 +909,8 @@ An empty policy denies every AD sign-in. An unreadable policy file also fails in
 
 ### 5.4 SMB base coordinates
 
+When an import under your domain account resumes after Pause all, Knowledge verifies that you can still read the same file contents. If the file changed or your access was removed, it stops before sending more content to a processor or publishing it.
+
 A directory or folder base opts into per-user checks by carrying `config.smb`:
 
 ```json

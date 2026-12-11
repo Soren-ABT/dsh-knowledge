@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Recheck delegated SMB file and digest permissions after pause, before a new provider request and before publication. Recovery can inspect a staged source without loading all its vectors.
+- Checkpoint large SQLite write-ahead logs on a short-lived worker. Pause drains scheduled maintenance and shutdown retains its final synchronous checkpoint.
+
 - Pause now waits for admitted document writes to finish. An upload, restore, or rebuild waiting on authorization checks again after resume.
 - The document panel and keyword search remain available when local model files change or disappear. Local dimension checks use the model selected for the probe.
 - Model moves flush files and directory entries before retiring originals. If the filesystem cannot flush its directories, the move keeps the original files.

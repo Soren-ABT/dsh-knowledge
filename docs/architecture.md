@@ -18,9 +18,11 @@ There are separate limits on source bytes, active parsers, documents in progress
 
 The processing gate in `src/knowledge/processing-gate.ts` coordinates pause, active attempts and resumed work. The plugin releases its local inference workers while paused. An already submitted request to an external system may have its own execution and cancellation rules. The pipeline panel shows the state of this profile. It does not describe unrelated work on the same device.
 
+During an import, SQLite periodically copies committed log pages into the database using a short-lived maintenance connection. Readers can keep their snapshots while the copy takes place. Pause waits for an admitted copy and suspends the timer. Closing the store still requests a final synchronous checkpoint. Recovery can inspect a staged document’s identity and source without decoding its passage vectors.
+
 The domain holds base definitions and profile settings. SQLite holds searchable documents, passages, vectors, and publication journals. The raw store holds copies of original bytes. The artifact store holds parsed revisions. Resume records hold the intent to continue certain jobs. Losing one of those components has different consequences from losing another. Back up the set together. The [durability notes](durability.md) explain the difference between recovering a committed generation and rebuilding from a source.
 
-An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
+An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. A delegated file import binds the captured bytes to the account, path and digest. Before processing resumes or a check ages past one minute, the plugin renews the file evidence before dispatching work. It checks the evidence again when publishing. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
 
 ## Release checks
 

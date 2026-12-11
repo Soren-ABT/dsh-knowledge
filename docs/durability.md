@@ -20,7 +20,7 @@ transaction (`publishDocumentGeneration`). A document cannot be marked ready
 before its passages exist, and a published chunk cannot exist without its
 document row. SQLite publishes the passages and any completed vectors together
 with the document. Startup replays a pending journal acknowledgement after a
-commit and can resume an interrupted generation from staged work. A completed
+commit and can resume an interrupted generation from staged work. Reading a staged source or checking an artifact reference does not load that generation’s passage vectors. A completed
 lexical-only document may legitimately have no vectors.
 
 A reindex commits with an optimistic check on the document's `updatedAt`.
@@ -95,9 +95,9 @@ the same 257,601 chunks and 4,585 documents as the live base at that moment.
 
 ## Disk writes
 
-Idle stores do not write. The 30-second timer only checkpoints when the WAL has
-more than 64 MiB of committed pages; `wal_autocheckpoint` is off so checkpoints
-happen in one batch instead of every 32 MiB.
+An idle store starts no maintenance worker. Every 30 seconds, an active store checks whether its write-ahead log is at least 64 MiB. If so, a worker copies pages that are safe to checkpoint. It tries to truncate the log once the copy is complete. A reader holding an older snapshot can keep pages in the log until a later pass. Reserve disk space above the threshold during heavy writes. Pause waits for an admitted pass and suspends scheduled maintenance. Forced maintenance and shutdown still request a synchronous checkpoint.
+
+On a copy of a 394 MiB store, two reversed trials updated 9,216 existing 1,024-dimensional vectors per run and included a final checkpoint. The background copy and drain reached 14,741 and 19,568 updates per second. Synchronous truncation reached 8,948 and 11,500. The 95th-percentile transaction took 3.7–6.0 ms with background maintenance and 32.4–35.5 ms with synchronous truncation. The peak temporary log grew from 9.3 to 111 MiB in this stress test. All four runs ended with an empty log and the same sampled vector digest. This isolates storage work and does not measure documents per minute.
 
 Measured on 2026-12-08 during a damaged-document rebuild (`/proc/<pid>/io`,
 `write_bytes` delta, `documentCount` 5,695):
