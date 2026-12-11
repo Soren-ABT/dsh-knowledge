@@ -9,8 +9,11 @@
  *
  * The store also owns the resume lock. Two processes sharing one DSH_HOME must
  * not import the same tree twice; the lock is keyed by store identity and is
- * considered stale when its owner PID is gone (same host) or it is older than a
- * day (another host, where PID checks are meaningless).
+ * considered stale when its owner process is gone (same host) or it is older
+ * than a day (another host, where PID checks are meaningless). A live PID alone
+ * is not proof of ownership: the OS reuses PIDs, so lock records also carry the
+ * process start identity (Linux `/proc/<pid>/stat` starttime) and a lock is only
+ * live while that identity matches the current process behind the PID.
  * @module dsh-knowledge/knowledge/import-resume
  */
 
@@ -72,6 +75,30 @@ const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 export interface ResumeLock {
   release(): Promise<void>
+}
+
+/**
+ * Start-time identity of a process: field 22 (`starttime`, in clock ticks since
+ * boot) of `/proc/<pid>/stat` on Linux. The PID alone can be reused by a live
+ * process after a crash, so a lock written by the dead owner would otherwise
+ * never be reclaimed. Returns undefined where `/proc` is unavailable (macOS,
+ * Windows) or the process is gone; those hosts keep the PID/age fallbacks.
+ */
+export async function processStartIdentity(pid: number): Promise<string | undefined> {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined
+  let stat: string
+  try {
+    stat = await readFile(`/proc/${pid}/stat`, 'utf8')
+  } catch {
+    return undefined
+  }
+  // `comm` (field 2) may contain spaces and parentheses, so split after the
+  // final `)`. The next field is state (field 3); starttime is field 22.
+  const end = stat.lastIndexOf(')')
+  if (end < 0) return undefined
+  const fields = stat.slice(end + 2).trim().split(/\s+/)
+  const starttime = fields[19]
+  return starttime !== undefined && /^\d+$/.test(starttime) ? starttime : undefined
 }
 
 interface LockSnapshot {
@@ -293,8 +320,8 @@ export class DirectoryImportResumeStore {
 
   /**
    * Acquire the per-store resume lock. Returns `undefined` when another live
-   * process owns it; a lock from a dead PID (same host) or one older than a
-   * day is reclaimed.
+   * process owns it; a lock from a dead or recycled PID (same host) or one
+   * older than a day is reclaimed.
    *
    * Reclamation is a compare-and-swap, not read-then-`rm`: the stale file is
    * renamed to a unique tombstone and its inode + bytes are re-checked against
@@ -306,6 +333,7 @@ export class DirectoryImportResumeStore {
   async acquireLock(): Promise<ResumeLock | undefined> {
     await this.ensureDirectory()
     const file = this.lockPath()
+    const startId = await processStartIdentity(process.pid)
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const token = randomUUID()
       let handle: FileHandle | undefined
@@ -314,6 +342,7 @@ export class DirectoryImportResumeStore {
         await handle.writeFile(JSON.stringify({
           token,
           pid: process.pid,
+          ...(startId !== undefined ? { startId } : {}),
           host: hostname(),
           createdAt: Date.now(),
           store: this.identity,
@@ -331,7 +360,7 @@ export class DirectoryImportResumeStore {
         if (attempt >= 2) return undefined
         const snapshot = await this.snapshotLock(file)
         if (snapshot === undefined) continue // vanished; retry the O_EXCL create
-        if (!this.snapshotIsStale(snapshot)) return undefined
+        if (!(await this.snapshotIsStale(snapshot))) return undefined
         if (!(await this.reclaimStaleLock(file, snapshot))) return undefined
         continue
       }
@@ -378,8 +407,8 @@ export class DirectoryImportResumeStore {
     }
   }
 
-  private snapshotIsStale(snapshot: LockSnapshot): boolean {
-    let parsed: { pid?: unknown; host?: unknown; createdAt?: unknown } | undefined
+  private async snapshotIsStale(snapshot: LockSnapshot): Promise<boolean> {
+    let parsed: { pid?: unknown; host?: unknown; createdAt?: unknown; startId?: unknown } | undefined
     try {
       parsed = JSON.parse(snapshot.text) as typeof parsed
     } catch {
@@ -392,12 +421,20 @@ export class DirectoryImportResumeStore {
     // same tree twice. The age fallback is only for another host, where PID
     // checks are meaningless.
     if (parsed?.host === hostname() && Number.isInteger(parsed?.pid)) {
+      const pid = parsed.pid as number
       try {
-        process.kill(parsed.pid as number, 0)
-        return false
+        process.kill(pid, 0)
       } catch (error) {
         return isErrno(error, 'ESRCH')
       }
+      // The PID exists, but it may belong to a different process that reused
+      // the crashed owner's number. Only a matching start identity proves the
+      // original owner is still alive. Records from older builds have no
+      // startId and keep the PID-only behavior for backward compatibility.
+      const recorded = typeof parsed.startId === 'string' && parsed.startId !== '' ? parsed.startId : undefined
+      if (recorded === undefined) return false
+      const current = await processStartIdentity(pid)
+      return current !== recorded
     }
     return Date.now() - createdAt > LOCK_STALE_MS
   }

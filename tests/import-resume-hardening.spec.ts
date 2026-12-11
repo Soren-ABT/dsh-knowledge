@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DirectoryImportResumeStore, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
+import { DirectoryImportResumeStore, processStartIdentity, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
 
 const homes: string[] = []
 
@@ -31,6 +31,68 @@ async function fixture(): Promise<{ home: string; identity: ResumeStoreIdentity;
 }
 
 describe('resume lock reclamation', () => {
+  it('reads the start identity from field 22 of /proc/<pid>/stat', async () => {
+    if (process.platform !== 'linux') return
+    const raw = await readFile(`/proc/${process.pid}/stat`, 'utf8')
+    const fields = raw.slice(raw.lastIndexOf(')') + 2).trim().split(/\s+/)
+    expect(await processStartIdentity(process.pid)).toBe(fields[19])
+  })
+
+  it('reclaims a lock whose live PID was reused with a different start identity', async () => {
+    if (process.platform !== 'linux') return
+    const { home, identity, lockPath } = await fixture()
+    await mkdir(join(home, 'storages', 'knowledge-resume'), { recursive: true })
+    const liveStart = await processStartIdentity(process.pid)
+    expect(liveStart).toBeDefined()
+    await writeFile(lockPath, JSON.stringify({
+      token: 'recycled-token',
+      pid: process.pid, // a live process, but not the one that wrote the lock
+      startId: `${liveStart}0`,
+      host: hostname(),
+      createdAt: Date.now(),
+      store: identity,
+    }))
+    const store = new DirectoryImportResumeStore(identity, () => undefined)
+    const lock = await store.acquireLock()
+    expect(lock).toBeDefined()
+    await lock!.release()
+    expect(existsSync(lockPath)).toBe(false)
+  })
+
+  it('does not reclaim a lock whose live PID and start identity match', async () => {
+    if (process.platform !== 'linux') return
+    const { home, identity, lockPath } = await fixture()
+    await mkdir(join(home, 'storages', 'knowledge-resume'), { recursive: true })
+    const startId = await processStartIdentity(process.pid)
+    expect(startId).toBeDefined()
+    await writeFile(lockPath, JSON.stringify({
+      token: 'live-token',
+      pid: process.pid,
+      startId,
+      host: hostname(),
+      createdAt: Date.now() - 2 * 24 * 60 * 60_000,
+      store: identity,
+    }))
+    const store = new DirectoryImportResumeStore(identity, () => undefined)
+    expect(await store.acquireLock()).toBeUndefined()
+    // The lock is still there for its real owner; it was not stolen by age.
+    expect(existsSync(lockPath)).toBe(true)
+  })
+
+  it('records the owner start identity in a new lock', async () => {
+    const { identity, lockPath } = await fixture()
+    const store = new DirectoryImportResumeStore(identity, () => undefined)
+    const lock = await store.acquireLock()
+    expect(lock).toBeDefined()
+    try {
+      const content = JSON.parse(await readFile(lockPath, 'utf8')) as { pid?: number; startId?: string }
+      expect(content.pid).toBe(process.pid)
+      expect(content.startId).toBe(await processStartIdentity(process.pid))
+    } finally {
+      await lock!.release()
+    }
+  })
+
   it('reclaims a stale lock from a dead PID exactly once under a concurrent boot', async () => {
     const { home, identity, lockPath } = await fixture()
     await mkdir(join(home, 'storages', 'knowledge-resume'), { recursive: true })
