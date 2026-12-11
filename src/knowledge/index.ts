@@ -324,6 +324,10 @@ interface StorageQuotaLedger {
   /** Running total of actual committed bytes, seeded once from `usageOverview`. */
   usedBytes: number
   seeded: boolean
+  revision: number
+  scanned: number
+  /** Pre-policy rows counted by the snapshot have no durable charge marker. */
+  readonly baseline: Map<string, number>
   /** Single-flight seed read shared by callers that start together. */
   seed?: Promise<void>
   /** Tail of the per-account commit chain; reservations run under it. */
@@ -335,6 +339,7 @@ interface PendingQuotaCredit {
   readonly userId: string
   readonly bytes: number
   quota?: ImportQuota
+  baselineIds?: string[]
 }
 
 interface BackgroundJob {
@@ -1701,6 +1706,7 @@ export class KnowledgeService extends Service {
       if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
       throw error
     }
+    if (quota) this.quotaLedgerOf(quota).baseline.delete(id)
     if (quota && delta < 0) await this.creditStorageQuota(quota, -delta)
     if (previous.rawFilePath && previous.rawFilePath !== rawFilePath) await store.raw?.delete(previous.rawFilePath).catch(() => {})
   }
@@ -3052,6 +3058,7 @@ export class KnowledgeService extends Service {
           this.ctx.logger.warn('knowledge: replacement published, journal acknowledgement deferred')
         }
         for (const credit of credits) {
+          for (const id of credit.baselineIds ?? []) this.storageQuotaLedgers.get(credit.userId)?.baseline.delete(id)
           await this.creditRemovedStorage(credit.quota, credit.userId === quota?.userId ? Math.max(0, credit.bytes - actual) : credit.bytes, credit.userId)
         }
         this.evictCitationCaches(old.id)
@@ -4649,6 +4656,7 @@ export class KnowledgeService extends Service {
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt })
       }
       candidateCommitted = true
+      if (quota && quotaMarker) this.quotaLedgerOf(quota).baseline.delete(id)
       if (quota !== undefined && quotaCredit > 0) {
         // A smaller rebuild frees bytes. Apply the credit only after the commit
         // is authoritative; a failed credit merely under-charges until the next
@@ -7404,6 +7412,10 @@ export class KnowledgeService extends Service {
       }
       if (actor?.id === id) throw new Error('An administrator cannot disable their own account')
     }
+    const ledger = this.storageQuotaLedgers.get(id)
+    // Enabling a ceiling after an unlimited interval incorporates newly
+    // committed unmarked rows. Do not reset reservations held by live jobs.
+    if (ledger && typeof limit === 'number' && this.storageLimitFor(id) === undefined) ledger.revision++
     this.requireStore().setManagedUser(id, {
       ...(disabled === undefined ? {} : { disabled }),
       ...(limit === undefined ? {} : { storageLimitBytes: limit }),
@@ -7429,12 +7441,13 @@ export class KnowledgeService extends Service {
   async beginStorageQuota(userId: string | undefined, seedBytes?: number): Promise<ImportQuota | undefined> {
     if (userId === undefined || userId === '') return undefined
     const limit = this.storageLimitFor(userId)
-    if (limit === undefined) return undefined
+    if (limit === undefined && !this.storageQuotaLedgers.has(userId)) return undefined
     const ledger = this.storageQuotaLedger(userId)
     await this.seedStorageQuotaLedger(ledger, userId, seedBytes)
+    const service = this
     const quota: ImportQuota = {
       userId,
-      limit,
+      get limit(): number { return service.storageLimitFor(userId) ?? Number.POSITIVE_INFINITY },
       get usedBytes(): number { return ledger.usedBytes },
     }
     this.storageQuotaHandles.set(quota, ledger)
@@ -7444,7 +7457,7 @@ export class KnowledgeService extends Service {
   private storageQuotaLedger(userId: string): StorageQuotaLedger {
     let ledger = this.storageQuotaLedgers.get(userId)
     if (ledger === undefined) {
-      ledger = { usedBytes: 0, seeded: false, chain: Promise.resolve() }
+      ledger = { usedBytes: 0, seeded: false, scanned: -1, revision: 0, baseline: new Map(), chain: Promise.resolve() }
       this.storageQuotaLedgers.set(userId, ledger)
     }
     return ledger
@@ -7468,19 +7481,33 @@ export class KnowledgeService extends Service {
    * scans into a live or initializing ledger charges the same bytes twice.
    */
   private async seedStorageQuotaLedger(ledger: StorageQuotaLedger, userId: string, seedBytes?: number): Promise<void> {
-    if (ledger.seeded) return
-    if (ledger.seed !== undefined) return ledger.seed
-    if (seedBytes !== undefined) {
-      ledger.usedBytes = Math.max(ledger.usedBytes, seedBytes)
-      ledger.seeded = true
-      return
+    while (!ledger.seeded || ledger.scanned !== ledger.revision) {
+      if (ledger.seed) { await ledger.seed; continue }
+      const revision = ledger.revision
+      const initial = !ledger.seeded
+      ledger.seed = (async () => {
+        const store = this.requireStore()
+        let added = 0
+        const baseline = new Map<string, number>()
+        for (const base of store.listBases()) {
+          const owner = base.config?.ownerId || 'public'
+          for (const doc of documentHeaders(store, base.id)) {
+            if ((doc.importedBy || owner) !== userId) continue
+            // A charge taken just before publication may still be in flight.
+            // On renewal only add settled unmarked rows, never all usage again.
+            if (!initial && (doc.quotaUserId || ledger.baseline.has(doc.id) || doc.incomplete || this.indexing.has(doc.id))) continue
+            const bytes = storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
+            if (!doc.quotaUserId) baseline.set(doc.id, bytes)
+            added += bytes
+          }
+        }
+        for (const [id, bytes] of baseline) ledger.baseline.set(id, bytes)
+        ledger.usedBytes += initial ? Math.max(added, seedBytes ?? 0) : added
+        ledger.seeded = true
+        ledger.scanned = revision
+      })().finally(() => { ledger.seed = undefined })
+      await ledger.seed
     }
-    ledger.seed = (async () => {
-      const used = (await this.usageOverview()).users.find(entry => entry.userId === userId)?.storageBytes ?? 0
-      ledger.usedBytes = Math.max(ledger.usedBytes, used)
-      ledger.seeded = true
-    })().finally(() => { ledger.seed = undefined })
-    await ledger.seed
   }
 
   /** Serialize reservations for one account; work runs in arrival order. */
@@ -7519,19 +7546,15 @@ export class KnowledgeService extends Service {
     })
   }
 
-  /**
-   * Exact ledger credit recorded for a committed generation. Only rows that
-   * actually paid have both markers; an incomplete placeholder (or a legacy /
-   * admin / URL row that never charged) credits zero. A recomputed size is
-   * deliberately not used: it would credit bytes no ledger ever received and
-   * manufacture headroom.
-   */
+  /** Credit only bytes from a published charge or the initial usage snapshot. */
   private quotaCreditOf(document: KnowledgeDocument): PendingQuotaCredit | undefined {
     if (document.incomplete === true) return undefined
     const userId = document.quotaUserId
     const bytes = document.quotaChargedBytes
-    if (userId === undefined || userId === '' || bytes === undefined || !(bytes > 0)) return undefined
-    return { userId, bytes: Math.floor(bytes) }
+    if (userId && bytes && bytes > 0) return { userId, bytes: Math.floor(bytes) }
+    const owner = document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+    const baseline = this.storageQuotaLedgers.get(owner)?.baseline.get(document.id)
+    return baseline ? { userId: owner, bytes: baseline, baselineIds: [document.id] } : undefined
   }
 
   /**
@@ -7541,13 +7564,19 @@ export class KnowledgeService extends Service {
    * base write lock, so two removals cannot capture the same marker twice.
    */
   private async captureQuotaCredits(documents: readonly KnowledgeDocument[]): Promise<PendingQuotaCredit[]> {
-    const byUser = new Map<string, number>()
+    const byUser = new Map<string, { bytes: number; baselineIds: string[] }>()
     for (const document of documents) {
+      const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+      const ledger = this.storageQuotaLedgers.get(owner)
+      if (ledger?.seed) await ledger.seed
       const credit = this.quotaCreditOf(document)
-      if (credit === undefined) continue
-      byUser.set(credit.userId, (byUser.get(credit.userId) ?? 0) + credit.bytes)
+      if (!credit) continue
+      const entry = byUser.get(credit.userId) ?? { bytes: 0, baselineIds: [] }
+      entry.bytes += credit.bytes
+      if (credit.baselineIds) entry.baselineIds.push(...credit.baselineIds)
+      byUser.set(credit.userId, entry)
     }
-    const credits = [...byUser].map(([userId, bytes]): PendingQuotaCredit => ({ userId, bytes }))
+    const credits = [...byUser].map(([userId, value]): PendingQuotaCredit => ({ userId, ...value }))
     for (const credit of credits) credit.quota = await this.quotaForRemovedStorage(credit.userId)
     return credits
   }
@@ -7555,6 +7584,7 @@ export class KnowledgeService extends Service {
   /** Apply the captured credits after the rows are gone. Never throws. */
   private async applyQuotaCredits(credits: readonly PendingQuotaCredit[]): Promise<void> {
     for (const credit of credits) {
+      for (const id of credit.baselineIds ?? []) this.storageQuotaLedgers.get(credit.userId)?.baseline.delete(id)
       await this.creditRemovedStorage(credit.quota, credit.bytes, credit.userId)
     }
   }

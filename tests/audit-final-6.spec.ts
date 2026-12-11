@@ -81,6 +81,28 @@ async function usedOf(service: KnowledgeService, userId: string): Promise<number
 }
 
 describe('H1 exact quota markers', () => {
+  it('honors live policy changes and releases only historical rows counted at seed', async () => {
+    const service = await mount()
+    const { id: baseId } = await service.createBase({ name: 'live policy', config: { ownerId: 'dave' } })
+    const early = await service.addTextDocument({ baseId, title: 'early', content: 'before a ceiling' })
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const live = (await service.beginStorageQuota('dave'))!
+    expect(live.usedBytes).toBeGreaterThan(0)
+    await service.deleteDocument(early.id)
+    expect(live.usedBytes).toBe(0)
+    service.setUserControls('dave', { storageLimitBytes: 1 })
+    const add = () => service.addTextDocument({ baseId, title: 'limited', content: 'new body' }, live)
+    await expect(add()).rejects.toMatchObject({ status: 413 })
+    service.setUserControls('dave', { storageLimitBytes: null })
+    await add()
+    const additional = await service.addTextDocument({ baseId, title: 'unlimited', content: 'additional body' })
+    service.setUserControls('dave', { storageLimitBytes: 100_000 })
+    const total = async () => (await service.usageOverview()).users.find(user => user.userId === 'dave')!.storageBytes
+    expect(await usedOf(service, 'dave')).toBe(await total())
+    await service.deleteDocument(additional.id)
+    expect(live.usedBytes).toBe(await total())
+  })
+
   it('does not merge a second upload’s partial storage snapshot into a live ledger', async () => {
     const service = await mount()
     service.setUserControls('dave', { storageLimitBytes: 100_000 })

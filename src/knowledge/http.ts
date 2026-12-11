@@ -1174,7 +1174,8 @@ async function route(
               // Estimate the whole batch before adding anything. Adding one file
               // at a time and synthesizing an `added` result hid `detect`'s
               // clean/conflicts outcome and let a conflict bypass the quota read.
-              const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+              const quota = await service.beginStorageQuota(user.id)
+              const used = quota?.usedBytes ?? 0
               const chunkSize = service.getConfigFor(baseId).chunkSize
               const incoming = files.reduce((sum, file) => {
                 const encoded = file.contentBase64?.length ?? 0
@@ -1192,13 +1193,13 @@ async function route(
               const minimum = credit > 0 ? files.reduce((sum, file) =>
                 sum + Buffer.byteLength(file.contentBase64 ?? '', 'base64') + DOCUMENT_ROW_BYTES, 0) : incoming
               const net = Math.max(0, minimum - credit)
-              if (used + net > limit) {
+              if (used + net > (quota?.limit ?? limit)) {
                 throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${net} more bytes`)
               }
               // The pre-check is only a fast reject. Queue each document with a
               // running actual-bytes reservation; the background commit rejects
               // a compressed source whose extracted text overruns the ceiling.
-              return add(await service.beginStorageQuota(user.id, used))
+              return add(quota)
             })
           }
         }
