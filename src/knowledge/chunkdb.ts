@@ -378,6 +378,12 @@ export class ChunkDatabase implements RetrievalLane {
 
   private initialize(): void {
     this.db.exec('PRAGMA busy_timeout = 5000')
+    // Check existing contents before WAL changes, schema migrations or cleanup.
+    // Preserve the original database for the operator when validation fails.
+    try {
+      const row = this.db.prepare('PRAGMA quick_check').get()
+      if (row?.quick_check !== 'ok') throw new Error('SQLite quick_check failed. Preserve this database and restore a verified backup or run an offline integrity check.')
+    } catch (error) { this.db.close(); throw error }
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec('PRAGMA foreign_keys = OFF')
@@ -386,14 +392,6 @@ export class ChunkDatabase implements RetrievalLane {
     this.db.exec('PRAGMA wal_autocheckpoint = 0')
     this.db.exec('PRAGMA journal_size_limit = 268435456')
     this.db.exec('PRAGMA temp_store = MEMORY')
-    // Surface a damaged database before any write path touches it. A failed
-    // quick_check is repair work for an operator, never something to fix by
-    // rewriting indexes over possibly corrupt pages.
-    const quickCheck = this.db.prepare('PRAGMA quick_check').get() as Record<string, unknown> | undefined
-    const quickCheckValue = quickCheck === undefined ? 'ok' : String(Object.values(quickCheck)[0] ?? 'ok')
-    if (quickCheckValue !== 'ok') {
-      console.warn(`dsh-knowledge: SQLite quick_check reported ${quickCheckValue}; run an integrity check before relying on this store`)
-    }
     // Abort long synchronous scans from inside SQLite itself. AbortSignal
     // timers cannot fire while DatabaseSync blocks the JS event loop, so the
     // non-deterministic row guard checks the absolute deadline during VM
@@ -2235,7 +2233,7 @@ export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase
     // documents it never reached, and must never re-add one it already did.
     if (alreadyStored.has(docId)) continue
     if (authoritativeDocuments) {
-      const current = db.getDocument(docId)
+      const current = db.getDocumentHeaderRow(docId)
       if (!current || (current.chunkCount === 0 && !current.incomplete)) continue
     }
     const byId = new Map<string, KnowledgeChunk>()

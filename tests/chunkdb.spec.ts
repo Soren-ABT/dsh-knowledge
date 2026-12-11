@@ -20,6 +20,23 @@ const openSeeded = (): ChunkDatabase => {
 afterEach(() => {})
 
 describe('ChunkDatabase lexical lane', () => {
+  it('refuses migrations when SQLite reports an unhealthy database', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { mkdtemp, rm } = await import('node:fs/promises')
+    const { join } = await import('node:path')
+    const { tmpdir } = await import('node:os')
+    const dir = await mkdtemp(join(tmpdir(), 'kb-store-health-'))
+    try {
+      const path = join(dir, 'chunks.sqlite'), seed = new DatabaseSync(path)
+      seed.exec('CREATE TABLE legacy_guard (value INTEGER CHECK(value > 0)); PRAGMA ignore_check_constraints = ON; INSERT INTO legacy_guard VALUES (0)')
+      seed.close()
+      expect(() => new ChunkDatabase(path)).toThrow(/quick_check/)
+      const inspect = new DatabaseSync(path, { readOnly: true })
+      try { expect(inspect.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name)).toEqual(['legacy_guard']) }
+      finally { inspect.close() }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('bounds the payload LRU by bytes without omitting uncached documents from snapshots', () => {
     const db = open()
     const rawText = 't'.repeat(1024 * 1024)
