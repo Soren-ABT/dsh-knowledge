@@ -1,8 +1,6 @@
 /**
  * Right-sidebar source viewer: a citation click opens the cited document,
- * scrolls to the passage and pulses a highlight. The upstream plugin has no
- * markdown-snapshot endpoint, so the viewer talks to the document detail and
- * chunk list routes that already exist.
+ * scrolls to the passage and keeps the highlight attached to its source.
  * @module dsh-knowledge/client/source-viewer
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -10,7 +8,6 @@ import type { Context } from '@deepseek-ai/cordis'
 
 const TAB_ID = 'dsh-knowledge-source'
 const ORIGINAL_TAB_ID = 'dsh-knowledge-original'
-const WINDOW_LINES = 60
 
 export const SOURCE_CSS = `@keyframes kb-cite-pulse{0%,45%{background:#f5cb5588}100%{background:#f5cb5528}}
 .kb-cited{animation:kb-cite-pulse 1.8s ease-out;background:#f5cb5528;border-left:3px solid #ce9b13}
@@ -42,15 +39,6 @@ a.kb-original-link:hover{text-decoration:underline}
 interface TabInfo { tab: { navigation: { params?: { href?: string; title?: string } } } }
 interface SourceProps { useTabInfo: () => TabInfo }
 
-interface DocumentResponse {
-  title?: string
-  fileName?: string
-  rawText?: string
-  sourceType?: string
-  processing?: { revision?: string }
-}
-interface ChunkResponse { id: string; text: string; index?: number }
-
 interface CitationTarget { docId: string; chunkId?: string; page?: number; quote?: string; href: string }
 
 function parseTarget(href: string): CitationTarget | undefined {
@@ -69,146 +57,173 @@ function parseTarget(href: string): CitationTarget | undefined {
   }
 }
 
-async function fetchJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: 'same-origin' })
+async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { credentials: 'same-origin', signal })
   const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string } }
   if (!response.ok || body.ok !== true) throw new Error(body.error?.message ?? `HTTP ${response.status}`)
   return body.value as T
-}
-
-function normalizeText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim()
-}
-
-/** Locate the chunk inside the document text (exact first, whitespace-normalized second). */
-export function locateChunk(text: string, chunkText: string): { start: number; end: number } | undefined {
-  if (chunkText.length === 0) return undefined
-  const exact = text.indexOf(chunkText)
-  if (exact >= 0) return { start: exact, end: exact + chunkText.length }
-  const needle = normalizeText(chunkText)
-  if (needle.length === 0) return undefined
-  // Walk whitespace-normalized text while mapping back to raw offsets.
-  const normalized: string[] = []
-  const rawIndex: number[] = []
-  let pendingSpace = false
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]!
-    if (/\s/.test(char)) { pendingSpace = true; continue }
-    if (pendingSpace && normalized.length > 0) { normalized.push(' '); rawIndex.push(index) }
-    pendingSpace = false
-    normalized.push(char); rawIndex.push(index)
-  }
-  const haystack = normalized.join('')
-  const found = haystack.indexOf(needle)
-  if (found < 0) return undefined
-  const start = rawIndex[found]!
-  const end = rawIndex[found + needle.length - 1]! + 1
-  return { start, end }
 }
 
 import { renderMarkdown } from './source-markdown.js'
 import { quoteBefore } from './citation-quote.js'
 import { citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 
-export function KnowledgeSource(props: SourceProps): React.ReactElement {
-  const info = props.useTabInfo()
-  const href = info.tab.navigation.params?.href ?? ''
-  const target = useMemo(() => parseTarget(href), [href])
-  const [doc, setDoc] = useState<DocumentResponse | undefined>()
-  const [chunk, setChunk] = useState<ChunkResponse | undefined>()
-  const [error, setError] = useState<string | undefined>()
-  const [hoverLine, setHoverLine] = useState<number | undefined>()
+import type { CitationTextWindow, TextRange } from '../../knowledge/citation-text.js'
 
-  useEffect(() => {
-    setDoc(undefined)
-    setChunk(undefined)
-    setError(undefined)
-    if (target === undefined) { setError('This citation is not a document source.'); return }
-    let cancelled = false
-    void (async () => {
-      try {
-        const path = `/knowledge/documents/${encodeURIComponent(target.docId)}`
-        const [document, chunks] = await Promise.all([
-          fetchJson<DocumentResponse>(`${path}?includeChunks=false&rawTextLimit=5000000`),
-          target.chunkId === undefined ? [] : fetchJson<ChunkResponse[]>(`${path}/chunks?includeEmbeddings=false&chunkId=${encodeURIComponent(target.chunkId)}`),
-        ])
-        if (cancelled) return
-        setDoc(document)
-        setChunk(chunks.find(entry => entry.id === target.chunkId))
-        setError(undefined)
-      } catch (failure) {
-        if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure))
-      }
-    })()
-    return () => { cancelled = true }
-  }, [target])
-
-  const view = useMemo(() => {
-    if (doc?.rawText === undefined) return undefined
-    const text = doc.rawText
-    const located = chunk === undefined ? undefined : locateChunk(text, chunk.text)
-    let lineStart = 1
-    let lineEnd = 1
-    if (located !== undefined) {
-      lineStart = text.slice(0, located.start).split('\n').length
-      lineEnd = text.slice(0, located.end).split('\n').length
-    }
-    const blocks = renderMarkdown(text)
-    const citedBlocks = blocks.filter(block => block.end >= lineStart && block.start <= lineEnd)
-    if (citedBlocks.length > 0) {
-      lineStart = citedBlocks[0]!.start
-      lineEnd = citedBlocks[citedBlocks.length - 1]!.end
-    }
-    return { text, lineStart, lineEnd, blocks, located: located !== undefined }
-  }, [doc, chunk])
-
-  const citedRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    citedRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  }, [view])
-
-  const title = doc?.fileName ?? doc?.title ?? info.tab.navigation.params?.title ?? 'Source'
-
+/** Retain a small strip of rendered Markdown regardless of the source size. */
+const MAX_TEXT_WINDOWS = 5
+const TextSegment = React.memo(function TextSegment({ part, focus }: {
+  part: CitationTextWindow; focus?: TextRange
+}): React.ReactElement {
+  const blocks = useMemo(() => {
+    const offsets = [0]
+    for (let i = part.text.indexOf('\n'); i !== -1; i = part.text.indexOf('\n', i + 1)) offsets.push(i + 1)
+    return renderMarkdown(part.text).map(block => ({
+      ...block, left: part.start + offsets[block.start - 1]!,
+      right: part.start + (offsets[block.end] ?? part.text.length),
+    }))
+  }, [part])
+  const [hover, setHover] = useState<number>()
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <header style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid #8883' }}>
-        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</strong>
-        {view?.located && <small style={{ opacity: .65 }}>Lines {view.lineStart}–{view.lineEnd}</small>}
-        <a href={href} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto', fontSize: 12 }}>Open original</a>
+    <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere' }}>
+      {blocks.map(({ start, end, html, left, right }) => {
+        const cited = focus && left < focus.end && right > focus.start
+        const line = part.line + start - 1
+        // A single unbroken paragraph can fill the entire window. Center the
+        // real passage inside it instead of scrolling to the block's middle.
+        const precise = cited && (right - left > 1_000 || (start === end && right - left > 2 * (focus.end - focus.start)))
+        return (
+          <div key={start} className={`kb-md-block${cited && !precise ? ' kb-cited' : ''}`}
+            data-line-start={line} data-line-end={part.line + end - 1}
+            onMouseEnter={() => setHover(line)} onMouseLeave={() => setHover(undefined)}
+            style={{ position: 'relative', padding: '2px 8px', borderRadius: 6 }}>
+            {hover === line && <span className="kb-line-badge">L{line}</span>}
+            {precise ? <div style={{ whiteSpace: 'pre-wrap' }}>
+              {part.text.slice(left - part.start, Math.max(left, focus.start) - part.start)}
+              <mark className="kb-cited">{part.text.slice(Math.max(left, focus.start) - part.start, Math.min(right, focus.end) - part.start)}</mark>
+              {part.text.slice(Math.min(right, focus.end) - part.start, right - part.start)}
+            </div> : <div dangerouslySetInnerHTML={{ __html: html }} />}
+          </div>
+        )
+      })}
+    </div>
+  )
+})
+
+export function KnowledgeSource(props: SourceProps & { revision?: string; onReload?: () => void }): React.ReactElement {
+  const params = props.useTabInfo().tab.navigation.params
+  const href = params?.href ?? ''
+  const [attempt, setAttempt] = useState(0)
+  const target = useMemo(() => parseTarget(href), [href])
+  if (!target) return <p>This citation is not a document source.</p>
+  return <TextDocument key={JSON.stringify([href, props.revision, attempt])}
+    target={target} title={params?.title} revision={props.revision}
+    reload={props.onReload ?? (() => setAttempt(value => value + 1))} />
+}
+
+function TextDocument({ target, title, revision, reload }: {
+  target: CitationTarget; title?: string; revision?: string; reload: () => void
+}): React.ReactElement {
+  const [parts, setParts] = useState<CitationTextWindow[]>([])
+  const [error, setError] = useState<string>()
+  const [loading, setLoading] = useState(true)
+  const initial = useRef<CitationTextWindow>()
+  const active = useRef<AbortController>()
+  const scroller = useRef<HTMLDivElement>(null)
+  const anchor = useRef<{ element: Element; top: number }>()
+  const center = useRef(true)
+  const path = `/knowledge/documents/${encodeURIComponent(target.docId)}/text-window`
+  const first = parts[0]
+  const last = parts.at(-1)
+  const focus = initial.current?.focus
+
+  useEffect(() => {
+    const request = new AbortController()
+    active.current = request
+    const query = new URLSearchParams()
+    if (target.chunkId) query.set('chunkId', target.chunkId)
+    if (target.quote) query.set('quote', target.quote.slice(0, 2_000))
+    if (revision) query.set('revision', revision)
+    void fetchJson<CitationTextWindow>(`${path}?${query}`, request.signal).then(part => {
+      if (request.signal.aborted) return
+      initial.current = part
+      setParts([part])
+    }).catch((failure: unknown) => {
+      if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
+    }).finally(() => {
+      if (active.current === request) { active.current = undefined; setLoading(false) }
+    })
+    return () => { active.current?.abort(); active.current = undefined }
+  }, [target, revision, path])
+
+  const loadAtEdge = useCallback(() => {
+    const panel = scroller.current
+    if (!panel || !panel.clientHeight || !first || !last || active.current || error || loading) return
+    const margin = Math.max(panel.clientHeight, 700)
+    const up = first.start > 0 && panel.scrollTop < margin
+    if (!up && (last.end >= last.total || panel.scrollHeight - panel.clientHeight - panel.scrollTop > margin)) return
+    const request = new AbortController()
+    active.current = request
+    setLoading(true)
+    const query = new URLSearchParams({ revision: first.revision, [up ? 'before' : 'after']: String(up ? first.start : last.end) })
+    void fetchJson<CitationTextWindow>(`${path}?${query}`, request.signal).then(part => {
+      if (request.signal.aborted) return
+      if (part.revision !== first.revision || part.end <= part.start || (up ? part.end !== first.start : part.start !== last.end)) {
+        throw new Error('The source changed. Reload the citation.')
+      }
+      // Anchor a retained element just before committing. This also works when
+      // the user moves or resizes the sidebar while a request is in flight.
+      const top = panel.getBoundingClientRect().top
+      const nodes = [...panel.querySelectorAll('[data-text-start]')]
+      const visible = nodes.find(node => node.getBoundingClientRect().bottom > top)
+      if (parts.length >= MAX_TEXT_WINDOWS && visible === (up ? nodes.at(-1) : nodes[0])) return
+      if (visible) anchor.current = { element: visible, top: visible.getBoundingClientRect().top }
+      setParts(up ? [part, ...parts].slice(0, MAX_TEXT_WINDOWS) : [...parts, part].slice(-MAX_TEXT_WINDOWS))
+    }).catch((failure: unknown) => {
+      if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
+    }).finally(() => {
+      if (active.current === request) { active.current = undefined; setLoading(false) }
+    })
+  }, [error, first, last, loading, parts, path])
+
+  useLayoutEffect(() => {
+    const panel = scroller.current
+    if (!panel || !first) return
+    if (center.current) {
+      center.current = false
+      panel.querySelector('.kb-cited')?.scrollIntoView({ block: 'center' })
+    } else if (anchor.current?.element.isConnected) {
+      panel.scrollTop += anchor.current.element.getBoundingClientRect().top - anchor.current.top
+    }
+    anchor.current = undefined
+    loadAtEdge()
+  }, [first, parts, loadAtEdge])
+
+  const back = (): void => {
+    active.current?.abort()
+    active.current = undefined
+    setLoading(false)
+    center.current = true
+    setParts([initial.current!])
+  }
+  return (
+    <section style={{ display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minHeight: 0 }}>
+      <header className="kb-original-bar">
+        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{first?.title ?? title ?? 'Source'}</strong>
+        {focus && <button type="button" onClick={back}>Return to citation</button>}
+        {loading && <span role="status">Loading text…</span>}
+        <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>
       </header>
-      {error !== undefined && <p style={{ padding: 12, color: '#b91c1c' }}>{error}</p>}
-      {doc === undefined && error === undefined && <p style={{ padding: 12, opacity: .7 }}>Loading source…</p>}
-      {doc !== undefined && view === undefined && <p style={{ padding: 12, opacity: .7 }}>This document has no stored text to preview.</p>}
-      {view !== undefined && (
-        <div style={{ overflow: 'auto', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif', color: '#111' }}>
-          {view.blocks.map((block, index) => {
-            const cited = view.located && block.end >= view.lineStart && block.start <= view.lineEnd
-            const first = cited && (index === 0 || !(view.blocks[index - 1]!.end >= view.lineStart && view.blocks[index - 1]!.start <= view.lineEnd))
-            return (
-              <div
-                key={`${block.start}-${index}`}
-                ref={first ? citedRef : undefined}
-                className={`kb-md-block${cited ? ' kb-cited' : ''}`}
-                data-line-start={block.start}
-                data-line-end={block.end}
-                onMouseEnter={() => setHoverLine(block.start)}
-                onMouseLeave={() => setHoverLine(current => current === block.start ? undefined : current)}
-                style={{ position: 'relative', padding: '2px 8px', borderRadius: 6 }}
-              >
-                {hoverLine === block.start && <span className="kb-line-badge">L{block.start}</span>}
-                <div dangerouslySetInnerHTML={{ __html: block.html }} />
-              </div>
-            )
-          })}
-        </div>
-      )}
-      {chunk !== undefined && view !== undefined && !view.located && (
-        <p style={{ padding: 12, fontSize: 12, opacity: .7 }}>The cited passage could not be located; showing the document from the top.</p>
-      )}
+      {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
+      {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
+      {first && first.total > 0 && target.chunkId && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
+      <div ref={scroller} onScroll={loadAtEdge} role="region" aria-label="Extracted text" tabIndex={0}
+        style={{ overflow: 'auto', overflowAnchor: 'none', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif' }}>
+        {parts.map(part => <TextSegment key={part.start} part={part} focus={focus} />)}
+      </div>
     </section>
   )
 }
-
 
 interface CitationViewResponse {
   kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
@@ -407,7 +422,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
           pendingScrollPage.current = view.page
           setShowText(false)
         }}>Back to original</button></div>}
-        <KnowledgeSource useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
+        <KnowledgeSource revision={view.revision} onReload={view.revision ? () => { setShowText(false); retry() } : undefined} useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
       </section>
     )
   }

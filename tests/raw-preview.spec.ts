@@ -101,6 +101,33 @@ async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<vo
   }
 }
 
+describe('bounded citation text', () => {
+  it('opens the second copy beyond five million characters without reading all sibling embeddings', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'text' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const passage = 'the same paragraph about the grant'
+    const source = passage + '\n\n' + 'z'.repeat(5_010_000) + '\n\n' + passage + '\n\n' + 'q'.repeat(100_000)
+    await store.putDocument({ id: 'long', baseId: base.id, title: 'Manual', sourceType: 'text', rawText: source,
+      charCount: source.length, chunkCount: 2, createdAt: 1 })
+    await store.putChunks([0, 1].map(index => ({ id: 'copy' + index, baseId: base.id, docId: 'long', index, text: passage })))
+    const spy = vi.spyOn(store, 'listChunksByDoc')
+    const window = service.getCitationText('long', { chunkId: 'copy1', quote: 'the grant' })
+    expect(spy).not.toHaveBeenCalled()
+    expect(window.start).toBeGreaterThan(4_900_000)
+    expect(window.text.length).toBeLessThanOrEqual(65_536)
+    expect(window.focus?.start).toEqual(source.lastIndexOf('the grant'))
+    expect(window.focus?.end).toEqual(source.lastIndexOf('the grant') + 9)
+    expect(window.line).toBe(3)
+    const prior = service.getCitationText('long', { before: window.start, revision: window.revision })
+    const next = service.getCitationText('long', { after: window.end, revision: window.revision })
+    expect(prior.text + window.text + next.text).toBe(source.slice(prior.start, next.end))
+    expect(() => service.getCitationText('long', { after: window.end })).toThrow(/source changed/)
+    await store.putDocument({ ...store.getDocument('long')!, rawText: 'edited' })
+    expect(() => service.getCitationText('long', { before: window.start, revision: window.revision })).toThrow(/source changed/)
+  })
+})
+
 describe('raw file MIME (issue #85)', () => {
   it('maps supported file extensions to their content types', () => {
     expect(mimeTypeForFileName('scan.PDF')).toBe('application/pdf')

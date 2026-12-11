@@ -67,6 +67,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { pruneBoundedCache } from './bounded-cache.js'
+import { citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
@@ -6263,6 +6264,30 @@ export class KnowledgeService extends Service {
     const next = this.rawReadWaiters.shift()
     if (next !== undefined) next()
     else this.activeRawReads = Math.max(0, this.activeRawReads - 1)
+  }
+
+  getCitationText(documentId: string, options: {
+    chunkId?: string; quote?: string; before?: number; after?: number; revision?: string
+  }): CitationTextWindow {
+    const store = this.requireStore()
+    const doc = store.getDocument(documentId)
+    if (!doc) throw new NotFoundError('document not found')
+    const revision = citationRevision(doc)
+    const { before, after, chunkId, quote } = options
+    const adjacent = before !== undefined || after !== undefined
+    const offset = before ?? after
+    const source = doc.rawText ?? ''
+    if ((adjacent || options.revision !== undefined) && options.revision !== revision) {
+      throw new ConflictError('This source changed. Reload the citation.')
+    }
+    if (offset !== undefined && (offset > source.length || offset !== snapSliceEnd(source, offset))) {
+      throw new ConflictError('This text window is no longer available. Reload the citation.')
+    }
+    const chunk = !adjacent && chunkId ? store.getChunk(chunkId) : undefined
+    const focus = chunk?.docId === doc.id
+      ? locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
+      : undefined
+    return citationTextWindow(source, revision, doc.fileName ?? doc.title, { before, after, focus })
   }
 
   private assertCitationRevision(documentId: string, revision: string): void {

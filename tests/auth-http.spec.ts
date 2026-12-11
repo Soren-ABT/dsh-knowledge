@@ -412,6 +412,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
 
     expect((await call(root, 'GET', `/documents/${secretId}`, { cookie: alice })).status).toBe(404)
     expect((await call(root, 'GET', `/documents/${secretId}/raw`, { cookie: alice })).status).toBe(404)
+    expect((await call(root, 'GET', `/documents/${secretId}/text-window`, { cookie: alice })).status).toBe(404)
+    const excerpt = await call(root, 'GET', `/documents/${pubId}/text-window`, { cookie: alice })
+    expect(excerpt.body.value).toMatchObject({ text: 'needle public alpha', start: 0, line: 1 })
+    expect((await call(root, 'GET', `/documents/${pubId}/text-window?after=1&revision=old`, { cookie: alice })).status).toBe(409)
+    expect((await call(root, 'GET', `/documents/${pubId}/text-window?before=2&after=1`, { cookie: alice })).status).toBe(400)
     const pubRaw = await fetch(`${root}/documents/${pubId}/raw`, { headers: { cookie: alice } })
     expect(pubRaw.status).toBe(200)
     expect(Buffer.from(await pubRaw.arrayBuffer()).toString('utf8')).toBe('needle public alpha')

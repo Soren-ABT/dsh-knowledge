@@ -208,6 +208,7 @@ export interface Store {
 
   listChunks(baseId: string): KnowledgeChunk[]
   getChunk(id: string): KnowledgeChunk | undefined
+  precedingChunkTexts(docId: string, index: number): Iterable<string>
   listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[]
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` (sibling context around a search hit). */
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[]
@@ -766,6 +767,10 @@ class DomainStore implements Store {
     return this.chunkDb.getChunk(id)
   }
 
+  precedingChunkTexts(docId: string, index: number): Iterable<string> {
+    return this.chunkDb.precedingChunkTexts(docId, index)
+  }
+
   listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
     return this.chunkDb.listChunksByDoc(docId, limit, offset)
   }
@@ -1287,6 +1292,10 @@ class MemoryStore implements Store {
 
   getChunk(id: string): KnowledgeChunk | undefined {
     return this.chunks.get(id)
+  }
+
+  precedingChunkTexts(docId: string, index: number): Iterable<string> {
+    return this.listChunksByDoc(docId).filter(chunk => chunk.index < index).map(chunk => chunk.text)
   }
 
   listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {

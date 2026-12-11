@@ -1397,6 +1397,18 @@ async function route(
         return user.permissions.includes('settings') ? impact : { ...impact, chunks: 0, rawSnapshots: 0 }
       }
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
+      if (segments[2] === 'text-window' && method === 'GET') {
+        const before = strictIntQuery(query, 'before', 0, Number.MAX_SAFE_INTEGER)
+        const after = strictIntQuery(query, 'after', 0, Number.MAX_SAFE_INTEGER)
+        if (before !== undefined && after !== undefined) throw new InvalidRequestError('choose one direction')
+        const chunkId = query.get('chunkId') ?? undefined
+        if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
+        const result = service.getCitationText(documentId, {
+          chunkId, before, after, revision: query.get('revision') ?? undefined,
+          quote: query.get('quote')?.slice(0, 2_000),
+        })
+        return { ...result, title: safeSourceText(result.title) }
+      }
       if (segments[2] === 'citation-view' && method === 'GET') {
         const chunkId = query.get('chunkId') ?? undefined
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) {

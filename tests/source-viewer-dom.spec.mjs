@@ -69,4 +69,29 @@ describe('continuous source viewer', () => {
       expect(doc.querySelector('.kb-original-box')).toBeNull()
     } finally { close() }
   })
+
+  it('loads adjacent text automatically, keeps the highlight and rejects revision drift', async () => {
+    const calls = []
+    const { window, doc, close } = browser(url => {
+      const params = url.searchParams
+      calls.push(url)
+      const common = { total: 20, revision: 'good', title: 'Report' }
+      if (params.has('before')) return { ...common, start: 0, end: 5, text: 'past\n', line: 1 }
+      if (params.has('after')) return { ...common, start: 15, end: 20, text: 'wrong', line: 3, revision: 'stale' }
+      return { ...common, start: 5, end: 15, text: 'highlight\n', line: 2, focus: { start: 5, end: 14 } }
+    })
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelector('[role=alert]')?.textContent).toContain('source changed'))
+      expect(calls.map(url => url.pathname)).toEqual(Array(3).fill('/knowledge/documents/doc/text-window'))
+      expect(calls[0].searchParams.get('chunkId')).toBe('c1')
+      expect(calls[1].searchParams.get('before')).toBe('5')
+      expect(calls[2].searchParams.get('after')).toBe('15')
+      expect(calls.slice(1).every(url => url.searchParams.get('revision') === 'good')).toBe(true)
+      expect(doc.body.textContent).toContain('past')
+      expect(doc.body.textContent).not.toContain('wrong')
+      expect(doc.querySelector('.kb-cited')?.textContent).toContain('highlight')
+      expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+    } finally { close() }
+  })
 })
