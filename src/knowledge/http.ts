@@ -12,7 +12,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
-import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
+import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, displayUrl, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { originalContentType } from './text-encoding.js'
 import { mimeTypeForFileName } from './parse.js'
@@ -701,7 +701,12 @@ async function route(
     return service.stats()
   }
 
-  if (segments[0] === 'setup-status' && method === 'GET') return service.setupStatus()
+  if (segments[0] === 'setup-status' && method === 'GET') {
+    const status = await service.setupStatus()
+    if (user.permissions.includes('models') || user.permissions.includes('settings')) return status
+    return { ready: status.ready, steps: status.steps.map(({ id, label, state, progress, optional }) =>
+      ({ id, label, state, progress, optional, detail: '', ...(state === 'error' ? { reason: 'setup_failed' } : {}) })) }
+  }
   // Explicitly start missing first-run downloads; admin-only via the default map.
   if (segments[0] === 'setup-ensure' && method === 'POST') return service.ensureSetup()
   if (segments[0] === 'processing') {
@@ -835,7 +840,10 @@ async function route(
     if (model !== undefined && (model.length > 200 || model.includes('..') || !/^[A-Za-z0-9._:/-]+$/.test(model))) {
       throw new InvalidRequestError('invalid model id')
     }
-    return service.getLocalModelStatus(model)
+    const status = await service.getLocalModelStatus(model)
+    if (user.permissions.includes('models') || user.permissions.includes('settings')) return status
+    return { model: status.model, status: status.status, progress: status.progress, runtimeState: status.runtimeState,
+      message: '', ...(status.status === 'error' ? { reason: 'model_unavailable' } : {}) }
   }
 
   // /probe-embedding-dimensions — embed one probe text and return the vector
@@ -1660,27 +1668,12 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<string>
 }
 
 function writeJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json' })
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'private, no-store' })
   res.end(JSON.stringify(payload))
 }
 
 /** Readers get retrieval settings, never provider credentials or storage
  *  paths. Administrators (and trusted local installs) get the full config. */
-/** Remove credentials embedded in a URL and drop its query/fragment. */
-function safeEndpoint(value: string): string {
-  if (value.trim() === '') return ''
-  try {
-    const url = new URL(value)
-    url.username = ''
-    url.password = ''
-    url.search = ''
-    url.hash = ''
-    return url.toString()
-  } catch {
-    return ''
-  }
-}
-
 function configFor(service: KnowledgeService, user: SessionUser): unknown {
   const config = service.getConfig()
   if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return config
@@ -1689,13 +1682,13 @@ function configFor(service: KnowledgeService, user: SessionUser): unknown {
   // locations, or credentials. Endpoints lose userinfo and query strings.
   return {
     embeddingProvider: config.embeddingProvider,
-    embeddingBaseUrl: safeEndpoint(config.embeddingBaseUrl),
+    embeddingBaseUrl: displayUrl(config.embeddingBaseUrl),
     embeddingApiKey: '',
     rerankApiKey: '',
     embeddingModel: config.embeddingModel,
     rerankModel: config.rerankModel,
     rerankCandidates: config.rerankCandidates,
-    rerankBaseUrl: safeEndpoint(config.rerankBaseUrl),
+    rerankBaseUrl: displayUrl(config.rerankBaseUrl),
     localEmbeddingDevice: config.localEmbeddingDevice,
     localEmbeddingLanes: config.localEmbeddingLanes,
     localEmbeddingCpuInstances: config.localEmbeddingCpuInstances,
@@ -1798,9 +1791,11 @@ function redactDocumentForReader(document: DocumentDetail | DocumentSummary, use
 /** Strip absolute paths, URL query strings and raw sync errors from a summary
  *  for readers. */
 function redactBaseSummary(summary: BaseSummary, user: SessionUser | undefined): BaseSummary {
-  if (user?.permissions.includes('settings') === true || summary.sourceInfo === undefined) return summary
+  if (user?.permissions.includes('settings') === true) return summary
+  const config = summary.config && redactBaseConfig(summary.config)
+  if (!summary.sourceInfo) return { ...summary, config }
   return {
-    ...summary,
+    ...summary, config,
     sourceInfo: summary.sourceInfo.map(line => {
       const { sourcePath: _sourcePath, lastDirectorySync, ...rest } = line
       const run = lastDirectorySync === undefined ? undefined : redactDirectorySyncRun(lastDirectorySync)

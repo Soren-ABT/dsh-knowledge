@@ -457,21 +457,38 @@ class DirectoryFileLimitError extends Error {
 /** Blank provider secrets before a base summary leaves the service in an HTTP
  * response; the original values stay in storage and are used server-side. */
 /** URL for display: no credentials, query string, or fragment. */
-function displayUrl(value: string): string {
+export function displayUrl(value: string): string {
   try {
     const url = new URL(value)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return value
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
     url.username = ''
     url.password = ''
     url.search = ''
     url.hash = ''
     return url.toString()
   } catch {
-    return value
+    return ''
   }
 }
 
-export function redactBaseConfig(config: BaseConfig): BaseConfig {
+/** Only these user-facing settings may leave the service in a reader summary. */
+const readerBaseKeys = [
+  'embeddingProvider', 'embeddingModel', 'rerankModel', 'rerankCandidates', 'localEmbeddingDevice',
+  'localEmbeddingLanes', 'localEmbeddingCpuInstances', 'localEmbeddingCpuThreads', 'localEmbeddingCpuReserve',
+  'localEmbeddingMainGpu', 'localEmbeddingMainGpuMinFreeMiB', 'localRerankTimeoutMs',
+  'smartChunk', 'chunkSeparator', 'chunkSize', 'chunkOverlap', 'topK', 'searchMode', 'similarityThreshold',
+  'mmrDiversity', 'rrfVectorWeight', 'embeddingBatchSize', 'siblingChunks', 'documentProcessorProvider',
+  'mineruTier', 'documentProcessingTimeoutMs', 'structuredChunking', 'semanticChunk', 'semanticChunkThreshold',
+  'chunkTokenLimit', 'conflictStrategy', 'importConcurrency', 'urlRefreshHours', 'imageCaptionProvider',
+  'imageCaptionModel', 'autoRetrieve', 'autoRetrieveMode', 'acknowledgeFirst', 'injectUsagePrompt',
+  'autoRetrieveWeight', 'resumeInterruptedOnStartup', 'autoRepairMaxDocuments', 'shared', 'ownerId',
+] as const satisfies readonly (keyof BaseConfig)[]
+
+export function redactBaseConfig(config: BaseConfig, reader = true): BaseConfig {
+  if (reader) return {
+    ...Object.fromEntries(readerBaseKeys.filter(key => config[key] !== undefined).map(key => [key, config[key]])),
+    embeddingApiKey: '', rerankApiKey: '', mineruApiKey: '', mineruLocalApiKey: '', imageCaptionApiKey: '', notificationWebhookUrl: '',
+  }
   const { sharepoint: drive, smb: mount, ...settings } = config
   let smb: BaseConfig['smb']
   if (mount) {
@@ -493,6 +510,7 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
     notificationWebhookUrl: '',
     ...(config.embeddingBaseUrl !== undefined ? { embeddingBaseUrl: displayUrl(config.embeddingBaseUrl) } : {}),
     ...(config.rerankBaseUrl !== undefined ? { rerankBaseUrl: displayUrl(config.rerankBaseUrl) } : {}),
+    ...(config.mineruApiHost !== undefined ? { mineruApiHost: displayUrl(config.mineruApiHost) } : {}),
     ...(config.mineruLocalUrl !== undefined ? { mineruLocalUrl: displayUrl(config.mineruLocalUrl) } : {}),
     ...(config.imageCaptionBaseUrl !== undefined ? { imageCaptionBaseUrl: displayUrl(config.imageCaptionBaseUrl) } : {}),
     ovModelDir: '',
@@ -9139,9 +9157,8 @@ function summarizeBase(base: KnowledgeBase, documents: KnowledgeDocument[], defa
   const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
   const storedDocCount = documents.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0)
   let sourceInfo = reader && base.config?.sharepoint ? [] : baseSourceLines(base, documents)
-  let config = base.config && redactBaseConfig(base.config)
+  const config = base.config && redactBaseConfig(base.config, reader)
   if (reader) {
-    if (config?.sharepoint) { const { sharepoint: _drive, ...rest } = config; config = rest }
     sourceInfo = sourceInfo.map(line => ({ ...line, text: basename(line.text),
       ...(line.sourcePath === undefined ? {} : { sourcePath: undefined, sourceBound: true }) }))
   }

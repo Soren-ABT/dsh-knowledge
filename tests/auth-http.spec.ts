@@ -1572,6 +1572,23 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       .toContain('/srv/kb/private-tree')
   }, 30_000)
 
+  it('keeps authenticated responses private and reserves diagnostic details for operators', async () => {
+    const { service, root } = await adFixture()
+    const detail = 'Fixture model unavailable at /private/model-cache'
+    vi.spyOn(service, 'getLocalModelStatus').mockResolvedValue({ model: 'fixture', status: 'error', message: detail, progress: 0 })
+    vi.spyOn(service, 'setupStatus').mockResolvedValue({ ready: false, steps: [{ id: 'ocr', label: 'OCR', state: 'error', progress: 0, detail }] })
+    const alice = await login(root, 'alice', 'alice-pw'), bob = await login(root, 'bob', 'bob-pw')
+    for (const path of ['/setup-status', '/local-model-status']) {
+      const reader = await call(root, 'GET', path, { cookie: alice })
+      expect(reader.status).toBe(200)
+      expect(reader.headers.get('cache-control')).toBe('private, no-store')
+      expect(JSON.stringify(reader.body)).not.toContain(detail)
+      expect(JSON.stringify((await call(root, 'GET', path, { cookie: bob })).body)).toContain(detail)
+    }
+    const error = await call(root, 'GET', '/config')
+    expect(error.headers.get('cache-control')).toBe('private, no-store')
+  })
+
   it('redacts base config secrets from an owner rename while admins keep them', async () => {
     const { service, root } = await adFixture()
     // A private base carries server-side configuration. Create it directly so
@@ -1608,9 +1625,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(config?.rerankApiKey).toBe('')
     expect(config?.notificationWebhookUrl).toBe('')
     expect(config?.smb?.localRoot).toBeUndefined()
-    expect(config?.sharepoint?.deltaToken).toBeUndefined()
+    expect(config?.sharepoint).toBeUndefined()
     const bodyText = JSON.stringify(renamed.body)
-    for (const secret of ['sk-embed-secret', 'sk-rerank-secret', 'https://hooks.example/secret', '/srv/secret-root', 'delta-secret']) {
+    for (const secret of ['sk-embed-secret', 'sk-rerank-secret', 'https://hooks.example/secret', '/srv/secret-root', 'delta-secret', 'drive-secret', 'contoso.sharepoint.com']) {
       expect(bodyText).not.toContain(secret)
     }
 

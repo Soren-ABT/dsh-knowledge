@@ -17,6 +17,9 @@ describe('citation viewer bounds', () => {
       embeddingApiKey: 'sk-embed',
       rerankApiKey: 'sk-rerank',
       mineruApiKey: 'mineru',
+      mineruApiHost: 'https://person:secret@gateway.test/ocr?token=secret',
+      rerankBaseUrl: 'malformed-secret',
+      embeddingBaseUrl: 'unknown:private-token',
       mineruLocalApiKey: 'mineru-local',
       imageCaptionApiKey: 'caption',
       notificationWebhookUrl: 'https://hooks.example/secret',
@@ -30,6 +33,11 @@ describe('citation viewer bounds', () => {
     expect(redacted.mineruLocalApiKey).toBe('')
     expect(redacted.imageCaptionApiKey).toBe('')
     expect(redacted.notificationWebhookUrl).toBe('')
+    expect(redacted.mineruApiHost).toBeUndefined()
+    const adminSummary = redactBaseConfig(config, false)
+    expect(adminSummary.mineruApiHost).toBe('https://gateway.test/ocr')
+    expect(adminSummary.rerankBaseUrl).toBe('')
+    expect(adminSummary.embeddingBaseUrl).toBe('')
     expect(redacted.smb?.localRoot).toBeUndefined()
     expect(redacted.sharepoint?.deltaToken).toBeUndefined()
   })
