@@ -1,0 +1,85 @@
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+// The pinned DSH checkout supplies React and jsdom for the browser panel. Skip
+// when the sibling checkout is unavailable, matching the other panel suite.
+const host = createRequire(new URL('../../dsh/package.json', import.meta.url))
+let JSDOM
+try {
+  ({ JSDOM } = host('jsdom'))
+} catch {
+  JSDOM = undefined
+}
+const hasJsdom = JSDOM !== undefined
+let fixture
+
+beforeAll(async () => {
+  if (!hasJsdom) return
+  const result = await build({
+    stdin: {
+      loader: 'tsx',
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      contents: `
+        import { createRoot } from 'react-dom/client'
+        import { flushSync } from 'react-dom'
+        import { BasePipelinePanel } from './src/ui/client/BasePipelinePanel'
+        const root = createRoot(document.getElementById('root'))
+        window.renderPipeline = () => {
+          flushSync(() => root.render(<BasePipelinePanel baseId="b" />))
+        }
+        window.unmountPipeline = () => root.unmount()
+      `,
+    },
+    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url))],
+    bundle: true, write: false, jsx: 'automatic', platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  })
+  fixture = result.outputFiles[0].text
+})
+
+function snapshot(files) {
+  return {
+    scanning: { total: files, done: true },
+    import: null,
+    reindex: null,
+    embedding: { documents: 0, chunks: 0, embedded: false, chunkless: 0 },
+    active: [],
+  }
+}
+
+describe.skipIf(!hasJsdom)('BasePipelinePanel polling', () => {
+  it('ignores a slow older response that resolves after a newer poll', async () => {
+    const page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true,
+    })
+    const doc = page.window.document
+    let calls = 0
+    page.window.fetch = () => {
+      calls += 1
+      const call = calls
+      if (call === 1) {
+        // The initial poll is deliberately slower than the 2s interval poll.
+        return new Promise(resolve => {
+          setTimeout(() => resolve({ json: async () => ({ ok: true, value: snapshot(1) }) }), 2500)
+        })
+      }
+      return Promise.resolve({ json: async () => ({ ok: true, value: snapshot(2) }) })
+    }
+    page.window.eval(fixture)
+    page.window.renderPipeline()
+    try {
+      // The second poll has published by now.
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('2 files'), { timeout: 5_000 })
+      expect(calls).toBeGreaterThanOrEqual(2)
+      // The first response resolves here. Without a sequence guard it would
+      // replace the newer snapshot and the panel would regress to "1 files".
+      await new Promise(resolve => setTimeout(resolve, 800))
+      expect(doc.body.textContent).toContain('2 files')
+    } finally {
+      page.window.unmountPipeline()
+      page.window.close()
+    }
+  }, 15_000)
+})

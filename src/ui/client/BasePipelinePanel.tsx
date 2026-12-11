@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 
 interface PipelineSnapshot {
@@ -29,20 +29,34 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
   const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
   const [failed, setFailed] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
+  // A poll that started earlier can finish after a newer one; only the newest
+  // response may publish. Abort the previous request before starting the next
+  // so a slow base switch cannot settle on the old base's snapshot.
+  const requestSequence = useRef(0)
 
   useEffect(() => {
     let cancelled = false
+    let controller: AbortController | undefined
     const load = async (): Promise<void> => {
+      const sequence = ++requestSequence.current
+      controller?.abort()
+      controller = new AbortController()
       try {
-        const response = await fetch(`/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}`, { credentials: 'same-origin' })
+        const response = await fetch(`/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}`, {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        })
         const envelope = await response.json() as { ok: boolean; value?: PipelineSnapshot }
-        if (!cancelled && envelope.ok && envelope.value) { setSnapshot(envelope.value); setFailed(false) }
-        else if (!cancelled) setFailed(true)
-      } catch { if (!cancelled) setFailed(true) }
+        if (cancelled || sequence !== requestSequence.current) return
+        if (envelope.ok && envelope.value) { setSnapshot(envelope.value); setFailed(false) }
+        else setFailed(true)
+      } catch {
+        if (!cancelled && sequence === requestSequence.current) setFailed(true)
+      }
     }
     void load()
     const timer = setInterval(() => { void load() }, 2000)
-    return () => { cancelled = true; clearInterval(timer) }
+    return () => { cancelled = true; controller?.abort(); clearInterval(timer) }
   }, [baseId])
 
   if (failed || snapshot === null) return null

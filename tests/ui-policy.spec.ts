@@ -26,6 +26,18 @@ describe('knowledge UI policy', () => {
     expect(panel).toMatch(/setToasts\(prev => prev\.filter\(toast => toast\.id !== id\)\)/)
   })
 
+  it('guards the pipeline poll against out-of-order snapshots', async () => {
+    const panel = await source('BasePipelinePanel.tsx')
+
+    // Each poll takes a sequence number, aborts the previous request, and only
+    // the newest sequence may publish. A slow older response must not replace
+    // a newer snapshot after a base switch or a delayed fetch.
+    expect(panel).toContain('requestSequence')
+    expect(panel).toMatch(/sequence !== requestSequence\.current/)
+    expect(panel).toMatch(/controller\?\.abort\(\)/)
+    expect(panel).toMatch(/signal: controller\.signal/)
+  })
+
   it('previews the real impact and confirms a cascading directory delete', async () => {
     const panel = await source('KnowledgeSection.tsx')
 
