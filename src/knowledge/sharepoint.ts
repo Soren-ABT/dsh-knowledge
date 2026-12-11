@@ -103,6 +103,7 @@ export interface SharePointIngestInput {
   readonly bytes: Uint8Array
   readonly reconciliation?: string
   /** Renew the version-bound grant after potentially long parsing or a pause. */
+  readonly grantEpoch?: AbortSignal
   readonly refreshGrant?: () => Promise<readonly SharePointAclEntry[]>
   readonly acl: readonly SharePointAclEntry[]
 }
@@ -425,6 +426,7 @@ export interface SharePointSyncOptions {
   readonly client: GraphClient
   readonly host: SharePointSyncHost
   readonly checkpoint?: () => Promise<void>
+  readonly processingEpoch?: () => AbortSignal
   readonly signal?: AbortSignal
   readonly directorySids?: boolean
   readonly maxPages?: number
@@ -538,16 +540,25 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           await withdraw(!isSupportedSharePointFile(current.name) ? 'Unsupported file type' : `File exceeds the ${maxFileBytes} byte sync limit`)
           continue
         }
+        let grantEpoch: AbortSignal | undefined
         const refreshGrant = async () => {
-          await options.checkpoint?.()
-          const snapshot = await client.permissions(source.driveId, item.id, signal)
-          await options.checkpoint?.()
-          const checked = await client.get<GraphDriveItem>(itemUrl, signal)
-          if (checked.id !== current.id || checked.eTag !== current.eTag || checked.name !== current.name
-            || !checked.file || sharePointRelPath(checked) !== sharePointRelPath(current)) {
-            throw new Error('SharePoint item changed during synchronization')
+          for (;;) {
+            await options.checkpoint?.()
+            const epoch = options.processingEpoch?.()
+            if (epoch?.aborted) continue
+            const snapshot = await client.permissions(source.driveId, item.id, signal)
+            await options.checkpoint?.()
+            if (epoch?.aborted) continue
+            const checked = await client.get<GraphDriveItem>(itemUrl, signal)
+            await options.checkpoint?.()
+            if (epoch?.aborted) continue
+            if (checked.id !== current.id || checked.eTag !== current.eTag || checked.name !== current.name
+              || !checked.file || sharePointRelPath(checked) !== sharePointRelPath(current)) {
+              throw new Error('SharePoint item changed during synchronization')
+            }
+            grantEpoch = epoch
+            return snapshot
           }
-          return snapshot
         }
         await options.checkpoint?.()
         const bytes = await client.downloadItem(source.driveId, item.id, signal)
@@ -564,7 +575,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           relPath: sharePointRelPath(current) ?? current.name,
           reconciliation: source.reconciliation,
           name: current.name,
-          refreshGrant,
+          refreshGrant, grantEpoch,
           ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
           bytes,
           acl,

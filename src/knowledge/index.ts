@@ -855,7 +855,7 @@ export class KnowledgeService extends Service {
       this.disposeLocalEmbeddingWorkers(),
       disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
       disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
-      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(),
+      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), Promise.allSettled([...this.graphPublications]),
     ] as const)
     for (const result of results) if (result.status === 'rejected') throw result.reason
     this.released = true
@@ -2691,16 +2691,16 @@ export class KnowledgeService extends Service {
       const startedAt = Date.now()
       const resetEnumeration = async () => {
         const epoch = crypto.randomUUID()
-        const updated = await store.patchBase(baseId, current => {
+        const updated = await this.withGraphPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
           if (current.config?.sharepoint?.driveId !== driveId) throw new Error('Graph source changed during synchronization')
           const next = { ...current.config.sharepoint, reconciliation: epoch, deltaToken: undefined, deltaLink: undefined, continuation: undefined }
           return { ...current, config: { ...current.config, sharepoint: next }, updatedAt: Date.now() }
-        })
+        }))
         if (!updated?.config?.sharepoint) throw new NotFoundError('Graph base no longer exists')
         return updated.config.sharepoint
       }
       const run = (current: SharePointSource) => syncSharePoint({
-        baseId, source: current, client: new GraphClient(this.graphConfig()), host: this.sharePointHost(baseId, driveId),
+        baseId, source: current, client: new GraphClient(this.graphConfig()), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
         directorySids: this.authService.usesDirectorySids, checkpoint: () => this.processingGate.wait(baseId),
         signal: this.shutdown.signal,
       })
@@ -2791,6 +2791,28 @@ export class KnowledgeService extends Service {
     return run
   }
 
+  private readonly graphPublications = new Set<Promise<unknown>>()
+
+  /** Renew remote evidence outside the write lock. Only the short local
+   * transaction may finish while pause is draining, before pause returns. */
+  private async withGraphPublication<P, T>(baseId: string, signal: AbortSignal, prepare: () => P | Promise<P>,
+    write: (prepared: P) => Promise<T>): Promise<T> {
+    for (;;) {
+      await this.processingGate.wait(baseId, signal)
+      const epoch = this.processingGate.signal
+      if (epoch.aborted) continue
+      const prepared = await prepare()
+      const result = await this.withBaseWriteLock(baseId, async () => {
+        signal.throwIfAborted()
+        if (epoch.aborted) return undefined
+        const task = write(prepared)
+        this.graphPublications.add(task)
+        try { return { value: await task } } finally { this.graphPublications.delete(task) }
+      })
+      if (result) return result.value
+    }
+  }
+
   private async recordSharePointSync(
     baseId: string,
     driveId: string,
@@ -2800,7 +2822,7 @@ export class KnowledgeService extends Service {
     deltaLink?: string,
   ): Promise<void> {
     const store = this.requireStore()
-    const updated = await store.patchBase(baseId, current => {
+    const updated = await this.withGraphPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
       if (current.config?.sharepoint?.driveId !== driveId) throw new ConflictError('Graph source changed during synchronization')
       const nextSource: SharePointSource = {
         ...current.config.sharepoint,
@@ -2809,7 +2831,7 @@ export class KnowledgeService extends Service {
         lastSync,
       }
       return { ...current, config: { ...current.config, sharepoint: nextSource }, updatedAt: Date.now() }
-    })
+    }))
     if (!updated) throw new NotFoundError(`Graph base no longer exists`)
   }
 
@@ -2876,7 +2898,8 @@ export class KnowledgeService extends Service {
     let candidatePath: string | undefined
     let placeholder = false
     try {
-      const marker = await this.withBaseWriteLock(input.baseId, async () => {
+      const marker = await this.withGraphPublication(input.baseId, signal,
+        () => input.grantEpoch?.aborted && input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
         this.requireCurrentDrive(input.baseId, input.driveId)
         const current = store.getDocument(documentId)
         if (!store.getBase(input.baseId) || (existing && (!current || current.baseId !== input.baseId
@@ -2884,8 +2907,8 @@ export class KnowledgeService extends Service {
           throw new Error('document_generation_target_missing')
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
-          if (current.sharePointWithheld || !sameAcl(current.acl, input.acl) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
-            await store.putDocument({ ...current, sharePointWithheld: undefined, acl: input.acl, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
+          if (current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
+            await store.putDocument({ ...current, sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
               updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
           }
           return undefined
@@ -2916,8 +2939,7 @@ export class KnowledgeService extends Service {
       const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, title, extracted.text,
         config, this.processingChunks(extracted, config), undefined, signal, extracted.processing.revision)
       if (embeddingError !== undefined) throw new Error('SharePoint embedding failed')
-      const grant = input.refreshGrant ? await input.refreshGrant() : input.acl
-      await this.withBaseWriteLock(input.baseId, async () => {
+      await this.withGraphPublication(input.baseId, signal, () => input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
         signal.throwIfAborted()
         this.requireCurrentDrive(input.baseId, input.driveId)
         const contentHash = sha256(extracted.text)
@@ -2963,7 +2985,7 @@ export class KnowledgeService extends Service {
     // marker under the base write lock (serializing it with a manual delete or
     // `conflict: 'replace'`), then credit it after the row is gone. A row that
     // never charged has no marker and credits nothing.
-    await this.withBaseWriteLock(baseId, async () => {
+    await this.withGraphPublication(baseId, this.shutdown.signal, () => undefined, async () => {
       const doc = store.getDocument(documentId)
       if (doc === undefined || doc.baseId !== baseId) return
       this.requireCurrentDrive(baseId, driveId)

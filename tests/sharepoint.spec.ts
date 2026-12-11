@@ -260,6 +260,35 @@ describe('SharePoint Graph ingestion', () => {
     expect(service.documentVisibleToService(id)).toBe(true)
   })
 
+  it('renews a Graph grant after pausing the final version check and holds the cursor until resume', async () => {
+    const service = await mountService({ adMockFile: await adUserFile() })
+    const base = await service.createBase({ name: 'Pause' })
+    await service.renameBase(base.id, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
+    const impl = service as unknown as { sharePointHost(id: string, drive: string): SharePointSyncHost
+      recordSharePointSync(id: string, drive: string, last: object, token?: string, continuation?: undefined, link?: string): Promise<void> }
+    const host = impl.sharePointHost(base.id, 'drive')
+    let release!: () => void, reached!: () => void
+    const waiting = new Promise<void>(done => { reached = done })
+    const refresh = vi.fn(async () => {
+      if (refresh.mock.calls.length === 1) { reached(); await new Promise<void>(done => { release = done }) }
+      return [{ kind: 'user' as const, permission: 'read' as const, principal: refresh.mock.calls.length === 1 ? 'old' : 'new' }]
+    })
+    const syncing = host.ingest({ baseId: base.id, driveId: 'drive', itemId: 'item', relPath: 'a.md', name: 'a.md',
+      acl: [], bytes: Buffer.from('evidence'), refreshGrant: refresh })
+    await waiting
+    await service.pauseAllProcessing()
+    release()
+    const cursor = impl.recordSharePointSync(base.id, 'drive', { status: 'synced' }, 'next', undefined, 'https://fixture.test/delta?token=next')
+    try {
+      await new Promise(done => setTimeout(done, 15))
+      expect(service.getDocument(service.listDocuments(base.id)[0]!.id).sharePointWithheld).toBe(true)
+      expect(service.sharePointStatus(base.id).source).not.toHaveProperty('deltaToken')
+    } finally { await service.resumeAllProcessing() }
+    const [{ documentId }] = await Promise.all([syncing, cursor])
+    expect(service.getDocument(documentId).acl?.[0]?.principal).toBe('new')
+    expect(service.sharePointStatus(base.id).source?.deltaToken).toBe('next')
+  })
+
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
     let stage = 0
     let reached!: (send: () => void) => void
