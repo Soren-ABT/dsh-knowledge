@@ -22,8 +22,10 @@ const PACKAGE_ID = 'dsh-knowledge'
 
 mkdirSync('lib', { recursive: true })
 
-// Incremental local builds must not pack retired thread entry points.
-for (const file of ['lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map',
+// Incremental builds must not pack the retired JavaScript OCR runtimes.
+for (const file of ['lib/knowledge/ocr-process.mjs', 'lib/knowledge/ocr-process.mjs.map',
+  'lib/types/knowledge/ocr-process.d.ts', 'lib/types/knowledge/ocr-process.d.ts.map',
+  'lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map',
   'lib/types/knowledge/ocr-worker.d.ts', 'lib/types/knowledge/ocr-worker.d.ts.map']) {
   await rm(new URL(file, import.meta.url), { force: true })
 }
@@ -98,7 +100,6 @@ const hostEntries = [
   // worker, so a hard timeout can terminate it without blocking embeddings or
   // reloading onnxruntime in a replacement worker thread on Linux.
   ['src/knowledge/rerank-process.ts', 'lib/knowledge/rerank-process.mjs'],
-  // OCR inference process: native ONNX/V8 fatals require process isolation.
   // pdf-parse worker: pdf-parse v1 leaks an unhandled rejection when a document
   // fails to load (its unawaited doc.destroy() never runs), which Node 22
   // escalates to a host-level unhandled rejection on every scanned/corrupt PDF.

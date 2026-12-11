@@ -3,21 +3,15 @@
  * Worker-bundle protocol smoke: prove that every emitted companion bundle
  * actually LOADS and answers on its own wire protocol.
  *
- * Why this exists: `verify-package.mjs` only checks that these files are present
- * in the tarball, and vitest runs `src/`, where three of the four companion files
- * do not exist (their `.ts` sources are compiled to `lib/` only). The real child
- * implementations — `embed-worker.ts` (bundled into `embed-process.mjs`),
- * `rerank-process.ts`, `ocr-process.ts` — were therefore executed by NO test and
- * NO gate, so a bundle that cannot start shipped green.
- *
- * Every request below is local and returns immediately (`release`/`dispose`/
- * `shutdown`, or a parse that just fails); nothing downloads a model and no
- * network is used.
+ * Exercise the emitted JS bundles, including the host's Ovis adapter.
+ * The OvisOCR3 engine lives in a separate Python installation. An offline
+ * protocol fixture checks the bundled client's request, reply and teardown
+ * through a real PDF import without downloading weights or starting a server.
  *
  * Usage: node scripts/smoke-worker-protocol.mjs   (run after a build)
  */
 import { fork } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,8 +42,16 @@ function fail(name, detail) {
   results.push(`${name}: FAILED — ${detail}`)
 }
 
-function delay(ms) {
-  return new Promise(resolvePromise => setTimeout(resolvePromise, ms))
+async function waitForShutdown(exit) {
+  let timer
+  try {
+    const timeout = new Promise(resolvePromise => {
+      timer = setTimeout(() => resolvePromise('timeout'), STEP_TIMEOUT_MS)
+    })
+    return await Promise.race([exit, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Wait for the next IPC message, or reject on timeout / early exit. */
@@ -99,7 +101,7 @@ async function smokeForkedBundle({ name, file, probe }) {
     // then exit cleanly when asked to shut down.
     const exit = new Promise(resolvePromise => child.once('exit', code => resolvePromise(code)))
     child.send({ protocolVersion: PROTOCOL_VERSION, id: probe.id + 1, operation: 'shutdown', modelId: probe.modelId, cacheDir: probe.cacheDir })
-    const code = await Promise.race([exit, delay(STEP_TIMEOUT_MS).then(() => 'timeout')])
+    const code = await waitForShutdown(exit)
     if (code !== 0) {
       fail(name, `did not exit cleanly on shutdown (${String(code)})`)
       return
@@ -107,7 +109,8 @@ async function smokeForkedBundle({ name, file, probe }) {
     record(name, `answered ${probe.operation}, survived, and exited 0 on shutdown`)
   } catch (error) {
     fail(name, error instanceof Error ? error.message : String(error))
-    child.kill('SIGKILL')
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
 }
 
@@ -127,7 +130,7 @@ async function smokeWorkerBundle({ name, file, probe, expectReply }) {
     }
     const exit = new Promise(resolvePromise => worker.once('exit', code => resolvePromise(code)))
     worker.postMessage({ type: 'shutdown' })
-    const code = await Promise.race([exit, delay(STEP_TIMEOUT_MS).then(() => 'timeout')])
+    const code = await waitForShutdown(exit)
     if (code !== 0) {
       fail(name, `did not exit cleanly on shutdown (${String(code)})`)
       return
@@ -137,7 +140,94 @@ async function smokeWorkerBundle({ name, file, probe, expectReply }) {
       : 'loaded, answered its probe, and exited 0 on shutdown')
   } catch (error) {
     fail(name, error instanceof Error ? error.message : String(error))
-    void worker.terminate()
+  } finally {
+    await worker.terminate()
+  }
+}
+
+// A single page with a vector rectangle and no extractable text.
+function scan() {
+  const drawing = '20 30 60 70 re f\n'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 160] /Contents 4 0 R >>',
+    `<< /Length ${drawing.length} >>\nstream\n${drawing}endstream`,
+  ]
+  let pdf = '%PDF-1.4\n'
+  let xref = 'xref\n0 5\n0000000000 65535 f \n'
+  for (const [i, object] of objects.entries()) {
+    xref += `${String(pdf.length).padStart(10, '0')} 00000 n \n`
+    pdf += `${i + 1} 0 obj\n${object}\nendobj\n`
+  }
+  return Buffer.from(`${pdf}${xref}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`)
+}
+
+async function smokeOvis(home) {
+  const name = 'OvisOCR3 adapter'
+  const root = join(home, 'storages', 'knowledge-markdown-v1', 'ocr', 'ocr3')
+  const release = join(root, 'releases', 'smoke')
+  const bin = join(release, 'venv', 'bin')
+  const model = join(root, 'models', 'smoke')
+  let fiber
+  try {
+    // This script runs in a dedicated process. Keep all data under its own
+    // temporary home, including any cache created while importing the bundle.
+    process.env.DSH_HOME = home
+    process.env.DSH_KNOWLEDGE_ALLOW_MEMORY = '1'
+    process.env.DSH_KNOWLEDGE_OCR_MIN_FREE_MIB = '0'
+    process.env.HF_HOME = join(home, 'hf')
+    delete process.env.DSH_KNOWLEDGE_OCR3_MODEL_DIR
+    delete process.env.OVIS_OCR3_MODEL_DIR
+    const { Context } = await import('@deepseek-ai/cordis')
+    const { KnowledgeService } = await import('../lib/knowledge/index.js')
+    if (process.platform !== 'win32') {
+      for (const dir of [join(release, 'package', 'ovisocr3_pipeline'), bin, model]) {
+        mkdirSync(dir, { recursive: true })
+      }
+      writeFileSync(join(model, 'ovisocr3-installed.json'), '{}')
+      writeFileSync(join(bin, 'python'), String.raw`#!/usr/bin/env node
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+assert.deepEqual(process.argv.slice(2, 6), ['-m', 'ovisocr3_pipeline', 'worker', '--model-dir'])
+const lines = require('node:readline').createInterface({ input: process.stdin })
+lines.on('line', line => {
+  const request = JSON.parse(line)
+  assert.equal(request.version, 1)
+  assert.ok(request.id)
+  assert.ok(fs.readFileSync(request.input).toString().startsWith('%PDF-'))
+  process.stdout.write(JSON.stringify({ id: request.id, status: 'ok', pages: 1, native_pages: 0,
+    page_results: [{ page: 1, text: 'Smoked Ovis page 941.' }], review_pages: [] }) + '\n')
+})
+`, { mode: 0o755 })
+    }
+    const ctx = new Context()
+    ctx.provide('webServer', { host: '127.0.0.1', register: () => () => {} })
+    fiber = await ctx.plugin(KnowledgeService, {
+      embeddingProvider: 'none', embeddingModel: '', rerankModel: '',
+      localEmbeddingDevice: 'cpu', documentProcessorProvider: 'builtin',
+    })
+    const service = ctx.get('knowledge')
+    await service.whenReady()
+    if (process.platform === 'win32') {
+      if (service.getOcrStatus().status === 'ready') throw new Error('unexpected engine in an empty home')
+      record(name, 'verified unavailable status on unsupported platform')
+      return
+    }
+    const base = await service.createBase({ name: 'smoke' })
+    const doc = await service.addFileDocument({
+      baseId: base.id, fileName: 'scan.pdf', mimeType: 'application/pdf', contentBase64: scan().toString('base64'),
+    })
+    await service.waitForIdle()
+    if (!service.listChunks(doc.id).some(chunk => chunk.text.includes('Smoked Ovis page 941.'))) {
+      throw new Error('no indexed OCR reply: ' + (service.getDocument(doc.id).embeddingError ?? 'missing text'))
+    }
+    await service.pauseAllProcessing()
+    record(name, 'imported a scanned PDF through the fixture and paused processing')
+  } catch (error) {
+    fail(name, error instanceof Error ? error.message : String(error))
+  } finally {
+    await fiber?.dispose()
   }
 }
 
@@ -165,12 +255,7 @@ try {
     probe: { id: 1, data: new Uint8Array(Buffer.from('this is not a pdf at all %%%')) },
     expectReply: reply => reply?.id === 1 && reply?.ok === false && typeof reply?.error === 'string',
   })
-  await smokeForkedBundle({
-    name: 'ocr-process.mjs',
-    file: 'ocr-process.mjs',
-    // Probe without importing native inference libraries or downloading models.
-    probe: { protocolVersion: PROTOCOL_VERSION, id: 1, operation: 'status' },
-  })
+  await smokeOvis(tmp)
 } finally {
   clearTimeout(watchdog)
   rmSync(tmp, { recursive: true, force: true })
