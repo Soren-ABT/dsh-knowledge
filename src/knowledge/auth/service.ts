@@ -195,6 +195,11 @@ export class AuthService {
     return this.userForToken(tokenFromCookie(req.headers.cookie))
   }
 
+  requestSignal(req: { headers: { cookie?: string } }): AbortSignal | undefined {
+    if (this.mode() === 'none') return undefined
+    return this.sessions.get(tokenFromCookie(req.headers.cookie))?.lifetime.signal
+  }
+
   activeUser(id: string): SessionUser | undefined {
     return this.accountDisabled(id) ? undefined : this.sessions.currentUser(id)
   }

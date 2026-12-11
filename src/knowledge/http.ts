@@ -156,9 +156,18 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const cancel = () => disconnect.abort()
     if (res.destroyed) return
     res.once('close', cancel)
-    const value = await route(service, method, segments, body ?? {}, url.searchParams, current, disconnect.signal)
+    const verifySession = () => {
+      const active = authenticate(service, req)
+      if (!active || active.id !== current.id) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
+      if (permission && !active.permissions.includes(permission)) throw new AuthError(403, 'forbidden', 'Permission revoked')
+    }
+    const session = service.auth?.requestSignal?.(req)
+    const signal = session ? AbortSignal.any([session, disconnect.signal]) : disconnect.signal
+    const value = await route(service, method, segments, body ?? {}, url.searchParams, current, signal)
+      .catch(error => { verifySession(); throw error })
       .finally(() => res.removeListener('close', cancel))
     if (res.destroyed) return
+    verifySession()
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
       return

@@ -621,6 +621,20 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(await response).toBe(401)
   })
 
+  it('withholds an in-flight download when its original session ends', async () => {
+    const { root, service, pubId } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const raw = service.getRawFile.bind(service)
+    vi.spyOn(service, 'getRawFile').mockImplementationOnce(async id => {
+      const result = await raw(id)
+      await service.logout(tokenFromCookie(cookie))
+      return result
+    })
+    const response = await fetch(root + '/documents/' + pubId + '/raw', { headers: { cookie } })
+    expect(response.status).toBe(401)
+    expect(await response.text()).not.toContain('needle public alpha')
+  })
+
   it('limits service-account directory schedules to settings administrators', async () => {
     const { root, service, engineeringBaseId } = await adFixture()
     const directory = await service.createDirectory(engineeringBaseId, 'Engineering', undefined, 'limited', undefined, '/srv/kb')

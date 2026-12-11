@@ -63,6 +63,8 @@ export function canConfigure(user: SessionUser): boolean {
 export const SESSION_COOKIE = 'dsh_kb_session'
 
 interface SessionRecord {
+  readonly lifetime: AbortController
+  readonly expiryTimer: ReturnType<typeof setTimeout>
   readonly user: SessionUser
   readonly token: string
   readonly expiresAt: number
@@ -78,7 +80,11 @@ export class SessionRegistry {
     for (let attempt = 0; attempt < 4; attempt++) {
       const token = randomBytes(32).toString('base64url')
       if (this.sessions.has(token)) continue
-      const record = { user, token, expiresAt: now + Math.max(1_000, ttlMs) }
+      const duration = Math.max(1_000, ttlMs)
+      const lifetime = new AbortController()
+      const expiryTimer = setTimeout(() => this.delete(token), Math.min(duration, 0x7fff_ffff))
+      expiryTimer.unref()
+      const record = { user, token, expiresAt: now + duration, lifetime, expiryTimer }
       this.sessions.set(token, record)
       // Bound the registry even under a pathological login loop.
       if (this.sessions.size > 2_048) {
@@ -116,6 +122,8 @@ export class SessionRegistry {
     const record = this.sessions.get(token)
     if (record !== undefined) {
       this.sessions.delete(token)
+      clearTimeout(record.expiryTimer)
+      record.lifetime.abort(new DOMException('Session ended', 'AbortError'))
       this.onRemove?.(record)
     }
     return record
