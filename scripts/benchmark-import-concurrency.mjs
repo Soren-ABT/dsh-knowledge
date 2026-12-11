@@ -28,6 +28,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Context } from '@deepseek-ai/cordis'
 import { KnowledgeService } from '../lib/knowledge/index.js'
+import { fakeDomain } from './benchmark-domain.mjs'
 
 const FILE_COUNT = 20
 const CONCURRENCIES = [1, 4]
@@ -35,30 +36,6 @@ const EMBED_LATENCY_MS = 25
 const jsonOnly = process.argv.includes('--json')
 const repsIndex = process.argv.indexOf('--reps')
 const REPS = repsIndex >= 0 ? Math.max(1, Number(process.argv[repsIndex + 1]) || 5) : 5
-
-class Table {
-  constructor() { this.map = new Map() }
-  get(key) { return this.map.get(key) }
-  entries() { return this.map.entries() }
-  keys() { return this.map.keys() }
-  get size() { return this.map.size }
-  async put(key, value) { this.map.set(key, value) }
-  async delete(key) { return this.map.delete(key) }
-  async deleteMany(keys) { let removed = 0; for (const key of keys) if (this.map.delete(key)) removed += 1; return removed }
-  async update(key, fn) { const value = fn(this.map.get(key)); this.map.set(key, value); return value }
-}
-
-/** Minimal in-memory Domain: the benchmark measures the import pipeline, not storage persistence. */
-function fakeDomain() {
-  const tables = { bases: new Table(), documents: new Table() }
-  let globalValue = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
-  return {
-    name: 'knowledge',
-    global: { get: () => globalValue, set: async value => { globalValue = value } },
-    table: name => tables[name],
-    close: async () => {},
-  }
-}
 
 /** Deterministic 4-dim vector: same text → same embedding. */
 function vectorFor(text) {
@@ -79,7 +56,7 @@ function markdownFor(index) {
 function configFor(importConcurrency, embeddingProvider, chunkStorePath) {
   return {
     embeddingProvider,
-    embeddingBaseUrl: embeddingProvider === 'none' ? '' : 'http://bench.embed.invalid/v1',
+    embeddingBaseUrl: embeddingProvider === 'none' ? '' : 'http://127.0.0.1:1/v1',
     embeddingModel: embeddingProvider === 'none' ? '' : 'bench-embedding',
     embeddingApiKey: 'bench',
     rerankModel: '',
@@ -184,7 +161,10 @@ async function main() {
   }
 
   const realFetch = globalThis.fetch
-  globalThis.fetch = async (_url, init) => {
+  // A literal IP avoids a real DNS lookup before the fetch stub. No listener
+  // or network access is needed, and unexpected requests fail the run.
+  globalThis.fetch = async (url, init) => {
+    if (String(url) !== 'http://127.0.0.1:1/v1/embeddings') throw new Error('Unexpected benchmark request')
     const body = JSON.parse(String(init?.body ?? '{}'))
     await new Promise(resolve => setTimeout(resolve, EMBED_LATENCY_MS))
     return new Response(JSON.stringify({ data: (body.input ?? []).map(text => ({ embedding: vectorFor(text) })) }))

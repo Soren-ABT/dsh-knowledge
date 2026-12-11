@@ -4,6 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { fakeDomain } from './benchmark-domain.mjs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
@@ -518,6 +519,7 @@ async function main() {
   const rssBefore = process.memoryUsage().rss
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
+  ctx.provide('storageDomain', { open: async () => fakeDomain() })
   activeFiber = await ctx.plugin(KnowledgeService, CONFIG)
   const service = ctx.get('knowledge')
   const bases = new Map()

@@ -123,9 +123,16 @@ function extractMatchTerms(query: string): string[] {
   return distinct.slice(0, MAX_MATCH_TERMS)
 }
 
-/** Terms of 1–2 characters: no trigram, applied as LIKE filters (Cherry's approach). */
+// In a ranked query, English function words must not become mandatory
+// substring matches. For example, "be" in "can receipts be submitted" can
+// otherwise exclude the actual policy while matching an unrelated "number".
+// Preserve uppercase identifiers, numbers, CJK, and pure short-token queries.
+const SHORT_FUNCTION_WORDS = new Set([
+  'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'if', 'in', 'is', 'it',
+  'of', 'on', 'or', 'so', 'to', 'we',
+])
 function extractShortTerms(query: string): string[] {
-  return [...new Set(extractFtsTokens(query).filter(token => [...token].length < 3))]
+  return [...new Set(extractFtsTokens(query).filter(token => [...token].length < 3 && !SHORT_FUNCTION_WORDS.has(token)))]
 }
 
 /**

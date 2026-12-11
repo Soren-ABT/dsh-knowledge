@@ -46,6 +46,22 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('does not require short grammatical words in ranked questions, retaining meaningful short filters', async () => {
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'policy', docId: 'p', baseId: 'b', index: 0, text: 'File receipts no later than 21 days after travel.' },
+        { id: 'other', docId: 'o', baseId: 'b', index: 0, text: 'Training may be completed after induction. IT team.' },
+      ])
+      expect((await db.lexical('When after travel can receipts be submitted', ['b'], 10)).hits[0]?.id).toBe('policy')
+      expect((await db.lexical('after IT', ['b'], 10)).hits.map(h => h.id)).toEqual(['other'])
+      expect((await db.lexical('after 21', ['b'], 10)).hits.map(h => h.id)).toEqual(['policy'])
+      expect((await db.lexical('be', ['b'], 10)).hits.map(h => h.id)).toEqual(['other'])
+    } finally {
+      db.close()
+    }
+  })
+
   it('normalizes two-character CJK LIKE scores and breaks equal-length ties by chunk id', async () => {
     const db = open()
     db.putChunks([
