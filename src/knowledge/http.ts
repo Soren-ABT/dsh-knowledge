@@ -10,7 +10,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
-import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type ImportQuota, type KnowledgeService } from './index.js'
+import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -1014,6 +1014,12 @@ async function route(
     }
     const baseId = segments[1]
     if (segments.length === 2) {
+      // `settings` is an explicit maintenance capability: an administrator may
+      // reconfigure, rename, publish or delete any base, including another
+      // user's private base (see docs/USAGE.md "Private and shared bases").
+      // Content reads still enforce ownership/ACL separately, so maintenance
+      // does not become a read path. A reader may manage only the private base
+      // they own; anything else answers 404 rather than confirming existence.
       if ((method === 'PATCH' || method === 'DELETE')
         && user?.permissions.includes('settings') !== true
         && (user === undefined || !service.baseOwnedBy(user, baseId))) {
@@ -1032,7 +1038,17 @@ async function route(
         if (typeof config === 'object' && config !== null && (config as { ownerId?: unknown }).ownerId !== undefined) {
           throw new InvalidRequestError('base ownership cannot be changed through an update')
         }
-        return service.renameBase(baseId, body as unknown as UpdateBaseRequest)
+        const updated = await service.renameBase(baseId, body as unknown as UpdateBaseRequest)
+        // Rename is available to a base owner without `settings`, but the raw
+        // base record carries server credentials and source coordinates. Return
+        // the same redacted shape readers get everywhere else so a rename never
+        // hands an owner the embedding key, webhook secret, Graph delta token or
+        // SMB local root.
+        if (user?.permissions.includes('settings') === true) return updated
+        return {
+          ...updated,
+          ...(updated.config !== undefined ? { config: redactBaseConfig(updated.config) } : {}),
+        }
       }
       if (method === 'DELETE') return service.deleteBase(baseId).then(() => ({ deleted: true }))
       return undefined
@@ -1613,26 +1629,42 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
   return value
 }
 
-/** Absolute source paths and the importing account are administrative detail;
- *  readers only need the document identity and display metadata. `settings`
- *  callers keep both fields for the path/source-management and usage UI. */
-function redactDocumentForReader<T extends { sourcePath?: string; importedBy?: string }>(document: T, user: SessionUser | undefined): T {
-  if (user?.permissions.includes('settings') === true) return document
-  if (document.sourcePath === undefined && document.importedBy === undefined) return document
-  const { sourcePath: _sourcePath, importedBy: _importedBy, ...rest } = document
+/** A persisted sync run keeps its counts for readers but drops the free-form
+ *  error, which can embed an absolute server path (or an OS error naming one). */
+function redactDirectorySyncRun<T extends { error?: string }>(run: T): T {
+  if (run.error === undefined) return run
+  const { error: _error, ...rest } = run
   return rest as T
 }
 
-/** Strip absolute paths and URL query strings from a summary for readers. */
+/** Absolute source paths, the importing account and raw sync errors are
+ *  administrative detail; readers only need the document identity and display
+ *  metadata. `settings` callers keep them for path/source management and usage. */
+function redactDocumentForReader<T extends { sourcePath?: string; importedBy?: string; lastDirectorySync?: { error?: string } }>(document: T, user: SessionUser | undefined): T {
+  if (user?.permissions.includes('settings') === true) return document
+  const { sourcePath: _sourcePath, importedBy: _importedBy, lastDirectorySync, ...rest } = document
+  const run = lastDirectorySync === undefined ? undefined : redactDirectorySyncRun(lastDirectorySync)
+  return {
+    ...rest,
+    ...(run !== undefined ? { lastDirectorySync: run } : {}),
+  } as T
+}
+
+/** Strip absolute paths, URL query strings and raw sync errors from a summary
+ *  for readers. */
 function redactBaseSummary(summary: BaseSummary, user: SessionUser | undefined): BaseSummary {
   if (user?.permissions.includes('settings') === true || summary.sourceInfo === undefined) return summary
   return {
     ...summary,
-    sourceInfo: summary.sourceInfo.map(line => ({
-      ...line,
-      text: safeSourceText(line.text),
-      ...(line.sourcePath === undefined ? {} : { sourcePath: undefined }),
-    })),
+    sourceInfo: summary.sourceInfo.map(line => {
+      const { sourcePath: _sourcePath, lastDirectorySync, ...rest } = line
+      const run = lastDirectorySync === undefined ? undefined : redactDirectorySyncRun(lastDirectorySync)
+      return {
+        ...rest,
+        text: safeSourceText(line.text),
+        ...(run !== undefined ? { lastDirectorySync: run } : {}),
+      }
+    }),
   }
 }
 

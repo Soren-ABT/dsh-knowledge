@@ -872,6 +872,124 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(read.status, JSON.stringify(read.body)).toBe(200)
   }, 30_000)
 
+  it('treats a repeated unchanged single-file import-path as a successful no-op', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-unchanged-import-path-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const file = join(dir, 'unchanged.md')
+    await writeFile(file, '# unchanged\n\nthe same bytes')
+    const bob = await login(root, 'bob', 'bob-pw')
+    const importPath = () => call(root, 'POST', `/bases/${engineeringBaseId}/import-path`, {
+      cookie: bob,
+      body: { path: file },
+    })
+    const first = await importPath()
+    expect(first.status, JSON.stringify(first.body)).toBe(200)
+    expect((first.body.value as { kind: string; imported: number }).imported).toBe(1)
+    // The same source path and stat means there is nothing to import; this used
+    // to fall through to the duplicate-content guard and surface as a 500.
+    const second = await importPath()
+    expect(second.status, JSON.stringify(second.body)).toBe(200)
+    expect((second.body.value as { kind: string; imported: number }).imported).toBe(0)
+    expect(service.listDocuments(engineeringBaseId).filter(document => document.fileName === 'unchanged.md')).toHaveLength(1)
+  }, 30_000)
+
+  it('redacts absolute paths from reader directory-sync errors', async () => {
+    const { service, root, engineeringBaseId } = await adFixture()
+    const store = (service as unknown as { store: Store }).store
+    const tracked = await service.createDirectory(engineeringBaseId, 'tracked-private-tree')
+    const current = store.getDocument(tracked.id)!
+    await store.putDocument({
+      ...current,
+      lastDirectorySync: {
+        runId: 'run-secret-path',
+        startedAt: Date.now() - 1_000,
+        finishedAt: Date.now(),
+        status: 'failed',
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        deleted: 0,
+        failed: 1,
+        error: 'cannot read directory /srv/kb/private-tree: EACCES',
+      },
+    })
+    const alice = await login(root, 'alice', 'alice-pw')
+    const list = await call(root, 'GET', `/bases/${engineeringBaseId}/documents`, { cookie: alice })
+    expect(list.status, JSON.stringify(list.body)).toBe(200)
+    const listText = JSON.stringify(list.body)
+    expect(listText).not.toContain('/srv/kb/private-tree')
+    expect(listText).not.toContain('cannot read directory')
+    const listed = (list.body.value as Array<{ id: string; lastDirectorySync?: { error?: string } }>)
+      .find(document => document.id === tracked.id)
+    expect(listed?.lastDirectorySync?.error).toBeUndefined()
+    // The counts survive so a reader can still see that a sync failed.
+    expect((listed?.lastDirectorySync as { status?: string } | undefined)?.status).toBe('failed')
+
+    const detail = await call(root, 'GET', `/documents/${tracked.id}`, { cookie: alice })
+    expect(detail.status, JSON.stringify(detail.body)).toBe(200)
+    expect(JSON.stringify(detail.body)).not.toContain('/srv/kb/private-tree')
+    expect((detail.body.value as { lastDirectorySync?: { error?: string } }).lastDirectorySync?.error).toBeUndefined()
+
+    // A settings administrator keeps the diagnostic needed to fix the source.
+    const bob = await login(root, 'bob', 'bob-pw')
+    const admin = await call(root, 'GET', `/documents/${tracked.id}`, { cookie: bob })
+    expect(admin.status).toBe(200)
+    expect((admin.body.value as { lastDirectorySync?: { error?: string } }).lastDirectorySync?.error)
+      .toContain('/srv/kb/private-tree')
+  }, 30_000)
+
+  it('redacts base config secrets from an owner rename while admins keep them', async () => {
+    const { service, root } = await adFixture()
+    // A private base carries server-side configuration. Create it directly so
+    // the fixture can store real provider/webhook/SMB/Graph secrets; the HTTP
+    // create route intentionally discards reader-supplied config.
+    const owned = await service.createBase({
+      name: 'alice-secret-config',
+      config: {
+        ownerId: 'alice',
+        shared: true,
+        embeddingApiKey: 'sk-embed-secret',
+        rerankApiKey: 'sk-rerank-secret',
+        notificationWebhookUrl: 'https://hooks.example/secret',
+        smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'Engineering', localRoot: '/srv/secret-root' },
+        sharepoint: { target: 'https://contoso.sharepoint.com/sites/secret', driveId: 'drive-secret', deltaToken: 'delta-secret' },
+      } as never,
+    })
+    const alice = await login(root, 'alice', 'alice-pw')
+    const renamed = await call(root, 'PATCH', `/bases/${owned.id}`, { cookie: alice, body: { name: 'alice-renamed' } })
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200)
+    const config = (renamed.body.value as {
+      config?: {
+        embeddingApiKey?: string
+        rerankApiKey?: string
+        notificationWebhookUrl?: string
+        smb?: { localRoot?: string }
+        sharepoint?: { deltaToken?: string }
+      }
+    }).config
+    // The non-settings owner gets the redacted shape: blank credentials and no
+    // webhook, SMB local root or Graph delta token. Raw bytes are checked too so
+    // a nested field added later cannot silently leak through.
+    expect(config?.embeddingApiKey).toBe('')
+    expect(config?.rerankApiKey).toBe('')
+    expect(config?.notificationWebhookUrl).toBe('')
+    expect(config?.smb?.localRoot).toBeUndefined()
+    expect(config?.sharepoint?.deltaToken).toBeUndefined()
+    const bodyText = JSON.stringify(renamed.body)
+    for (const secret of ['sk-embed-secret', 'sk-rerank-secret', 'https://hooks.example/secret', '/srv/secret-root', 'delta-secret']) {
+      expect(bodyText).not.toContain(secret)
+    }
+
+    // A settings administrator still receives the real values it needs to
+    // maintain the base; redaction targets readers, not administration.
+    const bob = await login(root, 'bob', 'bob-pw')
+    const adminRename = await call(root, 'PATCH', `/bases/${owned.id}`, { cookie: bob, body: { name: 'admin-renamed' } })
+    expect(adminRename.status, JSON.stringify(adminRename.body)).toBe(200)
+    expect((adminRename.body.value as { config?: { embeddingApiKey?: string } }).config?.embeddingApiKey)
+      .toBe('sk-embed-secret')
+  }, 30_000)
+
   it('refuses graph-backed base creation for readers', async () => {
     const { service, root } = await adFixture()
     // Configure Graph so the reader would otherwise reach `resolveSharePoint`.
