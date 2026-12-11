@@ -60,8 +60,8 @@ browser panel.
    be opened, records `storageError` and keeps the plugin alive. It never
    substitutes an in-memory library; every store-backed call then raises
    `StorageUnavailableError` and HTTP answers 503 `storage_unavailable`.
-   `setupStatus()` and startup provisioning still read deployment config so the
-   panel can explain the failure.
+   `setupStatus()` reads deployment config so the panel can explain the failure.
+   Automatic provisioning starts only when storage is available.
 4. Starts a 30-second `store.checkpoint()` timer and registers teardown.
 5. Creates the processing queue with `min(8, importConcurrency)` lanes.
 6. Starts local-model auto-provisioning, local worker configuration, document recovery,
@@ -72,9 +72,8 @@ browser panel.
    await before any request is routed. Resume keeps running in the background;
    it does not delay readiness or status calls.
 
-`setupStatus()` falls back to deployment config when the store is unavailable,
-and `autoProvisionLocalModels()` reads deployment config directly, so the panel
-can explain a storage failure.
+`setupStatus()` falls back to deployment config when the store is unavailable
+so the panel can show the configured processing options and storage error.
 
 Teardown aborts shutdown signals, settles URL tasks, closes the store, and
 disposes the local-model worker, rerank process, OCR worker, OvisOCR3
@@ -622,10 +621,7 @@ Managed install:
   root, too close to it, DSH home, the storages directory, the legacy install,
   or overlaps those paths through symlinks.
 
-Ovis receives the whole PDF with `ocr_only: false`. The request has a
-15-minute worker deadline and a 64 MiB reply limit. Ovis can keep its own
-native pages. On a mixed document the plugin also retains the original text
-on native pages and appends any missing short footer to a recognized scan.
+The built-in parser inspects each page before OCR. On a mixed PDF it copies just the scanned pages into a temporary PDF and sets `ocr_only` to true. A scan-only PDF also forces OCR. If the fallback inspector cannot isolate a subset, the adapter can submit the original file. The service maps recognized pages back to their original page numbers, retains native text and restores any missing short footer. The worker has a 15-minute deadline and a 64 MiB reply limit.
 
 The adapter checks the result status, page count, unique one-based page
 numbers, completion flags and text. Empty results need a confirmed native
@@ -1599,7 +1595,9 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 - Successful charges record the account and amount on the document. Deletion
   returns the recorded charge or the document’s opening balance when the
   account enabled limits. Replacement reserves the increase and keeps the old
-  row until publication. Deletions and replacements serialize their credits.
+  row until publication. An administrator can replace a file above the ceiling.
+  Its existing account still pays for the current bytes. Deletions and replacements
+  serialize their credits.
   A new ceiling also applies to work already queued for that account.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
@@ -2587,8 +2585,8 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Managed OCR platform | The installer is Linux x86-64 only. Legacy discovery expects `venv/bin/python`, so it is Unix-shaped. |
 | Tool source path | Trusted local use can include tracked paths. AD tool output omits them. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
-| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes, SharePoint removals and `conflict: replace` credit only the `quotaUserId`/`quotaChargedBytes` marker recorded by a successful charge, so uncharged or incomplete rows never manufacture headroom; marker capture/credit is serialized per base. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
-| OCR page limits | Ovis receives the whole PDF. The adapter checks the page count and completion and caps each response at 64 MiB with a 15-minute worker deadline. Legacy raster extraction limits apply only to those helpers. |
+| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing a charged file updates the same account for its new size. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| OCR page limits | The adapter verifies that all required pages are present and complete. Each worker response is capped at 64 MiB and each request has a 15-minute deadline. The page numbers in the published text refer to the original PDF. |
 | `getDocument` payload | With no `rawTextLimit`, the full `rawText` is returned; the 5M cap applies only when a limit is passed. |
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
 | Multi-query cap | HTTP accepts 16 variants; the engine keeps 4 and silently drops the rest. |

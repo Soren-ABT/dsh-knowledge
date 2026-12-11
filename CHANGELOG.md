@@ -2,6 +2,11 @@
 
 ### Processing and indexing
 
+- Uploads, reindexing and recovery share the source byte budget. Downloads and base restores verify saved originals against their recorded digest. A changed original is withheld.
+- Worksheet limits include empty columns and rows. PDF inspection recognizes blank duplex scans and solid stationery behind selectable prose. Text downloads preserve the original encoding.
+- Multi-round search and automatic retrieval recheck source permissions before delivering evidence. Canceling a tool invocation cancels the search, and shutdown drains active searches before closing storage. Model listings omit SharePoint items awaiting reconciliation.
+- The release check runs the packaged retrieval stress scenarios. Published documentation and screenshots are explicitly listed in the package manifest.
+
 - Overlapping service mounts keep separate model settings, queues and native workers. OCR shares one physical GPU allocation and frees the previous model before switching mounts.
 - Whole-base reindex rebuilds document trees through both the panel and the agent tool. An administrator's rebuild reconciles the storage charged to the document owner. Deleting a publication removes its passages atomically.
 - Import benchmarks check the physical model and architecture reported by each Intel worker. See the [matched Blackwell results](docs/performance.md#hardware-counters-and-standalone-cpu-queries).

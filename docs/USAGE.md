@@ -13,6 +13,12 @@ that remain specific to your deployment. The Active Directory tests use a
 disposable Samba domain. Graph coverage uses an HTTP fixture. Validate tenant
 consent, HTTPS and site-specific ACLs before using real data.
 
+If a stored original differs from its recorded digest, the download is
+unavailable and a base restore stops before publishing a copy. Recover the
+original bytes from a verified backup. The indexed citation text remains
+available to authorized readers. An upload, reparse or interrupted import
+shares the memory budget with other active source reads across all bases.
+
 ## 1. Install and first boot
 
 ### 1.1 Prerequisites
