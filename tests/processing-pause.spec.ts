@@ -13,6 +13,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { processingBudget } from '../src/knowledge/processor-transport.js'
+import { resolveEmbeddingCpuTopology } from '../src/knowledge/multilane-embed.js'
 import { ProcessingGate } from '../src/knowledge/processing-gate.js'
 import { KnowledgeService, ProcessingPausedError } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
@@ -139,6 +140,30 @@ describe('processing pause (service)', () => {
       vi.advanceTimersByTime(1)
       expect(budget.signal.aborted).toBe(true)
     } finally { budget.dispose(); vi.useRealTimers() }
+  })
+
+  it('distinguishes published vectors, repairable rows and failures from completed empty results', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'progress' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    for (const [id, state] of [['empty', { incomplete: false }], ['damaged', { incomplete: true }], ['failed', { errorCode: 'parse_failed' }]] as const) {
+      await store.putDocument({ id, baseId: base.id, title: id, rawText: 'prior text', charCount: 10, sourceType: 'text', chunkCount: 0, createdAt: 1, ...state })
+    }
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'body', content: 'one searchable chunk' })
+    const first = store.listChunksByDoc(doc.id)[0]!
+    await store.putChunks([first, { ...first, id: first.id + '2', index: 1, embedding: [1, 0] }])
+    await store.putDocument({ ...doc, chunkCount: 2 })
+    const jobs = (service as unknown as { jobs: Map<string, unknown> }).jobs
+    jobs.set('rebuild', { kind: 'reindex', baseId: base.id, total: 103, imported: 20, skipped: 20,
+      current: 'file', cancelled: false, done: false, startedAt: Date.now() - 100_000,
+      errors: Array.from({ length: 60 }, (_, i) => ({ file: String(i), error: 'error' })) })
+    expect(await service.pipelineSnapshot(base.id)).toMatchObject({
+      embedding: { chunkless: 3, repairable: 1, vectors: 1, chunks: 2, embedded: false },
+      reindex: { imported: 20, failed: 60, skipped: 20, doneCount: 100, etaSeconds: 3 },
+    })
+    await service.pauseAllProcessing()
+    expect(await service.pipelineSnapshot(base.id)).toMatchObject({ reindex: { etaSeconds: null } })
+    jobs.delete('rebuild')
   })
 
   it('deletes a parked direct text import without a resume or an orphaned batch', async () => {
@@ -376,7 +401,8 @@ describe('processing pause (service)', () => {
     await writeFile(join(dir, 'tokenizer.json'), '{}')
     expect(weights.unchanged()).toBe(false)
     await service.setConfig({ localEmbeddingLanes: 'cpu:2' })
-    expect(service.embeddingStatus().lanes).toHaveLength(2)
+    expect(service.embeddingStatus().lanes).toHaveLength(resolveEmbeddingCpuTopology({ instances: 2 }).count)
+    expect(service.getConfig().localEmbeddingLanes).toBe('cpu:2')
     expect(owner.runtimeFor(service.getConfig())?.identity).not.toEqual(weights.identity)
     await service.setConfig({ localEmbeddingDevice: 'cpu' })
     expect(service.processingStatus().embedding.workers).toBe(false)

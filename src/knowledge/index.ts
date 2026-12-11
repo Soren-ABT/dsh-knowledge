@@ -93,7 +93,7 @@ import {
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
-import { documentHeaders, type DocumentHeader } from './document-header.js'
+import { documentHeader, documentHeaders, type DocumentHeader } from './document-header.js'
 import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
@@ -357,6 +357,7 @@ interface BackgroundJob {
   /** An operator cancelled this job through {@link cancelDirectoryImport};
    *  unlike a shutdown or base-delete cancellation, that is explicit intent to
    *  abandon the durable resume record too. */
+  pausedMs?: number
   explicitCancel?: boolean
   /** A resumed file could not be repaired (for example an incomplete document
    *  whose source cannot be re-read). Keep the record so the next boot can
@@ -779,6 +780,11 @@ export class KnowledgeService extends Service {
         await this.mineruDeployment.resume()
         this.shutdown.signal.throwIfAborted()
         await this.configureLocalEmbedding()
+        const now = Date.now()
+        const since = this.processingGate.pausedAt ?? now
+        for (const job of this.jobs.values()) {
+          if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.startedAt, since))
+        }
         this.processingGate.resume()
         this.ctx.logger.info('knowledge: processing resumed')
       }
@@ -3155,8 +3161,10 @@ export class KnowledgeService extends Service {
     // Local progress only needs an indexed aggregate and the few active titles.
     // AD callers must pass the document ACL before we count or name anything.
     const totals = this.authMode !== 'ad' ? store.documentProgress?.(baseId) : undefined
-    const allDocs = totals === undefined ? store.listDocuments(baseId) : []
-    const docs = user === undefined ? allDocs : await this.filterDocuments(user, allDocs)
+    const allDocs = totals === undefined ? documentHeaders(store, baseId) : []
+    const grants = this.authMode === 'ad' && (user ? await this.canAccessBase(user, baseId) : this.baseVisibleToService(baseId))
+      ? await this.access.allowedRows(user, allDocs) : undefined
+    const docs = this.authMode === 'ad' ? allDocs.filter(doc => grants?.has(doc.id)) : allDocs
     const privileged = user?.permissions.includes('settings') ?? true
     // Parsing progress is removed when embedding starts. Include the live
     // indexing tasks as well so the embedding bar follows actual checkpoints.
@@ -3171,11 +3179,19 @@ export class KnowledgeService extends Service {
     if (totals !== undefined) {
       for (const id of progress.keys()) {
         const doc = store.getDocument(id)
-        if (doc?.baseId === baseId) byId.set(id, doc)
+        if (doc?.baseId === baseId) byId.set(id, documentHeader(doc))
       }
     }
     const documentCount = totals?.documents ?? docs.length
-    const dimensions = store.firstEmbeddingDimension(baseId, docs.length === allDocs.length ? undefined : [...byId.keys()])
+    const visibleIds = this.authMode === 'ad' ? [...byId.keys()] : undefined
+    const dimensions = store.firstEmbeddingDimension(baseId, visibleIds)
+    const { chunks, vectors } = store.vectorProgress(baseId, visibleIds)
+    const repairable = totals === undefined ? docs.filter(doc => !this.indexing.has(doc.id) && isDamageCandidate(doc)).length
+      : (store.chunklessFileIds?.(baseId) ?? []).filter(id => {
+        if (this.indexing.has(id)) return false
+        const doc = store.getDocument(id)
+        return doc !== undefined && isDamageCandidate(doc)
+      }).length
     const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
     // completed import must not hide a reindex that is still running.
@@ -3183,7 +3199,7 @@ export class KnowledgeService extends Service {
       .filter(([, candidate]) => candidate.kind === kind)
       .sort((a, b) => {
         if (a[1].done !== b[1].done) return a[1].done ? 1 : -1
-        return a[1].startedAt - b[1].startedAt
+        return b[1].startedAt - a[1].startedAt
       })[0]
     const queued = jobs
       .filter(([, candidate]) => !candidate.done && !candidate.cancelled)
@@ -3200,6 +3216,18 @@ export class KnowledgeService extends Service {
     const job = importEntry?.[1]
     const reindexEntry = privileged ? latest('reindex') : undefined
     const reindexJob = reindexEntry?.[1]
+    const jobSummary = (entry: BackgroundJob, id?: string) => {
+      const doneCount = Math.min(entry.total, entry.imported + entry.skipped + entry.errors.length)
+      const elapsed = Math.max(1, (Date.now() - entry.startedAt - (entry.pausedMs ?? 0)) / 1000)
+      return {
+        imported: entry.imported, skipped: entry.skipped, failed: entry.errors.length, doneCount,
+        total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
+        startedAt: entry.startedAt, queuePosition: queuePosition(id),
+        etaSeconds: !this.processingGate.paused && doneCount && !entry.done && !entry.cancelled
+          ? Math.round((entry.total - doneCount) * elapsed / doneCount) : null,
+        errors: entry.errors.slice(0, 50),
+      }
+    }
     const active = [...progress.entries()]
       .filter(([docId]) => byId.has(docId))
       .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress ?? 0 }))
@@ -3207,32 +3235,12 @@ export class KnowledgeService extends Service {
       baseId,
       processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused },
       scanning: { total: job?.total ?? documentCount, done: job !== undefined || documentCount > 0 },
-      import: job === undefined ? null : {
-        imported: job.imported, skipped: job.skipped, doneCount: Math.min(job.total, job.imported + job.skipped + job.errors.length), total: job.total, current: privileged ? job.current : basename(job.current), done: job.done, cancelled: job.cancelled,
-        startedAt: job.startedAt,
-        queuePosition: queuePosition(importEntry?.[0]),
-        etaSeconds: (() => {
-          const done = Math.min(job.total, job.imported + job.skipped + job.errors.length)
-          const elapsed = Math.max(1, (Date.now() - job.startedAt) / 1000)
-          const rate = done / elapsed
-          return rate > 0 && !job.done ? Math.round((job.total - done) / rate) : null
-        })(),
-        errors: privileged ? job.errors.slice(0, 50) : [],
-      },
-      reindex: reindexJob === undefined ? null : {
-        imported: reindexJob.imported, total: reindexJob.total, current: privileged ? reindexJob.current : basename(reindexJob.current), done: reindexJob.done, cancelled: reindexJob.cancelled,
-        startedAt: reindexJob.startedAt,
-        queuePosition: queuePosition(reindexEntry?.[0]),
-        etaSeconds: (() => {
-          const elapsed = Math.max(1, (Date.now() - reindexJob.startedAt) / 1000)
-          const rate = reindexJob.imported / elapsed
-          return rate > 0 && !reindexJob.done ? Math.round((reindexJob.total - reindexJob.imported) / rate) : null
-        })(),
-      },
+      import: job && importEntry ? jobSummary(job, importEntry[0]) : null,
+      reindex: reindexJob && reindexEntry ? jobSummary(reindexJob, reindexEntry[0]) : null,
       embedding: {
         documents: documentCount,
-        chunks: totals?.chunks ?? docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
-        embedded: dimensions !== undefined,
+        chunks, vectors, repairable,
+        embedded: chunks > 0 && chunks === vectors,
         dimensions,
         chunkless: totals?.chunkless ?? docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
       },

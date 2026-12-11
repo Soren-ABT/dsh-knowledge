@@ -408,6 +408,9 @@ export class ChunkDatabase implements RetrievalLane {
       );
       CREATE INDEX IF NOT EXISTS chunk_doc_idx ON chunk(doc_id);
       CREATE INDEX IF NOT EXISTS chunk_base_idx ON chunk(base_id);
+      -- A fully embedded corpus has no rows here. Polling must not read the
+      -- vector BLOBs or rescan the text of every passage.
+      CREATE INDEX IF NOT EXISTS chunk_unembedded_idx ON chunk(base_id, doc_id) WHERE embedding IS NULL;
       -- Whole-document metadata (JSON payload) kept beside its chunks. The
       -- domain JSON unit used to own these rows and rewrote the whole unit on
       -- every put; one indexed row per document keeps imports O(n).
@@ -940,6 +943,26 @@ export class ChunkDatabase implements RetrievalLane {
       this.headerCache.delete(id)
     }
     return headers
+  }
+
+  vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number } {
+    let chunks = 0
+    let absent = 0
+    const count = (ids?: readonly string[]) => {
+      const where = ' WHERE base_id = ?' + (ids ? ` AND doc_id IN (${ids.map(() => '?').join(',')})` : '')
+      const args = [baseId, ...(ids ?? [])]
+      chunks += (this.db.prepare('SELECT count(*) AS n FROM chunk' + where).get(...args) as { n: number }).n
+      absent += (this.db.prepare('SELECT count(*) AS n FROM chunk INDEXED BY chunk_unembedded_idx' + where + ' AND embedding IS NULL').get(...args) as { n: number }).n
+    }
+    if (documentIds === undefined) count()
+    else for (let i = 0; i < documentIds.length; i += 500) count(documentIds.slice(i, i + 500))
+    return { chunks, vectors: chunks - absent }
+  }
+
+  chunklessFileIds(baseId: string): string[] {
+    return (this.db.prepare(`SELECT id FROM document INDEXED BY document_progress_idx
+      WHERE base_id = ? AND json_extract(payload, '$.chunkCount') = 0
+      AND json_extract(payload, '$.sourceType') <> 'directory'`).all(baseId) as Array<{ id: string }>).map(row => row.id)
   }
 
   documentProgress(baseId: string): { documents: number; chunks: number; chunkless: number } {

@@ -361,10 +361,14 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   }, 30_000)
 
   it('filters pipeline counts and source paths through document access', async () => {
-    const { root, engineeringBaseId } = await adFixture()
+    const { root, service, engineeringBaseId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const full = vi.spyOn(store, 'listDocuments')
     const res = await call(root, 'GET', `/pipeline?baseId=${encodeURIComponent(engineeringBaseId)}`, { cookie: alice })
     expect(res.status).toBe(200)
+    expect(full).not.toHaveBeenCalled()
+    full.mockRestore()
     const serialized = JSON.stringify(res.body.value)
     // Alice can read Engineering/pub.md but not the sibling secret.md.
     expect(serialized).not.toContain('/srv/')

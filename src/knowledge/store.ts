@@ -185,6 +185,8 @@ export interface Store {
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
   listDocumentHeaders?(baseId?: string): DocumentHeader[]
+  vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number }
+  chunklessFileIds?(baseId: string): string[]
   documentProgress?(baseId: string): { documents: number; chunks: number; chunkless: number }
   getDocument(id: string): KnowledgeDocument | undefined
   /** Indexed dedupe lookups: never scan every document payload per imported file. */
@@ -547,6 +549,9 @@ class DomainStore implements Store {
       await this.writeDocumentRowDeletion(docId)
     }
   }
+
+  vectorProgress(baseId: string, documentIds?: readonly string[]) { return this.chunkDb.vectorProgress(baseId, documentIds) }
+  chunklessFileIds(baseId: string) { return this.chunkDb.chunklessFileIds(baseId) }
 
   documentProgress(baseId: string): { documents: number; chunks: number; chunkless: number } {
     return this.chunkDb.documentProgress(baseId)
@@ -1454,6 +1459,12 @@ class MemoryStore implements Store {
 
   documentsWithoutChunks(_baseIds: readonly string[]): number {
     return 0
+  }
+
+  vectorProgress(baseId: string, documentIds?: readonly string[]) {
+    const ids = documentIds && new Set(documentIds)
+    const chunks = this.listChunks(baseId).filter(chunk => !ids || ids.has(chunk.docId))
+    return { chunks: chunks.length, vectors: chunks.filter(chunk => chunk.embedding?.length).length }
   }
 
   firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined {

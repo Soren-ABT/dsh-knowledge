@@ -1,26 +1,14 @@
-import { delimiter } from 'node:path'
-import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The pinned DSH checkout supplies the renderer's React and its test DOM.
-// Bundle the actual panel so portals, refs, effects and focus run together.
-const host = createRequire(new URL('../../dsh/package.json', import.meta.url))
-let JSDOM
-try {
-  ({ JSDOM } = host('jsdom'))
-} catch {
-  // The sibling DSH checkout must provide jsdom; skip the panel suite when it does not.
-  JSDOM = undefined
-}
-const hasJsdom = JSDOM !== undefined
+import { JSDOM } from 'jsdom'
+
 let fixture
 let page
 let doc
 
 beforeAll(async () => {
-  if (!hasJsdom) return
   const result = await build({
     stdin: {
       loader: 'tsx',
@@ -47,14 +35,13 @@ beforeAll(async () => {
         window.unmount = () => root.unmount()
       `,
     },
-    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url)), ...(process.env.NODE_PATH?.split(delimiter) ?? [])],
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"' },
   })
   fixture = result.outputFiles[0].text
 })
 
-describe.skipIf(!hasJsdom)('bound directory rescan (#84)', () => {
+describe('bound directory rescan (#84)', () => {
   it.each([false, true])('hides administrative controls and honors sync permission with a redacted path (sync=%s)', async sync => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
@@ -166,7 +153,6 @@ describe.skipIf(!hasJsdom)('bound directory rescan (#84)', () => {
 })
 
 beforeEach(async () => {
-  if (!hasJsdom) return
   page = new JSDOM('<!doctype html><html data-platform="darwin"><body><div id="root"></div></body></html>', {
     runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true,
   })
@@ -179,7 +165,6 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
-  if (!hasJsdom) return
   page.window.unmount()
   page.window.close()
 })
@@ -190,7 +175,7 @@ function escape(options = {}) {
   return event
 }
 
-describe.skipIf(!hasJsdom)('desktop knowledge panel (#83)', () => {
+describe('desktop knowledge panel (#83)', () => {
   it('detects all conflicts together and bounds each encoded upload without reordering', async () => {
     const calls = []
     Object.assign(page.window.panelApi, {

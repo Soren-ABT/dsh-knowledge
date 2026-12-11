@@ -1,23 +1,12 @@
-import { delimiter } from 'node:path'
-import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-// The pinned DSH checkout supplies React and jsdom for the browser panel. Skip
-// when the sibling checkout is unavailable, matching the other panel suite.
-const host = createRequire(new URL('../../dsh/package.json', import.meta.url))
-let JSDOM
-try {
-  ({ JSDOM } = host('jsdom'))
-} catch {
-  JSDOM = undefined
-}
-const hasJsdom = JSDOM !== undefined
+import { JSDOM } from 'jsdom'
+
 let fixture
 
 beforeAll(async () => {
-  if (!hasJsdom) return
   const result = await build({
     stdin: {
       loader: 'tsx',
@@ -33,7 +22,6 @@ beforeAll(async () => {
         window.unmountPipeline = () => root.unmount()
       `,
     },
-    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url)), ...(process.env.NODE_PATH?.split(delimiter) ?? [])],
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"' },
   })
@@ -45,12 +33,12 @@ function snapshot(files) {
     scanning: { total: files, done: true },
     import: null,
     reindex: null,
-    embedding: { documents: 0, chunks: 0, embedded: false, chunkless: 0 },
+    embedding: { documents: 0, chunks: 0, vectors: 0, embedded: false, chunkless: 0, repairable: 0 },
     active: [],
   }
 }
 
-describe.skipIf(!hasJsdom)('BasePipelinePanel polling', () => {
+describe('BasePipelinePanel polling', () => {
   it('shows an admin the active device counts and can resume even without a selected base', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const doc = page.window.document
@@ -77,38 +65,62 @@ describe.skipIf(!hasJsdom)('BasePipelinePanel polling', () => {
     }
   })
 
-  it('ignores a slow older response that resolves after a newer poll', async () => {
-    const page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+  it('ignores an older poll resolving after an acknowledged pause and keeps polling', async () => {
+    const page = new JSDOM('<div id="root"></div>', {
       runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true,
     })
     const doc = page.window.document
+    let tick, release
     let calls = 0
-    page.window.fetch = () => {
-      calls += 1
-      const call = calls
-      if (call === 1) {
-        // The initial poll is deliberately slower than the 2s interval poll.
-        return new Promise(resolve => {
-          setTimeout(() => resolve({ json: async () => ({ ok: true, value: snapshot(1) }) }), 2500)
-        })
-      }
-      return Promise.resolve({ json: async () => ({ ok: true, value: snapshot(2) }) })
+    page.window.setInterval = fn => { tick = fn; return 1 }
+    const response = value => ({ ok: true, json: async () => ({ ok: true, value }) })
+    const state = (count, paused) => ({ ...snapshot(count), processing: { paused, embedding: { lanes: [] } } })
+    page.window.fetch = async url => {
+      if (url.endsWith('/pause')) return response({ paused: true })
+      if (++calls === 2) return new Promise(resolve => { release = () => resolve(response(state(99, false))) })
+      return response(state(calls, calls > 2))
     }
     page.window.eval(fixture)
-    page.window.renderPipeline()
+    page.window.renderPipeline(true)
     try {
-      // The second poll has published by now.
-      await vi.waitFor(() => expect(doc.body.textContent).toContain('2 files'), { timeout: 5_000 })
-      expect(calls).toBeGreaterThanOrEqual(2)
-      // The first response resolves here. Without a sequence guard it would
-      // replace the newer snapshot and the panel would regress to "1 files".
-      await new Promise(resolve => setTimeout(resolve, 800))
-      expect(doc.body.textContent).toContain('2 files')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Pause all'))
+      tick()
+      expect(calls).toBe(2)
+      doc.querySelector('button').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
+      release()
+      await new Promise(resolve => page.window.requestAnimationFrame(() => page.window.requestAnimationFrame(resolve)))
+      expect(doc.body.textContent).toContain('Resume all')
+      expect(doc.body.textContent).toContain('1 files')
+      expect(doc.body.textContent).not.toContain('99 files')
+      tick()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('3 files'))
     } finally {
       page.window.unmountPipeline()
       page.window.close()
     }
-  }, 15_000)
+  })
+
+  it('shows actual vectors, skips and all failures without offering to repair terminal rows', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const value = snapshot(105)
+    Object.assign(value.embedding, { chunks: 2, vectors: 1, chunkless: 3 })
+    value.reindex = { total: 105, imported: 20, skipped: 20, failed: 60, doneCount: 100, etaSeconds: null,
+      errors: Array.from({ length: 50 }, () => ({ file: 'file', error: 'error' })) }
+    page.window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value }) })
+    page.window.eval(fixture)
+    page.window.renderPipeline(true)
+    try {
+      const doc = page.window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('1/2 indexed chunks with vectors'))
+      expect(doc.body.textContent).toContain('100/105 (5 left) · 20 skipped · 60 failed')
+      expect(doc.body.textContent).toContain('60 failures')
+      expect(doc.body.textContent).not.toContain('Rebuild missing chunks')
+    } finally {
+      page.window.unmountPipeline()
+      page.window.close()
+    }
+  })
 
   it('does not abort an in-flight poll on the two-second interval', async () => {
     const page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {

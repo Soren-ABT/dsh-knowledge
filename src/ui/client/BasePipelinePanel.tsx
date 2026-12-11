@@ -12,12 +12,27 @@ interface ProcessingSnapshot {
   }
 }
 
+interface JobSnapshot {
+  imported: number
+  skipped: number
+  failed: number
+  doneCount: number
+  total: number
+  current: string
+  done: boolean
+  cancelled: boolean
+  startedAt: number
+  etaSeconds: number | null
+  queuePosition: number | null
+  errors: Array<{ file: string; error: string }>
+}
+
 interface PipelineSnapshot {
   processing?: ProcessingSnapshot
   scanning: { total: number; done: boolean }
-  import: null | { imported: number; skipped: number; doneCount: number; total: number; current: string; done: boolean; cancelled: boolean; startedAt: number; etaSeconds: number | null; queuePosition: number | null; errors: Array<{ file: string; error: string }> }
-  reindex: null | { imported: number; total: number; current: string; done: boolean; cancelled: boolean; startedAt: number; etaSeconds: number | null; queuePosition: number | null }
-  embedding: { documents: number; chunks: number; embedded: boolean; dimensions?: number; chunkless: number }
+  import: JobSnapshot | null
+  reindex: JobSnapshot | null
+  embedding: { documents: number; chunks: number; vectors: number; embedded: boolean; dimensions?: number; chunkless: number; repairable: number }
   active: Array<{ documentId: string; title: string; stage: string; progress: number }>
 }
 
@@ -52,6 +67,9 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
   const requestSequence = useRef(0)
 
   useEffect(() => {
+    setSnapshot(null)
+    setFailed(false)
+    setProcessingError(null)
     let cancelled = false
     let inFlight = false
     let controller: AbortController | undefined
@@ -74,7 +92,7 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
           setSnapshot(baseId !== '' ? envelope.value : {
             processing: envelope.value as unknown as ProcessingSnapshot,
             scanning: { total: 0, done: false }, import: null, reindex: null, active: [],
-            embedding: { documents: 0, chunks: 0, embedded: false, chunkless: 0 },
+            embedding: { documents: 0, chunks: 0, vectors: 0, embedded: false, chunkless: 0, repairable: 0 },
           })
           setFailed(false)
         }
@@ -120,13 +138,18 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
     if (seconds < 172800) return ` · ~${(seconds / 3600).toFixed(1)}h left`
     return ` · ~${(seconds / 86400).toFixed(1)}d left`
   }
-  const embeddingActive = snapshot.active.filter(item => item.stage === 'embedding')
-  const parsingActive = snapshot.active.filter(item => item.stage === 'parsing' || item.stage === 'checking' || item.stage === 'normalizing')
-  const embedPct = snapshot.embedding.embedded && embeddingActive.length === 0 ? 100
-    : embeddingActive.length > 0 ? embeddingActive.reduce((sum, item) => sum + item.progress, 0) / embeddingActive.length : 0
+  const parsingActive = snapshot.active.filter(item => ['parsing', 'checking', 'normalizing', 'uploading', 'downloading'].includes(item.stage))
+  const { chunks, vectors, repairable } = snapshot.embedding
+  const embedPct = chunks > 0 ? Math.min(100, 100 * vectors / chunks) : 0
+  const progressDetail = (entry: JobSnapshot): string =>
+    `${entry.doneCount}/${entry.total} (${Math.max(0, entry.total - entry.doneCount)} left)`
+    + (entry.skipped ? ` · ${entry.skipped} skipped` : '')
+    + (entry.failed ? ` · ${entry.failed} failed` : '')
+    + (entry.cancelled ? ' · cancelled' : '') + formatEta(entry.etaSeconds) + queueSuffix(entry.queuePosition)
   const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
   const current = snapshot.active[0] ?? null
-  const failures = job?.errors ?? []
+  const failures = [...job?.errors ?? [], ...snapshot.reindex?.errors ?? []]
+  const failureCount = (job?.failed ?? 0) + (snapshot.reindex?.failed ?? 0)
 
   const setProcessing = async (action: 'pause' | 'resume'): Promise<void> => {
     setPausing(true)
@@ -236,35 +259,35 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
       )}
       {baseId !== '' && <>
       <Line label="Scanning folders" detail={`${snapshot.scanning.total} files${job?.done ? ' · done' : ''}`} value={scanningPct} color="#6366f1" />
-      <Line label="Importing documents" detail={job === null ? 'idle' : `${job.doneCount}/${job.total} (${Math.max(0, job.total - job.doneCount)} left)${formatEta(job.etaSeconds)}${queueSuffix(job.queuePosition)}`} value={importPct} color="#2563eb" />
-      {snapshot.reindex !== null && !snapshot.reindex.done && (
+      <Line label="Importing documents" detail={job === null ? 'idle' : progressDetail(job)} value={importPct} color="#2563eb" />
+      {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
         <Line
           label="Rebuilding index"
-          detail={`${snapshot.reindex.imported}/${snapshot.reindex.total} (${Math.max(0, snapshot.reindex.total - snapshot.reindex.imported)} left)${formatEta(snapshot.reindex.etaSeconds)}${queueSuffix(snapshot.reindex.queuePosition)}`}
-          value={snapshot.reindex.total === 0 ? 0 : snapshot.reindex.imported / snapshot.reindex.total * 100}
+          detail={progressDetail(snapshot.reindex)}
+          value={snapshot.reindex.total === 0 ? 0 : snapshot.reindex.doneCount / snapshot.reindex.total * 100}
           color="#8b5cf6"
         />
       )}
       <Line label="Extracting / OCR pages" detail={snapshot.processing?.paused ? 'paused' : parsingActive.length > 0 ? `${parsingActive.length} active` : (job?.done ? 'idle' : 'waiting')} value={parsePct} color="#f59e0b" />
-      <Line label="Vectorizing chunks" detail={`${snapshot.embedding.chunks} chunks${snapshot.embedding.embedded ? ' · embedded' : ''}`} value={embedPct} color="#10b981" />
+      <Line label="Vectorizing chunks" detail={`${vectors}/${chunks} indexed chunks with vectors`} value={embedPct} color="#10b981" />
       {current !== null && !snapshot.processing?.paused && (
         <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
           Now: <strong>{current.title}</strong> — {current.stage}{current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
         </div>
       )}
-      {failures.length > 0 && (
+      {failureCount > 0 && (
         <div style={{ marginTop: 8, fontSize: 11.5, color: '#b91c1c' }}>
-          <strong>{failures.length} failure{failures.length === 1 ? '' : 's'}</strong> — retried on the next sync
-          {failures.slice(0, 3).map(item => (
-            <div key={item.file} title={item.error} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <strong>{failureCount} failure{failureCount === 1 ? '' : 's'}</strong>{failureCount > 3 && ' · showing the first 3'}
+          {failures.slice(0, 3).map((item, index) => (
+            <div key={index} title={item.error} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {item.file}: {item.error}
             </div>
           ))}
         </div>
       )}
-      {snapshot.embedding.chunkless > 0 && (
+      {repairable > 0 && (
         <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: '#fef3c7', border: '1px solid #f59e0b', color: '#92400e', fontSize: 12 }}>
-          <strong>Index incomplete:</strong> {snapshot.embedding.chunkless} document(s) have no chunks.
+          <strong>Index incomplete</strong> · {repairable} document{repairable === 1 ? '' : 's'} can be rebuilt.
           {' '}
           {canManage && <button
             type="button"
