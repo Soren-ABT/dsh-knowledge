@@ -24,7 +24,7 @@ import { OcrCapacityError } from './citation-ocr.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { isValidDocumentId } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
-import { normalizeHostname, rememberValidatedHost } from './net.js'
+import { normalizeHostname, withValidatedHost } from './net.js'
 import { AuthError } from './auth/service.js'
 import {
   canConfigure,
@@ -507,15 +507,20 @@ async function filterDocuments<T extends { id: string }>(service: KnowledgeServi
  * a public hostname is additionally resolved so a name cannot point at a
  * private address. Settings operators may target local services on purpose.
  */
-async function modelEndpoint(raw: string, label: string, user: SessionUser | undefined): Promise<string> {
+async function withModelEndpoint<T>(raw: unknown, user: SessionUser | undefined, run: (endpoint: string) => T): Promise<Awaited<T>> {
+  const label = 'baseUrl'
+  if (raw === undefined || raw === null || raw === '') return await run('')
+  if (typeof raw !== 'string') throw new InvalidRequestError('baseUrl must be a string')
+  if (!raw.trim()) return await run('')
   let url: URL
   try { url = new URL(raw) } catch { throw new InvalidRequestError(`${label} must be an http(s) URL`) }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new InvalidRequestError(`${label} must be an http(s) URL`)
+  if (url.username || url.password || url.hash) throw new InvalidRequestError('baseUrl cannot contain userinfo or a fragment')
   const privileged = user?.permissions.includes('settings') === true
   const host = normalizeHostname(url.hostname)
   if (isBlockedUrlHost(host)) {
     if (!privileged) throw new AuthError(403, 'forbidden', `${label} requires the settings permission for local or private addresses`)
-    return url.toString()
+    return await run(url.toString())
   }
   if (!privileged) {
     let addresses: Array<{ address: string; family: number }>
@@ -528,9 +533,9 @@ async function modelEndpoint(raw: string, label: string, user: SessionUser | und
     if (addresses.some(entry => isBlockedUrlHost(entry.address))) {
       throw new AuthError(403, 'forbidden', `${label} resolves to a local or private address; the settings permission is required`)
     }
-    rememberValidatedHost(url.toString(), addresses.map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 as const : 4 as const })))
+    return await withValidatedHost(url.toString(), addresses.map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 as const : 4 as const })), () => run(url.toString()))
   }
-  return url.toString()
+  return await run(url.toString())
 }
 
 /**
@@ -849,13 +854,13 @@ async function route(
   // /probe-embedding-dimensions — embed one probe text and return the vector
   // width (Cherry's dimension probe, run before a config save).
   if (segments[0] === 'probe-embedding-dimensions' && method === 'POST') {
-    return service.probeEmbeddingDimensions({
+    return withModelEndpoint(body.baseUrl, user, baseUrl => service.probeEmbeddingDimensions({
       ...(typeof body.provider === 'string' ? { provider: body.provider as EmbeddingProvider } : {}),
-      ...(typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? { baseUrl: await modelEndpoint(body.baseUrl, 'baseUrl', user) } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
       redirect: 'manual',
-    })
+    }))
   }
 
   // /local-models (list) and /local-models/download|remove|cancel?model=...
@@ -909,15 +914,16 @@ async function route(
   if (segments[0] === 'local-ollama') {
     if (segments[1] === 'tags' && method === 'GET') {
       const tagsUrl = query.get('baseUrl')
-      return { models: await service.listOllamaModels(tagsUrl === null || tagsUrl.trim() === '' ? '' : await modelEndpoint(tagsUrl, 'baseUrl', user)) }
+      return { models: await withModelEndpoint(tagsUrl, user, url => service.listOllamaModels(url)) }
     }
     if (segments[1] === 'pull' && method === 'POST') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
       // Fire-and-forget with status polling (same posture as local models).
-      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? await modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
-      void service.pullOllamaModel(model, baseUrl).catch(() => {})
-      return { started: true }
+      return withModelEndpoint(body.baseUrl, user, url => {
+        void service.pullOllamaModel(model, url).catch(() => {})
+        return { started: true }
+      })
     }
     if (segments[1] === 'pull' && method === 'DELETE') {
       const model = query.get('model') ?? ''
@@ -928,8 +934,7 @@ async function route(
     if (segments[1] === 'delete' && method === 'DELETE') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
-      const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() !== '' ? await modelEndpoint(body.baseUrl, 'baseUrl', user) : ''
-      await service.deleteOllamaModel(model, baseUrl)
+      await withModelEndpoint(body.baseUrl, user, url => service.deleteOllamaModel(model, url))
       return { deleted: true }
     }
     if (segments[1] === 'status' && method === 'GET') {

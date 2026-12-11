@@ -9,6 +9,7 @@
  * @module dsh-knowledge/knowledge/net
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 import type { Dispatcher } from 'undici'
 import { lookup } from 'node:dns/promises'
@@ -57,7 +58,7 @@ export interface HttpFetchOptions {
   /** Extra retries after the first failed attempt (default 1). */
   retries?: number
   /** Redirect policy (default: follow, like fetch). SSRF guards pass 'manual'. */
-  redirect?: 'follow' | 'manual'
+  redirect?: 'follow' | 'manual' | 'error'
   /** External abort (e.g. a delete cancelling an in-flight paid request). */
   signal?: AbortSignal
   /** Validate current permission to send the body, after DNS and before each attempt. */
@@ -184,7 +185,7 @@ export async function resolveAllAddresses(
   blocked: (address: string) => boolean,
 ): Promise<Array<{ address: string; family: 4 | 6 }>> {
   const host = normalizeHostname(hostname)
-  const addresses = await lookup(host, { all: true, verbatim: true })
+  const addresses = testResolver ? await testResolver(host) : await lookup(host, { all: true, verbatim: true })
   if (addresses.length === 0) throw new Error(`host does not resolve: ${host}`)
   if (addresses.some(entry => blocked(entry.address))) {
     throw new Error(`host resolves to a private address: ${hostname}`)
@@ -195,40 +196,14 @@ export async function resolveAllAddresses(
 /** Caller-supplied resolver, injectable for rebinding tests. */
 export type AddressResolver = (hostname: string) => Promise<Array<{ address: string; family: 4 | 6 }>>
 
-interface ValidatedHost {
-  readonly addresses: ReadonlyArray<{ address: string; family: 4 | 6 }>
-  readonly at: number
-}
+type ResolvedAddress = { address: string; family: 4 | 6 }
+const approvedHost = new AsyncLocalStorage<{ origin: string; target: ResolvedAddress }>()
 
-const validatedHosts = new Map<string, ValidatedHost>()
-const VALIDATED_HOST_TTL_MS = 5 * 60_000
-const VALIDATED_HOSTS_MAX = 256
-
-/** Remember the addresses a URL check already approved (rebinding guard). */
-export function rememberValidatedHost(url: string, addresses: ReadonlyArray<{ address: string; family: 4 | 6 }>): void {
-  if (addresses.length === 0) return
-  const origin = new URL(url).origin
-  validatedHosts.delete(origin)
-  validatedHosts.set(origin, { addresses: [...addresses], at: Date.now() })
-  while (validatedHosts.size > VALIDATED_HOSTS_MAX) {
-    const oldest = validatedHosts.keys().next().value
-    if (oldest === undefined) break
-    validatedHosts.delete(oldest)
-  }
-}
-
-function validatedHost(url: string): ReadonlyArray<{ address: string; family: 4 | 6 }> | undefined {
-  const entry = validatedHosts.get(new URL(url).origin)
-  if (entry === undefined) return undefined
-  if (Date.now() - entry.at > VALIDATED_HOST_TTL_MS) {
-    validatedHosts.delete(new URL(url).origin)
-    return undefined
-  }
-  // Promote on use so a repeatedly fetched host survives the LRU trim.
-  const origin = new URL(url).origin
-  validatedHosts.delete(origin)
-  validatedHosts.set(origin, entry)
-  return entry.addresses
+/** Retain the specific address approved for this operation, including async retries.
+ * A long-running operation cannot outlive an approval cache or borrow another request's address. */
+export function withValidatedHost<T>(url: string, addresses: readonly ResolvedAddress[], run: () => T): T {
+  if (!addresses.length) throw new Error('No approved address')
+  return approvedHost.run({ origin: new URL(url).origin, target: { ...addresses[0]! } }, run)
 }
 
 /**
@@ -242,12 +217,15 @@ export async function httpFetchPinned(
   options: HttpFetchOptions & { resolve?: AddressResolver } = {},
 ): Promise<Response> {
   const parsed = new URL(url)
-  if (isIP(normalizeHostname(parsed.hostname)) !== 0) return httpFetch(url, options)
-  const cached = options.resolve === undefined && testResolver === undefined ? validatedHost(url) : undefined
-  if (cached !== undefined) {
-    const { resolve: _ignored, ...pinned } = options
-    return httpFetch(url, { ...pinned, dispatcher: pinnedDispatcher(cached[0]!.address, cached[0]!.family) })
+  const approved = approvedHost.getStore()
+  if (approved?.origin === parsed.origin) {
+    const { address, family } = approved.target
+    // The proxy may have independent DNS. Retain the URL authority for HTTP
+    // and TLS, but connect directly to the previously checked address.
+    return httpFetch(url, { ...options, dispatcher: pinnedDispatcher(address, family, true),
+      redirect: options.redirect === 'manual' ? 'manual' : 'error' })
   }
+  if (isIP(normalizeHostname(parsed.hostname)) !== 0) return httpFetch(url, options)
   // The unit suite stubs global fetch and uses synthetic hostnames; resolving
   // them would make every network test depend on real DNS.
   if (process.env.VITEST !== undefined && options.resolve === undefined && testResolver === undefined) {
@@ -265,14 +243,14 @@ export async function httpFetchPinned(
  * until GC; this keeps at most 32 and destroys the oldest.
  */
 const pinnedDispatchers = new Map<string, Dispatcher>()
-function pinnedDispatcher(address: string, family: 4 | 6): Dispatcher {
-  const key = `${address}/${family}`
+function pinnedDispatcher(address: string, family: 4 | 6, direct = false): Dispatcher {
+  const key = [address, family, direct || !proxyOptions ? 'direct' : 'proxy'].join('/')
   const existing = pinnedDispatchers.get(key)
   if (existing !== undefined) return existing
   // EnvHttpProxyAgent applies connect.lookup to its direct Agent, including
   // NO_PROXY and protocols with no proxy. Its proxy transport dials the
   // configured proxy separately, with its own connector.
-  const created = proxyOptions
+  const created = proxyOptions && !direct
     ? new EnvHttpProxyAgent({ ...proxyOptions, connect: pinnedLookup(address, family) })
     : pinAddress(address, family)
   pinnedDispatchers.set(key, created)
@@ -281,7 +259,7 @@ function pinnedDispatcher(address: string, family: 4 | 6): Dispatcher {
     if (oldest === undefined) break
     const agent = pinnedDispatchers.get(oldest)
     pinnedDispatchers.delete(oldest)
-    void agent?.destroy().catch(() => {})
+    void agent?.close().catch(() => {})
   }
   return created
 }

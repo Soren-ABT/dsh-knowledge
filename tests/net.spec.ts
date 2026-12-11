@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { createServer } from 'node:http'
-import { httpFetch, httpFetchPinned, httpFetchPinnedNoRedirect, isProxyConfigured, normalizeHostname, rememberValidatedHost } from '../src/knowledge/net.js'
+import { httpFetch, httpFetchPinned, httpFetchPinnedNoRedirect, isProxyConfigured, normalizeHostname, withValidatedHost } from '../src/knowledge/net.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -119,10 +119,10 @@ describe('pinned model fetches', () => {
 
 describe('validated host pinning', () => {
   it('pins the address a prior check approved', async () => {
-    rememberValidatedHost('http://approved.test/base', [{ address: '127.0.0.1', family: 4 }])
     const fetchMock = vi.fn(async () => new Response('ok'))
     vi.stubGlobal('fetch', fetchMock)
-    const response = await httpFetchPinned('http://approved.test/v1/embeddings', { retries: 0 })
+    const response = await withValidatedHost('http://approved.test/base', [{ address: '127.0.0.1', family: 4 }],
+      () => httpFetchPinned('http://approved.test/v1/embeddings', { retries: 0 }))
     expect(await response.text()).toBe('ok')
     const options = (fetchMock.mock.calls[0] as unknown as [unknown, { dispatcher?: unknown }] | undefined)?.[1]
     expect(options?.dispatcher).toBeDefined()
@@ -159,6 +159,7 @@ describe('httpFetchPinned', () => {
 describe('direct paths of an installed proxy', () => {
   it.each([
     ['https only', '', ''],
+    ['forward proxy', 'http://127.0.0.1:1', ''],
     ['no_proxy subdomain', 'http://127.0.0.1:1', '.example.test'],
   ])('keeps the validated address for %s', async (_, httpProxy, noProxy) => {
     const previous = getGlobalDispatcher()
@@ -173,8 +174,12 @@ describe('direct paths of an installed proxy', () => {
       net.applyGlobalProxy()
       expect(net.isProxyDispatcherInstalled()).toBe(true)
       const url = `http://a.example.test:${(server.address() as { port: number }).port}/`
-      net.rememberValidatedHost(url, [{ address: '127.0.0.1', family: 4 }])
-      expect(await (await net.httpFetchPinned(url, { retries: 0 })).text()).toBe('approved')
+      const approved = await net.withValidatedHost(url, [{ address: '127.0.0.1', family: 4 }], () => net.httpFetchPinned(url, { retries: 0 }))
+      expect(await approved.text()).toBe('approved')
+      if (httpProxy && !noProxy) {
+        // Outside the caller's scope, ordinary configured destinations still use the designated proxy.
+        await expect(net.httpFetchPinned(url, { retries: 0, timeoutMs: 1000, resolve: async () => [{ address: '127.0.0.1', family: 4 }] })).rejects.toThrow()
+      }
     } finally {
       vi.unstubAllEnvs()
       const current = getGlobalDispatcher()

@@ -1,3 +1,4 @@
+import { setAddressResolver } from '../src/knowledge/net.js'
 import { ProcessingGate } from '../src/knowledge/processing-gate.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
@@ -29,6 +30,7 @@ async function archive(extra?: (zip: JSZip) => void) {
 }
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
 async function mockService(options: { running?: boolean; invalidId?: boolean; version?: string } = {}) {
+  setAddressResolver(async () => [{ address: '93.184.216.34', family: 4 }])
   const zip = await archive()
   const calls: Array<{ url: string; method: string; headers: Headers; body: unknown }> = []
   const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -49,7 +51,7 @@ async function mockService(options: { running?: boolean; invalidId?: boolean; ve
   vi.stubGlobal('fetch', fetcher)
   return { calls, fetcher }
 }
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+afterEach(() => { setAddressResolver(undefined); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe('self-hosted MinerU V1', () => {
   it('preserves SQLite search citations, reuses artifacts for rechunk, and shares upload/path processing', async () => {

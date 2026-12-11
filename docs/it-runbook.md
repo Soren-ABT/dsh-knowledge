@@ -21,6 +21,8 @@ dsh "$KB_PROFILE" --port "${KB_PORT:?set a free staging port}" --no-open
 4. Open the Harness URL from the staging host log. Open **Knowledge**, check setup status, import a harmless known document, and open one citation. Select a sample with a page image as well if OCR is required. Verify vector searches separately from word searches.
 5. If text can leave the host only under certain conditions, review embedding, reranking, OCR, remote source, and notification endpoints before importing sensitive files. A remote embedding service can receive the input passage. A remote reranker can receive the query and shortlisted evidence. A remote document processor can receive the source file.
 
+A model operator can supply a public HTTP endpoint. The plugin connects directly to a validated address for that operation. A deployment that requires a forward proxy should have a settings administrator configure the approved model service. A cross-origin processor upload or result also needs direct connectivity to its approved storage host.
+
 ## Sign-in and AD administration
 
 **Trusted local** (`authMode: none`) gives the trusted loopback user full control. **Local administrator** (`local`) uses a scrypt-protected password. Bootstrap from loopback with the one-time setup token from the service log. Rotating the password revokes existing local-admin sessions. **Active Directory** (`ad`) uses Kerberos to authenticate and the Samba backend to read current group membership. The Harness URL token and the plugin session cookie have separate purposes. A host token alone does not grant a reader’s SMB access.

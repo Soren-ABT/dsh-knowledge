@@ -13,7 +13,7 @@
 import { processingBudget, processingDelay } from './processor-transport.js'
 import type { ProcessingGate } from './processing-gate.js'
 import JSZip from 'jszip'
-import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, rememberValidatedHost, normalizeHostname } from './net.js'
+import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, withValidatedHost, normalizeHostname } from './net.js'
 import { isBlockedUrlHost } from './url-document.js'
 import { readResponseBytes } from './response-body.js'
 import { readZipEntryText } from './parse.js'
@@ -33,7 +33,7 @@ const MAX_RESULT_BYTES = 64 * 1024 * 1024
  * embedded credentials, blocked literal hosts, and names resolving to a
  * private address. Pin the validated addresses so DNS cannot rebind.
  */
-async function safeProcessorUrl(raw: string, label: string, allowPrivate: boolean): Promise<string> {
+async function safeProcessorUrl(raw: string, label: string, allowPrivate: boolean) {
   let url: URL
   try { url = new URL(raw) } catch { throw new Error(`mineru returned an invalid ${label}`) }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`mineru returned a non-http ${label}`)
@@ -45,8 +45,7 @@ async function safeProcessorUrl(raw: string, label: string, allowPrivate: boolea
     throw new Error(`mineru returned a ${label} pointing at a private address`)
   }
   const addresses = await resolveAllAddresses(url.hostname, allowPrivate ? () => false : isBlockedUrlHost)
-  rememberValidatedHost(url.toString(), addresses)
-  return url.toString()
+  return { url: url.toString(), addresses }
 }
 
 interface MineruEnvelope<T> {
@@ -141,13 +140,13 @@ export async function extractPdfWithMineru(
 
   // 2. PUT the file bytes to the signed URL.
   await gate?.wait(undefined, signal)
-  const upload = await httpFetchPinnedNoRedirect(safeUploadUrl, {
+  const upload = await withValidatedHost(safeUploadUrl.url, safeUploadUrl.addresses, () => httpFetchPinnedNoRedirect(safeUploadUrl.url, {
     method: 'PUT',
     headers: batch.data.headers?.[0],
     body: bytes,
     timeoutMs: 120000,
     ...(signal !== undefined ? { signal } : {}),
-  })
+  }))
   if (!upload.ok) throw new Error(`mineru upload failed: HTTP ${upload.status}`)
 
   // 3. Poll the batch result until the file is done (or failed).
@@ -170,10 +169,10 @@ export async function extractPdfWithMineru(
         // 4. Download the zip and pull the Markdown out of it.
         const safeZipUrl = await safeProcessorUrl(fileResult.full_zip_url, 'result URL', hostPrivate)
         const download = async (signal: AbortSignal) => {
-          const zipResponse = await httpFetchPinnedNoRedirect(safeZipUrl, {
+          const zipResponse = await withValidatedHost(safeZipUrl.url, safeZipUrl.addresses, () => httpFetchPinnedNoRedirect(safeZipUrl.url, {
             timeoutMs: 120000,
             ...(signal !== undefined ? { signal } : {}),
-          })
+          }))
           if (!zipResponse.ok) throw new Error(`mineru result download failed: HTTP ${zipResponse.status}`)
           return readResponseBytes(
             zipResponse,

@@ -1,7 +1,7 @@
 /** Bounded transport for optional document processors. Never retries mutations. */
 import type { ProcessingGate } from './processing-gate.js'
 import { readResponseBytes } from './response-body.js'
-import { httpFetchPinnedNoRedirect, rememberValidatedHost, resolveAllAddresses } from './net.js'
+import { httpFetchPinned, withValidatedHost, resolveAllAddresses } from './net.js'
 import { isBlockedUrlHost } from './url-document.js'
 
 export class ProcessorError extends Error {
@@ -97,6 +97,7 @@ export class ProcessorTransport {
     // only copy of the accepted job ID, which the caller must checkpoint.
     let url = target
     const originalOrigin = target.origin
+    let approved: Awaited<ReturnType<typeof resolveAllAddresses>> | undefined
     for (let redirect = 0; redirect <= 4; redirect++) {
       await this.gate?.wait(undefined, this.signal)
       checkProcessingAbort(this.signal)
@@ -105,14 +106,21 @@ export class ProcessorTransport {
       if (url.origin === this.base.origin && this.apiKey) headers.set('authorization', `Bearer ${this.apiKey}`)
       let response: Response
       try {
-        response = await httpFetchPinnedNoRedirect(url.toString(), {
+        if (url.origin !== this.base.origin && !approved) {
+          if (isBlockedUrlHost(url.hostname)) throw new ProcessorError('invalid_response', 'Refused a private cross-origin destination.')
+          approved = await resolveAllAddresses(url.hostname, isBlockedUrlHost)
+        }
+        const send = () => httpFetchPinned(url.toString(), {
+          redirect: 'manual',
           method: options.method ?? 'GET',
           headers: Object.fromEntries(headers.entries()),
           body: options.body,
           signal: this.signal,
           retries: 0,
         })
-      } catch {
+        response = await (approved ? withValidatedHost(url.href, approved, send) : send())
+      } catch (error) {
+        if (error instanceof ProcessorError) throw error
         checkProcessingAbort(this.signal)
         throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'network_error',
           options.ambiguousSubmission ? 'MinerU submission outcome is unknown; it was not retried automatically.' : 'The MinerU service could not be reached.')
@@ -131,9 +139,10 @@ export class ProcessorTransport {
           // replies on its own origin, or it becomes an SSRF pivot.
           if (isBlockedUrlHost(this.base.hostname)) throw new ProcessorError('invalid_response', 'Refused a cross-origin redirect from a local MinerU service.')
           if (isBlockedUrlHost(next.hostname)) throw new ProcessorError('invalid_response', 'Refused an artifact redirect to a private address.')
-          const addresses = await resolveAllAddresses(next.hostname, isBlockedUrlHost)
-          rememberValidatedHost(next.toString(), addresses)
+          await resolveAllAddresses(this.base.hostname, isBlockedUrlHost)
+          approved = await resolveAllAddresses(next.hostname, isBlockedUrlHost)
         }
+        if (next.origin === this.base.origin) approved = undefined
         url = next
         continue
       }
