@@ -85,7 +85,7 @@ HTTP surface:
   refresh the permission snapshot. A deleted delta item removes chunks, the raw
   copy and the document row.
 - Parsing/OCR/embedding failures are reported per item and counted in
-  `failed`. The plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync.
+  `failed`. The plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync. Restoring a base also requires access to every source revision, including in local authentication modes. A paused sync waits before publishing an item or saving its cursor and renews a permission check interrupted by the pause.
   File bytes, passages and permissions become visible together on success.
 - Reader status reports only configuration availability and visible document
   count. Paging links and delta tokens stay in the private store.

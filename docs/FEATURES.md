@@ -1838,7 +1838,7 @@ Additional permission checks apply to the following operations.
 | `POST /knowledge/local-models/self-test` | `models` | `{id}` | Model summary with validation result. |
 | `POST /knowledge/local-models/custom` | `models` | `{id}` | Registers a custom local reranker. |
 | `POST /knowledge/local-models/cache-directory` | `settings` | `{path?}` | `{path}`; creates the directory. |
-| `POST /knowledge/local-models/migrate` | `settings` | `{to}` | `{moved, from, to}`. Refuses active downloads, indexing, conflicting destinations and overlapping MinerU roots. Copies recognized model files before saving the new location. |
+| `POST /knowledge/local-models/migrate` | `settings` | `{to}` | `{moved, from, to}`. Refuses active downloads, indexing, conflicting destinations and overlapping MinerU roots. Copies recognized model files before saving the new location. Supply an empty string to use the profile default. Retrying the same interrupted migration verifies any earlier copy. |
 | `GET /knowledge/ocr/install-status` | `settings` | none | `OcrInstallStatus`: state, progress, bytes, root, managed, legacyDetected, message. |
 | `POST /knowledge/ocr/install` | `settings` | none | First status snapshot; 409 `install_running` or `already_installed`, 409 `unsupported_platform`, 400 `invalid_root`. |
 | `POST /knowledge/ocr/install/cancel` | `settings` | none | Status after requesting cancellation. |
@@ -1847,7 +1847,7 @@ Additional permission checks apply to the following operations.
 | `POST /knowledge/local-ocr/download` | `models` | none | `409 ocr_managed`. Use the managed installer. |
 | `DELETE /knowledge/local-ocr/remove` | `models` | none | `409 ocr_managed`. The legacy release is never removed. |
 | `GET /knowledge/local-ollama/tags` | `models` | query `baseUrl` | `{models: [{name, size?}]}`. |
-| `POST /knowledge/local-ollama/pull` | `models` | `{model, baseUrl?}` | `{started: true, jobId}`. Poll the job for completion. |
+| `POST /knowledge/local-ollama/pull` | `models` | `{model, baseUrl?}` | `{started: true, jobId}`. Poll the returned attempt ID for completion. An active attempt on the same server and model is reused. A retry after cancellation gets a new ID. |
 | `DELETE /knowledge/local-ollama/pull` | `models` | query `model` and `jobId` | `{cancelled: true}`. |
 | `DELETE /knowledge/local-ollama/delete` | `models` | `{model, baseUrl?}` | `{deleted: true}`. |
 | `GET /knowledge/local-ollama/status` | `models` | query `model` and `jobId` | Pull status for this server and model. |

@@ -141,3 +141,8 @@ if their extracted text is still searchable.
 ### Upgrading a legacy chunk store
 
 At startup the plugin fills missing embedding text hashes in groups of up to 256 passages. An old document bundle is retired in the same database transaction that publishes its passages. Each batch commits independently. If the host stops during the upgrade, open the same profile again to resume. Keep the original backup until counts, search and citations have been checked. A large upgrade still takes time and needs disk space for its transaction log.
+
+
+### When startup reports an invalid legacy knowledge file
+
+Preserve the profile and its backup. An absent legacy file is normal on a new installation. When an existing file cannot be read or its chunk table cannot be interpreted, startup stops before cleanup. Check storage permissions and available space. If the file is damaged, restore a consistent backup and retry in a separate profile. Do not delete the file to clear the error. Some older documents have no other stored copy of their text.

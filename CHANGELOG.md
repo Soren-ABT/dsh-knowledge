@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Detect outlined PDF body text even when several header lines are selectable. Local embedding loads keep a separate timeout per request and accept queued IPC messages during backpressure.
+- Block restore of withheld Graph content in every sign-in mode. Pause waits for local Graph writes and renews interrupted grants. Deleted bases no longer appear in import-job listings.
+- Preserve model readiness when moving the cache, resume interrupted copies and resolve the profile default from `DSH_HOME`. Ollama inventory, delete confirmations and pull attempts follow the selected server. A failed cancellation remains visible.
+- Stop startup cleanup if the legacy chunk file cannot be read or validated.
+
 - Reader responses keep administrator diagnostics and drive configuration private. A source update withholds the previous drive revision through verification, including in shared bases. HTTP search validates its options and reports both the requested and effective mode during a pause.
 - Model pulls have separate jobs for each server and model. A completed stream or an installed-model check confirms success. Validated public endpoints retain their approved addresses even on a host configured with a forward proxy.
 - Legacy SQLite upgrades backfill hashes and migrate bundles in bounded transactions. The package includes the reader and IT guides and checks their links after installation.
