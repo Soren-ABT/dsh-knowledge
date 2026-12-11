@@ -7911,7 +7911,7 @@ export class KnowledgeService extends Service {
     const deadline = Date.now() + timeoutMs
     await new Promise(resolve => setTimeout(resolve, 25))
     const busy = (): boolean =>
-      this.indexing.size > 0 || [...this.jobs.values()].some(job => job.kind === 'reindex' && !job.done)
+      this.indexing.size > 0 || this.flatCompletions.size > 0 || [...this.jobs.values()].some(job => !job.done)
       || [...this.ingestQueues.values()].some(entry => entry.running > 0 || entry.pending.length > 0)
     while (busy()) {
       if (Date.now() > deadline) throw new Error('knowledge: ingest tasks did not settle in time')
