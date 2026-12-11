@@ -62,7 +62,7 @@ describe('evidence HTTP boundary', () => {
       expect((await fetch(url, { method: 'POST', headers, body })).status).toBe(403)
     }
     expect(preflight).not.toHaveBeenCalled()
-    const headers = { 'content-type': 'application/json', 'x-dsh-mineru-management': '1', origin }
+    const headers = { 'content-type': 'application/json', 'x-dsh-mineru-management': '1', 'x-dsh-knowledge-management': '1', origin }
     const pythonUrl = `${origin}/knowledge/processors/managed/python`
     expect((await fetch(pythonUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(403)
     expect(pythonEnvironments).not.toHaveBeenCalled()

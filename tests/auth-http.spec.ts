@@ -95,6 +95,7 @@ async function call(
     method,
     headers: {
       ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(method !== 'GET' ? { 'x-dsh-knowledge-management': '1' } : {}),
       ...(options.cookie !== undefined ? { cookie: options.cookie } : {}),
     },
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -754,5 +755,43 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     })
     expect(created.status).toBe(403)
     expect(created.body.error?.code).toBe('forbidden')
+  }, 30_000)
+})
+
+describe('trusted-local mutation CSRF boundary', () => {
+  it('rejects cross-origin state changes and accepts the same-origin panel header', async () => {
+    const service = await mountService({ authMode: 'none' })
+    const root = await startServer(service)
+    const origin = new URL(root).origin
+    const before = service.listBases().length
+
+    // The reported exploit: a cross-origin POST with no body, which readJson
+    // treats as {}. Without the panel header it must not reach the route.
+    const noBody = await fetch(`${root}/bases`, { method: 'POST' })
+    expect(noBody.status).toBe(403)
+    expect(await noBody.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+
+    const crossSite = await fetch(`${root}/bases`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1', 'sec-fetch-site': 'cross-site' },
+      body: JSON.stringify({ name: 'csrf' }),
+    })
+    expect(crossSite.status).toBe(403)
+
+    const crossOrigin = await fetch(`${root}/bases`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1', origin: 'https://attacker.example' },
+      body: JSON.stringify({ name: 'csrf' }),
+    })
+    expect(crossOrigin.status).toBe(403)
+    expect(service.listBases()).toHaveLength(before)
+
+    const accepted = await fetch(`${root}/bases`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1', origin, 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ name: 'panel' }),
+    })
+    expect(accepted.status, JSON.stringify(await accepted.clone().json())).toBe(200)
+    expect(service.listBases()).toHaveLength(before + 1)
   }, 30_000)
 })

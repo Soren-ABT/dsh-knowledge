@@ -517,7 +517,7 @@ export function installKnowledgeSource(ctx: Context): void {
         action.addEventListener('click', () => {
           action.disabled = true
           action.textContent = 'Starting…'
-          void fetch('/knowledge/setup-ensure', { method: 'POST', credentials: 'same-origin' })
+          void fetch('/knowledge/setup-ensure', { method: 'POST', credentials: 'same-origin', headers: { 'x-dsh-knowledge-management': '1' } })
             .then(response => { if (!response.ok) action.textContent = 'Administrator sign-in required' })
             .catch(() => { action.disabled = false; action.textContent = 'Set up missing models' })
         })

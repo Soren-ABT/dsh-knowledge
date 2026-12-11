@@ -610,7 +610,14 @@ export class KnowledgeApi {
   private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
     const response = await fetch(`/knowledge${path}`, {
       method,
-      headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}) },
+      headers: {
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        // Every mutating call carries the panel header the host requires in
+        // `authMode: none`; a cross-origin page cannot set it without a
+        // preflight, which is the CSRF boundary for the unauthenticated mode.
+        ...(method !== 'GET' ? { 'x-dsh-knowledge-management': '1' } : {}),
+        ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}),
+      },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       // A hung host must not pin the panel's busy state forever: fail the
       // call with a clear error instead of an indefinite spinner. Long-running

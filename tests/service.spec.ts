@@ -641,7 +641,7 @@ describe('KnowledgeService', () => {
     const address = server.address()
     if (address === null || typeof address === 'string') throw new Error('missing server address')
     const post = (filter: unknown, query = 'needle') => fetch(`http://127.0.0.1:${address.port}/knowledge/search`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
       body: JSON.stringify({ query, baseId: base.id, topK: 5, filter }),
     })
     try {
@@ -1450,7 +1450,7 @@ describe('KnowledgeService', () => {
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('missing server address')
     const request = (path: string, method: string, body: unknown) => fetch(`http://127.0.0.1:${address.port}/knowledge/${path}`, {
-      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method, headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: JSON.stringify(body),
     })
     try {
       const selected = await service.createBase({ name: 'selected' })
@@ -1798,7 +1798,7 @@ describe('KnowledgeService', () => {
       expect(existsSync(draft)).toBe(true)
       for (const path of [null, 42, [], {}, true]) {
         const response = await nativeFetch(`${origin}/knowledge/local-models/cache-directory`, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }),
+          method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: JSON.stringify({ path }),
         })
         expect(response.status).toBe(400)
         expect(await response.json()).toMatchObject({ ok: false, error: { code: 'invalid_request' } })
@@ -2065,7 +2065,7 @@ describe('KnowledgeService', () => {
     const address = server.address()
     if (address === null || typeof address === 'string') throw new Error('missing server address')
     const post = (body: unknown) => fetch(`http://127.0.0.1:${address.port}/knowledge/search`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: JSON.stringify(body),
     })
     try {
       expect((await post({ query: 'x'.repeat(2001) })).status).toBe(400)

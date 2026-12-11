@@ -432,7 +432,7 @@ describe('default base management', () => {
     const address = server.address()
     if (address === null || typeof address === 'string') throw new Error('missing server address')
     const origin = `http://127.0.0.1:${address.port}`
-    const headers = { 'content-type': 'application/json' }
+    const headers = { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }
 
     const imported = await fetch(`${origin}/knowledge/import`, {
       method: 'POST',

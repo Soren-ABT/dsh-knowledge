@@ -76,6 +76,30 @@ describe('knowledge UI policy', () => {
     }
   })
 
+  it('sends the trusted-local CSRF header on every mutating call and not on reads', async () => {
+    const calls: Array<{ method: string; headers: Record<string, string> }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push({
+        method: String(init?.method ?? 'GET'),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      })
+      return Response.json({ ok: true, value: {} })
+    }))
+    try {
+      const api = new KnowledgeApi()
+      await api.startReindexBase('base-1')
+      await api.deleteDocument('doc-1')
+      await api.getConfig()
+      // A body-less mutation is exactly the cross-origin shape the host rejects
+      // without this header.
+      expect(calls[0]).toMatchObject({ method: 'POST', headers: { 'x-dsh-knowledge-management': '1' } })
+      expect(calls[1]).toMatchObject({ method: 'DELETE', headers: { 'x-dsh-knowledge-management': '1' } })
+      expect(calls[2]?.headers['x-dsh-knowledge-management']).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('gives synchronous URL indexing the same request budget as a file rebuild', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout')
     vi.stubGlobal('fetch', async () => Response.json({ ok: true, value: {} }))

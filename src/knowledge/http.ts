@@ -100,6 +100,14 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
 
     if (segments[0] === 'processors' && segments[1] === 'managed') requireLocalManagement(req, service.managementBindHost)
 
+    // `authMode: none` is a full-admin surface with no session cookie, so the
+    // SameSite boundary does not exist. A cross-origin page could otherwise
+    // POST an empty body (readJson treats a missing content type as `{}`) and
+    // change state. Requiring a custom header forces a CORS preflight that this
+    // server never approves; the fetch-metadata/Origin checks also reject a
+    // forged form post on browsers that send them.
+    if (method !== 'GET' && authModeOf(service) === 'none') requireTrustedKnowledgeMutation(req)
+
     // Authenticate before buffering any body: otherwise an anonymous caller
     // can make the process hold the largest route's payload before the 401.
     // (The credential routes are the exception — they read their own tiny body.)
@@ -322,6 +330,29 @@ function authenticate(service: KnowledgeService, req: IncomingMessage): SessionU
 
 function authModeOf(service: KnowledgeService): string {
   return (service as unknown as { authMode?: string }).authMode ?? 'none'
+}
+
+/**
+ * CSRF boundary for trusted-local (`authMode: none`) mutations. The browser
+ * client always sends the header; a cross-origin page cannot add it without a
+ * preflight, and otherwise same-origin form/fetch requests never carry it.
+ * `Sec-Fetch-Site` and `Origin` are checked as defense in depth for clients
+ * that do send browser metadata.
+ */
+function requireTrustedKnowledgeMutation(req: IncomingMessage): void {
+  if (req.headers['x-dsh-knowledge-management'] !== '1') {
+    throw new AuthError(403, 'forbidden', 'State-changing knowledge requests require the knowledge panel client')
+  }
+  const fetchSite = req.headers['sec-fetch-site']
+  if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    throw new AuthError(403, 'forbidden', 'Cross-site knowledge requests are not allowed')
+  }
+  const origin = req.headers.origin
+  if (origin === undefined) return
+  const host = req.headers.host
+  if (host === undefined || (origin !== `http://${host}` && origin !== `https://${host}`)) {
+    throw new AuthError(403, 'forbidden', 'Cross-origin knowledge requests are not allowed')
+  }
 }
 
 async function canAccessDocument(service: KnowledgeService, user: SessionUser, documentId: string): Promise<boolean> {

@@ -71,7 +71,7 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
       await fetch(`/knowledge/bases/${encodeURIComponent(baseId)}/reindex`, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
         body: JSON.stringify({ damagedOnly: true }),
       })
     } finally { setRebuilding(false) }

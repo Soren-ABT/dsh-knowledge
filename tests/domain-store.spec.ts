@@ -682,7 +682,7 @@ describe('DomainStore wiring', () => {
         if (address === null || typeof address === 'string') throw new Error('missing server address')
         const post = async (query: string, filter?: { excludeDocIds?: string[]; titleExcludes?: string[] }) => {
           const response = await httpFetch(`http://127.0.0.1:${address.port}/knowledge/search`, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
             body: JSON.stringify({ query, baseId: base.id, topK: 2, mode: 'lexical', filter }),
           })
           expect(response.status).toBe(200)
@@ -972,7 +972,7 @@ describe('directory sync lifecycle', () => {
       const base = await service.createBase({ name: 'settings' })
       const source = await service.createDirectory(base.id, 'uploaded')
       const url = `http://127.0.0.1:${port}/knowledge/documents/${source.id}/sync-settings`
-      const put = (intervalMinutes: unknown) => fetch(url, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ intervalMinutes }) })
+      const put = (intervalMinutes: unknown) => fetch(url, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: JSON.stringify({ intervalMinutes }) })
       expect((await put(1)).status).toBe(400)
       expect((await put('5')).status).toBe(400)
       expect((await put(5)).status).toBe(409)
@@ -1176,14 +1176,14 @@ describe('local-path import source tracking', () => {
       })
       const url = `http://127.0.0.1:${address.port}/knowledge/documents/${sourceId}`
       const runId = crypto.randomUUID()
-      const start = () => fetch(url + '/rescan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ runId }) })
+      const start = () => fetch(url + '/rescan', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: JSON.stringify({ runId }) })
       const started = await start()
       expect(started.status).toBe(200)
       expect((await started.json()).value.active).toMatchObject({ runId, sourceId })
       await vi.waitFor(() => expect(paused).toBe(true))
       const controller = new AbortController()
       const legacyReceived = new Promise<void>(resolve => server.once('request', () => resolve()))
-      const legacy = fetch(url + '/reindex', { method: 'POST', signal: controller.signal }).then(() => 'finished', () => 'disconnected')
+      const legacy = fetch(url + '/reindex', { method: 'POST', headers: { 'x-dsh-knowledge-management': '1' }, signal: controller.signal }).then(() => 'finished', () => 'disconnected')
       await legacyReceived
       const status = async () => (await (await fetch(url + '/rescan')).json()).value
       expect((await status()).active).toMatchObject({ runId, lastPath: 'a.md' })
