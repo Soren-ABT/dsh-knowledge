@@ -60,7 +60,11 @@ export interface ProcessFileInput {
 
 /** All file entry points use this function. Cloud is only contacted when the
  * user explicitly selected the legacy cloud provider (never as local fallback). */
-export async function processDocumentFile(input: ProcessFileInput): Promise<ProcessedFile> {
+export function processDocumentFile(input: ProcessFileInput): Promise<ProcessedFile> {
+  return input.artifacts.withWriter(input.baseId, input.documentId, () => processWithWriter(input))
+}
+
+async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile> {
   await input.gate?.wait(input.baseId, input.signal)
   input.signal?.throwIfAborted()
   const { config, bytes, artifacts, baseId, documentId } = input

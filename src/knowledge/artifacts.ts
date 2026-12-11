@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile, rename, rm, stat, lstat, readdir } from 'node:fs/promises'
 import { resolve, relative, join, isAbsolute } from 'node:path'
@@ -41,12 +42,44 @@ export class ArtifactRepository {
   private readonly memory = new Map<string, { manifest: Manifest; output: ProcessingOutput }>()
   private readonly memoryJobs = new Map<string, ProcessingJobRecord>()
   private readonly jobWrites = new Map<string, Promise<void>>()
-  private readonly deleted = new Set<string>()
+  private readonly deleting = new Map<string, number>()
+  private readonly producer = new AsyncLocalStorage<{ active: boolean }>()
+  private readonly producers = new Map<string, Set<{ active: boolean }>>()
+
   private readonly saves = new Map<string, Set<Promise<unknown>>>()
   constructor(private readonly root?: string) {}
 
   private key(baseId: string, documentId: string, revision?: string): string {
     return [component(baseId), component(documentId), ...(revision !== undefined ? [component(revision)] : [])].join('/')
+  }
+
+  // A parser may be awaiting a remote response when its target is removed.
+  // Retire that producer permanently, keeping no history of deleted IDs.
+  async withWriter<T>(baseId: string, documentId: string, work: () => Promise<T>): Promise<T> {
+    const key = this.key(baseId, documentId)
+    if (this.unavailable(baseId, key)) throw new Error('artifact target deleted')
+    const writer = { active: true }
+    const active = this.producers.get(key) ?? new Set<{ active: boolean }>()
+    active.add(writer)
+    this.producers.set(key, active)
+    try { return await this.producer.run(writer, work) }
+    finally { writer.active = false; active.delete(writer); if (!active.size) this.producers.delete(key) }
+  }
+
+  private unavailable(base: string, key: string): boolean {
+    return this.producer.getStore()?.active === false || this.deleting.has(key) || this.deleting.has(base)
+  }
+
+  private async removing(key: string, work: () => Promise<void>): Promise<void> {
+    this.deleting.set(key, (this.deleting.get(key) ?? 0) + 1)
+    for (const [target, writers] of this.producers) {
+      if (target === key || target.startsWith(key + '/')) for (const writer of writers) writer.active = false
+    }
+    try { await work() } finally {
+      const remaining = this.deleting.get(key)! - 1
+      if (remaining) this.deleting.set(key, remaining)
+      else this.deleting.delete(key)
+    }
   }
 
   private path(key: string): string {
@@ -60,7 +93,7 @@ export class ArtifactRepository {
 
   async save(baseId: string, documentId: string, output: ProcessingOutput): Promise<DocumentProcessingInfo> {
     const key = this.key(baseId, documentId)
-    if (this.deleted.has(key) || this.deleted.has(baseId)) return Promise.reject(new Error('artifact target deleted'))
+    if (this.unavailable(baseId, key)) return Promise.reject(new Error('artifact target deleted'))
     const operation = this.saveRevision(baseId, documentId, output)
     const active = this.saves.get(key) ?? new Set<Promise<unknown>>()
     active.add(operation)
@@ -139,24 +172,26 @@ export class ArtifactRepository {
   /** Copy an immutable parsed revision under fresh destination identities.
    * The manifest and every referenced blob are checked again on save. */
   async copyRevision(baseId: string, documentId: string, info: DocumentProcessingInfo, targetBase: string, targetDoc: string) {
-    const document = await this.load(baseId, documentId, info)
-    const key = this.key(baseId, documentId, info.revision)
-    const cached = this.memory.get(key)?.output
-    const assets: Array<{ id: string; bytes: Uint8Array }> = []
-    for (const asset of document.assets) {
-      const id = component(asset.id)
-      const bytes = this.root === undefined ? cached?.assets.find(value => value.id === id)?.bytes
-        : await this.boundedRead(join(this.path(key), `${id}.blob`), MAX_ASSET_BYTES)
-      if (!bytes) throw new Error('missing source artifact')
-      assets.push({ id, bytes })
-    }
-    const originalResult = this.root === undefined ? cached?.originalResult
-      : await this.boundedRead(join(this.path(key), 'upstream.zip'), MAX_RESULT_BYTES).catch(error => {
-        if (error?.code !== 'ENOENT') throw error
-        return undefined
-      })
-    const processing = await this.save(targetBase, targetDoc, { document, assets, originalResult })
-    return { parsed: document, processing, text: document.text }
+    return this.withWriter(targetBase, targetDoc, async () => {
+      const document = await this.load(baseId, documentId, info)
+      const key = this.key(baseId, documentId, info.revision)
+      const cached = this.memory.get(key)?.output
+      const assets: Array<{ id: string; bytes: Uint8Array }> = []
+      for (const asset of document.assets) {
+        const id = component(asset.id)
+        const bytes = this.root === undefined ? cached?.assets.find(value => value.id === id)?.bytes
+          : await this.boundedRead(join(this.path(key), `${id}.blob`), MAX_ASSET_BYTES)
+        if (!bytes) throw new Error('missing source artifact')
+        assets.push({ id, bytes })
+      }
+      const originalResult = this.root === undefined ? cached?.originalResult
+        : await this.boundedRead(join(this.path(key), 'upstream.zip'), MAX_RESULT_BYTES).catch(error => {
+          if (error?.code !== 'ENOENT') throw error
+          return undefined
+        })
+      const processing = await this.save(targetBase, targetDoc, { document, assets, originalResult })
+      return { parsed: document, processing, text: document.text }
+    })
   }
 
   async readAsset(baseId: string, documentId: string, info: DocumentProcessingInfo, assetId: string): Promise<{ bytes: Uint8Array; mimeType: string } | undefined> {
@@ -190,7 +225,7 @@ export class ArtifactRepository {
 
   saveJob(job: ProcessingJobRecord): Promise<void> {
     const key = this.key(job.baseId, job.documentId)
-    if (this.deleted.has(key) || this.deleted.has(job.baseId)) return Promise.reject(new Error('artifact target deleted'))
+    if (this.unavailable(job.baseId, key)) return Promise.reject(new Error('artifact target deleted'))
     const write = (this.jobWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
       if (this.root === undefined) { this.memoryJobs.set(key, job); return }
       await mkdir(this.path(key), { recursive: true })
@@ -205,12 +240,13 @@ export class ArtifactRepository {
 
   async deleteDocument(baseId: string, documentId: string): Promise<void> {
     const key = this.key(baseId, documentId)
-    this.deleted.add(key)
-    await Promise.allSettled([...(this.saves.get(key) ?? [])])
-    await this.jobWrites.get(key)?.catch(() => {})
-    this.memoryJobs.delete(key)
-    for (const entry of this.memory.keys()) if (entry.startsWith(`${key}/`)) this.memory.delete(entry)
-    if (this.root !== undefined) await rm(this.path(key), { recursive: true, force: true })
+    await this.removing(key, async () => {
+      await Promise.allSettled([...(this.saves.get(key) ?? [])])
+      await this.jobWrites.get(key)?.catch(() => {})
+      this.memoryJobs.delete(key)
+      for (const entry of this.memory.keys()) if (entry.startsWith(`${key}/`)) this.memory.delete(entry)
+      if (this.root !== undefined) await rm(this.path(key), { recursive: true, force: true })
+    })
   }
 
   /** Recover interrupted deletes without following links or touching fresh
@@ -260,11 +296,12 @@ export class ArtifactRepository {
 
   async deleteBase(baseId: string): Promise<void> {
     const prefix = `${component(baseId)}/`
-    this.deleted.add(baseId)
-    await Promise.allSettled([...this.saves].filter(([key]) => key.startsWith(prefix)).flatMap(([, pending]) => [...pending]))
-    for (const [key, pending] of this.jobWrites) if (key.startsWith(prefix)) await pending.catch(() => {})
-    for (const key of this.memory.keys()) if (key.startsWith(prefix)) this.memory.delete(key)
-    for (const key of this.memoryJobs.keys()) if (key.startsWith(prefix)) this.memoryJobs.delete(key)
-    if (this.root !== undefined) await rm(this.path(component(baseId)), { recursive: true, force: true })
+    await this.removing(baseId, async () => {
+      await Promise.allSettled([...this.saves].filter(([key]) => key.startsWith(prefix)).flatMap(([, pending]) => [...pending]))
+      for (const [key, pending] of this.jobWrites) if (key.startsWith(prefix)) await pending.catch(() => {})
+      for (const key of this.memory.keys()) if (key.startsWith(prefix)) this.memory.delete(key)
+      for (const key of this.memoryJobs.keys()) if (key.startsWith(prefix)) this.memoryJobs.delete(key)
+      if (this.root !== undefined) await rm(this.path(component(baseId)), { recursive: true, force: true })
+    })
   }
 }

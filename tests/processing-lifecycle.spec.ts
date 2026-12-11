@@ -32,12 +32,25 @@ describe('processing lifecycle', () => {
   it('deletion waits for pending writes and rejects late resurrection', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-artifacts-')); dirs.push(root)
     const repository = new ArtifactRepository(root)
-    const save = repository.save('base', 'document', output())
-    await repository.deleteDocument('base', 'document')
-    const info = await save
-    await expect(repository.load('base', 'document', info)).rejects.toThrow()
-    await expect(repository.save('base', 'document', output())).rejects.toThrow('deleted')
+    await repository.withWriter('base', 'document', async () => {
+      const save = repository.save('base', 'document', output())
+      await repository.deleteDocument('base', 'document')
+      const info = await save
+      await expect(repository.load('base', 'document', info)).rejects.toThrow()
+      await expect(repository.save('base', 'document', output())).rejects.toThrow('deleted')
+    })
     await expect(repository.save('../outside', 'document', output())).rejects.toThrow('identity')
+  })
+
+  it('retires a whole base of late producers without retaining historical IDs', async () => {
+    const repo = new ArtifactRepository()
+    await repo.withWriter('base', 'doc', async () => {
+      await repo.deleteBase('base')
+      await expect(repo.save('base', 'doc', output())).rejects.toThrow('deleted')
+    })
+    for (let n = 0; n < 500; n++) await repo.deleteDocument('other', 'doc-' + n)
+    const state = repo as unknown as { producers: Map<string, unknown>; deleting: Map<string, unknown> }
+    expect([state.producers.size, state.deleting.size]).toEqual([0, 0])
   })
 
   it('bounds waiting work, independently cancels a waiter, and releases capacity after failure', async () => {
