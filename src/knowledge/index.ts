@@ -984,7 +984,7 @@ export class KnowledgeService extends Service {
         const entry = models.find(model => model.id === id)
         if (entry === undefined || entry.status === 'ready') continue
         this.ctx.logger.info(`knowledge: provisioning local model ${id}`)
-        await downloadLocalModel(id)
+        await this.processingGate.run(undefined, this.shutdown.signal, signal => downloadLocalModel(id, signal))
       }
     } catch (error) {
       this.ctx.logger.warn(`knowledge: local model provisioning failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1127,9 +1127,9 @@ export class KnowledgeService extends Service {
     if (configuredLocalRerankers.size > 0) {
       void listLocalModels(configuredLocalRerankers).then(models => {
         for (const model of models) {
-          if (this.shutdown.signal.aborted) return
+          if (this.shutdown.signal.aborted || this.processingGate.paused) return
           if (model.status === 'unhealthy' && model.health === 'unchecked') {
-            this.runBackground('local reranker validation', selfTestLocalModel(model.id, this.shutdown.signal))
+            this.runBackground('local reranker validation', this.selfTestLocalModel(model.id))
           }
           if (model.status === 'ready' && model.health === 'healthy') {
             // Warm the child at startup so the first search does not pay the
@@ -1671,12 +1671,12 @@ export class KnowledgeService extends Service {
         cursor += 1
         if (target === undefined) return
         try {
-          if (store.getDocument(target.documentId)?.baseId !== target.baseId) continue
-          // A queued document may have been rebuilt since enumeration. Resolve
-          // live and staged pins again immediately before a stale deletion.
-          const pinned = (): string[] => {
-            if (signal.aborted) return []
+          // Do not re-read every raw document to check a largely empty
+          // artifact tree. Revalidate ownership and pins only on stale entries.
+          const pinned = (): string[] | undefined => {
+            if (signal.aborted) return undefined
             const current = store.getDocument(target.documentId)
+            if (current?.baseId !== target.baseId) return undefined
             const staged = store.getStagedDocumentGeneration(target.documentId)
             return [current?.processing?.revision, staged?.document.processing?.revision]
               .filter((value): value is string => value !== undefined)
@@ -5613,8 +5613,10 @@ export class KnowledgeService extends Service {
    * the background; callers poll `setupStatus()` for progress.
    */
   async ensureSetup(): Promise<{ started: string[]; ready: boolean }> {
+    this.assertProcessingActive()
     const config = this.store === undefined ? this.baseConfig : this.getConfig()
     const models = await this.listLocalModels()
+    this.assertProcessingActive()
     const started: string[] = []
     const provision = (kind: 'embedding' | 'rerank', id: string): void => {
       const model = models.find(entry => entry.id === id)
@@ -5644,16 +5646,19 @@ export class KnowledgeService extends Service {
     return { started, ready: status.ready }
   }
 
-  downloadLocalModel(id: string): Promise<LocalModelSummary> {
-    return downloadLocalModel(id)
+  async downloadLocalModel(id: string): Promise<LocalModelSummary> {
+    this.assertProcessingActive()
+    return downloadLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
   }
 
-  registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
-    return registerCustomLocalReranker(id)
+  async registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
+    this.assertProcessingActive()
+    return registerCustomLocalReranker(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
   }
 
-  selfTestLocalModel(id: string): Promise<LocalModelSummary> {
-    return selfTestLocalModel(id)
+  async selfTestLocalModel(id: string): Promise<LocalModelSummary> {
+    this.assertProcessingActive()
+    return selfTestLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
   }
 
   cancelLocalModel(id: string): Promise<LocalModelSummary> {

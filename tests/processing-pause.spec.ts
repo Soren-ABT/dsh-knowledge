@@ -176,6 +176,10 @@ describe('processing pause (service)', () => {
       .rejects.toMatchObject({ code: 'processing_paused' })
     await expect(service.reindexDocument(doc.id)).rejects.toMatchObject({ code: 'processing_paused' })
     await expect(service.startReindexBase(base.id)).rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.ensureSetup()).rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.downloadLocalModel('blocked')).rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.registerCustomLocalReranker('blocked')).rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.selfTestLocalModel('blocked')).rejects.toMatchObject({ code: 'processing_paused' })
 
     const resumed = await service.resumeAllProcessing()
     expect(resumed.paused).toBe(false)

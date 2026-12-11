@@ -299,8 +299,9 @@ export async function selfTestLocalModel(id: string, signal?: AbortSignal): Prom
   return validateReranker(descriptor)
 }
 
-export async function downloadLocalModel(id: string): Promise<LocalModelSummary> {
+export async function downloadLocalModel(id: string, signal?: AbortSignal): Promise<LocalModelSummary> {
   const descriptor = await findModel(id)
+  signal?.throwIfAborted()
   if (descriptor.kind === 'embedding') {
     void loadLocalModel(id, 'feature-extraction').catch(() => {})
     return summarize(descriptor)
@@ -310,6 +311,7 @@ export async function downloadLocalModel(id: string): Promise<LocalModelSummary>
   // active download (and made a cancel look like it had something in flight to
   // discard — which would have deleted the finished model).
   const cached = await modelFingerprint(id)
+  signal?.throwIfAborted()
   liveRerankStatus.set(id, {
     status: cached.complete ? 'validating' : 'downloading',
     health: cached.complete ? 'checking' : 'unchecked',
@@ -319,7 +321,10 @@ export async function downloadLocalModel(id: string): Promise<LocalModelSummary>
   })
   cancelledRerankers.delete(id)
   void loadLocalReranker(id, localModelCacheDir(), getHfEndpoint())
-    .then(() => validateReranker(descriptor))
+    .then(() => {
+      signal?.throwIfAborted()
+      return validateReranker(descriptor)
+    })
     .catch((error: unknown) => {
       if (cancelledRerankers.delete(id)) return
       liveRerankStatus.set(id, { status: 'error', health: 'unhealthy', progress: 0, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
@@ -327,12 +332,12 @@ export async function downloadLocalModel(id: string): Promise<LocalModelSummary>
   return summarize(descriptor)
 }
 
-export async function registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
+export async function registerCustomLocalReranker(id: string, signal?: AbortSignal): Promise<LocalModelSummary> {
   const normalized = validateHuggingFaceRepoId(id)
   await writeRegistry(registry => {
     if (!registry.rerankers.some(entry => entry.id === normalized)) registry.rerankers.push({ id: normalized, addedAt: Date.now() })
   })
-  return downloadLocalModel(normalized)
+  return downloadLocalModel(normalized, signal)
 }
 
 export async function cancelLocalModelDownload(id: string): Promise<LocalModelSummary> {

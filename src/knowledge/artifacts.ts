@@ -192,7 +192,7 @@ export class ArtifactRepository {
 
   /** Background GC. Resolve live/staged pins at deletion time; keep job
    * revisions and candidates newer than seven days. Never follow symlinks. */
-  async collectDocument(baseId: string, documentId: string, pinned: readonly string[] | (() => readonly string[]), now = Date.now(), signal?: AbortSignal): Promise<number> {
+  async collectDocument(baseId: string, documentId: string, pinned: readonly string[] | (() => readonly string[] | undefined), now = Date.now(), signal?: AbortSignal): Promise<number> {
     if (this.root === undefined || signal?.aborted) return 0
     const key = this.key(baseId, documentId)
     let entries
@@ -209,6 +209,7 @@ export class ArtifactRepository {
       const job = await this.getJob(baseId, documentId)
       if (signal?.aborted) break
       const protectedRevisions = typeof pinned === 'function' ? pinned() : pinned
+      if (protectedRevisions === undefined) return removed // ownership changed while checking the directory
       if (protectedRevisions.includes(entry.name) || job?.artifact?.revision === entry.name) continue
       await rm(path, { recursive: true, force: true })
       removed++

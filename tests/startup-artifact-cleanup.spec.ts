@@ -130,6 +130,7 @@ describe('startup artifact cleanup (issue #73)', () => {
     const canceled = new AbortController()
     canceled.abort()
     expect(await repository.collectDocument('base', 'doc', [], Date.now(), canceled.signal)).toBe(0)
+    expect(await repository.collectDocument('base', 'doc', () => undefined)).toBe(0)
     expect(await repository.collectDocument('base', 'doc', () => [live.revision])).toBe(1)
     for (const info of [live, job, recent]) expect((await stat(join(dir, info.artifactId))).isDirectory()).toBe(true)
     await expect(stat(join(dir, stale.artifactId))).rejects.toMatchObject({ code: 'ENOENT' })
