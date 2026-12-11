@@ -334,6 +334,7 @@ interface StorageQuotaLedger {
   seed?: Promise<void>
   /** Tail of the per-account commit chain; reservations run under it. */
   chain: Promise<void>
+  publication?: Promise<void>
 }
 
 /** One removal's exact ledger credit, captured before the document row goes. */
@@ -8038,13 +8039,21 @@ export class KnowledgeService extends Service {
           ? undefined
           : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
         const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
-        try {
-          publicationCharge = actualBytes - (half.quotaUserId === input.quota.userId ? half.quotaChargedBytes ?? 0 : 0)
-          await this.chargeStorageQuota(input.quota, publicationCharge)
-        } catch (error) {
-          await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
-          throw error
+        const quota = input.quota
+        const ledger = this.quotaLedgerOf(quota)
+        // Settle a rejected job's prepaid bytes before the next finished
+        // document checks the limit. Two partial reservations can otherwise
+        // prevent both jobs from fitting when there is room for one.
+        const settle = async () => {
+          publicationCharge = actualBytes - (half.quotaUserId === quota.userId ? half.quotaChargedBytes ?? 0 : 0)
+          try { await this.chargeStorageQuota(quota, publicationCharge) } catch (error) {
+            await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
+            throw error
+          }
         }
+        const reservation = (ledger.publication ?? Promise.resolve()).then(settle)
+        ledger.publication = reservation.catch(() => {})
+        await reservation
         // Record exactly what this committed generation paid, so a later delete or
         // replace credits the ledger without recomputing bytes that were never
         // charged. Only a successful charge writes the marker.
