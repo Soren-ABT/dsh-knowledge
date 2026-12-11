@@ -7,6 +7,12 @@ for concurrency and device selection and the [measurements](performance.md)
 for the hardware and corpus used. The [verification log](verification.md)
 distinguishes local tests from site-specific acceptance checks.
 
+The original viewer stacks pages vertically. Repeated quotations use nearby
+words or saved block geometry to select the occurrence. For scans, the viewer
+makes this decision against OCR word boxes. An unresolved location has no
+highlight. Original downloads are verified before headers. Each streamed
+block is verified again before it reaches the client.
+
 Terminology used here:
 
 | Term | Meaning |
@@ -477,9 +483,9 @@ Same-name conflict strategies for `addFileDocument` and `files-batch`:
 | Strategy | Behavior |
 |---|---|
 | `rename` (default) | Appends `_1`, `_2`, ... before the extension until the name is free. |
-| `replace` | Deletes the existing document, its chunks, and its raw copy, then adds the new file. |
+| `replace` | Stages the replacement, publishes the new generation atomically and then removes superseded source material. |
 | `keep` | Keeps the existing document and skips the incoming file (`skipped: true`). |
-| `detect` | Reports every collision without writing anything; HTTP 409 `conflict`. |
+| `detect` | Batch detection returns HTTP 200 with `status: "conflicts"` and the collisions. A single-file collision returns HTTP 409. |
 
 `addFiles` performs a detect round that can run on names alone. A clean detect
 returns `{status: 'clean'}`; a caller then re-submits contents with `rename`

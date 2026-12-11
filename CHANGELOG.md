@@ -2,6 +2,11 @@
 
 ### Processing and indexing
 
+- Rare lexical searches read transactionally maintained passage totals. Model inventories and outlines support bounded pages. Reading selected chunks avoids loading their vectors and full source text.
+- The PDF viewer uses surrounding text or block geometry for repeated quotes, including OCR rows. It leaves the passage unhighlighted when its position is ambiguous. Large original downloads verify and transmit bounded blocks.
+- Restore rechecks Active Directory source access before embedding batches and publication. SharePoint sync reconciles folder changes and removes old indexed copies of files that exceed the size limit.
+- Batch uploads honor an explicit `keep`. Confirmed duplicates and smaller replacements can complete at the account ceiling. Sparse text on a verified white raster remains readable without OCR. Uncached spreadsheet formulas retain their expression.
+
 - Uploads, reindexing and recovery share the source byte budget. Downloads and base restores verify saved originals against their recorded digest. A changed original is withheld.
 - Worksheet limits include empty columns and rows. PDF inspection recognizes blank duplex scans and solid stationery behind selectable prose. Text downloads preserve the original encoding.
 - Multi-round search and automatic retrieval recheck source permissions before delivering evidence. Canceling a tool invocation cancels the search, and shutdown drains active searches before closing storage. Model listings omit SharePoint items awaiting reconciliation.

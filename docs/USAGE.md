@@ -4,6 +4,17 @@ This guide describes the unreleased `ovis-integration` changes on top of
 `dsh-knowledge` 0.9.21. Use the tarball from the reviewed checkout to try them.
 The registry version alone does not identify these changes.
 
+## Reading long documents and inventories
+
+Open a citation to jump to its passage, then scroll through the entire original
+or extracted text. The overlay stays attached to its page. If the same sentence
+appears twice, the viewer uses surrounding text or saved block geometry. It
+leaves the page unhighlighted if neither identifies the cited occurrence.
+
+Model calls to `knowledge_list_documents` and `knowledge_list_bases` accept
+`offset` and `limit`. Each response can contain fewer rows than requested to
+keep it small. Pass its `nextOffset` to continue until that field is absent.
+
 ## Verification status
 
 [Performance measurements](performance.md) cover a fixed Wikipedia import,

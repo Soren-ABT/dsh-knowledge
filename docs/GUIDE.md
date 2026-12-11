@@ -703,10 +703,11 @@ Before any tool runs, the plugin checks:
 2. **Saved base selection** (`enabledBaseIds`). Empty means **all bases**; a
    non-empty list restricts tools to those ids, intersected with the ids the
    caller explicitly requests.
-3. **Service visibility** (`baseVisibleToService`). In AD mode, SMB-backed
-   bases and non-shared graph bases are hidden from ticketless tool calls;
-   internal bases and `shared: true` bases remain. In `none`/`local` mode every
-   base is visible.
+3. **Service visibility** (`baseVisibleToService`). AD tools can read public
+   internal bases and bases explicitly shared with everyone. Private bases
+   and unshared SMB or Graph sources require a signed-in reader in the panel.
+   Graph items awaiting reconciliation remain hidden, including in shared bases.
+   Local authentication also excludes private bases from the ticketless tools.
 
 A tool call has no browser session and no Kerberos ticket. This is the root of
 the AD tool limitations described in §8.6 and the review.
@@ -782,17 +783,14 @@ When to use:
 Behaviour and limitations:
 
 - Omitting `baseId`/`baseIds` searches the **saved enabled scope**, which is all
-  bases only when the saved selection is empty. The tool description's phrase
-  "omit to search all" is imprecise; README's "enabled scope" is correct.
+  visible bases when the saved selection is empty.
 - `baseIds: []` returns no hits; a `baseId` not in the enabled scope throws.
 - Search is hybrid when vectors exist; otherwise lexical. A failed vector lane
   degrades to lexical with `retrieval.vector.errorCode`.
 - The query string is capped at 2,000 characters; extra variants are capped at
   three, combined with `keywords`.
-- In AD mode, ticketless tool calls cannot see SMB-backed or non-shared graph
-  bases; shared/internal bases remain. The tool may still list an SMB or
-  non-shared graph base in its description because the list is computed at
-  registration.
+- In AD mode, model tools apply service visibility to each invocation.
+  `knowledge_list_bases` returns the current enabled, visible bases.
 - The tool returns at most 8,192 estimated tokens of rendered text; individual
   hits are clipped around the query. Use `knowledge_get_document` with the
   returned `docId`/`chunkId` to continue.
@@ -894,9 +892,8 @@ expensive; prefer per-document reindex when possible.
 `knowledge_delete_base` (`baseId`) are irreversible. DSH asks for a one-shot
 confirmation before the call executes (`tools/pre-execute` in
 `src/tool-knowledge/tool-access.ts`). If no approval channel is mounted, the
-call fails closed. The tools do not check the browser user's `settings`
-permission; in AD mode a ticketless chat user can still invoke them for
-internal/shared bases (see review, high severity).
+call fails closed. AD mode blocks these and all other model tools that change
+the library. Authorized users make those changes in the signed-in panel.
 
 ### 5.8 `knowledge_omit_results`
 
@@ -997,14 +994,14 @@ without a page fragment.
 
 ### 5.11 Tool limitations in AD mode (summary)
 
-- No browser session/ticket: SMB and non-shared graph bases are invisible.
-- Internal and shared bases are readable; **mutating tools are not
-  permission-checked** and can add/delete/reindex content on those bases.
-- `knowledge_list_documents` exposes `sourcePath` for directory rows.
-- `knowledge_search`'s base list and manual-mode prompt are fixed at
-  registration.
-- `knowledge_list_bases`/`knowledge_stats` descriptions say "every/all" but
-  actually use the enabled, service-visible scope.
+- The model receives no browser session or Kerberos ticket. It can read
+  public internal bases and explicitly shared bases. A reconciling Graph
+  item remains hidden until its permissions are ready.
+- AD mode blocks writes through model tools. Use the signed-in panel for
+  imports, deletions, reindexing and administration.
+- The document list omits server source paths in AD mode.
+- List and statistics tools use the current enabled, service-visible scope.
+
 
 ### 5.12 Error handling guidance
 
@@ -1363,9 +1360,8 @@ in a separate `DSH_HOME` before relying on it.
   `knowledge-artifacts`; raw sources are the original documents.
 - For AD, require SMB signing/encryption (the worker does), keep clocks in sync,
   and use `verifyFiles` where per-file deny ACLs matter.
-- Review tool access: in AD mode ticketless tools can read internal/shared bases
-  and invoke mutating tools. Disable the invocation toggle for untrusted chat
-  users until this is fixed.
+- Review which bases are published to model tools. In AD mode the tools are
+  read-only. Enabling sharing makes eligible content available to every chat.
 - Back up and test restore; know that the plugin may delete orphan raw/chunks
   during startup reconciliation.
 
@@ -1525,8 +1521,9 @@ Rules (`src/knowledge/acl.ts`):
 - The SMB worker checks every ancestor directory is listable and the target
   folder is listable; with `verifyFiles`, it opens the file, reads all bytes,
   and compares the SHA-256 to the indexed digest.
-- The decision is cached per user/document/probe for ~60 seconds; a failure
-  (missing ticket, SMB error, unmappable path) caches a deny for that window.
+- Completed SMB decisions are cached by account, ticket and probe for up to
+  60 seconds. Missing tickets, unmappable paths and transport failures deny
+  the current request. A transport failure does not cache a denial.
 - A `shared: true` base bypasses the SMB probe entirely.
 
 ### 7.5 Sign-in and session flow
@@ -1571,7 +1568,7 @@ performance shortcut for a sensitive one.
 |---|---|
 | Panel base list | Hides SMB bases whose `prefix` folder the user cannot list; graph bases remain visible for sync status. |
 | Panel document list | `filterDocuments` probes each document; hidden docs disappear. |
-| Search (panel/API) | `searchAuthorized` pre- or post-filters. |
+| Search (panel/API) | `searchAuthorized` applies the permitted document scope before ranking and rechecks access before returning results. |
 | Document/chunks/evidence/raw/artifacts | `canAccessDocument` check; denied becomes 404. |
 | Global stats | Requires `settings` in AD. |
 | Base stats | Base visibility checked, but counts are not document-filtered (leak). |
@@ -1668,7 +1665,7 @@ printf '%s' '{"action":"access","items":[{"server":"files01","share":"Data","par
   synchronized on-premises SIDs by principal kind. Display names and email
   suffixes do not authorize a real Samba session. See [Graph setup](USAGE.md#6-sharepoint-and-onedrive).
 - Session lifetime is fixed; there is no refresh/renewal. Restart clears all.
-- Cookie has no `Secure` attribute; use HTTPS and consider HSTS.
+- Serve the panel over HTTPS. Direct TLS and the trusted loopback HTTPS proxy set the `Secure` cookie attribute.
 - `smb` coordinates are editable through the API by a `settings` administrator;
   a compromised knowledge admin can redirect probes. Restrict who can change
   bases, or keep SMB coordinates in deployment-managed config.
@@ -1750,16 +1747,12 @@ level vs exact per-file enforcement at a much higher probe cost.
 
 ### 8.5 The 60-second cache
 
-`AccessController` caches every decision (allow **and** deny) for 60 s by
-`user id + document id + probe digest` (server, share, parts, directory flag,
-digest). The base visibility probe caches by user/base/probe. Consequences:
-
-- Revoking access on the file server takes up to 60 s to take effect in search.
-- Granting access takes up to 60 s to appear.
-- A transient SMB outage caches a deny for 60 s, so a recovered server may
-  still hide documents briefly.
-- The cache is in memory; restart clears it. It is bounded at ~50,000 entries
-  and sweeps expired entries when it grows past that.
+A completed SMB allow or deny can be reused for 60 seconds for the same
+account, ticket and probe. Ordinary search can take that long to reflect
+changed permissions. Transport failures deny the current request and leave
+new probes eligible for retry. Restore renews source grants before sending a
+batch to an embedding provider and before publishing. The in-memory cache is
+limited to 50,000 entries and is cleared when the process restarts.
 
 ### 8.6 Fail-closed behaviour
 
@@ -1792,10 +1785,10 @@ Kerberos ticket, so:
 - Non-shared graph bases are hidden (the ticketless context cannot match a
   Graph permission snapshot).
 - Internal bases (uploads/text/URLs) and shared bases are readable.
-- Mutating tools are **not** permission-checked (see review).
+- AD mode blocks all model tools that modify the library.
 
-Auto-retrieval uses the same service principal, so it cannot surface SMB/graph
-documents either; only the signed-in panel can search those.
+Auto-retrieval applies the same visibility checks. Use the signed-in panel
+for restricted SMB and Graph content.
 
 ### 8.9 Performance implications
 
@@ -1806,7 +1799,7 @@ From `docs/performance.md` and the implementation:
 | `kinit` | ~54 ms |
 | SMB folder probe | ~0.22 s first, cached ~60 s |
 | Prefilter on a large scope | One probe per candidate document (batched 64 per worker call), first search can be seconds; cached after |
-| Postfilter on a normal query | Probes only ranked docs; usually one batch; expansion to 50 when short |
+| Protected search | The permission check finishes before passages are ranked or sent to a reranker. |
 | `verifyFiles` | Full file read + SHA-256 per uncached doc; much slower than a folder probe |
 | 128 MiB HTTP body | The panel groups up to 90 MiB of raw input per request, about 120 MiB after base64. |
 
@@ -1832,8 +1825,8 @@ summary.
 | Boundary | Default | Risk |
 |---|---|---|
 | DSH HTTP listener | Trusted local (`authMode: none`) | Anyone who can reach the port with a loopback `Host` is the local admin. |
-| Browser session | Cookie `dsh_kb_session` (local/AD) | No `Secure`; password sent to login; SameSite Strict. |
-| Model tools | Service principal, no session | Can read internal/shared content; mutating tools not permission-checked. |
+| Browser session | Cookie `dsh_kb_session` (local/AD) | HttpOnly and SameSite Strict. Direct TLS and HTTPS forwarded by the trusted loopback proxy set Secure. |
+| Model tools | Service principal, no session | AD tools can read public internal and shared content. Library writes are blocked. |
 | SMB probe | Signed-in user's ticket | Folder-level default; `verifyFiles` for per-file; fail closed. |
 | Graph | App-only client credentials | Per-item permission snapshots and verified AD SIDs. Confirm directory consent and test the target tenant. |
 | Storage | DSH_HOME files | Secrets plaintext; raw documents on disk; backups sensitive. |
@@ -1849,8 +1842,8 @@ summary.
 6. Back up domain + SQLite (with WAL) + raw + artifacts; protect the backup.
 7. Monitor logs for `knowledge:` warnings, ACL denials are silent by design, so
    pair with file-server audit logs.
-8. Keep the invocation toggle off for untrusted chat users until mutating tool
-   permissions are enforced.
+8. Confirm that model tools return only the intended public and shared content.
+   Check restricted documents using two signed-in accounts.
 
 ---
 
@@ -1873,7 +1866,7 @@ summary.
 | SharePoint sync always partial | One failed/oversized item or page/item ceiling; cursor not committed. | Fix/remove the item; split large files; check Graph permissions; retry. |
 | AD documents all hidden | No ticket in tool context; `localRoot` wrong; SMB error; shared flag off. | Use the panel; check `localRoot`; run the worker manually; consider `shared` only if public. |
 | AD sign-in 503/403 | Backend init, policy file, Python/Samba, LDAP, group membership. | See §7.10. |
-| Tool base list stale | Description computed at registration. | Restart/reload after base changes; see review. |
+| A base is absent from chat | Disabled invocation, selection or service visibility. | Check the panel selection and run `knowledge_list_bases` again. |
 | Ovis not found on Windows | Discovery uses `venv/bin/python`. | Use Linux for Ovis/AD; see review. |
 | Memory grows | Vector cache per base, local model processes, large rawText/chunk responses. | Restart/monitor; cap bases; use remote embeddings; see review. |
 
