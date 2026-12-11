@@ -25,17 +25,20 @@ export function locateCitationText(
   let at = source.indexOf(needle)
   if (at < 0) return undefined
   if (source.indexOf(needle, at + 1) >= 0) {
-    // Use increasing starts, since the tail of a window may also be the head
-    // of the next one. A failed alignment cannot justify a guess at a copy.
-    let cursor = 0
+    // Starts and ends must both advance. Chunks may share a suffix/prefix,
+    // but an occurrence entirely inside an earlier chunk is never the next one.
+    let previousStart = -1
+    let previousEnd = 0
+    const nextStart = (value: string): number =>
+      source.indexOf(value, Math.max(previousStart + 1, previousEnd - value.length + 1))
     for (const previous of preceding()) {
       const part = folded(previous).trim()
       if (!part) continue
-      const found = source.indexOf(part, cursor)
-      if (found < 0) return undefined
-      cursor = found + 1
+      previousStart = nextStart(part)
+      if (previousStart < 0) return undefined
+      previousEnd = previousStart + part.length
     }
-    at = source.indexOf(needle, cursor)
+    at = nextStart(needle)
     if (at < 0) return undefined
   }
   const exact = folded(quote ?? '').trim()

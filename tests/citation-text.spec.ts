@@ -7,6 +7,9 @@ describe('citation text offsets', () => {
     const excerpt = locateCitationText(text, 'tea tea', () => ['tea tea', 'tea tea', 'tea and'])
     expect(excerpt).toEqual({ start: text.indexOf('tea     tea'), end: text.length })
     expect(locateCitationText('aa aa aa', 'aa aa', () => ['aa aa'])).toEqual({ start: 3, end: 8 })
+    const repeated = 'lead repeat tail\n\nrepeat'
+    expect(locateCitationText(repeated, 'repeat', () => ['lead repeat tail']))
+      .toEqual({ start: repeated.lastIndexOf('repeat'), end: repeated.length })
     expect(locateCitationText('yes yes', 'yes', () => ['missing'])).toBeUndefined()
   })
   it('preserves every character across both directions and long unbroken paragraphs', () => {
