@@ -249,8 +249,8 @@ describe('directory import resume', () => {
     const current = recovered.getDocument(id)
     const quota = await second.service.beginStorageQuota('importer')
     if (overLimit) {
-      // Removing the row precedes async raw cleanup and the ledger credit.
-      await waitFor(() => quota?.usedBytes === 0)
+      // Metadata, the quota ledger and the raw directory converge independently.
+      await waitFor(async () => quota?.usedBytes === 0 && await recovered.raw!.size(rawFilePath) === null)
       expect(current).toBeUndefined()
       expect(quota?.usedBytes).toBe(0)
       expect(await recovered.raw!.read(rawFilePath)).toBeNull()
