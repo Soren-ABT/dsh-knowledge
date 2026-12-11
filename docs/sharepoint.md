@@ -71,9 +71,10 @@ HTTP surface:
   `@odata.nextLink`/`@odata.deltaLink` are accepted alongside the SDK-style
   `nextLink`/`deltaLink` names.
 - The opaque delta cursor is persisted in `config.sharepoint.deltaToken` and is
-  only committed after a complete run with **zero** item failures. A failed or
-  truncated run keeps the previous cursor so the next sync re-reads that delta
-  window and retries.
+  only committed after a complete run with **zero** item failures. Bounded
+  runs save the next page and an offset separately. Sync again to continue.
+  A changed page prefix is replayed. Failed items keep the last committed
+  cursor for a retry after the remaining pages have been checked.
 - Downloads are bounded (50 MiB per file) and each sync is bounded (100 pages /
   2,000 delta items). Reaching either ceiling returns `status: "partial"` and
   `truncated: true` without committing the cursor.
@@ -84,7 +85,12 @@ HTTP surface:
   refresh the permission snapshot. A deleted delta item removes chunks, the raw
   copy and the document row.
 - Parsing/OCR/embedding failures are reported per item and counted in
-  `failed`; the document is not published.
+  `failed`. The replacement stays unpublished and old grants are revoked.
+  File bytes, passages and permissions become visible together on success.
+- Reader status reports only configuration availability and visible document
+  count. Paging links and delta tokens stay in the private store.
+- Link-scoped, invitation and time-limited permissions do not become
+  searchable directory grants. Use a direct user or group grant.
 
 ## Per-item permissions
 

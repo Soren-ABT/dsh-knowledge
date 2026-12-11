@@ -15,7 +15,6 @@
 import { createHash } from 'node:crypto'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
 import { readJsonResponse, readResponseBytes } from './response-body.js'
-import { errorBodyText } from './net.js'
 import type {
   SharePointAclEntry,
   SharePointResolvedDrive,
@@ -58,6 +57,9 @@ export interface GraphDriveItem {
 }
 
 export interface GraphPermission {
+  readonly link?: unknown
+  readonly expirationDateTime?: string | null
+  readonly invitation?: unknown
   readonly roles?: readonly string[]
   readonly grantedToV2?: GraphIdentitySet
   readonly grantedToIdentitiesV2?: readonly GraphIdentitySet[]
@@ -121,6 +123,7 @@ export interface SharePointSyncHost {
 
 /** Internal sync report: the cursor is persisted by the service, never returned to readers. */
 export interface SharePointSyncOutcome extends SharePointSyncResult {
+  readonly continuation?: SharePointSource['continuation']
   readonly deltaToken?: string
 }
 
@@ -169,8 +172,8 @@ export class GraphClient {
       signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) {
-      const detail = await errorBodyText(response, 300)
-      throw new Error(`SharePoint sign-in failed (${response.status})${detail ? `: ${detail}` : ''}`)
+      await response.body?.cancel().catch(() => {})
+      throw new Error(`SharePoint sign-in failed (${response.status})`)
     }
     const body = await readJsonResponse<{ access_token?: unknown; expires_in?: unknown }>(response, undefined, AbortSignal.timeout(30_000))
     if (typeof body.access_token !== 'string' || body.access_token === '') {
@@ -211,8 +214,8 @@ export class GraphClient {
       signal: combined,
     })
     if (!response.ok) {
-      const detail = await errorBodyText(response, 300)
-      throw new Error(`Graph ${path} failed (${response.status})${detail ? `: ${detail}` : ''}`)
+      await response.body?.cancel().catch(() => {})
+      throw new Error(`Graph request failed (${response.status})`)
     }
     return await readJsonResponse<T>(response, undefined, combined)
   }
@@ -237,8 +240,8 @@ export class GraphClient {
       },
     )
     if (!response.ok) {
-      const body = await errorBodyText(response)
-      throw new Error(`SharePoint download failed (${response.status})${body ? `: ${body.slice(0, 200)}` : ''}`)
+      await response.body?.cancel().catch(() => {})
+      throw new Error(`SharePoint download failed (${response.status})`)
     }
     return readResponseBytes(response, SHAREPOINT_MAX_FILE_BYTES, combined, () =>
       new Error(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`))
@@ -344,6 +347,8 @@ export function aclEntriesFromPermissions(permissions: readonly GraphPermission[
   const entries = new Map<string, SharePointAclEntry>()
   const rank: Record<SharePointAclEntry['permission'], number> = { read: 1, write: 2, full: 3 }
   for (const permission of permissions) {
+    // Link possession, invitations and expiry are not durable directory grants.
+    if (permission.link != null || permission.invitation != null || permission.expirationDateTime != null) continue
     const role = roleOf(permission.roles ?? [])
     if (role === undefined) continue
     const identities = [
@@ -420,6 +425,7 @@ export interface SharePointSyncOptions {
   readonly host: SharePointSyncHost
   readonly checkpoint?: () => Promise<void>
   readonly signal?: AbortSignal
+  readonly directorySids?: boolean
   readonly maxPages?: number
   readonly maxItems?: number
   readonly maxFileBytes?: number
@@ -454,6 +460,13 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     ? `/drives/${encodeURIComponent(source.driveId)}/root/delta?token=${encodeURIComponent(source.deltaToken)}`
     : `/drives/${encodeURIComponent(source.driveId)}/root/delta`
 
+  const directorySids = options.directorySids === true
+  const resume = source.continuation?.directorySids === directorySids ? source.continuation : undefined
+  let offset = resume?.offset ?? 0
+  let prefixHash = resume?.prefixHash
+  if (resume) path = resume.path
+  const digest = (items: readonly GraphDriveItem[]) => createHash('sha256').update(JSON.stringify(items)).digest('hex')
+
   while (path !== undefined && path !== '') {
     if (pages >= maxPages || itemsSeen >= maxItems) {
       truncated = true
@@ -462,9 +475,16 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     await options.checkpoint?.()
     const page: GraphDeltaPage = await client.get<GraphDeltaPage>(path, signal)
     pages += 1
-    for (const item of page.value ?? []) {
+    if (!Array.isArray(page.value)) throw new Error('Graph returned no delta items')
+    const items = page.value
+    // Replay the page when the server changed its prefix between requests.
+    if (offset > 0 && (offset > items.length || digest(items.slice(0, offset)) !== prefixHash)) offset = 0
+    for (let i = offset; i < items.length; i++) {
+      const item = items[i]!
       if (itemsSeen >= maxItems) {
         truncated = true
+        offset = i
+        prefixHash = digest(items.slice(0, i))
         break
       }
       await options.checkpoint?.()
@@ -535,6 +555,9 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         report.push({ path: itemPath, action: 'failed', error: errorMessage(error) })
       }
     }
+    if (truncated) break
+    offset = 0
+    prefixHash = undefined
     const next: string | undefined = page.nextLink ?? page['@odata.nextLink']
     if (next !== undefined && next !== '') {
       path = next
@@ -544,17 +567,20 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     path = undefined
   }
 
+  const retry = failed > 0 || resume?.retry === true
+  const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids } : undefined
   const deltaToken = deltaLink !== undefined ? deltaTokenOf(deltaLink) : undefined
   const finishedAt = Date.now()
   return {
     baseId,
-    status: failed > 0 || truncated ? 'partial' : created + updated + deleted > 0 ? 'synced' : 'unchanged',
+    status: retry || truncated || deltaToken === undefined ? 'partial' : created + updated + deleted > 0 ? 'synced' : 'unchanged',
     created,
     updated,
     unchanged,
     deleted,
     failed,
-    deltaCommitted: failed === 0 && !truncated && deltaToken !== undefined,
+    deltaCommitted: !retry && !truncated && deltaToken !== undefined,
+    ...(continuation ? { continuation } : {}),
     truncated,
     startedAt,
     finishedAt,

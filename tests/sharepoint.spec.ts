@@ -20,6 +20,7 @@ import type { SessionUser } from '../src/knowledge/auth/session.js'
 import {
   aclEntriesFromPermissions,
   GraphClient,
+  syncSharePoint,
   oneDriveUpn,
   type GraphPermission,
   type SharePointSyncHost,
@@ -317,7 +318,9 @@ describe('SharePoint Graph ingestion', () => {
     expect(statusHttp.status).toBe(200)
     // A reader sees only the document their per-item ACL allows; the denied
     // document is counted out of the status payload.
-    expect(statusHttp.body.value).toMatchObject({ configured: true, documentCount: 1 })
+    expect(statusHttp.body.value).toEqual({ configured: true, documentCount: 1 })
+    const listedBases = await call('GET', '/bases')
+    expect(JSON.stringify(listedBases.body.value)).not.toMatch(/drive-hr|delta-1|lastSync|site-hr/)
 
     // A reader with the sync permission but no settings permission and no
     // ownership cannot start a delta pass (status GET above remains readable).
@@ -371,6 +374,43 @@ describe('SharePoint Graph ingestion', () => {
 })
 
 describe('SharePoint Graph vocabulary', () => {
+  it('resumes within a page and across pages without committing a partial or failed delta', async () => {
+    const seen: string[] = []
+    const source = { target: 'drive', driveId: 'drive', deltaToken: 'old' }
+    const item = (id: string) => ({ id, deleted: {} })
+    const client = { get: async (path: string) => path === '/next'
+      ? { value: [item('4')], deltaLink: 'https://graph.test/end?token=new' }
+      : { value: [item('1'), item('2'), item('3')], nextLink: '/next' } } as unknown as GraphClient
+    const host = {
+      findDocument: async (_base: string, _drive: string, id: string) => { seen.push(id); return { id } },
+      remove: vi.fn(async () => {}),
+    } as unknown as SharePointSyncHost
+    const options = { baseId: 'base', source, client, host, maxItems: 2, maxPages: 1 }
+    const run = async () => {
+      const first = await syncSharePoint(options)
+      expect(first.continuation).toMatchObject({ offset: 2 })
+      expect(first.deltaCommitted).toBe(false)
+      const second = await syncSharePoint({ ...options, source: { ...source, continuation: first.continuation } })
+      expect(second.continuation).toMatchObject({ path: '/next', offset: 0 })
+      expect(second.deltaCommitted).toBe(false)
+      return syncSharePoint({ ...options, source: { ...source, continuation: second.continuation } })
+    }
+    expect(await run()).toMatchObject({ deltaCommitted: true, deltaToken: 'new' })
+    expect(seen).toEqual(['1', '2', '3', '4'])
+    vi.mocked(host.remove).mockRejectedValueOnce(new Error('write failed'))
+    expect(await run()).toMatchObject({ deltaCommitted: false, status: 'partial' })
+    expect(seen.slice(4)).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('discards link, invitation and expiring grants and keeps upstream secrets out of errors', async () => {
+    const grant = { roles: ['read'], grantedToV2: { user: { id: 'reader' } } }
+    expect(aclEntriesFromPermissions([{ ...grant, link: {} }, { ...grant, invitation: {} },
+      { ...grant, expirationDateTime: '2027-01-01T00:00:00Z' }])).toEqual([])
+    const client = new GraphClient({ tenantId: 't', clientId: 'i', clientSecret: 's' }, async input =>
+      String(input).includes('/token') ? Response.json({ access_token: 'fixture' }) : new Response('upstream private detail', { status: 403 }))
+    await expect(client.get('/drive?token=secret')).rejects.toThrow(/^Graph request failed \(403\)$/)
+  })
+
   it('extracts UPNs from personal-site URLs', () => {
     expect(oneDriveUpn('alice@contoso.com')).toBe('alice@contoso.com')
     expect(oneDriveUpn('https://contoso-my.sharepoint.com/personal/alice_contoso_com')).toBe('alice@contoso.com')

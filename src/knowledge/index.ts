@@ -467,7 +467,7 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
   }
   let sharepoint: BaseConfig['sharepoint']
   if (config.sharepoint !== undefined) {
-    const { deltaToken: _deltaToken, ...rest } = config.sharepoint
+    const { deltaToken: _deltaToken, continuation: _paging, ...rest } = config.sharepoint
     sharepoint = rest
   }
   return {
@@ -2298,7 +2298,7 @@ export class KnowledgeService extends Service {
     const source = base.config?.sharepoint
     let sanitized: SharePointSource | undefined
     if (source !== undefined) {
-      const { deltaToken: _cursor, ...rest } = source
+      const { deltaToken: _cursor, continuation: _paging, ...rest } = source
       sanitized = rest
     }
     return {
@@ -2334,6 +2334,7 @@ export class KnowledgeService extends Service {
             ? { ...source, deltaToken: undefined } : source,
           client: new GraphClient(this.graphConfig()),
           host: this.sharePointHost(baseId, source.driveId),
+          directorySids: this.authService.usesDirectorySids,
           checkpoint: () => this.processingGate.wait(baseId),
           signal: this.shutdown.signal,
         })
@@ -2362,8 +2363,8 @@ export class KnowledgeService extends Service {
         unchanged: outcome.unchanged,
         deleted: outcome.deleted,
         failed: outcome.failed,
-      }, outcome.deltaCommitted ? outcome.deltaToken : undefined)
-      const { deltaToken: _cursor, ...result } = outcome
+      }, outcome.deltaCommitted ? outcome.deltaToken : undefined, outcome.continuation)
+      const { deltaToken: _cursor, continuation: _paging, ...result } = outcome
       return result
     })
   }
@@ -2383,12 +2384,14 @@ export class KnowledgeService extends Service {
     baseId: string,
     lastSync: NonNullable<SharePointSource['lastSync']>,
     deltaToken?: string,
+    continuation?: SharePointSource['continuation'],
   ): Promise<void> {
     const store = this.requireStore()
     const current = store.getBase(baseId)
     if (current?.config?.sharepoint === undefined) return
     const nextSource: SharePointSource = {
       ...current.config.sharepoint,
+      continuation,
       ...(deltaToken !== undefined ? { deltaToken, directorySids: this.authService.usesDirectorySids } : {}),
       lastSync,
     }
@@ -7033,10 +7036,15 @@ export class KnowledgeService extends Service {
     const bases = this.listBases().filter(base => visibleIds.has(base.id))
     if (this.authMode !== 'ad') return bases
     const visible: BaseSummary[] = []
-    for (const base of bases) {
+    for (let base of bases) {
       const stored = this.store?.getBase(base.id)
       if (stored === undefined || !(await this.access.baseVisible(user, stored))) continue
       if (user === undefined || user.permissions.includes('settings')) { visible.push(base); continue }
+      // Drive coordinates and whole-drive sync statistics are administrative.
+      if (base.config?.sharepoint) {
+        const { sharepoint: _drive, ...config } = base.config
+        base = { ...base, config }
+      }
       // Counts and source lines must reflect the documents this reader can
       // actually open; the base-level SMB check alone is not enough for a
       // mixed tree or private directory base.

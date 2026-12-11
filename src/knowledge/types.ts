@@ -96,6 +96,14 @@ export interface SharePointSource {
   readonly oneDrive?: boolean
   /** Opaque delta cursor from the last complete, failure-free sync. */
   readonly deltaToken?: string
+  /** Private paging checkpoint. The committed delta token stays unchanged. */
+  readonly continuation?: {
+    readonly path: string
+    readonly offset: number
+    readonly prefixHash?: string
+    readonly retry: boolean
+    readonly directorySids: boolean
+  }
   /** The last complete snapshot used stable AD identifiers. */
   readonly directorySids?: boolean
   readonly lastSync?: SharePointSyncRun

@@ -1085,8 +1085,7 @@ async function route(
         // Counts and source coordinates describe the whole drive; a reader gets
         // only what their own document filter can see.
         const visible = await filterDocuments(service, user, service.listDocuments(baseId))
-        const { source: _source, ...rest } = status
-        return { ...rest, documentCount: visible.filter(doc => doc.sourceType !== 'directory').length }
+        return { configured: status.configured, documentCount: visible.filter(doc => doc.sourceType !== 'directory').length }
       }
       if (segments[3] === 'sync' && method === 'POST') {
         // Starting a delta pass spends the tenant app credentials and can read
