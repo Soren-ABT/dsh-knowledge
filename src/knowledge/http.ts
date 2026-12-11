@@ -577,6 +577,7 @@ async function route(
     const action = segments[2]
     if (action === 'status' && method === 'GET') return service.mineruDeployment.status()
     if (method === 'POST') {
+      if (action !== 'cancel' && action !== 'stop') service.assertProcessingActive?.()
       if (action === 'python') {
         if (body.executable !== undefined && typeof body.executable !== 'string') throw new InvalidRequestError('executable must be a Python path')
         return service.mineruDeployment.pythonEnvironments(body.executable as string | undefined)

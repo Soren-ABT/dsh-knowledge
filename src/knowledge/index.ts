@@ -751,10 +751,12 @@ export class KnowledgeService extends Service {
     return this.processingGate.change(async () => {
       if (this.processingGate.paused) return { paused: true, disposedEmbedder: false }
       this.processingGate.pause()
-      disposePdfParseWorker()
+      for (const { model } of this.activeOllamaPulls()) this.cancelOllamaPull(model)
       const [disposedEmbedder] = await Promise.all([
         this.disposeLocalEmbeddingWorkers(),
         disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
+        disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
+        Promise.allSettled([...this.pullTasks]),
       ])
       this.ctx.logger.info('knowledge: processing paused and inference workers released')
       return { paused: true, disposedEmbedder }
@@ -764,6 +766,8 @@ export class KnowledgeService extends Service {
   resumeAllProcessing() {
     return this.processingGate.change(async () => {
       if (this.processingGate.paused) {
+        this.shutdown.signal.throwIfAborted()
+        await this.mineruDeployment.resume()
         this.shutdown.signal.throwIfAborted()
         this.configureLocalEmbedding()
         this.processingGate.resume()
@@ -5727,9 +5731,10 @@ export class KnowledgeService extends Service {
   get managementBindHost(): string { return this.ctx.webServer.host }
 
   async checkProcessor(baseId?: string) {
+    this.assertProcessingActive()
     if (baseId !== undefined && this.requireStore().getBase(baseId) === undefined) throw new NotFoundError('knowledge base not found')
     const config = baseId === undefined ? this.getConfig() : this.getConfigFor(baseId)
-    return probeMineruLocal({ apiUrl: config.mineruLocalUrl ?? 'http://127.0.0.1:8000', apiKey: config.mineruLocalApiKey, tier: config.mineruTier, timeoutMs: 10_000 })
+    return probeMineruLocal({ apiUrl: config.mineruLocalUrl ?? 'http://127.0.0.1:8000', apiKey: config.mineruLocalApiKey, tier: config.mineruTier, timeoutMs: 10_000 }, this.processingSignal)
   }
 
   cancelProcessing(id: string): { cancelled: boolean } {
@@ -5887,7 +5892,7 @@ export class KnowledgeService extends Service {
     const active = install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing' || install.state === 'ready'
     if (this.getOcrStatus().status !== 'ready' && !active) {
       try {
-        this.startOcrInstall()
+        await this.startOcrInstall()
         started.push('ocr')
       } catch (error) {
         this.ctx.logger.warn(`knowledge: could not start the OCR install: ${error instanceof Error ? error.message : String(error)}`)
@@ -5941,10 +5946,12 @@ export class KnowledgeService extends Service {
   }
 
   /** Start the managed install in the background (409 while running/ready). */
-  startOcrInstall(): OcrInstallStatus {
+  async startOcrInstall(): Promise<OcrInstallStatus> {
+    this.assertProcessingActive()
     // A previously spawned worker may still hold the old model files; stop it
     // before any root is rewritten. The next OCR request respawns lazily.
-    disposeOvis()
+    await disposeOvis()
+    this.assertProcessingActive()
     return this.ocr3Installer.install()
   }
 
@@ -5954,11 +5961,12 @@ export class KnowledgeService extends Service {
 
   /** Remove only the managed install; the legacy install is never touched. */
   async removeOcrInstall(): Promise<{ removed: boolean; root: string }> {
-    disposeOvis()
+    await disposeOvis()
     return this.ocr3Installer.remove()
   }
 
   downloadOcr(): Promise<OcrModelStatus> {
+    this.assertProcessingActive()
     // The OCR models come from a Hugging Face endpoint; honor the configured
     // hfEndpoint mirror (default hf-mirror.com) so overseas users can point
     // the download at huggingface.co.
@@ -5979,8 +5987,15 @@ export class KnowledgeService extends Service {
     return deleteOllamaModelHelper(model, baseUrl)
   }
 
+  private readonly pullTasks = new Set<Promise<void>>()
+
   pullOllamaModel(model: string, baseUrl: string): Promise<void> {
-    return pullOllamaModelHelper(model, baseUrl)
+    this.assertProcessingActive()
+    const task = pullOllamaModelHelper(model, baseUrl)
+    this.pullTasks.add(task)
+    const clear = () => { this.pullTasks.delete(task) }
+    void task.then(clear, clear)
+    return task
   }
 
   cancelOllamaPull(model: string): void {

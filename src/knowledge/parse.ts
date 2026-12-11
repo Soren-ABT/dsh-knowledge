@@ -338,14 +338,14 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
       // that produced it and let Ovis fill the empty pages (it reuses native
       // text page by page). Pure text documents skip OCR entirely.
       if (pageLengths !== undefined && pageLengths.some(length => length < 20)) {
-        // OCR enriches the text layer but is never allowed to discard a usable
-        // extraction: an Ovis failure leaves the native text in place.
-        try {
-          const recognized = await ocrFallback(buffer, signal)
-          if (stripPageMarkers(recognized).trim().length >= text.trim().length * 0.8) return recognized
-        } catch {
-          signal?.throwIfAborted()
-          // keep the extraction; the scanned inserts stay unindexed this pass
+        // A partial response is a retryable failure. Publishing the native
+        // subset as complete would permanently hide the missing scan pages.
+        const recognized = await ocrFallback(buffer, signal)
+        if (recognized) {
+          if (stripPageMarkers(recognized).trim().length < text.trim().length * 0.8) {
+            throw Object.assign(new Error('OCR lost native page text'), { code: 'ocr_incomplete' })
+          }
+          return recognized
         }
       }
       return text
@@ -360,8 +360,9 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
     let recognized = ''
     try {
       recognized = await ocrFallback(buffer, signal)
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted()
+      if ((error as { code?: string })?.code === 'ocr_incomplete') throw error
       // continue to anydoc
     }
     if (recognized.trim().length > 0) return recognized
@@ -582,11 +583,13 @@ function failAllPdfParsePending(error: Error): void {
 /** Terminate the lazy pdf-parse thread on plugin teardown. The thread is
  *  unref'd, but an idle worker still owns its WASM heap for the life of the
  *  host process (and survives a plugin reload). */
-export function disposePdfParseWorker(): void {
+let pdfTermination: Promise<void> = Promise.resolve()
+export function disposePdfParseWorker(): Promise<void> {
   const worker = pdfParseWorker
   pdfParseWorker = null
   failAllPdfParsePending(new Error('pdf-parse worker disposed'))
-  if (worker !== null) void worker.terminate().catch(() => undefined)
+  if (worker !== null) pdfTermination = Promise.all([pdfTermination, worker.terminate()]).then(() => {})
+  return pdfTermination
 }
 
 function ensurePdfParseWorker(): Worker {

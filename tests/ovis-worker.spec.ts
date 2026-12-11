@@ -57,6 +57,30 @@ lines.on('line', line => {
 }
 
 describe('shared OvisOCR3 worker lifecycle', () => {
+  it('retires a hung active child on owner cancellation and lets a queued owner recover', async () => {
+    if (process.platform === 'win32') return
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', 'hang')
+    await fakeOvisInstall()
+    const owner = new AbortController()
+    const active = ovisOcrPdfPages(Buffer.from('scan'), owner.signal)
+    const queued = ovisOcrPdfPages(Buffer.from('following'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'ok', pages: 1, page_results: [{ page: 1, text: 'accepted' }] }))
+    owner.abort()
+    await expect(active).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(queued).resolves.toEqual([{ page: 1, text: 'accepted' }])
+  }, 10_000)
+
+  it('requires a successful GPU probe when a reserve is configured', async () => {
+    if (process.platform === 'win32') return
+    const dir = await fakeOvisInstall()
+    vi.stubEnv('NVIDIA_VISIBLE_DEVICES', 'all')
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '4096')
+    vi.stubEnv('PATH', dir)
+    await expect(ovisOcrPdfPages(Buffer.from('scan'))).rejects.toMatchObject({ code: 'ocr_gpu_busy' })
+  })
+
   it('invalidates queued requests without resurrecting the worker on pause', async () => {
     if (process.platform === 'win32') return
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')

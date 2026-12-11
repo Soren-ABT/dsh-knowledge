@@ -69,7 +69,6 @@ export function ovisInstallPath(): string | undefined {
 interface Pending {
   resolve: (value: OvisResult) => void
   reject: (error: Error) => void
-  timer: NodeJS.Timeout
 }
 
 /** A request's own deadline. It is rejected to that caller only; the shared
@@ -142,72 +141,55 @@ class OvisWorker {
     if (this.failed !== undefined) return Promise.reject(new OvisWorkerGoneError(this.failed))
     const run = this.queue.then(() => {
       signal?.throwIfAborted()
-      return this.request(bytes)
+      return this.request(bytes, signal)
     })
     this.queue = run.catch(() => undefined)
     return run
   }
 
-  private request(bytes: Uint8Array): Promise<OvisResult> {
-    // `recognize()` checked before this queued request ran: the child can die
-    // while the previous request was still being prepared, and writing to the
-    // closed stdin would then leave this promise pending until the 15-minute
-    // timeout (the write error event can fire before the id is registered).
-    if (this.failed !== undefined) return Promise.reject(new OvisWorkerGoneError(this.failed))
-    return new Promise((resolve, reject) => {
-      void (async () => {
-        const directory = await mkdtemp(join(tmpdir(), 'ovis-ocr-'))
-        const input = join(directory, 'document.pdf')
-        try {
-          await writeFile(input, bytes)
-        } catch (error) {
-          void rm(directory, { recursive: true, force: true })
-          reject(error instanceof Error ? error : new Error(String(error)))
-          return
-        }
-        const cleanup = (): void => { void rm(directory, { recursive: true, force: true }) }
-        // The child may have exited during the awaits above.
-        if (this.failed !== undefined) {
-          cleanup()
-          reject(new OvisWorkerGoneError(this.failed))
-          return
-        }
-        const id = `ovis-${this.nextId++}`
-        const timer = setTimeout(() => {
-          // Mark the worker dead before killing it: the reject path below must
-          // see `isDead` immediately, not only after the async 'exit' event.
+  private async request(bytes: Uint8Array, signal?: AbortSignal): Promise<OvisResult> {
+    if (this.failed) throw new OvisWorkerGoneError(this.failed)
+    const directory = await mkdtemp(join(tmpdir(), 'ovis-ocr-'))
+    const input = join(directory, 'document.pdf')
+    const id = `ovis-${this.nextId++}`
+    let timer: NodeJS.Timeout | undefined
+    const cancel = () => {
+      // The worker protocol is serial and has no request-cancel verb.
+      // Retire this child and let other queued owners retry on a fresh one.
+      this.failed ??= new Error('OvisOCR3 request cancelled')
+      this.pending.get(id)?.reject(signal?.reason ?? this.failed)
+      void this.dispose()
+    }
+    try {
+      if (this.failed) throw new OvisWorkerGoneError(this.failed)
+      await writeFile(input, bytes, { signal })
+      signal?.throwIfAborted()
+      if (this.failed) throw new OvisWorkerGoneError(this.failed)
+      return await new Promise<OvisResult>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject })
+        signal?.addEventListener('abort', cancel, { once: true })
+        timer = setTimeout(() => {
           const timeout = new OvisTimeoutError()
           this.failed ??= timeout
-          this.pending.delete(id)
-          this.child.kill('SIGKILL')
-          cleanup()
           reject(timeout)
+          this.child.kill('SIGKILL')
         }, 15 * 60_000)
         timer.unref()
-        this.pending.set(id, {
-          resolve: (result) => { clearTimeout(timer); cleanup(); resolve(result) },
-          reject: (error) => { clearTimeout(timer); cleanup(); reject(error) },
-          timer,
-        })
-        try {
-          // The callback (unlike a try/catch around write) surfaces an async
-          // EPIPE/ERR_STREAM_DESTROYED and settles the request immediately.
-          this.child.stdin.write(
-            JSON.stringify({ version: 1, id, input, ocr_only: false, dpi: 200 }) + '\n',
-            (error) => {
-              if (error === null || error === undefined) return
-              this.failed ??= error
-              const pending = this.pending.get(id)
-              if (pending === undefined) return
-              this.pending.delete(id)
-              pending.reject(error)
-            },
-          )
-        } catch (error) {
-          this.pending.get(id)?.reject(error instanceof Error ? error : new Error(String(error)))
-        }
-      })().catch(reject)
-    })
+        this.child.stdin.write(
+          JSON.stringify({ version: 1, id, input, ocr_only: false, dpi: 200 }) + '\n',
+          error => {
+            if (error == null) return
+            this.failed ??= error
+            this.pending.get(id)?.reject(error)
+          },
+        )
+      })
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      this.pending.delete(id)
+      await rm(directory, { recursive: true, force: true })
+    }
   }
 
   private onData(chunk: string): void {
@@ -256,19 +238,28 @@ class OvisWorker {
     if (this.stopping) return this.stopping
     this.failed ??= new Error('OvisOCR3 worker disposed')
     this.failAll(this.failed)
-    if (this.child.exitCode !== null || this.child.signalCode !== null || this.child.pid === undefined) return Promise.resolve()
-    this.stopping = new Promise(resolve => {
+    const exited = this.child.exitCode !== null || this.child.signalCode !== null || this.child.pid === undefined
+    const closed = exited ? Promise.resolve() : new Promise<void>(resolve => {
       const kill = setTimeout(() => { this.child.kill('SIGKILL') }, 2_000)
       kill.unref()
       this.child.once('exit', () => { clearTimeout(kill); resolve() })
       this.child.stdin.end()
       this.child.kill('SIGTERM')
     })
+    this.stopping = Promise.all([closed, this.queue]).then(() => {})
     return this.stopping
   }
 }
 
 let worker: OvisWorker | undefined
+let retirement: Promise<void> | undefined
+function retire(current: OvisWorker): Promise<void> {
+  if (worker === current) worker = undefined
+  const joined = Promise.all([retirement, current.dispose()]).then(() => {})
+  retirement = joined
+  void joined.then(() => { if (retirement === joined) retirement = undefined })
+  return joined
+}
 // Disposing while another caller probes memory or waits for the shared worker
 // invalidates that caller even if a new request has since started.
 let generation = 0
@@ -287,11 +278,11 @@ function ocrMinFreeGpuMiB(): number {
 /** The device CUDA will hand to Ovis, matching CUDA_VISIBLE_DEVICES. */
 function ocrGpuId(): string {
   const visible = process.env.CUDA_VISIBLE_DEVICES ?? process.env.NVIDIA_VISIBLE_DEVICES
-  if (visible !== undefined) {
-    const first = visible.split(',')[0]?.trim()
-    if (first !== undefined && first !== '' && first !== '-1') return first
+  const first = visible?.split(',')[0]?.trim()
+  if (first === '' || first === '-1' || first === 'none' || first === 'void') {
+    throw ocrError('ocr_gpu_busy', 'No CUDA device is visible for OCR')
   }
-  return '0'
+  return first === undefined || first === 'all' ? '0' : first
 }
 
 function gpuFreeMiB(device: string): Promise<number | undefined> {
@@ -351,9 +342,10 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): 
     const limit = ocrMinFreeGpuMiB()
     if (limit > 0 && !worker?.resident) {
       const admission = pendingAdmission ??= checkFreeMemory(limit)
-      const free = await admission
-      if (pendingAdmission === admission) pendingAdmission = undefined
-      if (free !== undefined && free < limit) {
+      const free = await admission.finally(() => { if (pendingAdmission === admission) pendingAdmission = undefined })
+      signal?.throwIfAborted()
+      if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
+      if (free < limit) {
         throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
       }
     }
@@ -393,8 +385,7 @@ export async function disposeOvis(): Promise<void> {
   clearTimeout(idleRelease)
   pendingAdmission = undefined
   const current = worker
-  worker = undefined
-  await current?.dispose()
+  await (current ? retire(current) : retirement)
 }
 
 /**
@@ -407,6 +398,7 @@ export async function disposeOvis(): Promise<void> {
 async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array, started: number, signal?: AbortSignal): Promise<OvisResult> {
   let lastError: unknown
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (retirement) await retirement
     signal?.throwIfAborted()
     if (started !== generation) throw new Error('OvisOCR3 worker disposed')
     const current = worker ??= new OvisWorker(install)
@@ -415,8 +407,8 @@ async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array, 
     } catch (error) {
       lastError = error
       if (!current.isDead) throw error
-      if (worker === current) worker = undefined
-      await current.dispose()
+      await retire(current)
+      signal?.throwIfAborted()
       // This caller's own deadline (or a teardown) is not retried; every other
       // queued caller is requeued on a fresh worker.
       if (error instanceof OvisTimeoutError || started !== generation) throw error
