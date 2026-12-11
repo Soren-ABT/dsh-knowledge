@@ -258,6 +258,15 @@ describe('document metadata in SQLite', () => {
     expect(documents.size).toBe(0)
   })
 
+  it('uses an ordered index for inventory pages without building a temporary sort', async () => {
+    const path = await storagePath(), storage = new ChunkDatabase(path), sql = new DatabaseSync(path)
+    try {
+      const plan = sql.prepare('EXPLAIN QUERY PLAN SELECT id FROM document WHERE base_id=? ORDER BY created_at,rowid LIMIT ? OFFSET ?').all('b', 12, 18000)
+      expect(plan.map(row => row.detail).join(' ')).toContain('document_created_order_idx')
+      expect(plan.map(row => row.detail).join(' ')).not.toMatch(/TEMP B-TREE/)
+    } finally { sql.close(); storage.close() }
+  })
+
   it('resumes an interrupted migration without duplicating or losing rows', async () => {
     const path = await storagePath()
     const docs = [1, 2, 3].map(index => documentOf(index))

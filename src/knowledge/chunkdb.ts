@@ -443,6 +443,7 @@ export class ChunkDatabase implements RetrievalLane {
       CREATE INDEX IF NOT EXISTS document_folder_file_idx
         ON document(base_id, json_extract(payload, '$.sourceType'), json_extract(payload, '$.fileName'),
                     json_extract(payload, '$.parentDirectoryId'));
+      CREATE INDEX IF NOT EXISTS document_created_order_idx ON document(base_id, created_at);
       CREATE INDEX IF NOT EXISTS document_parent_idx ON document(base_id, json_extract(payload, '$.parentDirectoryId'));
       DROP INDEX IF EXISTS document_file_name_idx;
       -- The pipeline polls this projection. Keep full document text out of
