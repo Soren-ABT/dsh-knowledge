@@ -48,7 +48,7 @@ type MupdfDocument = {
 }
 type MupdfPage = {
   getBounds(): number[] | { x: number; y: number; w: number; h: number }
-  toStructuredText(options: string): { asJSON(): string }
+  toStructuredText(options: string): { asJSON(): string; destroy?(): void }
   toPixmap(matrix: unknown, colorspace: unknown, alpha: boolean): { getWidth(): number; getHeight(): number; asPNG(): Uint8Array; destroy?(): void }
   destroy?(): void
 }
@@ -80,7 +80,10 @@ function boundsOf(page: MupdfPage): { x: number; y: number; w: number; h: number
 }
 
 function linesOf(page: MupdfPage): PdfTextLine[] {
-  const parsed = JSON.parse(page.toStructuredText('preserve-whitespace').asJSON()) as {
+  const structured = page.toStructuredText('preserve-whitespace')
+  let json: string
+  try { json = structured.asJSON() } finally { structured.destroy?.() }
+  const parsed = JSON.parse(json) as {
     blocks?: Array<{ lines?: Array<{ text?: string; bbox?: { x: number; y: number; w: number; h: number } }> }>
   }
   const lines: PdfTextLine[] = []
@@ -202,6 +205,18 @@ export async function renderPdfPage(bytes: Uint8Array, pageIndex: number): Promi
   }
 }
 
+const MAX_PAGE_PIXELS = 12_000_000
+const MAX_PAGE_EDGE = 16_384
+
+/** Allow for device-space rounding at both ends of a translated MediaBox. */
+export function citationRasterScale(w: number, h: number): number {
+  if (![w, h].every(n => n > 0 && Number.isFinite(n))) throw new Error('Invalid PDF page bounds')
+  let scale = Math.min(1.5, (MAX_PAGE_EDGE - 2) / Math.max(w, h), Math.sqrt(MAX_PAGE_PIXELS / w / h))
+  if (!(scale > 0)) throw new Error('PDF page bounds exceed raster limits')
+  while ((Math.ceil(w * scale) + 1) * (Math.ceil(h * scale) + 1) > MAX_PAGE_PIXELS) scale *= 0.999
+  return scale
+}
+
 async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Promise<PdfPageImage> {
   const lib = await mupdf()
   let doc: ReturnType<typeof lib.Document.openDocument> | undefined
@@ -212,18 +227,14 @@ async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Prom
     const index = Math.max(0, Math.min(pageCount - 1, pageIndex))
     page = doc.loadPage(index)
     const bounds = boundsOf(page)
-    // Bound the raster budget: a large-format page at 1.5x can exceed a
-    // sensible heap (an RGB pixmap costs 3 bytes per pixel). 12 MP keeps one
-    // page under ~36 MB while preserving 1.5x for ordinary pages.
-    const MAX_PIXELS = 12_000_000
-    const ideal = 1.5
-    const limit = bounds.w > 0 && bounds.h > 0 ? Math.sqrt(MAX_PIXELS / (bounds.w * bounds.h)) : ideal
-    // No fixed floor: a very large MediaBox needs a smaller scale to stay
-    // inside the pixel budget. 0.005 still yields a visible thumbnail.
-    const scale = Math.max(0.005, Math.min(ideal, Number.isFinite(limit) ? limit : ideal))
+    const scale = citationRasterScale(bounds.w, bounds.h)
     const pixmap = page.toPixmap(lib.Matrix.scale(scale, scale), lib.ColorSpace.DeviceRGB, false)
     try {
-      return { width: pixmap.getWidth(), height: pixmap.getHeight(), png: pixmap.asPNG(), pageCount }
+      const width = pixmap.getWidth(), height = pixmap.getHeight()
+      if (width < 1 || height < 1 || Math.max(width, height) > MAX_PAGE_EDGE || width * height > MAX_PAGE_PIXELS) {
+        throw new Error('PDF raster dimensions exceed limits')
+      }
+      return { width, height, png: pixmap.asPNG(), pageCount }
     } finally {
       pixmap.destroy?.()
     }

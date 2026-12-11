@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, readPdfPagesText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
+import { citationRasterScale, isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, readPdfPagesText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
 
 const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
 
 describe('citation PDF matching', () => {
+  it('bounds both pixel area and sides for extreme sizes and aspect ratios', () => {
+    for (const [w, h] of [[1e9, 1e9], [1, 1e9], [1e9, 2], [9200, 10400]]) {
+      const scale = citationRasterScale(w, h)
+      const width = Math.ceil(w * scale) + 1, height = Math.ceil(h * scale) + 1
+      expect(width * height).toBeLessThanOrEqual(12_000_000)
+      expect(Math.max(width, height)).toBeLessThanOrEqual(16_384)
+    }
+    expect(citationRasterScale(612, 792)).toBe(1.5)
+    expect(() => citationRasterScale(0, 5)).toThrow()
+  })
+
   it('locates a cited phrase and returns normalized boxes', async () => {
     const page = await readPdfPageText(fixture, 0)
     const match = matchCitation(page, 'cited passage about black holes')

@@ -63,7 +63,7 @@ async function recoverPages(data) {
     for (let i = 0; i < count; i++) {
       const page = doc.loadPage(i)
       try {
-        const structured = page.toStructuredText('preserve-whitespace')
+        const structured = page.toStructuredText('preserve-whitespace,clip=no')
         let text
         try { text = structured.asText().trim() } finally { structured.destroy() }
         let scan = false

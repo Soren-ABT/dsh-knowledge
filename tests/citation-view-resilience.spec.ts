@@ -17,7 +17,7 @@ import { knowledgeRoute } from '../src/knowledge/http.js'
 import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
-const pdfState = vi.hoisted(() => ({ fail: false, pages: 1 }))
+const pdfState = vi.hoisted(() => ({ fail: false, pages: 1, footer: false }))
 const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[] }))
 
 vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
@@ -28,7 +28,7 @@ vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
       if (pdfState.fail) throw new Error('internal mupdf batch failure')
       // Every requested page is a scan: no text layer, so the viewer must use
       // the OCR fallback.
-      return pages.map(() => ({ width: 100, height: 100, lines: [], text: '', pageCount: pdfState.pages }))
+      return pages.map(() => ({ width: 100, height: 100, lines: pdfState.footer ? [{ text: 'Page 1', x: 0, y: 99, w: 1, h: 1 }] : [], text: '', pageCount: pdfState.pages }))
     },
   }
 
@@ -201,6 +201,17 @@ describe('citation view resilience', () => {
     } finally {
       ocrState.page = undefined
     }
+  })
+  it('locates a scanned quote on a page with an unrelated native footer', async () => {
+    pdfState.footer = true
+    const { knowledge, docId } = await serviceFixture()
+    ocrState.page = { width: 100, height: 100, words: ['exact', 'passage', 'evidence'].map((text, i) =>
+      ({ text, line: 1, x: 0.1 + 0.2 * i, y: 0.4, w: 0.15, h: 0.05 })) }
+    try {
+      const view = await knowledge.getCitationView(docId, undefined, 0, 'exact passage evidence')
+      expect(view.source).toBe('ocr')
+      expect(view.boxes.length).toBeGreaterThan(0)
+    } finally { pdfState.footer = false; ocrState.page = undefined }
   })
   it('re-runs OCR when a later quote selects a different script set', async () => {
     const { knowledge, docId } = await serviceFixture()

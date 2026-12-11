@@ -96,7 +96,7 @@ input.on('line', line => {
     { page: 1, text: 'Refund policy applies to every purchase.' },
     { page: 2, text: 'Scanned appendix states the retention period is seven years.' },
   ]
-  process.stdout.write(JSON.stringify({ version: 1, id: request.id, status: 'ok', page_results, review_pages: [] }) + '\\n')
+  process.stdout.write(JSON.stringify({ version: 1, id: request.id, status: 'ok', pages: page_results.length, page_results, review_pages: [] }) + '\\n')
 })
 `
   const python = join(release, 'venv', 'bin', 'python')

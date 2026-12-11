@@ -6625,9 +6625,15 @@ export class KnowledgeService extends Service {
     }
     let page = Math.max(0, Math.min(first.pageCount - 1, requested))
     let match: CitationMatch = matchCitation(first, wanted)
+    // A scanned body can share a page with a native footer. Prefer a
+    // verified OCR hit on the cited page to a repeated quote elsewhere.
+    const knownPage = pageIndex !== undefined || spanPage !== undefined || first.pageCount === 1
+    const tryKnown = knownPage && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
+    const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!) : undefined
+    const onScan = !!located?.boxes.length
     // Only an initial citation click (no explicit page) searches other pages.
     // Explicit page links should never snap back to a different match.
-    if (pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
+    if (!onScan && pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
       // Search outward from the cited page in both directions, nearest page
       // first, under one total budget (the current page counts toward it).
       const limit = Math.min(first.pageCount, 200)
@@ -6673,8 +6679,8 @@ export class KnowledgeService extends Service {
     let boxes = match.boxes
     let reason = match.reason
     let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
-    if (match.kind === 'scan' && wanted !== undefined) {
-      const ocr = this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted)
+    if ((onScan || match.kind === 'scan' || (knownPage && match.kind === 'no-match')) && wanted !== undefined) {
+      const ocr = tryKnown ? located : this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted)
       if (ocr !== undefined && ocr.boxes.length > 0) {
         boxes = ocr.boxes
         source = 'ocr'
@@ -6682,12 +6688,12 @@ export class KnowledgeService extends Service {
       } else {
         reason = this.processingGate.paused
           ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
-          : 'This page has no text layer and OCR could not locate the quote. Scroll the document or use the Markdown view.'
+          : 'The cited passage could not be located on this page. Scroll the document or use the extracted text.'
       }
     }
     const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
     const result = {
-      kind: match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
+      kind: source === 'ocr' || match.kind === 'scan' ? 'scan' as const : match.kind === 'match' ? 'pdf' as const : 'no-match' as const,
       page,
       pageCount: first.pageCount,
       width: finalPage.width,
