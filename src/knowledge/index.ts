@@ -2938,14 +2938,20 @@ export class KnowledgeService extends Service {
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
   async pipelineSnapshot(baseId: string, user?: SessionUser): Promise<unknown> {
     const store = this.requireStore()
-    const allDocs = store.listDocuments(baseId)
-    // Progress carries document titles and counts, so apply the same document
-    // ACL as search; otherwise a reader sees metadata for denied documents.
+    // Local progress only needs an indexed aggregate and the few active titles.
+    // AD callers must pass the document ACL before we count or name anything.
+    const totals = this.authMode !== 'ad' ? store.documentProgress?.(baseId) : undefined
+    const allDocs = totals === undefined ? store.listDocuments(baseId) : []
     const docs = user === undefined ? allDocs : await this.filterDocuments(user, allDocs)
     const privileged = user?.permissions.includes('settings') ?? true
-    // Do not run a library-wide chunk histogram or parse all metadata twice
-    // every two seconds. Only the first visible vector's width is needed.
     const byId = new Map(docs.map(doc => [doc.id, doc]))
+    if (totals !== undefined) {
+      for (const id of this.processingProgress.keys()) {
+        const doc = store.getDocument(id)
+        if (doc?.baseId === baseId) byId.set(id, doc)
+      }
+    }
+    const documentCount = totals?.documents ?? docs.length
     const dimensions = store.firstEmbeddingDimension(baseId, docs.length === allDocs.length ? undefined : [...byId.keys()])
     const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
@@ -2977,13 +2983,13 @@ export class KnowledgeService extends Service {
     return {
       baseId,
       processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused },
-      scanning: { total: job?.total ?? docs.length, done: job !== undefined || docs.length > 0 },
+      scanning: { total: job?.total ?? documentCount, done: job !== undefined || documentCount > 0 },
       import: job === undefined ? null : {
-        imported: job.imported, skipped: job.skipped, doneCount: Math.max(job.imported + job.skipped, docs.length), total: job.total, current: privileged ? job.current : basename(job.current), done: job.done, cancelled: job.cancelled,
+        imported: job.imported, skipped: job.skipped, doneCount: Math.min(job.total, job.imported + job.skipped + job.errors.length), total: job.total, current: privileged ? job.current : basename(job.current), done: job.done, cancelled: job.cancelled,
         startedAt: job.startedAt,
         queuePosition: queuePosition(importEntry?.[0]),
         etaSeconds: (() => {
-          const done = Math.max(job.imported + job.skipped, docs.length)
+          const done = Math.min(job.total, job.imported + job.skipped + job.errors.length)
           const elapsed = Math.max(1, (Date.now() - job.startedAt) / 1000)
           const rate = done / elapsed
           return rate > 0 && !job.done ? Math.round((job.total - done) / rate) : null
@@ -3001,11 +3007,11 @@ export class KnowledgeService extends Service {
         })(),
       },
       embedding: {
-        documents: docs.length,
-        chunks: docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
+        documents: documentCount,
+        chunks: totals?.chunks ?? docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
         embedded: dimensions !== undefined,
         dimensions,
-        chunkless: docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
+        chunkless: totals?.chunkless ?? docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
       },
       active,
     }

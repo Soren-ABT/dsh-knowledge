@@ -183,6 +183,7 @@ export interface Store {
 
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
+  documentProgress?(baseId: string): { documents: number; chunks: number; chunkless: number }
   getDocument(id: string): KnowledgeDocument | undefined
   /** Indexed dedupe lookups: never scan every document payload per imported file. */
   findDocumentBySourceHash(baseId: string, sourceHash: string): KnowledgeDocument | undefined
@@ -434,6 +435,7 @@ export async function openStore(
 class DomainStore implements Store {
   startupRecovery?: InterruptedImportRecovery
   private readonly metadata = new MetadataWriter()
+  private stagingBatch?: { bytes: number; items: Array<{ doc: KnowledgeDocument; chunks: KnowledgeChunk[]; resolve(): void; reject(error: unknown): void }> }
   private documentWriteChain: Promise<void> = Promise.resolve()
   constructor(
     private readonly domain: Domain<typeof knowledgeDomainSpec>,
@@ -544,6 +546,10 @@ class DomainStore implements Store {
     }
   }
 
+  documentProgress(baseId: string): { documents: number; chunks: number; chunkless: number } {
+    return this.chunkDb.documentProgress(baseId)
+  }
+
   listDocuments(baseId?: string): KnowledgeDocument[] {
     const pending = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
     const documents: KnowledgeDocument[] = []
@@ -627,18 +633,35 @@ class DomainStore implements Store {
   }
 
   private writeDocuments<T>(operation: () => Promise<T>): Promise<T> {
+    // A non-checkpoint operation is a FIFO barrier between staging batches.
+    this.stagingBatch = undefined
     const next = this.documentWriteChain.then(operation)
     this.documentWriteChain = next.then(() => {}, () => {})
     return next
   }
 
   stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
-    return this.writeDocuments(async () => {
-      const current = this.chunkDb.getDocumentRow(doc.id)
-      if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
-        throw new Error('document_generation_target_missing')
-      }
-      this.chunkDb.stageDocumentGeneration(doc, chunks)
+    const bytes = (doc.rawText?.length ?? 0) * 2 + chunks.reduce((n, c) => n + c.text.length * 2 + (c.embedding?.length ?? 0) * 8 + 1024, 2048)
+    let batch = this.stagingBatch
+    if (!batch || batch.items.length >= 128 || batch.bytes + bytes > 16 * 1024 ** 2) {
+      batch = { bytes: 0, items: [] }
+      const currentBatch = batch
+      void this.writeDocuments(async () => {
+        if (this.stagingBatch === currentBatch) this.stagingBatch = undefined
+        const valid: typeof currentBatch.items = []
+        for (const item of currentBatch.items) {
+          const current = this.chunkDb.getDocumentRow(item.doc.id)
+          if (!current || current.baseId !== item.doc.baseId || current.createdAt !== item.doc.createdAt || !this.getBase(item.doc.baseId)) {
+            item.reject(new Error('document_generation_target_missing'))
+          } else valid.push(item)
+        }
+        const errors = this.chunkDb.stageDocumentGenerations(valid)
+        valid.forEach((item, index) => errors[index] ? item.reject(errors[index]) : item.resolve())
+      }).catch(error => { for (const item of currentBatch.items) item.reject(error) })
+      this.stagingBatch = batch
+    }
+    return new Promise<void>((resolve, reject) => {
+      batch!.items.push({ doc, chunks, resolve, reject }); batch!.bytes += bytes
     })
   }
 
@@ -668,7 +691,6 @@ class DomainStore implements Store {
       // passages. Only the journal acknowledgement can fail afterwards, and
       // that case is replayed idempotently by openStore before imports resume.
       this.chunkDb.publishDocumentGeneration(doc, chunks, current.createdAt, doc)
-      this.chunkDb.putDocumentRow(doc)
       try {
         this.chunkDb.acknowledgeDocumentGeneration(doc.id)
       } catch (error) { throw new DocumentGenerationCommitError({ cause: error }) }

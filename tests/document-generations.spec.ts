@@ -68,6 +68,43 @@ describe('generation staging and atomic publication', () => {
     expect((await store.retrievalLane!.vector([1, 0], [base.id], 10)).hits[0].sourceSpans).toEqual(newChunk.sourceSpans)
   })
 
+  it('coalesces simultaneous checkpoints without losing a valid peer on failure or crossing a delete', async () => {
+    const { store } = await storage()
+    const db = chunkDbOf(store)
+    expect(store.documentProgress?.(base.id)).toEqual({ documents: 1, chunks: 1, chunkless: 0 })
+    const stage = vi.spyOn(db, 'stageDocumentGenerations')
+    const results = await Promise.allSettled([
+      store.stageDocumentGeneration(nextDocument, [newChunk]),
+      store.stageDocumentGeneration(nextDocument, [{ ...newChunk, docId: 'wrong' }]),
+      store.stageDocumentGeneration({ ...nextDocument, id: 'gone' }, []),
+    ])
+    expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected', 'rejected'])
+    expect(stage).toHaveBeenCalledTimes(1)
+    expect(stage.mock.calls[0]![0]).toHaveLength(2)
+    expect(store.getStagedDocumentGeneration(document.id)?.chunks).toEqual([newChunk])
+    const deletion = store.deleteDocument(document.id)
+    await expect(store.stageDocumentGeneration(nextDocument, [newChunk])).rejects.toThrow('target_missing')
+    await deletion
+    expect(store.documentProgress?.(base.id)).toEqual({ documents: 0, chunks: 0, chunkless: 0 })
+    expect(db.getStagedDocumentGeneration(document.id)).toBeUndefined()
+  })
+
+  it('stores each staged vector once, reads older JSON vectors and writes the final document once', async () => {
+    const { store } = await storage()
+    const db = chunkDbOf(store)
+    const sql = (db as unknown as { db: import('node:sqlite').DatabaseSync }).db
+    await store.stageDocumentGeneration(nextDocument, [newChunk])
+    const row = sql.prepare('SELECT chunk_json, length(embedding) AS size FROM document_generation_chunk').get()!
+    expect(row.size).toBe(8)
+    expect(JSON.parse(String(row.chunk_json))).not.toHaveProperty('embedding')
+    sql.prepare('UPDATE document_generation_chunk SET chunk_json=?, embedding=NULL').run(JSON.stringify(newChunk))
+    expect(store.getStagedDocumentGeneration(document.id)?.chunks).toEqual([newChunk])
+    const write = vi.spyOn(db as unknown as { runDocumentUpsert: (doc: KnowledgeDocument) => void }, 'runDocumentUpsert')
+    await store.commitDocumentGeneration(nextDocument, [newChunk])
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(store.getDocument(document.id)).toEqual(nextDocument)
+  })
+
   it('preserves old live evidence on invalid publication and clears a prior candidate revision', async () => {
     const { store } = await storage()
     await store.stageDocumentGeneration(nextDocument, [newChunk])
