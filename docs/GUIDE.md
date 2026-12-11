@@ -1397,9 +1397,12 @@ row has **Enable/Disable** and a **Limit** column.
   underpay; an over-limit import returns `413 storage_quota_exceeded` and
   removes its staged raw copy, chunks and placeholder row. Path-imported
   documents are attributed to the importing user even in an unowned base, so
-  repeated imports accumulate. Deleting a document, batch or base (and replacing
-  a same-name document) credits the removed rows before the next import is
-  checked. Uploads that would exceed the ceiling return
+  repeated imports accumulate. Each successful charge records its exact
+  account and bytes on the document; deleting a document, batch or base (and
+  replacing a same-name document) credits only that marker before the next
+  import is checked. Rows that never charged (administrator/URL/legacy rows,
+  failed or incomplete placeholders) credit nothing, so deleting one cannot
+  create headroom. Uploads that would exceed the ceiling return
   `413 storage_quota_exceeded`.
 - Admin-created catalogue bases and directory imports run by an admin are not
   quota-gated; quotas protect per-user private storage.

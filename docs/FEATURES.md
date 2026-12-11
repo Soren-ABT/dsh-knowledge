@@ -320,8 +320,10 @@ Directory path (`importFromPath` with a directory, `importDirectoryTree`):
   unique name and kind match lets the sync adopt them safely.
 - Uses the same `DIRECTORY_MAX_FILES` (60,000) and `DIRECTORY_MAX_DEPTH` (8)
   bounds as `scanDirectory`/`estimatePathImport`: a directory beyond the depth
-  cap is reported as `max_depth` and never creates an empty row, and the first
-  file beyond the file cap is reported as `max_files` before the pass stops.
+  cap is reported as `max_depth` and never creates an empty row. The file
+  budget counts only rows this pass creates or updates, so unchanged files do
+  not consume a slot; a file that would exceed it is reported as `max_files`
+  before the pass stops.
 - Records `lastDirectorySync` on the root and returns itemized
   `created`/`updated`/`unchanged`/`deleted`/`failed` outcomes.
 - Status is `partial` when any item failed, `unchanged` when nothing changed,
@@ -1590,12 +1592,15 @@ return one.
   importing user even when the base has no owner, so repeated imports
   accumulate; readers never receive `importedBy` in document or job DTOs. URL
   imports and SharePoint sync are not quota-checked.
-- Deleting a document, a selected batch, or a whole base credits every removed
-  row's stored bytes back to its attributed account (`importedBy`, then base
-  owner, then `public`) before a later import is checked. The ledger is seeded
-  while the rows still exist, so a post-delete seed cannot cause the credit to
-  be subtracted twice. Replacing a same-name document under `conflict:
-  "replace"` credits the old row before the new generation is charged.
+- A successful actual-byte charge records its exact account and amount on the
+  document (`quotaUserId`/`quotaChargedBytes`). Deleting a document, a selected
+  batch, or a whole base credits only that recorded marker before a later
+  import is checked; rows that never charged (administrator/URL/legacy rows,
+  failed placeholders) and incomplete placeholders credit nothing. Replacing a
+  same-name document under `conflict: "replace"` credits the old row's marker
+  before the new generation is charged, and a SharePoint delta removal credits
+  the same marker. Marker capture and credit share the per-base write lock, so
+  a delete racing a replace or base delete cannot credit twice.
 - Exceeding the limit answers 413 `storage_quota_exceeded`.
 
 ### 6.9 HTTP permission map
@@ -2601,7 +2606,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Tool base scope wording | `knowledge_list_bases` and `knowledge_stats` descriptions say every or all bases; they use the enabled, service-visible scope. |
 | Notifications | User notifications go to the base owner or `public`. In AD mode, `notifications(userId)` does not read the `public` bucket, so notices for unowned bases are not visible to any AD user. |
 | Local admin disable | `managed_user.disabled` is checked for AD login and for session authentication, but local-mode authentication returns the local admin without checking it. |
-| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and `conflict: replace` credit removed rows back to the attributed account before the next check. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes, SharePoint removals and `conflict: replace` credit only the `quotaUserId`/`quotaChargedBytes` marker recorded by a successful charge, so uncharged or incomplete rows never manufacture headroom; marker capture/credit is serialized per base. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | Base statistics in AD | Base stats and pipeline counts are not document-filtered. A reader who can see a base can infer hidden document and chunk counts, and pipeline active titles. |
 | UI permission gating | Settings gear, New group, group menus, and save buttons remain visible to readers without `settings`; their requests answer 403. `canConfigure` is true for a `policy`-only account, which then sees the admin usage panel load-failed. |
 | OCR page limits | The 100-page, 200-image, and raster budgets are on the legacy embedded-raster helpers, which recognition no longer calls. The Ovis request sends the whole PDF with only the 15-minute timer, and the plugin does not verify per-page completeness. |
