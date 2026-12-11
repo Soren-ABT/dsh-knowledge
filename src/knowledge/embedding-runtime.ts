@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, readdirSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { DEFAULT_LOCAL_MODEL } from './embed.js'
 import type { KnowledgeConfig } from './types.js'
 
@@ -23,14 +25,14 @@ export function runtimeSettings(config: KnowledgeConfig): string {
 }
 
 const digests = new Map<string, string>()
-function inventory(roots: readonly string[]) {
+function inventory(roots: readonly string[], onnx = false) {
   return roots.flatMap(root => {
     let names: string[]
     try { names = readdirSync(root) } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
-    return names.filter(name => /\.(?:safetensors|bin|xml|json|txt|model|vocab|tiktoken)$/i.test(name)).sort().flatMap(name => {
+    return names.filter(name => !name.startsWith('.') && ((onnx && basename(root) === 'onnx') || /\.(?:safetensors|bin|xml|json|txt|model|vocab|tiktoken)$/i.test(name))).sort().flatMap(name => {
       const path = join(root, name)
       const info = statSync(path, { bigint: true })
       if (!info.isFile()) return []
@@ -41,31 +43,44 @@ function inventory(roots: readonly string[]) {
 
 /** Stream large weight files once per immutable revision. Never hold an
  * extra model in memory. The cheap stat pass also detects symlink swaps. */
-export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonly string[]) {
+export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonly string[], onnx = false, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const settings = runtimeSettings(config)
-  const files = inventory(roots)
+  const files = inventory(roots, onnx)
+  if (onnx && (!files.some(f => f.path.endsWith('.onnx')) || !files.some(f => basename(f.path) === 'config.json')
+    || !files.some(f => /^(tokenizer(?:_config)?\.json|vocab\.(?:json|txt)|spiece\.model)$/.test(basename(f.path))))) return undefined
   const revision = JSON.stringify(files)
-  const unchanged = () => JSON.stringify(inventory(roots)) === revision
+  const unchanged = () => { try { return JSON.stringify(inventory(roots, onnx)) === revision } catch { return false } }
   // Worker topology controls scheduling, not the meaning of an embedding.
   // Bind the encoder to the model, tokenizer and exact inference artifacts.
   const hash = createHash('sha256').update(JSON.stringify([config.embeddingProvider, config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL]))
+  if (onnx) hash.update(JSON.stringify(['onnx-q8-normalized-v1', LOCAL_MODEL_RUNTIME]))
   const shared = hash.copy()
   for (const { path, stamp } of files) {
     let digest = digests.get(stamp)
     if (!digest) {
       const file = createHash('sha256')
-      for await (const bytes of createReadStream(path, { highWaterMark: 2 ** 20 })) file.update(bytes)
+      for await (const bytes of createReadStream(path, { highWaterMark: 2 ** 20, signal })) file.update(bytes)
       digest = file.digest('hex')
       if (digests.size >= 256) digests.clear()
       digests.set(stamp, digest)
     }
-    hash.update(JSON.stringify([path, digest]))
+    hash.update(JSON.stringify([onnx ? relative(roots[0]!, path).split(sep).join('/') : path, digest]))
     // The primary OpenVINO model and tokenizer must be identical even
     // when only one benchmark arm also has alternative CUDA weights.
     if (roots[0] && join(roots[0], basename(path)) === path) shared.update(JSON.stringify([basename(path), digest]))
   }
   if (!unchanged()) throw new Error('Embedding files changed while the local runtime was opening')
   return { identity: hash.digest('hex'), sharedIdentity: shared.digest('hex'), settings, unchanged }
+}
+
+export function cpuModelLocation(config: KnowledgeConfig): { root: string; cache: string; model: string } {
+  const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
+  if (model.length > 200 || model.includes('..') || !/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/.test(model)) throw new Error('Invalid local embedding model ID')
+  const expand = (p: string) => p === '~' ? homedir() : /^~[\\\\/]/.test(p) ? join(homedir(), p.slice(2)) : p
+  const home = resolve(expand(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')))
+  const cache = config.localModelCacheDir?.trim() ? resolve(expand(config.localModelCacheDir.trim())) : join(home, 'cache', 'dsh-knowledge', 'local-models')
+  return { model, cache, root: join(cache, model) }
 }
 
 /** Canonicalize the public endpoint. Never persist credentials with a chunk. */
@@ -93,5 +108,5 @@ export function embeddingKey(config: KnowledgeConfig, runtime?: EmbeddingRuntime
   if (!model) return undefined
   if (config.embeddingProvider !== 'local') return `${config.embeddingProvider}:${model}@${encoderEndpoint(config)}`
   if (runtime && !runtime.unchanged()) throw new EmbeddingChangedError()
-  return `local:${model}${runtime ? '@' + runtime.identity : ''}`
+  return runtime ? `local:${model}@${runtime.identity}` : undefined
 }

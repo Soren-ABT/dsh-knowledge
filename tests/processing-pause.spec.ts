@@ -1,3 +1,4 @@
+import { cpuCache } from './helpers/cpu-cache.js'
 /**
  * Global processing pause/resume.
  *
@@ -52,7 +53,7 @@ function fakeWebServer() {
 async function mountService(patch: Partial<Config> = {}): Promise<KnowledgeService> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
-  await ctx.plugin(KnowledgeService, config(patch))
+  await ctx.plugin(KnowledgeService, config({ localModelCacheDir: await cpuCache('fixture'), ...patch }))
   const service = ctx.get('knowledge') as unknown as KnowledgeService
   await service.whenReady()
   return service

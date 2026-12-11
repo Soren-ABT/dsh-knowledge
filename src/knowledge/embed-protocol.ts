@@ -16,6 +16,7 @@ export interface LocalEmbedRequest extends LocalEmbedEnvelope {
   readonly cacheDir: string
   readonly hfEndpoint?: string
   readonly texts?: string[]
+  readonly revision?: string
   readonly pooling?: LocalEmbedPooling
 }
 
@@ -50,6 +51,7 @@ export function isLocalEmbedRequest(value: unknown): value is LocalEmbedRequest 
     && Number.isInteger(request.id)
     && typeof request.modelId === 'string'
     && typeof request.cacheDir === 'string'
+    && (request.revision === undefined || (typeof request.revision === 'string' && /^[0-9a-f]{64}$/.test(request.revision)))
     && ['download', 'load', 'embed', 'release', 'shutdown'].includes(String(request.operation))
 }
 

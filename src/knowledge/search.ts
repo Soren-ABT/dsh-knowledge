@@ -52,6 +52,7 @@ export class KnowledgeSearch {
     private readonly warn: (message: string) => void,
     private readonly runtimeFor?: (config: KnowledgeConfig) => EmbeddingRuntime | undefined,
     private readonly localInference?: (active: boolean) => void,
+    private readonly prepareEncoder?: (config: KnowledgeConfig, signal?: AbortSignal) => Promise<unknown>,
   ) {
     this.reranker = new SearchReranker(warn, localInference)
   }
@@ -76,9 +77,17 @@ export class KnowledgeSearch {
     // Resolve the effective provider per base, embed once per encoder/query
     // and fuse rankings only after scoring within the appropriate space.
     const groups = new Map<string | undefined, { ids: string[]; encoder: KnowledgeConfig }>()
+    const inspected = new Set<string>()
     for (const id of scope) {
       if (!store.getBase(id)) continue
       const encoder = requestedMode === 'lexical' ? config : this.getConfigFor(id)
+      if (requestedMode !== 'lexical' && encoder.embeddingProvider === 'local' && this.prepareEncoder) {
+        const selected = JSON.stringify([encoder.embeddingModel, encoder.localModelCacheDir, encoder.localEmbeddingDevice])
+        if (!inspected.has(selected)) {
+          inspected.add(selected)
+          try { await this.prepareEncoder(encoder, execution.signal) } catch { throwIfAborted(execution.signal) }
+        }
+      }
       const key = requestedMode === 'lexical' ? undefined : this.queryKey(encoder)
       if (requestedMode === 'vector' && !key) continue
       const group = groups.get(key) ?? { ids: [], encoder }

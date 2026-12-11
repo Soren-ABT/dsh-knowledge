@@ -1,3 +1,4 @@
+import { cpuCache } from './helpers/cpu-cache.js'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -97,7 +98,7 @@ function fakeWebServer() {
 async function mountService(): Promise<KnowledgeServiceType> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
-  await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
+  await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, localModelCacheDir: await cpuCache('test/embedding', 'test/limited', 'test/oom', 'test/unavailable') })
   return ctx.get('knowledge') as unknown as KnowledgeServiceType
 }
 
@@ -164,6 +165,22 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(doc.embeddingError).toBeUndefined()
     expect(embedTextsMock.mock.calls.length).toBeGreaterThan(1)
     expect(embedTextsMock.mock.calls.every(call => call[4].length <= Math.min(batchSize, 8))).toBe(true)
+  })
+
+  it('allows identical CPU model bytes at a new cache root and blocks changed same-width weights', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'pinned CPU encoder', config: { embeddingProvider: 'local', embeddingModel: 'test/embedding' } })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'pinned', content: 'native model identity' })
+    const original = service.listChunks(doc.id)[0]!.embeddingModel
+    expect(original).toMatch(/^local:test\/embedding@[a-f0-9]{64}$/)
+    const identical = await cpuCache('test/embedding')
+    await service.setConfig({ localModelCacheDir: identical })
+    expect(service.stats(base.id).staleEmbeddings).not.toBe(true)
+    const changed = await cpuCache('test/embedding')
+    await writeFile(join(changed, 'test/embedding/onnx/model_quantized.onnx'), 'changed weights')
+    await expect(service.setConfig({ localModelCacheDir: changed })).rejects.toThrow(/differs from published vectors/)
+    expect(service.getConfig().localModelCacheDir).toBe(identical)
+    expect(service.listChunks(doc.id)[0]!.embeddingModel).toBe(original)
   })
 
   it('learns a smaller local batch after OOM and does not repeat oversized batches on the next document', async () => {

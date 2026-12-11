@@ -1,3 +1,4 @@
+import { cpuCache } from './helpers/cpu-cache.js'
 /**
  * Local embedding batches are padding-bound: the GPU worker pads every text in
  * a batch to the longest one. The importer therefore orders the pending chunks
@@ -91,7 +92,7 @@ function fakeWebServer() {
 async function mountService(): Promise<KnowledgeServiceType> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
-  await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
+  await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, localModelCacheDir: await cpuCache('test/length-order') })
   return ctx.get('knowledge') as unknown as KnowledgeServiceType
 }
 

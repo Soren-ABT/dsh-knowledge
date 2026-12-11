@@ -1,3 +1,4 @@
+import { cpuCache } from './helpers/cpu-cache.js'
 /**
  * "Drop one file and it just works" on this backend:
  * - the first base-less drop creates and persists a default base,
@@ -110,7 +111,7 @@ function fakeWebServer() {
 async function mountService(): Promise<KnowledgeServiceType> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
-  await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
+  await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, localModelCacheDir: await cpuCache('test/model') })
   return ctx.get('knowledge') as unknown as KnowledgeServiceType
 }
 
@@ -326,7 +327,7 @@ describe('ready only after embeddings commit', () => {
     expect(summary).toMatchObject({ status: 'completed', embedded: true })
     const chunks = service.listChunks(doc.id)
     expect(chunks.length).toBeGreaterThan(0)
-    expect(chunks.every(chunk => chunk.embedding !== undefined && chunk.embeddingModel === 'local:test/model')).toBe(true)
+    expect(chunks.every(chunk => chunk.embedding !== undefined && /^local:test\/model@[a-f0-9]{64}$/.test(chunk.embeddingModel ?? ''))).toBe(true)
   })
 
   it('never reports a local model failure as ready; the document stays failed without vectors', async () => {

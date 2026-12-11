@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge
  */
 
-import { EmbeddingChangedError, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { EmbeddingChangedError, cpuModelLocation, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -43,6 +43,9 @@ import type { ConfigOverrides } from './domain.js'
 import {
   DEFAULT_LOCAL_MODEL,
   disposeLocalModelWorker,
+  embedLocal,
+  embedQueryTexts,
+  loadLocalModel,
   embedTexts,
   expandHomePath,
   getLocalModelStatus,
@@ -600,6 +603,7 @@ export class KnowledgeService extends Service {
     message => this.warn(message),
     config => this.runtimeFor(config),
     active => this.setEmbeddingSearchActive(active),
+    (config, signal) => this.prepareEncoder(config, false, signal),
   )
   private artifacts = new ArtifactRepository()
   private processingQueue = new ProcessingQueue()
@@ -721,11 +725,44 @@ export class KnowledgeService extends Service {
   private binding?: EmbeddingRuntime
   private readonly encoderWidths = new Map<string, number>()
 
-  private runtimeFor(config: KnowledgeConfig): EmbeddingRuntime | undefined {
+  private readonly cpuBindings = new Map<string, EmbeddingRuntime>()
+  private readonly openingCpu = new SharedResources<EmbeddingRuntime | undefined>()
+
+  private acceleratorFor(config: KnowledgeConfig): EmbeddingRuntime | undefined {
     if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL) return undefined
-    const binding = this.binding
-    if (!binding || binding.settings !== runtimeSettings(config)) return undefined
-    return binding
+    return this.binding?.settings === runtimeSettings(config) ? this.binding : undefined
+  }
+
+  private runtimeFor(config: KnowledgeConfig): EmbeddingRuntime | undefined {
+    if (config.embeddingProvider !== 'local') return undefined
+    return this.acceleratorFor(config) ?? this.cpuBindings.get(cpuModelLocation(config).root)
+  }
+
+  private async prepareCpu(config: KnowledgeConfig, install: boolean, signal?: AbortSignal): Promise<EmbeddingRuntime | undefined> {
+    const { root, model, cache } = cpuModelLocation(config)
+    const cached = this.cpuBindings.get(root)
+    if (cached?.unchanged()) return cached
+    return this.openingCpu.run(root + (install ? ':install' : ':inspect'), signal, async owner => {
+      let identity = await fingerprintRuntime(config, [root, join(root, 'onnx')], true, owner)
+      if (!identity && install) {
+        owner.throwIfAborted()
+        this.assertCacheAvailable()
+        await loadLocalModel(model)
+        owner.throwIfAborted()
+        identity = await fingerprintRuntime(config, [root, join(root, 'onnx')], true, owner)
+      }
+      if (!identity) { this.cpuBindings.delete(root); return undefined }
+      const source = { cacheDir: cache, revision: identity.identity }
+      const runtime: EmbeddingRuntime = { ...identity, embed: (texts, priority, cancel) => priority === 'query'
+        ? embedQueryTexts(model, texts, source) : embedLocal(model, texts, cancel, source) }
+      this.cpuBindings.set(root, runtime)
+      return runtime
+    })
+  }
+
+  private async prepareEncoder(config: KnowledgeConfig, install: boolean, signal?: AbortSignal) {
+    if (config.embeddingProvider !== 'local') return
+    return this.acceleratorFor(config) ?? this.prepareCpu(config, install, signal)
   }
 
   embeddingStatus(): {
@@ -911,13 +948,15 @@ export class KnowledgeService extends Service {
     const workerPath = defaultIgpuWorkerPath()
     const lanes = (config.localEmbeddingLanes ?? 'auto').trim()
     const multi = config.localEmbeddingDevice === 'auto' && lanes !== ''
-    const cuda = multi && config.localEmbeddingMainGpu !== false ? cudaRuntime(workerPath) : undefined
+    const cudaAssets = multi ? cudaRuntime(workerPath) : undefined
+    const cuda = config.localEmbeddingMainGpu !== false ? cudaAssets : undefined
     const roots = [modelDir]
-    if (multi && config.localEmbeddingMainGpu !== false) {
+    if (multi) {
       roots.push(modelDir + '-int8', join(dirname(modelDir), 'model-int8'))
-      if (cuda) roots.push(cuda.modelDir)
+      if (cudaAssets) roots.push(cudaAssets.modelDir)
     }
     const identity = await fingerprintRuntime(config, [...new Set(roots)])
+    if (!identity) throw new Error(`Missing local accelerator model`)
     this.shutdown.signal.throwIfAborted()
     const embedder = multi
       ? new MultiLaneEmbedder({
@@ -1124,6 +1163,19 @@ export class KnowledgeService extends Service {
     if (store) {
       try { await this.configureLocalEmbedding() } catch (error) {
         this.ctx.logger.warn(`knowledge: accelerator inventory unavailable, local CPU fallback enabled: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      // Status and retrieval both use persisted CPU fingerprints immediately
+      // after restart, including bases with their own local model selection.
+      const selections = new Set<string>()
+      for (const base of store.listBases()) {
+        const cfg = this.getConfigFor(base.id)
+        if (cfg.embeddingProvider !== 'local' || this.acceleratorFor(cfg)) continue
+        try {
+          const { root } = cpuModelLocation(cfg)
+          if (selections.has(root)) continue
+          selections.add(root)
+          await this.prepareCpu(cfg, false, this.shutdown.signal)
+        } catch (error) { this.ctx.logger.warn(`knowledge: could not read local encoder inventory: ${error instanceof Error ? error.message : String(error)}`) }
       }
       this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
     }
@@ -1879,6 +1931,15 @@ export class KnowledgeService extends Service {
     return this.processingGate.change(() => this.saveConfig(overrides))
   }
 
+  private assertPublishedEncoder(base: KnowledgeBase, model: string, identity: Pick<EmbeddingRuntime, 'identity' | 'unchanged'> | undefined): void {
+    const counts = this.requireStore().chunkStats([base.id]).embeddingModelCounts
+    if (!counts.length) return
+    const key = identity && 'local:' + (model.trim() || DEFAULT_LOCAL_MODEL) + '@' + identity.identity
+    if (!identity?.unchanged() || counts.some(row => row.model !== key)) {
+      throw new ConflictError(`The selected encoder differs from published vectors in "${base.name}". Use Rebuild base to change the encoder.`)
+    }
+  }
+
   private async saveConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
     const store = this.requireStore()
     // Validate the managed OCR root before persisting it: an unsafe path must
@@ -1902,10 +1963,22 @@ export class KnowledgeService extends Service {
     const previous = this.getConfig()
     const proposed = resolveConfig(this.baseConfig, next)
     const changing = runtimeSettings(previous) !== runtimeSettings(proposed)
+    const checking = changing || previous.localModelCacheDir !== proposed.localModelCacheDir
     if (proposed.ovPython && proposed.ovPython !== this.baseConfig.ovPython) throw new Error('Configure ovPython in the host profile')
-    if (changing && this.indexing.size) throw new ConflictError('Wait until active indexing finishes before changing embedding workers')
+    if (checking && this.indexing.size) throw new ConflictError('Wait until active indexing finishes before changing embedding workers')
     const prepared = changing ? await this.prepareAcceleration(proposed) : undefined
-    if (changing && this.indexing.size) throw new ConflictError('Indexing started while checking the embedding workers')
+    if (checking) {
+      // A topology or cache setting can select a different encoder even when
+      // the model ID didn't change. Compare against the published vectors.
+      for (const base of store.listBases()) {
+        const config = resolveConfigFor(this.baseConfig, next, base.config)
+        if (config.embeddingProvider !== 'local') continue
+        const candidate = changing ? prepared?.identity : this.acceleratorFor(config)
+        const identity = candidate?.settings === runtimeSettings(config) ? candidate : await this.prepareCpu(config, false)
+        this.assertPublishedEncoder(base, config.embeddingModel, identity)
+      }
+    }
+    if (checking && this.indexing.size) throw new ConflictError('Indexing started while checking the embedding workers')
     await store.setConfigOverrides(overrides)
     const resolved = this.getConfig()
     this.applyModelSettings(resolved)
@@ -1926,8 +1999,7 @@ export class KnowledgeService extends Service {
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
     if (before.embeddingProvider === 'none' && after.embeddingProvider === 'none') return false
     if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel
-      && (before.embeddingProvider === 'local' ? before.ovModelDir === after.ovModelDir
-        : encoderEndpoint(before) === encoderEndpoint(after))) return false
+      && (before.embeddingProvider === 'local' || encoderEndpoint(before) === encoderEndpoint(after))) return false
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
     if (before.embeddingProvider !== 'none' && (before.embeddingProvider === 'local' || before.embeddingModel.trim() !== '')) {
@@ -2337,11 +2409,23 @@ export class KnowledgeService extends Service {
   }
 
   async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
+    // Serialize encoder edits with global settings and cache relocation.
+    if (request.config && Object.keys(request.config).some(key => /^(?:embedding|localEmbedding|ovPython|ovModelDir)/.test(key))) {
+      return this.processingGate.change(() => this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request)))
+    }
+    return this.renameBaseChecked(id, request)
+  }
+
+  private async renameBaseChecked(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
     const store = this.requireStore()
     if (!store.getBase(id)) throw new NotFoundError('knowledge base not found')
     const group = request.group?.trim()
     if (group && !store.getGroups().includes(group)) await store.setGroups([...store.getGroups(), group])
     const patch = withoutBaseOwnership(request.config)
+    const before = this.getConfigFor(id)
+    const prospective = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), mergeBaseConfig(store.getBase(id)?.config, patch ?? {}))
+    const checking = !!patch && prospective.embeddingProvider === 'local' && runtimeSettings(prospective) !== runtimeSettings(before)
+    const identity = checking ? await this.prepareEncoder(prospective, false) : undefined
     let backfill = false
     const next = await store.patchBase(id, current => {
       const updated: KnowledgeBase = {
@@ -2352,8 +2436,16 @@ export class KnowledgeService extends Service {
         ...(patch ? { config: mergeBaseConfig(current.config, patch) } : {}),
         updatedAt: Date.now(),
       }
-      if (patch) backfill = this.checkEmbeddingModelChange(current, this.getConfigFor(id),
-        resolveConfigFor(this.baseConfig, store.getConfigOverrides(), updated.config))
+      if (patch) {
+        const effective = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), updated.config)
+        backfill = this.checkEmbeddingModelChange(current, this.getConfigFor(id), effective)
+        if (checking) {
+          if (runtimeSettings(effective) !== runtimeSettings(prospective) || [...this.indexing.values()].some(job => job.baseId === id)) {
+            throw new ConflictError('Wait for outstanding changes to finish before switching the encoder')
+          }
+          this.assertPublishedEncoder(current, effective.embeddingModel, identity)
+        }
+      }
       return updated
     })
     if (!next) throw new NotFoundError('knowledge base not found')
@@ -8065,14 +8157,21 @@ export class KnowledgeService extends Service {
     processingRevision?: string,
   ): Promise<{ chunks: KnowledgeChunk[]; embeddingError?: string; embeddingErrorCode?: 'dimension_mismatch' | 'embedding_provider' }> {
     await this.processingGate.wait(baseId, signal)
-    const key = embeddingKey(config, this.runtimeFor(config))
+    let preparingError: unknown
+    if (config.embeddingProvider === 'local') {
+      try {
+        const runtime = await this.processingGate.parse(baseId, signal, attempt => this.prepareEncoder(config, true, attempt))
+        if (!runtime) throw new Error('The local embedding model is incomplete. Prepare it in Local Models and retry.')
+      } catch (error) { signal?.throwIfAborted(); preparingError = error }
+    }
+    const key = preparingError ? undefined : embeddingKey(config, this.runtimeFor(config))
     const assertEncoder = () => {
       if (key !== embeddingKey(config, this.runtimeFor(config))) throw new EmbeddingChangedError()
     }
     let slices: ReadonlyArray<ChunkPiece & { embedding?: number[] }>
     if (pieces !== undefined) {
       slices = pieces
-    } else if (config.semanticChunk) {
+    } else if (config.semanticChunk && !preparingError) {
       // Semantic chunking: embed paragraph-level segments, merge adjacent
       // similar ones. The means determine boundaries only. Retrieval always
       // embeds the final context and body directly under the reuse hash.
@@ -8149,6 +8248,7 @@ export class KnowledgeService extends Service {
       const taskController = this.indexing.get(docId)?.controller
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
       try {
+        if (preparingError) throw preparingError
         // Library-wide vector reuse (Cherry's decision A4): chunks whose search
         // text is byte-identical to a chunk already stored under the SAME
         // embedding model get that stored vector; only the missing hashes hit
@@ -8209,7 +8309,7 @@ export class KnowledgeService extends Service {
         const batchSize = this.embeddingDispatchSize(config)
         // Four 32-text calls keep a deep queue even when a slow CPU worker
         // owns the last item in a call. Remote providers remain sequential.
-        const pooled = this.runtimeFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
+        const pooled = this.acceleratorFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
         const window = pooled ? Math.max(1, Math.min(4, Math.floor(128 / batchSize))) : 1
         let completed = 0
         await runEmbeddingWindow(need.length, batchSize, window, async (start, end) => {
@@ -8316,7 +8416,7 @@ export class KnowledgeService extends Service {
   // five CPU workers and three accelerators are available. The workers still
   // enforce their own inference limits. Keep the durable checkpoints bounded.
   private embeddingDispatchSize(config: KnowledgeConfig): number {
-    return this.runtimeFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
+    return this.acceleratorFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
       ? Math.min(128, config.embeddingBatchSize)
       : embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
   }
@@ -8332,7 +8432,7 @@ export class KnowledgeService extends Service {
       batch,
       signal, undefined, this.runtimeFor(config), 'bulk',
     )
-    if (config.embeddingProvider !== 'local' || (this.runtimeFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder)) return embed(texts)
+    if (config.embeddingProvider !== 'local' || (this.acceleratorFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder)) return embed(texts)
     const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
     const size = Math.min(embeddingBatchSize('local', config.embeddingBatchSize), this.localEmbeddingBatchLimits.get(model) ?? 8)
     return embedWithMemoryFallback(texts, size, embed, reduced => {

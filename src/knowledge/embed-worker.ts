@@ -258,8 +258,12 @@ async function createRunner(
   }
 }
 
-function getRunner(task: ModelTask, modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload = false): Promise<Runner> {
+const runnerSources = new Map<string, string>()
+async function getRunner(task: ModelTask, modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload = false, revision?: string): Promise<Runner> {
+  const source = JSON.stringify([cacheDir, revision])
   const key = `${task}:${modelId}`
+  if (forceDownload || runnerSources.get(key) !== source) await disposeRunnersFor(modelId)
+  runnerSources.set(key, source)
   const cached = runners.get(key)
   if (cached !== undefined) return cached
   const pending = createRunner(task, modelId, cacheDir, hfEndpoint, forceDownload)
@@ -282,6 +286,7 @@ function getRunner(task: ModelTask, modelId: string, cacheDir: string, hfEndpoin
 async function disposeAllRunners(): Promise<void> {
   const pending = [...runners.values()]
   runners.clear()
+  runnerSources.clear()
   cancelledModels.clear()
   for (const runner of pending) {
     try {
@@ -298,7 +303,7 @@ async function disposeRunnersFor(modelId: string): Promise<void> {
   const pending = keys
     .map(key => runners.get(key))
     .filter((p): p is Promise<Runner> => p !== undefined)
-  for (const key of keys) runners.delete(key)
+  for (const key of keys) { runners.delete(key); runnerSources.delete(key) }
   cancelledModels.delete(modelId)
   for (const runner of pending) {
     try {
@@ -324,7 +329,7 @@ function handleMessage(message: unknown): void {
     // `download` intentionally follows the same load path: transformers.js
     // downloads missing artifacts and then verifies that the local pipeline
     // can actually be opened before the manager marks it ready.
-    const runner = await getRunner('feature-extraction', modelId, cacheDir, hfEndpoint, operation === 'download')
+    const runner = await getRunner('feature-extraction', modelId, cacheDir, hfEndpoint, operation === 'download', message.revision)
     if (operation === 'download' || operation === 'load') {
       return { protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION, id, operation, ok: true as const }
     }

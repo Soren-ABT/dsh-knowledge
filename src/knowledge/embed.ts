@@ -101,7 +101,7 @@ export async function embedTexts(
   if (provider === 'none') throw new Error('embedding provider is "none" — configure an endpoint or a local model, or keep lexical search')
   const safeTexts = texts.map(ensureWellFormed)
   if (provider === 'local') {
-    if (runtime && (model.trim() || DEFAULT_LOCAL_MODEL) === DEFAULT_LOCAL_MODEL) {
+    if (runtime) {
       if (!runtime.unchanged()) throw new Error('Embedding files changed. Reopen the local runtime and rebuild the affected base.')
       return await withAbortSignal(runtime.embed(safeTexts, priority, signal), signal)
     }
@@ -529,7 +529,7 @@ function ensureQueryWorker(): ChildProcess {
   return child
 }
 
-function callQueryWorker(operation: 'load' | 'embed', payload: { modelId: string; texts?: string[]; cacheDir?: string; pooling?: Pooling }): Promise<unknown> {
+function callQueryWorker(operation: 'load' | 'embed', payload: { modelId: string; texts?: string[]; cacheDir?: string; pooling?: Pooling; revision?: string }): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = ensureQueryWorker()
     const id = ++querySeq
@@ -554,22 +554,24 @@ function callQueryWorker(operation: 'load' | 'embed', payload: { modelId: string
       hfEndpoint: hfEndpointOverride ?? process.env.HF_ENDPOINT,
       texts: payload.texts,
       pooling: payload.pooling,
+      revision: payload.revision,
     })
   })
 }
 
 /** Embed a search query on a dedicated worker (never queued behind indexing). */
-export async function embedQueryTexts(modelId: string, texts: readonly string[]): Promise<number[][]> {
-  if (queryWorkerModel !== modelId) {
-    await callQueryWorker('load', { modelId })
-    queryWorkerModel = modelId
+export async function embedQueryTexts(modelId: string, texts: readonly string[], source?: { cacheDir: string; revision: string }): Promise<number[][]> {
+  const selected = JSON.stringify([modelId, source?.cacheDir, source?.revision])
+  if (queryWorkerModel !== selected) {
+    await callQueryWorker('load', { modelId, ...source })
+    queryWorkerModel = selected
   }
-  return await callQueryWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
+  return await callQueryWorker('embed', { modelId, ...source, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
 }
 
 function callWorker(
   operation: LocalEmbedOperation,
-  payload: { modelId: string; texts?: string[]; pooling?: Pooling; cacheDir?: string },
+  payload: { modelId: string; texts?: string[]; pooling?: Pooling; cacheDir?: string; revision?: string },
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (localPending.size >= LOCAL_PROCESS_MAX_PENDING) {
@@ -623,6 +625,7 @@ function callWorker(
         ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
       texts: payload.texts,
       pooling: payload.pooling,
+      revision: payload.revision,
       })
     } catch (error) {
       localPending.delete(id)
@@ -632,12 +635,12 @@ function callWorker(
   })
 }
 
-async function embedLocal(modelId: string, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+export async function embedLocal(modelId: string, texts: readonly string[], signal?: AbortSignal, source?: { cacheDir: string; revision: string }): Promise<number[][]> {
   const load = localEmbeddingLoads.get(modelId)
   if (load !== undefined) await load.promise
   throwIfAborted(signal)
   try {
-    const vectors = await callWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
+    const vectors = await callWorker('embed', { modelId, ...source, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
     void writeLocalEmbeddingReadiness(modelId, vectors[0]?.length ?? 0).catch(() => {})
     return vectors
   } catch (error) {
@@ -645,7 +648,7 @@ async function embedLocal(modelId: string, texts: readonly string[], signal?: Ab
     // Do not retry malformed input or a repeatedly failing model indefinitely.
     if (!isRecoverableLocalProcessError(error)) throw error
     throwIfAborted(signal)
-    const vectors = await callWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
+    const vectors = await callWorker('embed', { modelId, ...source, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
     void writeLocalEmbeddingReadiness(modelId, vectors[0]?.length ?? 0).catch(() => {})
     return vectors
   }
