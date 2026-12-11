@@ -267,6 +267,26 @@ describe('directory import resume', () => {
     expect(service.listDocuments(base.id)).toHaveLength(1)
   })
 
+  it('recognizes replacements that preserve byte size and modification time', async () => {
+    const { service } = await mountService()
+    const path = join(home, 'same-stat')
+    const file = await writeSourceFile(path, 'one.md', 'version A')
+    const { id: baseId } = await service.createBase({ name: 'same metadata' })
+    const stamp = new Date(1_700_000_000_000)
+    await utimes(file, stamp, stamp)
+    await service.importFileFromPath(baseId, file)
+    const id = service.listDocuments(baseId)[0]!.id
+    await writeFile(file, 'version B')
+    await utimes(file, stamp, stamp)
+    expect((await service.importFileFromPath(baseId, file)).imported).toBe(true)
+    expect(service.getDocument(id).rawText).toContain('version B')
+    await writeFile(file, 'version C')
+    await utimes(file, stamp, stamp)
+    const { jobId } = await service.importDirectory({ baseId, path })
+    await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    expect(service.getDocument(id).rawText).toContain('version C')
+  })
+
   it.each([true, false])('recovers staged source identity, bytes and charge together after a failed publication (move %s)', async move => {
     const first = await mountService()
     await waitForBootResumePass()

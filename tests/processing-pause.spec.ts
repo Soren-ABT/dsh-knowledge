@@ -265,6 +265,23 @@ describe('processing pause (service)', () => {
     expect(calls.mock.calls.map(args => args[0])).toEqual([leaf.id])
   })
 
+  it('stops dispatching leaves inside a running tree immediately after reindex cancellation', async () => {
+    const service = await mountService({ importConcurrency: 1 })
+    const base = await service.createBase({ name: 'cancel tree' })
+    const path = await makeFiles(6)
+    const tree = await service.importDirectoryTree(base.id, path)
+    const rebuild = service.reindexDocument.bind(service)
+    let leaves = 0
+    let jobId = ''
+    vi.spyOn(service, 'reindexDocument').mockImplementation(async (id, options) => {
+      if (id !== tree.sourceId && ++leaves === 1) await service.cancelReindexJob(jobId)
+      return rebuild(id, options)
+    })
+    jobId = (await service.startReindexBase(base.id)).jobId
+    expect(await waitForJob(service, jobId)).toMatchObject({ cancelled: true, done: true })
+    expect(leaves).toBe(1)
+  })
+
   it('resumes every remaining reindex root in place', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'reindex' })

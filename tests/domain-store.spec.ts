@@ -556,14 +556,15 @@ describe('DomainStore wiring', () => {
       const bases = domain.table('bases') as unknown as FakeTable<string, unknown>
       const documents = domain.table('documents') as unknown as FakeTable<string, unknown>
       await bases.put('b1', { id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
-      await documents.put('d1', { id: 'd1', baseId: 'b1', title: 'stale', sourceType: 'text', charCount: 10, chunkCount: 99, createdAt: 1 })
+      await documents.put('d1', { id: 'd1', baseId: 'b1', title: 'stale', sourceType: 'text', rawText: 'intact raw', charCount: 10, chunkCount: 99, createdAt: 1 })
       await documents.put('d2', { id: 'd2', baseId: 'b1', title: 'fine', sourceType: 'text', charCount: 10, chunkCount: 1, createdAt: 1 })
 
       const store = await openStore({ open: async () => domain } as unknown as StorageDomainFacility, {
         chunkStorePath: join(dir, 'chunks.sqlite'),
         legacyJsonPath: join(dir, 'missing.json'),
       })
-      expect(store.getDocument('d1')?.chunkCount).toBe(2)
+      expect(store.getDocument('d1')).toMatchObject({ chunkCount: 2, incomplete: true })
+      expect((await store.recoverInterruptedImports(Date.now())).resume).toContain('d1')
       expect(store.getDocument('d2')?.chunkCount).toBe(1)
       await store.close()
     } finally {

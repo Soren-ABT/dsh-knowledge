@@ -422,6 +422,8 @@ export class ChunkDatabase implements RetrievalLane {
       DROP INDEX IF EXISTS document_file_name_idx;
       -- The pipeline polls this projection. Keep full document text out of
       -- the aggregate even when the working set exceeds the payload cache.
+      CREATE INDEX IF NOT EXISTS document_interrupted_idx ON document(base_id)
+        WHERE json_extract(payload, '$.incomplete') = 1;
       CREATE INDEX IF NOT EXISTS document_progress_idx
         ON document(base_id, json_extract(payload, '$.chunkCount'), json_extract(payload, '$.sourceType'));
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
@@ -979,7 +981,10 @@ export class ChunkDatabase implements RetrievalLane {
   chunklessFileIds(baseId: string): string[] {
     return (this.db.prepare(`SELECT id FROM document INDEXED BY document_progress_idx
       WHERE base_id = ? AND json_extract(payload, '$.chunkCount') = 0
-      AND json_extract(payload, '$.sourceType') <> 'directory'`).all(baseId) as Array<{ id: string }>).map(row => row.id)
+      AND json_extract(payload, '$.sourceType') <> 'directory'
+      UNION ALL SELECT id FROM document INDEXED BY document_interrupted_idx
+      WHERE base_id = ? AND json_extract(payload, '$.incomplete') = 1
+      AND json_extract(payload, '$.chunkCount') > 0`).all(baseId, baseId) as Array<{ id: string }>).map(row => row.id)
   }
 
   documentProgress(baseId: string): { documents: number; chunks: number; chunkless: number } {

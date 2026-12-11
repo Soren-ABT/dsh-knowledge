@@ -490,9 +490,9 @@ export function redactBaseConfig(config: BaseConfig): BaseConfig {
 
 /** A chunkless document worth reindexing: interrupted work, not a completed empty index or a terminal parse failure. */
 export function isDamageCandidate(document: KnowledgeDocument | DocumentHeader): boolean {
-  if (document.sourceType === 'directory' || document.chunkCount > 0) return false
-  if (document.errorCode === 'parse_failed') return false
+  if (document.sourceType === 'directory' || document.errorCode === 'parse_failed') return false
   if (document.incomplete === true) return true
+  if (document.chunkCount > 0) return false
   // Completed-empty documents are marked incomplete:false; terminal embedding
   // failures carry an error. Legacy chunkless documents with surviving text
   // have neither and still need one rebuild.
@@ -3434,19 +3434,9 @@ export class KnowledgeService extends Service {
       // run; counters still advance as each file settles, so one slow file cannot
       // freeze the progress display. A hole means "not settled yet".
       const store = this.requireStore()
-      interface KnownFile { id: string; chunkCount: number; fileSize?: number; fileMtime?: number }
-      const known = new Map<string, KnownFile>()
       const pathIds = new Map<string, string>()
       for (const doc of documentHeaders(store, job.baseId)) {
-        if (doc.sourcePath === undefined) continue
-        const key = this.sourcePathKey(doc.sourcePath)
-        pathIds.set(key, doc.id)
-        // Only a settled, fully usable row may satisfy the size+mtime shortcut.
-        // A crash can leave bytes intact while chunkCount is zero, and a failed
-        // embedding/parse keeps an error marker; skipping either would keep the
-        // document unsearchable forever.
-        if (!hasCompleteIndex(doc)) continue
-        known.set(key, { id: doc.id, chunkCount: doc.chunkCount, fileSize: doc.fileSize, fileMtime: doc.fileMtime })
+        if (doc.sourceType === 'file' && doc.sourcePath !== undefined) pathIds.set(this.sourcePathKey(doc.sourcePath), doc.id)
       }
       const failedByIndex: Array<string | undefined> = new Array(files.length)
       let flushCursor = 0
@@ -3481,23 +3471,8 @@ export class KnowledgeService extends Service {
           // With several files in flight, `current` shows the most recently
           // started one (the panel has always shown a single filename).
           job.current = file
-          // Fast path: unchanged size+mtime means the file need not be re-read or
-          // re-hashed on a rescan; a touched file still falls through to the
-          // content-hash path below.
-          const existing = known.get(this.sourcePathKey(file))
-          if (existing?.fileSize !== undefined && existing.fileMtime !== undefined) {
-            try {
-              const info = await stat(file)
-              if (info.size === existing.fileSize && Math.floor(info.mtimeMs) === existing.fileMtime) {
-                job.skipped += 1
-                failedByIndex[index] = undefined
-                flushErrors()
-                continue
-              }
-            } catch {
-              // stat failure falls through to the normal import path
-            }
-          }
+          // Size and mtime can survive a replacement. Verify one stable
+          // snapshot and reuse those bytes for any necessary rebuild.
           if (options.resumed === true) {
             const indexedId = pathIds.get(this.sourcePathKey(file))
             if (indexedId !== undefined && this.indexing.has(indexedId)) {
@@ -3531,8 +3506,6 @@ export class KnowledgeService extends Service {
                   await this.processingGate.wait(job.baseId)
                   const repaired = await this.reindexDocument(existing.id, { mode: 'reparse', quota: job.quota })
                   if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
-                  known.set(this.sourcePathKey(file), { id: repaired.id, chunkCount: repaired.chunkCount,
-                    fileSize: repaired.fileSize, fileMtime: repaired.fileMtime })
                   job.imported += 1
                   failedByIndex[index] = undefined
                 } catch (error) {
@@ -3559,7 +3532,6 @@ export class KnowledgeService extends Service {
             }
             const ingested = await this.ingestPathFile(job.baseId, file, basename(file), undefined, prefetched, job.importedBy, job.quota)
             if (ingested.embeddingError !== undefined) throw new Error(ingested.embeddingError)
-            known.set(this.sourcePathKey(file), { id: ingested.id, chunkCount: ingested.chunkCount, fileSize: ingested.fileSize, fileMtime: ingested.fileMtime })
             job.imported += 1
             failedByIndex[index] = undefined
           } catch (error) {
@@ -3573,18 +3545,6 @@ export class KnowledgeService extends Service {
             if (/already contains identical content|duplicate document/i.test(message)) {
               job.skipped += 1
               failedByIndex[index] = undefined
-              const duplicate = known.get(this.sourcePathKey(file))
-              if (duplicate !== undefined && prefetched !== undefined) {
-                try {
-                  const current = store.getDocument(duplicate.id)
-                  if (current !== undefined && current.sourceHash === prefetched.sourceHash) {
-                    const { fileSize, fileMtime } = prefetched
-                    await store.putDocument({ ...current, fileSize, fileMtime })
-                    duplicate.fileSize = fileSize
-                    duplicate.fileMtime = fileMtime
-                  }
-                } catch { /* stat backfill is best-effort */ }
-              }
             } else {
               failedByIndex[index] = message
               if (options.resumed && trackedId !== undefined) job.retainResumeRecord = true
@@ -3941,22 +3901,12 @@ export class KnowledgeService extends Service {
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
-    const info = await stat(sourcePath)
-    const fileSize = info.size
-    const fileMtime = Math.floor(info.mtimeMs)
     const tracked = documentHeaders(store, baseId).find(document =>
       document.sourceType === 'file'
       && document.sourcePath !== undefined
       && this.sameSourcePath(document.sourcePath, sourcePath),
     )
     const existing = tracked && store.getDocument(tracked.id)
-    // Re-importing an unchanged tracked file is a successful no-op. Without
-    // this check the ingest dedup throws a plain duplicate error, which the
-    // HTTP layer reports as a 500 for a perfectly idempotent request.
-    if (existing !== undefined && hasCompleteIndex(existing)
-      && existing.fileSize === fileSize && existing.fileMtime === fileMtime) {
-      return { imported: false, title: name }
-    }
     // Read once: the source-hash idempotency check needs the bytes anyway, and
     // passing them to the ingest avoids reading a large file twice.
     const snapshot = await this.importSnapshot(baseId, sourcePath)
@@ -4501,8 +4451,15 @@ export class KnowledgeService extends Service {
       }
       // Refresh the container row's timestamp too (Cherry's updatedAt moves
       // with every status flip of the item).
-      await store.putDocument({ ...document, updatedAt: Date.now() })
-      return document
+      return this.withBaseWriteLock(document.baseId, async () => {
+        const live = store.getDocument(id)
+        if (!live || live.baseId !== document.baseId || live.createdAt !== document.createdAt || live.sourceType !== 'directory') {
+          throw new NotFoundError('directory no longer exists')
+        }
+        const next = { ...live, updatedAt: Date.now() }
+        await store.putDocument(next)
+        return next
+      })
     }
     if (this.indexing.has(id)) {
       throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
@@ -5166,6 +5123,7 @@ export class KnowledgeService extends Service {
     quota?: ImportQuota
   }): Promise<void> {
     const { rootPath, diskPath, directory, depth, childrenByParent, items, budget, importedBy, quota } = args
+    await this.processingGate.nextItem(directory.baseId)
     if (budget.capReached) return
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
@@ -5207,7 +5165,7 @@ export class KnowledgeService extends Service {
     // retained until a unique disk match lets the sync adopt them safely.
     // A restricted enumeration can never prove that a path disappeared.
     for (const child of this.sourceActor.getStore() ? [] : children) {
-      await this.processingGate.wait(directory.baseId)
+      await this.processingGate.nextItem(directory.baseId)
       const candidate = childPath(child)
       if (!candidate || this.sourcePathKey(dirname(candidate)) !== this.sourcePathKey(diskPath)) continue
       const entry = entriesByName.get(this.sourcePathKey(candidate))
@@ -5267,7 +5225,7 @@ export class KnowledgeService extends Service {
           else if (args.rebuildTree) {
             // Replay the stored evidence on byte-identical leaves without
             // repeating OCR or consuming the changed-file scan budget.
-            await this.processingGate.wait(directory.baseId)
+            await this.processingGate.nextItem(directory.baseId)
             const owner = document.quotaUserId ?? document.importedBy
             const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
             const result = await this.reindexDocument(document.id, { mode: 'rechunk', quota: account })
@@ -5300,7 +5258,7 @@ export class KnowledgeService extends Service {
       const worker = async (): Promise<void> => {
         try {
           while (cursor < files.length && !stopped && !budget.capReached) {
-            await this.processingGate.wait(directory.baseId)
+            await this.processingGate.nextItem(directory.baseId)
             if (stopped || budget.capReached || cursor >= files.length) return
             if (active > 0 && budget.files + active >= this.directoryMaxFiles) return
             if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
@@ -5321,7 +5279,7 @@ export class KnowledgeService extends Service {
     }
 
     for (const entry of entries) {
-      await this.processingGate.wait(directory.baseId)
+      await this.processingGate.nextItem(directory.baseId)
       if (budget.capReached) return
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
       if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
@@ -5330,6 +5288,7 @@ export class KnowledgeService extends Service {
       }
       if (!entry.isDirectory()) continue
       await flushFiles()
+      await this.processingGate.nextItem(directory.baseId)
       if (budget.capReached) return
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
@@ -5514,7 +5473,10 @@ export class KnowledgeService extends Service {
     collect(document)
     // A rescan removal still credits markers; hold the same per-base lock as a
     // manual delete so a concurrent replace cannot credit the same row twice.
-    await this.withBaseWriteLock(document.baseId, () => this.deleteDocumentRecursive(document.id))
+    await this.withBaseWriteLock(document.baseId, async () => {
+      this.processingGate.assertJobActive()
+      await this.deleteDocumentRecursive(document.id)
+    })
     for (const node of nodes) {
       items.push({
         relativePath: node.sourcePath !== undefined ? this.relativeSourcePath(rootPath, node.sourcePath) : node.title,

@@ -85,6 +85,17 @@ export class ProcessingGate {
     for (const wake of this.waiters) wake()
   }
 
+  /** A cancelled job may finish its current atomic file. It must not
+   * dispatch another leaf, descend into a directory or start a removal. */
+  assertJobActive(): void {
+    if (this.owner.getStore()?.cancelled) throw new DOMException('Processing cancelled.', 'AbortError')
+  }
+
+  async nextItem(baseId: string): Promise<void> {
+    await this.wait(baseId)
+    this.assertJobActive()
+  }
+
   async wait(baseId?: string, signal?: AbortSignal): Promise<void> {
     const job = this.owner.getStore()
     const parked = this.paused

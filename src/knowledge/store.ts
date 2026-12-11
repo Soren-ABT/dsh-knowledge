@@ -884,15 +884,12 @@ class DomainStore implements Store {
     const removalCap = Math.max(50, Math.floor(documents.length * 0.1))
     const published = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
     for (const doc of documents) {
-      if (removed >= removalCap) {
-        console.warn(`dsh-knowledge: stop interrupted-import recovery after ${removed} removal(s) (limit ${removalCap})`)
-        break
-      }
       const id = doc.id
       // A document whose base no longer exists can never be re-indexed: it is a
       // leftover of a base removal, not a crash mid-import. Collect it instead
       // of resuming it (and rewriting the whole metadata unit) on every boot.
       if (this.getBase(doc.baseId) === undefined) {
+        if (removed >= removalCap) continue
         await this.chunkDb.deleteChunks(id)
         await this.writeDocumentRowDeletion(id)
         this.chunkDb.discardDocumentGenerations(id)
@@ -920,7 +917,11 @@ class DomainStore implements Store {
         if (doc.hasRawText || doc.rawFilePath !== undefined) resume.push(id)
         continue
       }
-      if (counts.has(id) || hasCompletedEmptyIndex(doc)) continue
+      if (hasCompletedEmptyIndex(doc)) continue
+      if (counts.has(id)) {
+        if (counts.get(id)! < doc.chunkCount && (doc.hasRawText || doc.rawFilePath !== undefined)) resume.push(id)
+        continue
+      }
       // No chunks at all and no incomplete marker: a placeholder whose source
       // was never persisted (crash before the raw write or before rawText
       // landed) is unrecoverable; one that already holds rawText or a raw
@@ -930,7 +931,7 @@ class DomainStore implements Store {
         continue
       }
       // A stale placeholder without a source or committed index is unrecoverable.
-      if ((doc.updatedAt ?? doc.createdAt) >= startedAt) continue
+      if (removed >= removalCap || (doc.updatedAt ?? doc.createdAt) >= startedAt) continue
       await this.chunkDb.deleteChunks(id)
       await this.writeDocumentRowDeletion(id)
       removed += 1
@@ -949,7 +950,9 @@ class DomainStore implements Store {
       if ((header.chunkCount ?? 0) === chunkCount) continue
       const doc = this.chunkDb.getDocumentRow(header.id)
       if (doc !== undefined && doc.baseId === header.baseId && doc.createdAt === header.createdAt) {
-        await this.writeDocumentRow({ ...doc, chunkCount })
+        const lost = chunkCount < doc.chunkCount && doc.sourceType !== 'directory' && !doc.errorCode && !doc.embeddingError
+          && !(doc.incomplete === false && doc.charCount === 0 && doc.rawText === '')
+        await this.writeDocumentRow({ ...doc, chunkCount, ...(lost ? { incomplete: true } : {}) })
       }
     }
   }
@@ -1435,8 +1438,8 @@ class MemoryStore implements Store {
   }
 
   async recoverInterruptedImports(startedAt: number): Promise<{ removed: number; resume: string[] }> {
-    const withChunks = new Set<string>()
-    for (const chunk of this.chunks.values()) withChunks.add(chunk.docId)
+    const counts = new Map<string, number>()
+    for (const chunk of this.chunks.values()) counts.set(chunk.docId, (counts.get(chunk.docId) ?? 0) + 1)
     let removed = 0
     const resume: string[] = []
     for (const [id, doc] of [...this.documents.entries()]) {
@@ -1453,7 +1456,15 @@ class MemoryStore implements Store {
         if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
         continue
       }
-      if (withChunks.has(id) || hasCompletedEmptyIndex(doc)) continue
+      if (hasCompletedEmptyIndex(doc)) continue
+      const count = counts.get(id) ?? 0
+      if (count > 0) {
+        if (count < doc.chunkCount) {
+          this.documents.set(id, { ...doc, chunkCount: count, incomplete: true })
+          if (doc.rawText || doc.rawFilePath) resume.push(id)
+        }
+        continue
+      }
       if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
         if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
         continue

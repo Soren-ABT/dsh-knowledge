@@ -10,6 +10,7 @@ const base = {
 describe('damage candidate', () => {
   it('accepts interrupted work and legacy chunkless text', () => {
     expect(isDamageCandidate({ ...base, incomplete: true })).toBe(true)
+    expect(isDamageCandidate({ ...base, incomplete: true, chunkCount: 1 })).toBe(true)
     expect(isDamageCandidate({ ...base, rawText: 'text' })).toBe(true)
   })
   it('rejects completed-empty, terminal failures, directories and indexed documents', () => {
