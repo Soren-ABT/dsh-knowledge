@@ -185,6 +185,24 @@ function chunkSnapshot(service: KnowledgeServiceType, baseId: string): Array<{
     }))
 }
 
+describe('headless indexing history', () => {
+  it('evicts completed and failed progress on the maintenance timer without a status request', async () => {
+    const intervals = vi.spyOn(globalThis, 'setInterval')
+    try {
+      const { service } = await mount()
+      const history = service as unknown as { progressLinger: Map<string, { expireAt: number }>; indexingFailures: Map<string, { expireAt: number }> }
+      for (const map of [history.progressLinger, history.indexingFailures]) {
+        map.set('old', { expireAt: Date.now() - 1 })
+        map.set('current', { expireAt: Date.now() + 15000 })
+      }
+      const timer = intervals.mock.calls.find(([, delay]) => delay === 30000)?.[0]
+      expect(typeof timer).toBe('function')
+      ;(timer as () => void)()
+      for (const map of [history.progressLinger, history.indexingFailures]) expect([...map.keys()]).toEqual(['current'])
+    } finally { intervals.mockRestore() }
+  })
+})
+
 describe('directory import concurrency', () => {
   it('overlaps bound tree files, preserving order and reserving the last change slots exactly once', async () => {
     const { service } = await mount(4)

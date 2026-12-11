@@ -1155,7 +1155,7 @@ export class KnowledgeService extends Service {
     // Teardown is registered unconditionally: without a store the plugin still
     // answers status/model calls, so a local model worker it started must not
     // outlive it.
-    const checkpointTimer = setInterval(() => { store?.checkpoint() }, 30_000)
+    const checkpointTimer = setInterval(() => { this.expireIndexingHistory(); store?.checkpoint() }, 30_000)
     checkpointTimer.unref()
     this.ctx.effect(() => () => clearInterval(checkpointTimer), 'knowledge: checkpoint timer')
     this.ctx.effect(() => async () => {
@@ -6429,12 +6429,18 @@ export class KnowledgeService extends Service {
     return { baseId, totalItems: summaries.length, nodes }
   }
 
+  private expireIndexingHistory(): void {
+    const now = Date.now()
+    for (const [id, entry] of this.progressLinger) if (entry.expireAt <= now) this.progressLinger.delete(id)
+    for (const [id, entry] of this.indexingFailures) if (entry.expireAt <= now) this.indexingFailures.delete(id)
+  }
+
   /** Live progress plus recent terminal failures for client-side recovery. */
   indexingStatus(): Array<
     | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status?: 'running'; processingProgress?: ProcessingProgress }
     | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'failed'; error: { code: string; message: string } }
   > {
-    const now = Date.now()
+    this.expireIndexingHistory()
     const out: Array<
       | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status?: 'running'; processingProgress?: ProcessingProgress }
       | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'failed'; error: { code: string; message: string } }
@@ -6444,20 +6450,10 @@ export class KnowledgeService extends Service {
         ...(this.processingProgress.has(docId) ? { processingProgress: this.processingProgress.get(docId)! } : {}),
       })
     }
-    // Linger entries (finished jobs) keep the last percentage for a short
-    // window; expired ones are collected lazily.
-    for (const [docId, entry] of [...this.progressLinger]) {
-      if (entry.expireAt <= now) {
-        this.progressLinger.delete(docId)
-        continue
-      }
+    for (const [docId, entry] of this.progressLinger) {
       out.push({ docId, baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress })
     }
-    for (const [docId, failure] of [...this.indexingFailures]) {
-      if (failure.expireAt <= now) {
-        this.indexingFailures.delete(docId)
-        continue
-      }
+    for (const [docId, failure] of this.indexingFailures) {
       out.push({
         docId,
         baseId: failure.baseId,
