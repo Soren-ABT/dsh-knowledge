@@ -1,3 +1,4 @@
+import type { ProcessingGate } from './processing-gate.js'
 import { createHash } from 'node:crypto'
 import type { ArtifactRepository, ProcessingJobRecord } from './artifacts.js'
 import type { KnowledgeConfig } from './types.js'
@@ -51,6 +52,7 @@ export interface ProcessFileInput {
   readonly config: KnowledgeConfig
   readonly artifacts: ArtifactRepository
   readonly signal?: AbortSignal
+  readonly gate?: ProcessingGate
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
@@ -59,6 +61,7 @@ export interface ProcessFileInput {
 /** All file entry points use this function. Cloud is only contacted when the
  * user explicitly selected the legacy cloud provider (never as local fallback). */
 export async function processDocumentFile(input: ProcessFileInput): Promise<ProcessedFile> {
+  await input.gate?.wait(input.baseId, input.signal)
   input.signal?.throwIfAborted()
   const { config, bytes, artifacts, baseId, documentId } = input
   const sourceHash = hash(bytes)
@@ -95,6 +98,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
     let output: ProcessingOutput | undefined
     let remoteFailure: unknown
     const pdf = extensionOf(input.fileName) === 'pdf'
+    await input.gate?.wait(baseId, input.signal)
     if (pdf && config.documentProcessorProvider === 'mineru-local') {
       try {
         output = await extractWithMineruLocal(bytes, input.fileName, {
@@ -126,7 +130,8 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
       if (remoteFailure !== undefined) warnings.push({ code: 'processor_fallback', message: `${processorErrorMessage(remoteFailure)}; used built-in local parsing` })
       progress({ stage: 'parsing' })
       try {
-        const text = await parseDocumentBuffer(bytes, input.fileName, input.mimeType)
+        const parse = (signal?: AbortSignal) => parseDocumentBuffer(bytes, input.fileName, input.mimeType, signal)
+        const text = input.gate === undefined ? await parse(input.signal) : await input.gate.run(baseId, input.signal, parse)
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {
@@ -135,6 +140,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
         throw error
       }
     }
+    await input.gate?.wait(baseId, input.signal)
     if (!output.document.text.trim()) throw Object.assign(new Error('parsed document is empty'), { code: 'empty_result' })
     // Captioning remains opt-in, but now runs identically on import and reparse.
     if (pdf && config.imageCaptionProvider !== 'off') {

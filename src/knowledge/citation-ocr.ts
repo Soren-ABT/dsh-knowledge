@@ -410,7 +410,9 @@ export async function ocrPageWords(
   png: Uint8Array,
   quotedText = '',
   languages?: readonly string[],
+  signal?: AbortSignal,
 ): Promise<OcrPage | undefined> {
+  if (signal?.aborted) return undefined
   if (!(await tesseractAvailable())) return undefined
   await acquireTesseractSlot()
   let directory: string | undefined
@@ -421,10 +423,11 @@ export async function ocrPageWords(
     const selected = languages !== undefined && languages.length > 0
       ? [...languages]
       : await selectedTesseractLanguages(quotedText)
+    signal?.throwIfAborted()
     const { stdout } = await run(
       'tesseract',
       [imagePath, 'stdout', '--psm', '6', '-l', selected.join('+'), 'tsv'],
-      { timeout: TESSERACT_TIMEOUT_MS, maxBuffer: MAX_TSV_BYTES, encoding: 'utf8' },
+      { signal, timeout: TESSERACT_TIMEOUT_MS, maxBuffer: MAX_TSV_BYTES, encoding: 'utf8' },
     )
     const size = readPngSize(png)
     if (size === undefined) return undefined

@@ -1825,6 +1825,7 @@ function KnowledgeWorkspace(props: {
         />
 
         <main style={style.main} className="kb-scroll">
+          {(selectedBaseId === null || selectedBase === null) && auth.canConfigure && <BasePipelinePanel baseId="" canManage />}
           {selectedBaseId === null || selectedBase === null ? (
             <div
               style={{ ...style.card, ...style.empty, ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
@@ -2015,7 +2016,7 @@ function KnowledgeWorkspace(props: {
                     </div>
                   )}
 
-                  <BasePipelinePanel baseId={selectedBase.id} />
+                  <BasePipelinePanel key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
 
                   {stats !== null && stats.documentCount > 0 && !stats.embedded
                     && globalConfig !== null

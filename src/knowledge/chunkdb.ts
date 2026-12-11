@@ -1308,6 +1308,22 @@ export class ChunkDatabase implements RetrievalLane {
     return new Set(rows.map(row => row.doc_id))
   }
 
+  /** A pipeline poll needs just one width. SQLite can read a BLOB length
+   * without decoding its contents. An empty allowlist never means all rows. */
+  firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined {
+    const select = 'SELECT length(embedding) / 4 AS width FROM chunk WHERE base_id = ? AND embedding IS NOT NULL'
+    if (documentIds === undefined) {
+      return (this.db.prepare(select + ' LIMIT 1').get(baseId) as { width: number } | undefined)?.width
+    }
+    for (let start = 0; start < documentIds.length; start += 500) {
+      const ids = documentIds.slice(start, start + 500)
+      const row = this.db.prepare(select + ` AND doc_id IN (${ids.map(() => '?').join(',')}) LIMIT 1`)
+        .get(baseId, ...ids) as { width: number } | undefined
+      if (row !== undefined) return row.width
+    }
+    return undefined
+  }
+
   /** Aggregate chunk stats for `stats()`: counts, embedding presence/dimensions, model tags. */
   chunkStats(baseIds: readonly string[]): {
     count: number

@@ -262,6 +262,7 @@ export interface Store {
   reconcileOrphanChunks(): Promise<number>
   /** Aggregate chunk stats without loading chunk rows. */
   chunkStats(baseIds: readonly string[]): ChunkStats
+  firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined
   documentsWithoutChunks(baseIds: readonly string[]): number
   /** SQL-backed retrieval lanes (FTS5 + vector scan); absent on in-memory stores. */
   readonly retrievalLane?: RetrievalLane
@@ -940,6 +941,10 @@ class DomainStore implements Store {
     return removed
   }
 
+  firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined {
+    return this.chunkDb.firstEmbeddingDimension(baseId, documentIds)
+  }
+
   chunkStats(baseIds: readonly string[]): ChunkStats {
     return this.chunkDb.chunkStats(baseIds)
   }
@@ -1403,6 +1408,14 @@ class MemoryStore implements Store {
 
   documentsWithoutChunks(_baseIds: readonly string[]): number {
     return 0
+  }
+
+  firstEmbeddingDimension(baseId: string, documentIds?: readonly string[]): number | undefined {
+    const visible = documentIds === undefined ? undefined : new Set(documentIds)
+    for (const chunk of this.chunks.values()) {
+      if (chunk.baseId === baseId && chunk.embedding && (!visible || visible.has(chunk.docId))) return chunk.embedding.length
+    }
+    return undefined
   }
 
   chunkStats(baseIds: readonly string[]): ChunkStats {

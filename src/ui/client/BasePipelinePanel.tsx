@@ -1,7 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 
+interface ProcessingSnapshot {
+  paused: boolean
+  pausedAt?: number
+  active?: { imports: number; reindexes: number; documents: number }
+  embedding?: {
+    configured: string
+    workers: boolean
+    lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean }>
+  }
+}
+
 interface PipelineSnapshot {
+  processing?: ProcessingSnapshot
   scanning: { total: number; done: boolean }
   import: null | { imported: number; skipped: number; doneCount: number; total: number; current: string; done: boolean; cancelled: boolean; startedAt: number; etaSeconds: number | null; queuePosition: number | null; errors: Array<{ file: string; error: string }> }
   reindex: null | { imported: number; total: number; current: string; done: boolean; cancelled: boolean; startedAt: number; etaSeconds: number | null; queuePosition: number | null }
@@ -25,10 +37,12 @@ const Line = ({ label, detail, value, color }: { label: string; detail: string; 
 )
 
 /** Live scan → import → embed → OCR pipeline bars for the selected base. */
-export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element | null {
+export function BasePipelinePanel({ baseId, canManage = false }: { baseId: string; canManage?: boolean }): JSX.Element | null {
   const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
   const [failed, setFailed] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
+  const [pausing, setPausing] = useState(false)
+  const [processingError, setProcessingError] = useState<string | null>(null)
   // A poll that started earlier can finish after a newer one; only the newest
   // response may publish. A request is never aborted by the interval: aborting
   // every tick kept a slow host from ever finishing a snapshot and made the
@@ -49,13 +63,21 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
       controller = request
       const timeout = window.setTimeout(() => request.abort(), 10_000)
       try {
-        const response = await fetch(`/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}`, {
+        const endpoint = baseId === '' ? '/knowledge/processing' : `/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}`
+        const response = await fetch(endpoint, {
           credentials: 'same-origin',
           signal: request.signal,
         })
         const envelope = await response.json() as { ok: boolean; value?: PipelineSnapshot }
         if (cancelled || sequence !== requestSequence.current) return
-        if (envelope.ok && envelope.value) { setSnapshot(envelope.value); setFailed(false) }
+        if (envelope.ok && envelope.value) {
+          setSnapshot(baseId !== '' ? envelope.value : {
+            processing: envelope.value as unknown as ProcessingSnapshot,
+            scanning: { total: 0, done: false }, import: null, reindex: null, active: [],
+            embedding: { documents: 0, chunks: 0, embedded: false, chunkless: 0 },
+          })
+          setFailed(false)
+        }
         else setFailed(true)
       } catch {
         // An abort from unmount/base change is expected; a timeout abort keeps
@@ -74,12 +96,23 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
   }, [baseId])
 
   if (failed || snapshot === null) return null
+  const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; paused: boolean }>()
+  for (const lane of snapshot.processing?.embedding?.lanes ?? []) {
+    const name = lane.backend === 'cuda' ? lane.device + ' CUDA' : lane.device
+    const group = lanes.get(name) ?? { workers: 0, completed: 0, pending: 0, enabled: false, paused: false }
+    group.workers++
+    group.completed += lane.completed
+    group.pending += lane.pending
+    group.enabled ||= lane.enabled
+    group.paused ||= lane.paused
+    lanes.set(name, group)
+  }
   const job = snapshot.import
   const scanningPct = job !== null ? 100 : (snapshot.scanning.total > 0 ? 100 : 0)
   const importPct = job === null ? (snapshot.scanning.total > 0 ? 100 : 0) : job.total === 0 ? 0 : job.doneCount / job.total * 100
   const queueSuffix = (position: number | null): string => position !== null && position > 1 ? ` · queue #${position}` : ''
   const formatEta = (seconds: number | null): string => {
-    if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return ''
+    if (snapshot.processing?.paused || seconds === null || !Number.isFinite(seconds) || seconds <= 0) return ''
     if (seconds < 90) return ` · ~${Math.round(seconds)}s left`
     if (seconds < 5400) return ` · ~${Math.round(seconds / 60)}m left`
     if (seconds < 172800) return ` · ~${(seconds / 3600).toFixed(1)}h left`
@@ -92,6 +125,35 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
   const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
   const current = snapshot.active[0] ?? null
   const failures = job?.errors ?? []
+
+  const setProcessing = async (action: 'pause' | 'resume'): Promise<void> => {
+    setPausing(true)
+    setProcessingError(null)
+    try {
+      const response = await fetch(`/knowledge/processing/${action}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'x-dsh-knowledge-management': '1' },
+      })
+      const envelope = await response.json() as { ok: boolean; value?: { paused?: boolean }; error?: { message?: string } }
+      if (!response.ok || !envelope.ok) {
+        setProcessingError(envelope.error?.message ?? `Could not ${action} processing (HTTP ${response.status})`)
+        return
+      }
+      // A poll begun before this action cannot overwrite the confirmed state.
+      requestSequence.current++
+      setSnapshot(previous => previous === null ? previous : {
+        ...previous,
+        processing: previous.processing === undefined
+          ? previous.processing
+          : { ...previous.processing, paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined },
+      })
+    } catch (error) {
+      setProcessingError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setPausing(false)
+    }
+  }
 
   const rebuildMissingChunks = async (): Promise<void> => {
     setRebuilding(true)
@@ -107,9 +169,63 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
 
   return (
     <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: '10px 12px', margin: '10px 0 12px', background: '#fbfcfe' }}>
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#111827', marginBottom: 8 }}>Pipeline</div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+        <div style={{ fontSize: 12, fontWeight: 600, color: '#111827' }}>Pipeline</div>
+        {snapshot.processing !== undefined && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span
+              role="status"
+              title={snapshot.processing.paused ? 'All bases are paused. Reading and lexical search remain available.' : 'Processing is running.'}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600,
+                color: snapshot.processing.paused ? '#92400e' : '#047857',
+                background: snapshot.processing.paused ? '#fef3c7' : '#d1fae5',
+                border: `1px solid ${snapshot.processing.paused ? '#f59e0b' : '#10b981'}`,
+                borderRadius: 999, padding: '1px 8px',
+              }}
+            >
+              <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: snapshot.processing.paused ? '#f59e0b' : '#10b981' }} />
+              {snapshot.processing.paused ? 'Paused' : 'Running'}
+            </span>
+            {canManage && (
+              <button
+                type="button"
+                disabled={pausing}
+                onClick={() => { void setProcessing(snapshot.processing?.paused === true ? 'resume' : 'pause') }}
+                style={{
+                  padding: '2px 8px', fontSize: 11, fontWeight: 600, borderRadius: 6,
+                  border: '1px solid #d1d5db', background: '#fff', color: '#374151',
+                  cursor: pausing ? 'default' : 'pointer',
+                }}
+              >
+                {pausing ? 'Working…' : snapshot.processing.paused ? 'Resume all' : 'Pause all'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {snapshot.processing?.paused && (
+        <div style={{ color: '#92400e', marginBottom: 8, fontSize: 12 }}>
+          Processing is paused across all bases. Imports, OCR, embedding and reindexing will continue when resumed.
+          {' '}Reading and lexical search are available.
+        </div>
+      )}
+      {processingError !== null && (
+        <div style={{ marginBottom: 8, fontSize: 11.5, color: '#b91c1c' }}>{processingError}</div>
+      )}
+      {!snapshot.processing?.paused && lanes.size > 0 && (
+        <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 11, color: '#374151', marginBottom: 8 }}>
+          {Array.from(lanes, ([name, lane]) => (
+            <span key={name} title="Embedding texts completed since worker startup">
+              {name}{lane.workers > 1 ? ` ×${lane.workers}` : ''} · {lane.completed.toLocaleString()}
+              {!lane.enabled ? ' · unavailable' : lane.paused ? ' · parked' : lane.pending ? ' · active' : ''}
+            </span>
+          ))}
+        </div>
+      )}
+      {baseId !== '' && <>
       <Line label="Scanning folders" detail={`${snapshot.scanning.total} files${job?.done ? ' · done' : ''}`} value={scanningPct} color="#6366f1" />
-      <Line label="Importing documents" detail={job === null ? 'idle' : `${job.doneCount}/${job.total} (${job.total - job.doneCount} left)${formatEta(job.etaSeconds)}${queueSuffix(job.queuePosition)}`} value={importPct} color="#2563eb" />
+      <Line label="Importing documents" detail={job === null ? 'idle' : `${job.doneCount}/${job.total} (${Math.max(0, job.total - job.doneCount)} left)${formatEta(job.etaSeconds)}${queueSuffix(job.queuePosition)}`} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && !snapshot.reindex.done && (
         <Line
           label="Rebuilding index"
@@ -118,9 +234,9 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
           color="#8b5cf6"
         />
       )}
-      <Line label="Extracting / OCR pages" detail={parsingActive.length > 0 ? `${parsingActive.length} active` : (job?.done ? 'idle' : 'waiting')} value={parsePct} color="#f59e0b" />
+      <Line label="Extracting / OCR pages" detail={snapshot.processing?.paused ? 'paused' : parsingActive.length > 0 ? `${parsingActive.length} active` : (job?.done ? 'idle' : 'waiting')} value={parsePct} color="#f59e0b" />
       <Line label="Vectorizing chunks" detail={`${snapshot.embedding.chunks} chunks${snapshot.embedding.embedded ? ' · embedded' : ''}`} value={embedPct} color="#10b981" />
-      {current !== null && (
+      {current !== null && !snapshot.processing?.paused && (
         <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
           Now: <strong>{current.title}</strong> — {current.stage}{current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
         </div>
@@ -139,16 +255,17 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
         <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: '#fef3c7', border: '1px solid #f59e0b', color: '#92400e', fontSize: 12 }}>
           <strong>Index incomplete:</strong> {snapshot.embedding.chunkless} document(s) have no chunks.
           {' '}
-          <button
+          {canManage && <button
             type="button"
-            disabled={rebuilding}
+            disabled={rebuilding || snapshot.processing?.paused === true}
             onClick={() => { void rebuildMissingChunks() }}
             style={{ marginLeft: 4, padding: '2px 8px', fontSize: 11.5, borderRadius: 6, border: '1px solid #b45309', background: '#fff7ed', color: '#7c2d12', cursor: rebuilding ? 'default' : 'pointer' }}
           >
             {rebuilding ? 'Starting…' : 'Rebuild missing chunks'}
-          </button>
+          </button>}
         </div>
       )}
+      </>}
     </div>
   )
 }

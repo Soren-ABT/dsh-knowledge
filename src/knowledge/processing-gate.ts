@@ -1,0 +1,111 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+export class ProcessingPausedError extends Error {
+  readonly code = 'processing_paused'
+  constructor() {
+    super('Knowledge processing is paused. Resume processing before importing or reindexing.')
+  }
+}
+
+interface JobOwner { readonly baseId: string; cancelled: boolean; stopInFlight?: boolean }
+
+/**
+ * One pause boundary per service. The owner signal (delete, cancel, shutdown)
+ * is permanent. An epoch signal only cancels the current inference attempt.
+ * Keeping them separate preserves the job cursor, upload bytes, quota handle
+ * and staged generation while the process has no inference workers.
+ */
+export class ProcessingGate {
+  private epoch = new AbortController()
+  private readonly waiters = new Set<() => void>()
+  private readonly timers = new Set<(paused: boolean) => void>()
+  private readonly owner = new AsyncLocalStorage<JobOwner>()
+  private transition: Promise<unknown> = Promise.resolve()
+  private since?: number
+
+  constructor(private readonly shutdown: AbortSignal, private readonly deleting: ReadonlySet<string>) {
+    shutdown.addEventListener('abort', () => this.wake(), { once: true })
+  }
+
+  get signal(): AbortSignal { return this.epoch.signal }
+  get paused(): boolean { return this.epoch.signal.aborted }
+  get pausedAt(): number | undefined { return this.since }
+
+  /** Serialize competing admin requests, including the whole worker teardown. */
+  change<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.transition.then(work, work)
+    this.transition = run.catch(() => {})
+    return run
+  }
+
+  onChange(listener: (paused: boolean) => void): () => void {
+    this.timers.add(listener)
+    return () => this.timers.delete(listener)
+  }
+
+  pause(): void {
+    this.since = Date.now()
+    this.epoch.abort(new ProcessingPausedError())
+    for (const notify of this.timers) notify(true)
+  }
+
+  resume(): void {
+    this.shutdown.throwIfAborted()
+    this.epoch = new AbortController()
+    this.since = undefined
+    for (const notify of this.timers) notify(false)
+    this.wake()
+  }
+
+  /** Propagate cancellation through nested tree, parse and embedding calls. */
+  withJob<T>(job: JobOwner, work: () => Promise<T>): Promise<T> {
+    return this.owner.run(job, work)
+  }
+
+  wake(): void {
+    for (const wake of this.waiters) wake()
+  }
+
+  async wait(baseId?: string, signal?: AbortSignal): Promise<void> {
+    const job = this.owner.getStore()
+    const parked = this.paused
+    for (;;) {
+      this.shutdown.throwIfAborted()
+      signal?.throwIfAborted()
+      // A running tree sync owns the directory lock. Outside a pause its
+      // current file must finish before the queued delete takes the lock.
+      if (((parked || this.paused || job !== undefined) && this.deleting.has(baseId ?? job?.baseId ?? ''))
+        || (job?.cancelled && (parked || this.paused || job.stopInFlight))) {
+        throw new DOMException('Processing cancelled.', 'AbortError')
+      }
+      if (!this.paused) return
+      await new Promise<void>(resolve => {
+        const wake = (): void => {
+          signal?.removeEventListener('abort', wake)
+          this.waiters.delete(wake)
+          resolve()
+        }
+        this.waiters.add(wake)
+        signal?.addEventListener('abort', wake, { once: true })
+      })
+    }
+  }
+
+  /** Only restart an interrupted, repeatable local step, never a commit or a
+   * remote submission. Ordinary failures retain the provider retry policy. */
+  async run<T>(baseId: string | undefined, signal: AbortSignal | undefined, work: (attempt: AbortSignal) => Promise<T>): Promise<T> {
+    for (;;) {
+      await this.wait(baseId, signal)
+      const epoch = this.epoch.signal
+      if (epoch.aborted) continue
+      const attempt = AbortSignal.any(signal ? [epoch, signal, this.shutdown] : [epoch, this.shutdown])
+      try {
+        const result = await work(attempt)
+        await this.wait(baseId, signal)
+        return result
+      } catch (error) {
+        if (!epoch.aborted || signal?.aborted || this.shutdown.aborted) throw error
+      }
+    }
+  }
+}

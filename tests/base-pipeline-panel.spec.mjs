@@ -1,3 +1,4 @@
+import { delimiter } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -26,13 +27,13 @@ beforeAll(async () => {
         import { flushSync } from 'react-dom'
         import { BasePipelinePanel } from './src/ui/client/BasePipelinePanel'
         const root = createRoot(document.getElementById('root'))
-        window.renderPipeline = () => {
-          flushSync(() => root.render(<BasePipelinePanel baseId="b" />))
+        window.renderPipeline = (canManage = false, baseId = "b") => {
+          flushSync(() => root.render(<BasePipelinePanel baseId={baseId} canManage={canManage} />))
         }
         window.unmountPipeline = () => root.unmount()
       `,
     },
-    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url))],
+    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url)), ...(process.env.NODE_PATH?.split(delimiter) ?? [])],
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"' },
   })
@@ -50,6 +51,32 @@ function snapshot(files) {
 }
 
 describe.skipIf(!hasJsdom)('BasePipelinePanel polling', () => {
+  it('shows an admin the active device counts and can resume even without a selected base', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const doc = page.window.document
+    const requests = []
+    let paused = true
+    page.window.fetch = async (url, init) => {
+      requests.push([url, init?.method, init?.headers?.['x-dsh-knowledge-management']])
+      if (url.endsWith('/resume')) paused = false
+      const value = { paused, embedding: { lanes: [{ device: 'GPU.1', backend: 'cuda', completed: 123, pending: 6, enabled: true }] } }
+      return { ok: true, json: async () => ({ ok: true, value }) }
+    }
+    page.window.eval(fixture)
+    page.window.renderPipeline(true, '')
+    try {
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
+      doc.querySelector('button').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('GPU.1 CUDA · 123 · active'))
+      expect(requests).toContainEqual(['/knowledge/processing/resume', 'POST', '1'])
+      expect(doc.body.textContent).toContain('Pause all')
+      expect(doc.body.textContent).not.toContain('Scanning folders')
+    } finally {
+      page.window.unmountPipeline()
+      page.window.close()
+    }
+  })
+
   it('ignores a slow older response that resolves after a newer poll', async () => {
     const page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
       runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true,

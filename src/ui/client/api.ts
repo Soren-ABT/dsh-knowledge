@@ -33,6 +33,14 @@ export interface AuthStatus {
   bootstrap: boolean
 }
 
+/** Global processing-pause state (settings permission). */
+export interface ProcessingStatus {
+  paused: boolean
+  pausedAt?: number
+  active: { imports: number; reindexes: number; documents: number }
+  embedding: { configured: string; workers: boolean }
+}
+
 /** SMB coordinates attached to a folder/directory base for per-user ACLs. */
 export interface SmbCoordinates {
   server: string
@@ -1036,6 +1044,21 @@ export class KnowledgeApi {
 
   cancelDirectoryImport(jobId: string): Promise<{ cancelled: boolean }> {
     return this.call('POST', `/import-directory/${encodeURIComponent(jobId)}/cancel`)
+  }
+
+  /** Global pause state. Requires the settings permission. */
+  getProcessingStatus(): Promise<ProcessingStatus> {
+    return this.call('GET', '/processing')
+  }
+
+  /** Stop admitting imports/uploads/reindexes and release accelerator workers. */
+  pauseProcessing(): Promise<{ paused: boolean; disposedEmbedder: boolean }> {
+    return this.call('POST', '/processing/pause')
+  }
+
+  /** Clear the pause, restore the embedding pool and wake parked tasks. */
+  resumeProcessing(): Promise<{ paused: boolean; embedderRestored: boolean }> {
+    return this.call('POST', '/processing/resume')
   }
 
   getIndexingStatus(): Promise<Array<{

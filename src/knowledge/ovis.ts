@@ -102,6 +102,8 @@ class OvisWorker {
   /** Set once the child dies: a later write to its stdin would otherwise emit
    *  an unhandled 'error' event and could take down the host process. */
   private failed: Error | undefined
+  private stopping?: Promise<void>
+  private warm = false
 
   constructor(private readonly install: OvisInstall) {
     this.child = spawn(install.python, ['-m', 'ovisocr3_pipeline', 'worker', '--model-dir', install.modelDir], {
@@ -132,9 +134,16 @@ class OvisWorker {
     return this.failed !== undefined
   }
 
-  recognize(bytes: Uint8Array): Promise<OvisResult> {
+  get resident(): boolean {
+    return this.warm && !this.isDead
+  }
+
+  recognize(bytes: Uint8Array, signal?: AbortSignal): Promise<OvisResult> {
     if (this.failed !== undefined) return Promise.reject(new OvisWorkerGoneError(this.failed))
-    const run = this.queue.then(() => this.request(bytes), () => this.request(bytes))
+    const run = this.queue.then(() => {
+      signal?.throwIfAborted()
+      return this.request(bytes)
+    })
     this.queue = run.catch(() => undefined)
     return run
   }
@@ -213,7 +222,7 @@ class OvisWorker {
   }
 
   private onLine(line: string): void {
-    let message: { id?: string; status?: string; error?: { message?: string }; page_results?: Array<{ page?: number; text?: string }>; review_pages?: number[] }
+    let message: { id?: string; status?: string; pages?: number; native_pages?: number; error?: { message?: string }; page_results?: Array<{ page?: number; text?: string }>; review_pages?: number[] }
     try {
       message = JSON.parse(line)
     } catch {
@@ -226,12 +235,16 @@ class OvisWorker {
       pending.reject(new Error(message.error?.message ?? 'OvisOCR3 failed'))
       return
     }
-    pending.resolve({
-      pages: (message.page_results ?? [])
-        .filter(row => typeof row.page === 'number' && row.page > 0)
-        .map(row => ({ page: row.page!, text: String(row.text ?? '') })),
-      reviewPages: message.review_pages ?? [],
-    })
+    const rows = message.page_results
+    if (!Array.isArray(rows) || rows.length === 0 || message.status === 'partial' || message.review_pages?.length ||
+      (message.pages !== undefined && message.pages !== rows.length) ||
+      rows.some(row => !row || !Number.isInteger(row.page) || row.page! < 1 || row.page! > rows.length || typeof row.text !== 'string') ||
+      new Set(rows.map(row => row.page)).size !== rows.length) {
+      pending.reject(ocrError('ocr_incomplete', 'OCR returned incomplete or invalid page results'))
+      return
+    }
+    if (message.native_pages !== undefined && message.native_pages < rows.length) this.warm = true
+    pending.resolve({ pages: rows.map(row => ({ page: row.page!, text: row.text! })), reviewPages: [] })
   }
 
   private failAll(error: Error): void {
@@ -239,16 +252,29 @@ class OvisWorker {
     this.pending.clear()
   }
 
-  dispose(): void {
-    this.child.stdin.end()
-    this.child.kill('SIGTERM')
+  dispose(): Promise<void> {
+    if (this.stopping) return this.stopping
+    this.failed ??= new Error('OvisOCR3 worker disposed')
+    this.failAll(this.failed)
+    if (this.child.exitCode !== null || this.child.signalCode !== null || this.child.pid === undefined) return Promise.resolve()
+    this.stopping = new Promise(resolve => {
+      const kill = setTimeout(() => { this.child.kill('SIGKILL') }, 2_000)
+      kill.unref()
+      this.child.once('exit', () => { clearTimeout(kill); resolve() })
+      this.child.stdin.end()
+      this.child.kill('SIGTERM')
+    })
+    return this.stopping
   }
 }
 
 let worker: OvisWorker | undefined
-/** Cleared by {@link disposeOvis}; a request retried after teardown must not
- *  spawn a replacement child that would outlive the plugin. */
-let restartAllowed = true
+// Disposing while another caller probes memory or waits for the shared worker
+// invalidates that caller even if a new request has since started.
+let generation = 0
+let pendingAdmission: Promise<number | undefined> | undefined
+let activeRequests = 0
+let idleRelease: ReturnType<typeof setTimeout> | undefined
 
 /** The OCR worker needs the discrete GPU; leave room for interactive models. */
 const OCR_MIN_FREE_GPU_MIB_DEFAULT = 4096
@@ -297,32 +323,38 @@ export function setOcrActivityListener(listener: ((active: boolean) => void) | u
   ocrActivityListener = listener
 }
 
-export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
-  restartAllowed = true
+async function checkFreeMemory(limit: number): Promise<number | undefined> {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    const free = await gpuFreeMiB(ocrGpuId())
+    if (free === undefined || free >= limit || Date.now() >= deadline) return free
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
+
+export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal): Promise<OvisPage[]> {
+  signal?.throwIfAborted()
+  const started = generation
   const install = findOvisInstall()
   if (install === undefined) {
     throw ocrError('ocr_unavailable', 'OvisOCR3 is not installed for this Harness')
   }
+  clearTimeout(idleRelease)
+  activeRequests++
   try {
-    // Park bulk GPU lanes before the memory probe: the lane's in-flight batch
-    // must be killed and release VRAM first, or OCR sees a false "too busy".
     ocrActivityListener?.(true)
+    // The startup reserve applies to a cold engine. A warm engine already
+    // owns its allocation and must not be denied by its own VRAM usage.
     const limit = ocrMinFreeGpuMiB()
-    let free: number | undefined
-    if (limit > 0) {
-      // The paused bulk lane releases VRAM asynchronously; poll briefly instead
-      // of assuming a fixed sleep is enough.
-      const deadline = Date.now() + 2_000
-      for (;;) {
-        free = await gpuFreeMiB(ocrGpuId())
-        if (free === undefined || free >= limit || Date.now() >= deadline) break
-        await new Promise(resolve => setTimeout(resolve, 100))
+    if (limit > 0 && !worker?.resident) {
+      const admission = pendingAdmission ??= checkFreeMemory(limit)
+      const free = await admission
+      if (pendingAdmission === admission) pendingAdmission = undefined
+      if (free !== undefined && free < limit) {
+        throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
       }
     }
-    if (free !== undefined && free < limit) {
-      throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
-    }
-    const result = await recognizeOnSharedWorker(install, bytes)
+    const result = await recognizeOnSharedWorker(install, bytes, started, signal)
     // Keep the page number with its text; the ingestion layer turns these
     // boundaries into page markers and then into source-span page indexes.
     const pages = new Map<number, string>()
@@ -343,13 +375,23 @@ export async function ovisOcrPdfPages(bytes: Uint8Array): Promise<OvisPage[]> {
       : ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
   } finally {
     ocrActivityListener?.(false)
+    activeRequests--
+    if (activeRequests === 0 && worker) {
+      // Keep the same rolling page pool between adjacent scans, but release
+      // its model server for embedding after the scan queue drains.
+      idleRelease = setTimeout(() => { void disposeOvis() }, 30_000)
+      idleRelease.unref()
+    }
   }
 }
 
-export function disposeOvis(): void {
-  restartAllowed = false
-  worker?.dispose()
+export async function disposeOvis(): Promise<void> {
+  generation++
+  clearTimeout(idleRelease)
+  pendingAdmission = undefined
+  const current = worker
   worker = undefined
+  await current?.dispose()
 }
 
 /**
@@ -359,20 +401,22 @@ export function disposeOvis(): void {
  * that hit its own timeout is the exception: its promise is the only one that
  * rejects, and its dead child is not reused.
  */
-async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array): Promise<OvisResult> {
+async function recognizeOnSharedWorker(install: OvisInstall, bytes: Uint8Array, started: number, signal?: AbortSignal): Promise<OvisResult> {
   let lastError: unknown
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    signal?.throwIfAborted()
+    if (started !== generation) throw new Error('OvisOCR3 worker disposed')
     const current = worker ??= new OvisWorker(install)
     try {
-      return await current.recognize(bytes)
+      return await current.recognize(bytes, signal)
     } catch (error) {
       lastError = error
       if (!current.isDead) throw error
       if (worker === current) worker = undefined
-      current.dispose()
+      await current.dispose()
       // This caller's own deadline (or a teardown) is not retried; every other
       // queued caller is requeued on a fresh worker.
-      if (error instanceof OvisTimeoutError || !restartAllowed) throw error
+      if (error instanceof OvisTimeoutError || started !== generation) throw error
       // OvisWorkerGoneError and transport errors are retried once below.
     }
   }

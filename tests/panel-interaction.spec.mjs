@@ -1,3 +1,4 @@
+import { delimiter } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -46,7 +47,7 @@ beforeAll(async () => {
         window.unmount = () => root.unmount()
       `,
     },
-    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url))],
+    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url)), ...(process.env.NODE_PATH?.split(delimiter) ?? [])],
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"' },
   })

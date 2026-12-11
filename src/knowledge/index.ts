@@ -20,6 +20,8 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { ProcessingQueue } from './processing-queue.js'
+import { ProcessingGate, ProcessingPausedError } from './processing-gate.js'
+export { ProcessingPausedError } from './processing-gate.js'
 import { processingBudget } from './processor-transport.js'
 import { composeContextWindow } from './context.js'
 import { clampInt } from './bounds.js'
@@ -337,6 +339,8 @@ interface BackgroundJob {
    *  of parsing every remaining file just to reject it. */
   quotaExhausted?: boolean
   cancelled: boolean
+  /** Cancellation while parked must survive an immediately following resume. */
+  stopInFlight?: boolean
   imported: number
   skipped: number
   total: number
@@ -502,6 +506,9 @@ export class KnowledgeService extends Service {
   private readonly deletingBases = new Set<string>()
   /** One durable intent file per in-flight directory import (flat or tree). */
   private readonly resumeStore: DirectoryImportResumeStore
+  /** Startup recovery may still be listing records when the first HTTP
+   * import starts. Never adopt a live job as a crashed one on this boot. */
+  private newJobsDuringRecovery: Set<string> | undefined = new Set()
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
@@ -570,6 +577,10 @@ export class KnowledgeService extends Service {
   private processingQueue = new ProcessingQueue()
   private readonly processingProgress = new Map<string, ProcessingProgress>()
   private readonly processingControllers = new Map<string, AbortController>()
+  private readonly processingGate = new ProcessingGate(this.shutdown.signal, this.deletingBases)
+  private mainGpuAllowed = true
+  /** The teardown effect is registered once; resumed pools reuse it. */
+  private localEmbeddingEffectRegistered = false
   /** Authentication/session authority for the HTTP panel. */
   private readonly authService: AuthService
   /** Per-user document permission decisions for AD retrieval. */
@@ -682,6 +693,66 @@ export class KnowledgeService extends Service {
     return { configured: config.localEmbeddingDevice ?? 'auto', ...this.localEmbedder.status() }
   }
 
+  /** Operator-visible state for the global processing pause. Reads/searches
+   *  stay available while paused; this describes what is stopped. */
+  processingStatus(): {
+    paused: boolean
+    pausedAt?: number
+    active: { imports: number; reindexes: number; documents: number }
+    embedding: { configured: string; workers: boolean; lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean }> }
+  } {
+    const jobs = [...this.jobs.values()]
+    return {
+      paused: this.processingGate.paused,
+      ...(this.processingGate.pausedAt !== undefined ? { pausedAt: this.processingGate.pausedAt } : {}),
+      active: {
+        imports: jobs.filter(job => job.kind === 'directory' && !job.done && !job.cancelled).length,
+        reindexes: jobs.filter(job => job.kind === 'reindex' && !job.done && !job.cancelled).length,
+        documents: this.indexing.size,
+      },
+      embedding: {
+        configured: this.getConfig().localEmbeddingDevice ?? 'auto',
+        workers: this.localEmbedder !== undefined,
+        lanes: this.embeddingStatus().lanes?.map(lane => ({
+          device: lane.device, backend: lane.backend, enabled: lane.enabled,
+          completed: lane.completed, pending: lane.pending, paused: lane.blockedReason !== undefined,
+        })),
+      },
+    }
+  }
+
+  /** Stop at the current batch or parse attempt. Keep every job's cursor,
+   * durable intent, input, quota and document ownership until resume. */
+  pauseAllProcessing() {
+    return this.processingGate.change(async () => {
+      if (this.processingGate.paused) return { paused: true, disposedEmbedder: false }
+      this.processingGate.pause()
+      disposePdfParseWorker()
+      const [disposedEmbedder] = await Promise.all([
+        this.disposeLocalEmbeddingWorkers(),
+        disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
+      ])
+      this.ctx.logger.info('knowledge: processing paused and inference workers released')
+      return { paused: true, disposedEmbedder }
+    })
+  }
+
+  resumeAllProcessing() {
+    return this.processingGate.change(async () => {
+      if (this.processingGate.paused) {
+        this.shutdown.signal.throwIfAborted()
+        this.configureLocalEmbedding()
+        this.processingGate.resume()
+        this.ctx.logger.info('knowledge: processing resumed')
+      }
+      return { paused: false, embedderRestored: this.localEmbedder !== undefined }
+    })
+  }
+
+  assertProcessingActive(): void {
+    if (this.processingGate.paused) throw new ProcessingPausedError()
+  }
+
   /**
    * Park or resume the discrete-GPU (GPU.1) embedding lane. OCR and
    * interactive models can call this around their own GPU work; an in-flight
@@ -691,6 +762,7 @@ export class KnowledgeService extends Service {
    */
   setEmbeddingMainGpuAllowed(allowed: boolean): { allowed: boolean; supported: boolean } {
     if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { allowed, supported: false }
+    this.mainGpuAllowed = allowed
     this.localEmbedder.setMainGpuAllowed(allowed)
     return { allowed, supported: true }
   }
@@ -713,38 +785,53 @@ export class KnowledgeService extends Service {
   private readonly activeInteractiveAgents = new Map<string, number>()
 
   beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
-    if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { paused: false }
+    if (!(this.localEmbedder instanceof MultiLaneEmbedder) && !this.processingGate.paused) return { paused: false }
     const held = this.activeInteractiveAgents.get(agentId) ?? 0
     this.activeInteractiveAgents.set(agentId, held + 1)
     if (this.activeInteractiveAgents.size > 1) return { paused: true }
-    if (held === 0) this.localEmbedder.preemptForInteractive()
+    if (held === 0 && this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.preemptForInteractive()
     return { paused: true }
   }
 
   /** Resume bulk work after the interactive model call finishes. */
   endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
-    if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { resumed: false }
     const held = this.activeInteractiveAgents.get(agentId) ?? 0
     if (held <= 1) this.activeInteractiveAgents.delete(agentId)
     else this.activeInteractiveAgents.set(agentId, held - 1)
-    if (this.activeInteractiveAgents.size > 0) return { resumed: false }
+    if (this.activeInteractiveAgents.size > 0 || !(this.localEmbedder instanceof MultiLaneEmbedder)) return { resumed: false }
     this.localEmbedder.resumeAfterInteractive()
     return { resumed: true }
+  }
+
+  /** Release the current accelerator pool (if any); safe to call repeatedly. */
+  private async disposeLocalEmbeddingWorkers(): Promise<boolean> {
+    const embedder = this.localEmbedder
+    this.localEmbedder = undefined
+    setLocalEmbedOverride(null)
+    if (embedder === undefined) return false
+    try {
+      await embedder.dispose()
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not dispose the local embedding pool: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    return true
   }
 
   private configureLocalEmbedding(): void {
     const config = this.getConfig()
     if (config.embeddingProvider !== 'local' || config.localEmbeddingDevice === 'cpu' || config.localEmbeddingDevice === undefined) {
-      setLocalEmbedOverride(null)
+      void this.disposeLocalEmbeddingWorkers()
       return
     }
     const modelDir = resolveIgpuModelDir(config.ovModelDir ?? '')
     if (modelDir === undefined) {
+      void this.disposeLocalEmbeddingWorkers()
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no model was found (set ovModelDir or place one under <DSH_HOME>/storages/knowledge-igpu/model); using CPU')
       return
     }
     const python = resolveIgpuPython(config.ovPython ?? '')
     if (python === '') {
+      void this.disposeLocalEmbeddingWorkers()
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no trusted Python interpreter was found (set ovPython or run scripts/setup-local-embeddings.sh); using CPU')
       return
     }
@@ -772,13 +859,25 @@ export class KnowledgeService extends Service {
           workerPath,
           device: config.localEmbeddingDevice,
         })
+    // Resume can construct a fresh pool after a pause disposed the previous
+    // one, so replace any surviving pool instead of leaking its children.
+    const previous = this.localEmbedder
     this.localEmbedder = embedder
+    if (embedder instanceof MultiLaneEmbedder) {
+      embedder.setMainGpuAllowed(this.mainGpuAllowed)
+      if (this.activeOcrRequests > 0) embedder.setOcrActive(true)
+      if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
+    }
     setLocalEmbedOverride(texts => embedder.embed(texts))
-    this.ctx.effect(() => () => {
-      this.localEmbedder = undefined
-      setLocalEmbedOverride(null)
-      void embedder.dispose()
-    }, 'knowledge: local embedding workers')
+    if (previous !== undefined && previous !== embedder) void previous.dispose()
+    if (!this.localEmbeddingEffectRegistered) {
+      this.localEmbeddingEffectRegistered = true
+      this.ctx.effect(() => () => {
+        // Dispose whatever pool is current at teardown, not the instance
+        // captured here: a paused/resumed service can have replaced it.
+        void this.disposeLocalEmbeddingWorkers()
+      }, 'knowledge: local embedding workers')
+    }
     this.ctx.logger.info(multi
       ? `knowledge: local embeddings accelerated by the multi-lane OpenVINO pool (${lanes})`
       : `knowledge: local embeddings accelerated on OpenVINO (${config.localEmbeddingDevice})`)
@@ -1052,7 +1151,7 @@ export class KnowledgeService extends Service {
     // after init so the server can answer status calls while the scan runs.
     void recoveryDone.then(() => this.resumePersistedDirectoryImports()).catch(error => {
       this.ctx.logger.warn(`knowledge: interrupted-import resume failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+    }).finally(() => { this.newJobsDuringRecovery = undefined })
   }
 
   // ── scheduled URL refresh (Cherry's snapshot + manual refresh, automated) ──
@@ -1101,6 +1200,7 @@ export class KnowledgeService extends Service {
     // An in-memory store cannot survive the process that would resume it, and
     // a test using it must not write records into the operator's DSH_HOME.
     if (this.store?.raw === undefined) return
+    this.newJobsDuringRecovery?.add(input.jobId)
     try {
       await this.resumeStore.remember(input)
     } catch (error) {
@@ -1162,12 +1262,14 @@ export class KnowledgeService extends Service {
       return
     }
     try {
-      const records = await this.resumeStore.list()
+      const records = (await this.resumeStore.list()).filter(record => !this.newJobsDuringRecovery?.has(record.jobId))
+      this.newJobsDuringRecovery = undefined
       if (records.length === 0) return
       this.ctx.logger.info(`knowledge: found ${records.length} interrupted directory import record(s)`)
       for (const record of records) {
         if (this.shutdown.signal.aborted) return
         try {
+          await this.processingGate.wait(record.baseId)
           await this.resumeDirectoryImport(record)
         } catch (error) {
           // One malformed target must not stop the other records on boot.
@@ -1249,7 +1351,7 @@ export class KnowledgeService extends Service {
     }
     let files: string[]
     try {
-      files = await scanDirectory(canonical)
+      files = await scanDirectory(canonical, () => this.processingGate.wait(record.baseId))
     } catch (error) {
       this.ctx.logger.warn(`knowledge: cannot scan the interrupted import source ${canonical}: ${error instanceof Error ? error.message : String(error)}; attempt recorded for the next boot`)
       await this.recordResumeFailure(record, error)
@@ -1317,6 +1419,7 @@ export class KnowledgeService extends Service {
       let reserved = false
       try {
         const store = this.requireStore()
+        await this.processingGate.wait()
         const doc = store.getDocument(id)
         if (doc === undefined || doc.sourceType === 'directory') continue
         // A live reindex/import already owns this document; recovery must not
@@ -1378,6 +1481,7 @@ export class KnowledgeService extends Service {
             const parsed = await this.artifacts.load(doc.baseId, id, staged.document.processing)
             await this.finishRecoveredGeneration(doc, staged.document, { text: parsed.text, parsed, processing: staged.document.processing })
           } else {
+            await this.processingGate.wait(doc.baseId)
             await this.reindexDocument(id, { mode: doc.processing === undefined ? undefined : 'rechunk' })
           }
         }
@@ -1782,6 +1886,7 @@ export class KnowledgeService extends Service {
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
   async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     const source = store.getBase(sourceBaseId)
     if (source === undefined) throw new Error(`knowledge base not found: ${sourceBaseId}`)
@@ -1812,6 +1917,7 @@ export class KnowledgeService extends Service {
       .filter(doc => doc.sourceType === 'directory')
       .sort((a, b) => (a.sourcePath?.split('/').length ?? 0) - (b.sourcePath?.split('/').length ?? 0))
     for (const doc of directories) {
+      await this.processingGate.wait(base.id)
       const restoredPath = isSmb ? doc.sourcePath : (sourceLocalRoot === undefined ? undefined : withinLocalRoot(sourceLocalRoot, doc.sourcePath))
       if (restoredPath === undefined) continue
       const id = crypto.randomUUID()
@@ -1936,6 +2042,7 @@ export class KnowledgeService extends Service {
    * each file, so cancellation takes effect at the next file boundary.
    */
   private cancelWorkForBase(id: string): void {
+    this.processingGate.wake()
     for (const job of this.jobs.values()) {
       if (job.baseId === id && !job.done) job.cancelled = true
     }
@@ -2183,6 +2290,7 @@ export class KnowledgeService extends Service {
    * cursor so the next sync retries that delta window.
    */
   async syncSharePointBase(baseId: string): Promise<SharePointSyncResult> {
+    this.assertProcessingActive()
     return this.withSharePointSyncLock(baseId, async () => {
       const store = this.requireStore()
       const base = store.getBase(baseId)
@@ -2448,6 +2556,7 @@ export class KnowledgeService extends Service {
   // ── documents ─────────────────────────────────────────────────────────────
 
   async addTextDocument(request: AddTextDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     if (request.content.trim().length === 0) throw new Error('document content is empty')
@@ -2462,6 +2571,7 @@ export class KnowledgeService extends Service {
   }
 
   async addFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument & { skipped?: boolean }> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     // Reject unsupported formats before the row is created (Cherry's
@@ -2607,6 +2717,7 @@ export class KnowledgeService extends Service {
     const fallbackPayload = rawFilePath !== undefined ? undefined : request.contentBase64
     this.enqueueIngest(request.baseId, async () => {
       try {
+        await this.processingGate.wait(request.baseId, taskController.signal)
         // Prefer re-reading the persisted raw copy (the queue never holds file
         // contents in memory); fall back to the request payload only when the
         // deployment has no raw backend (e.g. in-memory test stores).
@@ -2688,6 +2799,7 @@ export class KnowledgeService extends Service {
    * caller re-submits with contents under the rename strategy.
    */
   async addFiles(request: AddFilesRequest, quota?: ImportQuota): Promise<AddFilesResult> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     for (const file of request.files) {
@@ -2712,6 +2824,7 @@ export class KnowledgeService extends Service {
     const strategy = request.conflict === 'detect' ? 'rename' : request.conflict
     const accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> = []
     for (const file of request.files) {
+      await this.processingGate.wait(request.baseId)
       const doc = await this.addFileDocument({
         baseId: request.baseId,
         fileName: file.fileName,
@@ -2737,6 +2850,7 @@ export class KnowledgeService extends Service {
    * as the default so every later bare import reuses it.
    */
   async addFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota): Promise<DefaultImportResult> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (request.files.length === 0) throw new Error('import requires at least one file')
     let base: KnowledgeBase
@@ -2750,6 +2864,7 @@ export class KnowledgeService extends Service {
       if (existing === undefined) throw new NotFoundError(`knowledge base not found: ${request.baseId}`)
       base = existing
     }
+    await this.processingGate.wait(base.id)
     const result = await this.addFiles({
       baseId: base.id,
       files: request.files,
@@ -2761,6 +2876,7 @@ export class KnowledgeService extends Service {
 
   /** Start importing a local directory as a cancellable background job. */
   async importDirectory(request: ImportDirectoryRequest): Promise<{ jobId: string; total: number }> {
+    this.assertProcessingActive()
     const started = await this.startFlatDirectoryImport(request)
     this.runBackground('directory import job', started.done)
     return { jobId: started.jobId, total: started.total }
@@ -2776,6 +2892,7 @@ export class KnowledgeService extends Service {
     request: ImportDirectoryRequest,
     resume?: { jobId: string; attempts: number; startedAt: number; files: readonly string[] },
   ): Promise<{ jobId: string; total: number; done: Promise<void> }> {
+    await this.processingGate.wait(request.baseId)
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     if (this.deletingBases.has(request.baseId)) {
@@ -2783,12 +2900,14 @@ export class KnowledgeService extends Service {
     }
     // Persist the canonical source identity, never the caller's spelling.
     const path = await this.canonicalDirectoryPath(request.path)
-    const files = resume?.files ?? await scanDirectory(path)
+    const files = resume?.files ?? await scanDirectory(path, () => this.processingGate.wait(request.baseId))
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // One actual-storage reservation for the whole job, seeded from the
     // importer's current usage. A resumed job re-seeds from today's total, so
     // documents committed before the restart stay charged exactly once.
     const quota = await this.beginStorageQuota(request.importedBy)
+    await this.processingGate.wait(request.baseId)
+    if (!store.getBase(request.baseId)) throw new NotFoundError('knowledge base no longer exists')
     this.pruneJobs()
     this.jobs.set(jobId, {
       baseId: request.baseId,
@@ -2819,19 +2938,18 @@ export class KnowledgeService extends Service {
   /** Pipeline snapshot for the review page: scan, import, embed, active docs, failures. */
   async pipelineSnapshot(baseId: string, user?: SessionUser): Promise<unknown> {
     const store = this.requireStore()
-    const stats = this.stats(baseId)
     const allDocs = store.listDocuments(baseId)
     // Progress carries document titles and counts, so apply the same document
     // ACL as search; otherwise a reader sees metadata for denied documents.
     const docs = user === undefined ? allDocs : await this.filterDocuments(user, allDocs)
     const privileged = user?.permissions.includes('settings') ?? true
+    // Do not run a library-wide chunk histogram or parse all metadata twice
+    // every two seconds. Only the first visible vector's width is needed.
     const byId = new Map(docs.map(doc => [doc.id, doc]))
+    const dimensions = store.firstEmbeddingDimension(baseId, docs.length === allDocs.length ? undefined : [...byId.keys()])
     const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
     // completed import must not hide a reindex that is still running.
-    // Prefer a running job over a completed one, then the newest start. The
-    // pop-based form selected a completed job whenever a newer one had just
-    // finished, hiding the job still doing work.
     const latest = (kind: 'directory' | 'reindex'): [string, (typeof jobs)[number][1]] | undefined => jobs
       .filter(([, candidate]) => candidate.kind === kind)
       .sort((a, b) => {
@@ -2847,15 +2965,18 @@ export class KnowledgeService extends Service {
       const index = queued.indexOf(jobId)
       return index < 0 ? null : index + 1
     }
-    const importEntry = latest('directory')
+    // A job's filesystem-derived counts and current name are not an ACL
+    // projection. Readers get progress only for documents visible to them.
+    const importEntry = privileged ? latest('directory') : undefined
     const job = importEntry?.[1]
-    const reindexEntry = latest('reindex')
+    const reindexEntry = privileged ? latest('reindex') : undefined
     const reindexJob = reindexEntry?.[1]
     const active = [...this.processingProgress.entries()]
       .filter(([docId]) => byId.has(docId))
       .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: (progress as { progress?: number }).progress ?? 0 }))
     return {
       baseId,
+      processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused },
       scanning: { total: job?.total ?? docs.length, done: job !== undefined || docs.length > 0 },
       import: job === undefined ? null : {
         imported: job.imported, skipped: job.skipped, doneCount: Math.max(job.imported + job.skipped, docs.length), total: job.total, current: privileged ? job.current : basename(job.current), done: job.done, cancelled: job.cancelled,
@@ -2882,8 +3003,8 @@ export class KnowledgeService extends Service {
       embedding: {
         documents: docs.length,
         chunks: docs.reduce((sum, doc) => sum + doc.chunkCount, 0),
-        embedded: stats.embedded,
-        dimensions: stats.embeddingDimensions,
+        embedded: dimensions !== undefined,
+        dimensions,
         chunkless: docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
       },
       active,
@@ -2948,7 +3069,9 @@ export class KnowledgeService extends Service {
     const job = this.jobs.get(jobId)
     if (job?.kind === 'directory' && !job.done) {
       job.cancelled = true
+      job.stopInFlight = this.processingGate.paused || job.stopInFlight
       job.explicitCancel = true
+      this.processingGate.wake()
     }
   }
 
@@ -3017,6 +3140,7 @@ export class KnowledgeService extends Service {
           // job that exhausted its storage ceiling stops the same way; the
           // remaining files would only be parsed and rejected.
           if (job.cancelled || job.quotaExhausted === true) return
+          if (this.processingGate.paused && !await this.waitForJobResume(job)) return
           const claimed = claim()
           if (claimed === undefined) return
           const { file, index } = claimed
@@ -3069,6 +3193,7 @@ export class KnowledgeService extends Service {
                 // from the persisted raw source instead of counting it skipped.
                 try {
                   if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
+                  await this.processingGate.wait(job.baseId)
                   const repaired = await this.reindexDocument(existing.id, { mode: 'reparse' })
                   if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
                   let fileSize: number | undefined
@@ -3098,6 +3223,11 @@ export class KnowledgeService extends Service {
             job.imported += 1
             failedByIndex[index] = undefined
           } catch (error) {
+            if (job.cancelled) {
+              failedByIndex[index] = undefined
+              flushErrors()
+              return
+            }
             const message = error instanceof Error ? error.message : String(error)
             // Re-importing an already-indexed file is a skip, not a failure.
             if (/already contains identical content|duplicate document/i.test(message)) {
@@ -3126,7 +3256,7 @@ export class KnowledgeService extends Service {
           flushErrors()
         }
       }
-      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()))
+      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => this.processingGate.withJob(job, worker)))
       // Files cancelled before they were claimed stay holes; every claimed file
       // has settled, so this appends any failure still waiting on an earlier one.
       flushErrors()
@@ -3155,6 +3285,15 @@ export class KnowledgeService extends Service {
     }
   }
 
+
+  private async waitForJobResume(job: BackgroundJob): Promise<boolean> {
+    try {
+      await this.processingGate.wait(job.baseId)
+      return !job.cancelled
+    } catch {
+      return false // explicit cancel, base removal or shutdown while parked
+    }
+  }
 
   private pruneJobs(): void {
     if (this.jobs.size < 50) return
@@ -3204,6 +3343,7 @@ export class KnowledgeService extends Service {
     parentDirectoryId?: string,
     importedBy?: string,
   ): Promise<DirectoryImportResult> {
+    this.assertProcessingActive()
     return this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId, undefined, importedBy))
   }
 
@@ -3373,6 +3513,7 @@ export class KnowledgeService extends Service {
 
   /** Import a single local file by its absolute path (server-side). */
   async importFileFromPath(baseId: string, filePath: string, importedBy?: string): Promise<{ imported: boolean; title: string }> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     // The user-facing name keeps the spelling they chose; the stored source
@@ -3425,6 +3566,7 @@ export class KnowledgeService extends Service {
    * records `sourcePath` on every container so reindex rescans the disk.
    */
   async importFromPath(baseId: string, path: string, importedBy?: string): Promise<PathImportResult> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const trimmed = path.trim()
@@ -3436,6 +3578,7 @@ export class KnowledgeService extends Service {
     } catch {
       throw new Error(`path not found: ${trimmed}`)
     }
+    await this.processingGate.wait(baseId)
     if (st.isDirectory()) {
       const result = await this.importDirectoryTree(baseId, trimmed, undefined, importedBy)
       return {
@@ -3476,6 +3619,7 @@ export class KnowledgeService extends Service {
     bytes: number
     fileBytes: number[]
   }> {
+    this.assertProcessingActive()
     const trimmed = path.trim()
     if (trimmed.length === 0) throw new Error('path is required')
     if (!isAbsolute(trimmed)) throw new Error(`path must be absolute: ${trimmed}`)
@@ -3524,6 +3668,7 @@ export class KnowledgeService extends Service {
         }
         for (const entry of entries) {
           if (files >= this.directoryMaxFiles) return
+          this.assertProcessingActive()
           const full = join(dir, entry.name)
           if (entry.isDirectory()) {
             await walk(full, depth + 1)
@@ -3629,6 +3774,7 @@ export class KnowledgeService extends Service {
   }
 
   async addUrlDocument(request: ImportUrlRequest, signal?: AbortSignal): Promise<KnowledgeDocument> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     const docId = crypto.randomUUID()
@@ -3648,6 +3794,7 @@ export class KnowledgeService extends Service {
 
   /** Publish changed URL content through the same generation journal as file rebuilds. */
   async refreshUrlDocument(id: string): Promise<{ changed: boolean; title: string; chunkCount: number }> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
@@ -3867,6 +4014,7 @@ export class KnowledgeService extends Service {
   }
 
   async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; quota?: ImportQuota } = {}): Promise<ReindexDocumentResult> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
@@ -3891,6 +4039,7 @@ export class KnowledgeService extends Service {
       let firstError = ''
       for (const child of store.listDocuments(document.baseId)) {
         if (child.parentDirectoryId !== document.id) continue
+        await this.processingGate.wait(document.baseId)
         if (this.indexing.has(child.id)) continue
         try {
           await this.reindexDocument(child.id, options)
@@ -4128,13 +4277,14 @@ export class KnowledgeService extends Service {
     this.processingControllers.set(input.documentId, controller)
     const signal = input.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.signal])
     const config = this.getConfigFor(input.baseId)
-    const budget = processingBudget(config.documentProcessingTimeoutMs ?? 1_800_000, signal)
+    const budget = processingBudget(config.documentProcessingTimeoutMs ?? 1_800_000, signal, this.processingGate)
     this.processingProgress.set(input.documentId, { stage: 'queued' })
     try {
       const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => processDocumentFile({
-        ...input, config, artifacts: this.artifacts, signal: budget.signal,
+        ...input, config, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
         onProgress: progress => { this.processingProgress.set(input.documentId, progress) },
       }), budget.signal)
+      await this.processingGate.wait(input.baseId, signal)
       return await this.withProcessorRetry(runOnce, budget.signal, input.documentId)
     } catch (error) {
       this.ctx.logger.warn(`knowledge: document processor ${processorErrorCode(error)}`)
@@ -4314,6 +4464,7 @@ export class KnowledgeService extends Service {
   }
 
   startDirectoryRescan(sourceId: string, runId?: string): DirectoryScanSnapshot {
+    this.assertProcessingActive()
     const doc = this.requireStore().getDocument(sourceId)
     if (doc === undefined) throw new NotFoundError('directory source not found')
     if (doc.sourceType !== 'directory' || doc.sourcePath === undefined) {
@@ -4552,6 +4703,7 @@ export class KnowledgeService extends Service {
     // or changed kind. User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
     for (const child of [...children]) {
+      await this.processingGate.wait(directory.baseId)
       if (child.sourcePath === undefined || this.sourcePathKey(dirname(child.sourcePath)) !== this.sourcePathKey(diskPath)) continue
       const entry = entriesByName.get(basename(child.sourcePath))
       const actualKind = entry?.isDirectory() === true ? 'directory' : entry?.isFile() === true ? 'file' : undefined
@@ -4573,6 +4725,7 @@ export class KnowledgeService extends Service {
     }
 
     for (const entry of entries) {
+      await this.processingGate.wait(directory.baseId)
       if (budget.capReached) return
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
       this.assertIndexTargetAlive(directory.id, directory.baseId)
@@ -4698,6 +4851,7 @@ export class KnowledgeService extends Service {
     importedBy?: string,
     quota?: ImportQuota,
   ): Promise<KnowledgeDocument> {
+    await this.processingGate.wait(baseId)
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
     // reuse them instead of reading a large file twice.
@@ -4776,6 +4930,7 @@ export class KnowledgeService extends Service {
     beforeRebuild?.()
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
+    await this.processingGate.wait(bound.baseId)
     await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true, ...(quota !== undefined ? { quota } : {}) })
     return 'updated'
   }
@@ -4813,6 +4968,7 @@ export class KnowledgeService extends Service {
    *  drive) must not stop the remaining documents, exactly as the background job
    *  and the bulk endpoint already behave. */
   async reindexBase(baseId: string): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const ids = store.listDocuments(baseId).map(doc => doc.id)
@@ -4823,6 +4979,7 @@ export class KnowledgeService extends Service {
     let failed = 0
     const items: DirectorySyncItem[] = []
     for (const id of this.outermostSelectedIds(ids)) {
+      await this.processingGate.wait(store.getDocument(id)?.baseId)
       // In-flight documents are skipped (Cherry's REINDEX_ALLOWED_STATUSES),
       // never failed: a base reindex triggered while an import is running must
       // not abort the whole sweep because one row is busy.
@@ -4863,6 +5020,7 @@ export class KnowledgeService extends Service {
     baseId: string,
     options: { damagedOnly?: boolean } = {},
   ): Promise<{ jobId: string; total: number; documentTotal: number }> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const all = store.listDocuments(baseId)
@@ -4899,7 +5057,11 @@ export class KnowledgeService extends Service {
 
   cancelReindexJob(jobId: string): void {
     const job = this.jobs.get(jobId)
-    if (job?.kind === 'reindex' && !job.done) job.cancelled = true
+    if (job?.kind === 'reindex' && !job.done) {
+      job.cancelled = true
+      job.stopInFlight = this.processingGate.paused || job.stopInFlight
+      this.processingGate.wake()
+    }
   }
 
   private async runReindexJob(jobId: string, baseId: string, damagedOnly = false): Promise<void> {
@@ -4916,6 +5078,7 @@ export class KnowledgeService extends Service {
     const worker = async (): Promise<void> => {
       for (;;) {
         if (job.cancelled) return
+        if (this.processingGate.paused && !await this.waitForJobResume(job)) return
         const index = cursor
         cursor += 1
         const id = roots[index]
@@ -4937,11 +5100,12 @@ export class KnowledgeService extends Service {
           await this.reindexDocument(doc.id)
           job.imported += 1
         } catch (error) {
+          if (job.cancelled) return
           job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(concurrency, roots.length) }, () => worker()))
+    await Promise.all(Array.from({ length: Math.min(concurrency, roots.length) }, () => this.processingGate.withJob(job, worker)))
     job.done = true
     job.current = ''
     try {
@@ -4959,6 +5123,7 @@ export class KnowledgeService extends Service {
   }
 
   async reindexDocuments(ids: readonly string[]): Promise<ReindexDocumentsResult> {
+    this.assertProcessingActive()
     const store = this.requireStore()
     // Fold the selection to its outermost roots first (Cherry's
     // `getOutermostSelectedItemIds`): a directory and one of its descendants
@@ -4970,6 +5135,7 @@ export class KnowledgeService extends Service {
     let failed = 0
     const items: DirectorySyncItem[] = []
     for (const id of this.outermostSelectedIds(ids)) {
+      await this.processingGate.wait(store.getDocument(id)?.baseId)
       const document = store.getDocument(id)
       if (document === undefined) continue
       if (this.indexing.has(id)) {
@@ -5269,13 +5435,14 @@ export class KnowledgeService extends Service {
       const descriptor = LOCAL_MODELS.find(entry => entry.kind === 'embedding' && entry.id === model)
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions
     }
+    this.assertProcessingActive()
     const [vector] = await embedTexts(
       provider,
       options.baseUrl ?? config.embeddingBaseUrl,
       model,
       options.apiKey ?? config.embeddingApiKey,
       ['test'],
-      undefined,
+      this.processingGate.signal,
       options.redirect,
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
@@ -5860,22 +6027,24 @@ export class KnowledgeService extends Service {
         this.activeCitationScans = Math.max(0, this.activeCitationScans - 1)
       }
       if (match.kind !== 'match' && timedOut) {
-        match = { ...match, reason: `The page scan reached its 4-second budget before finding the passage. Use Prev/Next to inspect the document.` }
+        match = { ...match, reason: `The page scan reached its 4-second budget before finding the passage. Scroll to inspect the document.` }
       } else if (match.kind !== 'match' && first.pageCount > limit) {
-        match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Use Prev/Next to inspect the rest.` }
+        match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Scroll to inspect the rest.` }
       }
     }
     let boxes = match.boxes
     let reason = match.reason
     let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
     if (match.kind === 'scan' && wanted !== undefined) {
-      const ocr = await this.ocrCitationBoxes(documentId, page, revision, wanted)
+      const ocr = this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted)
       if (ocr !== undefined && ocr.boxes.length > 0) {
         boxes = ocr.boxes
         source = 'ocr'
         reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
       } else {
-        reason = 'This page has no text layer, and OCR did not locate the quoted passage. Showing the page image; use Prev/Next or the Markdown view.'
+        reason = this.processingGate.paused
+          ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
+          : 'This page has no text layer and OCR could not locate the quote. Scroll the document or use the Markdown view.'
       }
     }
     const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
@@ -5908,6 +6077,7 @@ export class KnowledgeService extends Service {
     // a CJK quote with `eng`, so those requests share one page result. When CJK
     // traineddata is installed the selection differs and the CJK quote gets its
     // own recognition (the selection is included in the returned OcrPage too).
+    const epoch = this.processingGate.signal
     const languages = await selectedTesseractLanguages(chunkText)
     const key = `${documentId}:${revision}:${page}:${languages.join('+')}`
     const cached = this.citationOcr.get(key)
@@ -5926,7 +6096,7 @@ export class KnowledgeService extends Service {
       try {
         const image = await this.getDocumentPageImage(documentId, page)
         if (image === undefined) return undefined
-        const ocr = await ocrPageWords(image.png, chunkText, languages)
+        const ocr = await ocrPageWords(image.png, chunkText, languages, epoch)
         if (ocr === undefined) return undefined
         this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()
@@ -6241,6 +6411,18 @@ export class KnowledgeService extends Service {
     execution: SearchExecutionOptions = {},
   ): Promise<SearchResult> {
     const startedAt = Date.now()
+    // Keep reading/searching available without reloading an inference process.
+    if (this.processingGate.paused) {
+      request = { ...request, mode: 'lexical' }
+      execution = { ...execution, rerank: 'skip' }
+    }
+    const epoch = this.processingGate.signal
+    if (!epoch.aborted) {
+      // A pause may arrive during an ACL probe, before vector or rerank work.
+      // Abort that inference attempt before it can reload a disposed worker.
+      const signal = execution.signal === undefined ? epoch : AbortSignal.any([epoch, execution.signal])
+      execution = { ...execution, signal }
+    }
     this.setEmbeddingSearchActive(true)
     try {
       return await this.searchAuthorizedInner(user, request, execution)
@@ -6880,6 +7062,7 @@ export class KnowledgeService extends Service {
      *  internal rebuilds that do not add storage. */
     quota?: ImportQuota
   }, signal?: AbortSignal): Promise<KnowledgeDocument> {
+    await this.processingGate.wait(input.baseId, signal)
     const store = this.requireStore()
     const config = this.getConfigFor(input.baseId)
     const contentHash = sha256(input.text)
@@ -6959,8 +7142,16 @@ export class KnowledgeService extends Service {
     // Chunking (regular or semantic) happens inside buildChunks; passing no
     // pieces lets the configured semanticChunk path run.
     const pieces = this.processingChunks(input.processed, config)
+    // A direct text/URL import has no parser to create its controller. Give
+    // deletion an owner to abort even when the import is parked before batch 1.
+    if (signal === undefined) {
+      const controller = new AbortController()
+      this.indexing.set(half.id, { baseId: input.baseId, title: input.title, phase: 'embedding', total: 0, progress: 0, controller })
+      signal = controller.signal
+    }
     const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, batch => store.stageDocumentGeneration(half, batch), signal, half.processing?.revision)
-    signal?.throwIfAborted()
+      .catch(error => { this.indexing.delete(half.id); throw error })
+    signal.throwIfAborted()
     // A delete that landed mid-embedding must not resurrect the row nor write
     // chunks under a deleted base (Cherry's deleting-guard).
     if (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined) {
@@ -7073,6 +7264,7 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal,
     processingRevision?: string,
   ): Promise<{ chunks: KnowledgeChunk[]; embeddingError?: string; embeddingErrorCode?: 'dimension_mismatch' | 'embedding_provider' }> {
+    await this.processingGate.wait(baseId, signal)
     let slices: ReadonlyArray<ChunkPiece & { embedding?: number[] }>
     if (pieces !== undefined) {
       slices = pieces
@@ -7104,6 +7296,8 @@ export class KnowledgeService extends Service {
           }
           merged = mergeSemanticSegments(segments, vectors, config.chunkSize, config.semanticChunkThreshold)
         } catch (error) {
+          signal?.throwIfAborted()
+          if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError') throw error
           this.ctx.logger.warn(`knowledge: semantic chunking embedding failed, using regular chunker: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
@@ -7241,7 +7435,8 @@ export class KnowledgeService extends Service {
           i += batch.length
         }
       } catch (error) {
-        if (isMetadataWriteFailure(error)) throw error
+        signal?.throwIfAborted()
+        if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isMetadataWriteFailure(error)) throw error
         embeddingError = error instanceof Error ? error.message : String(error)
         embeddingErrorCode ??= 'embedding_provider'
         // Record it where /indexing-status can see it, with the REAL phase and
@@ -7333,12 +7528,13 @@ export class KnowledgeService extends Service {
     for (;;) {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
       try {
-        return await this.embedTextsOnce(config, texts, signal)
+        return await this.processingGate.run(undefined, signal, attempt => this.embedTextsOnce(config, texts, attempt))
       } catch (error) {
         // A provider input-count cap is handled by the caller, which retries
         // the same slice with a smaller batch; OOM is handled inside the local
         // batch fallback. Retrying either unchanged would only repeat it.
-        if (isEmbeddingOutOfMemory(error) || isEmbeddingBatchLimitError(error)) throw error
+        signal?.throwIfAborted()
+        if (this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isEmbeddingOutOfMemory(error) || isEmbeddingBatchLimitError(error)) throw error
         if (attempt >= EMBED_MAX_ATTEMPTS) throw error
         const delay = Math.min(EMBED_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), EMBED_RETRY_MAX_DELAY_MS)
         attempt += 1
@@ -7632,9 +7828,10 @@ const DIRECTORY_MAX_FILES = 60_000
 const DIRECTORY_MAX_DEPTH = 8
 
 /** Recursively collect supported files under a directory (bounded). */
-async function scanDirectory(root: string): Promise<string[]> {
+async function scanDirectory(root: string, checkpoint: () => Promise<void>): Promise<string[]> {
   const found: string[] = []
   async function walk(dir: string, depth: number): Promise<void> {
+    await checkpoint()
     if (depth > DIRECTORY_MAX_DEPTH || found.length >= DIRECTORY_MAX_FILES) return
     let entries
     try {

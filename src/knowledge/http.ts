@@ -10,7 +10,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
-import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
+import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -137,6 +137,12 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
         throw new AuthError(403, 'forbidden', 'You can only add files to your own private base')
       }
     }
+    // Authorize first, then refuse expensive bodies and quota pre-scans.
+    // Service entry points repeat the check after any asynchronous preflight.
+    if (method === 'POST' && (segments[0] === 'import' ||
+      (segments[0] === 'bases' && ['files-batch', 'documents', 'import-directory', 'import-directory-tree', 'import-path', 'reindex'].includes(segments[2] ?? '')))) {
+      service.assertProcessingActive?.()
+    }
     const body = method === 'GET' ? undefined : await readJson(req, bodyLimitFor(segments))
     const value = await route(service, method, segments, body ?? {}, url.searchParams, user)
     if (value === undefined) {
@@ -190,6 +196,12 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // conflict strategy instead of treating the import as a server error.
     if (error instanceof ConflictError) {
       writeJson(res, 409, { ok: false, error: { code: 'conflict', message: error.message } })
+      return
+    }
+    // A deliberate operator pause is a retryable state, not a server fault:
+    // answer 409 so an upload/import client can say "resume processing first".
+    if (error instanceof ProcessingPausedError) {
+      writeJson(res, 409, { ok: false, error: { code: 'processing_paused', message: error.message } })
       return
     }
     // A named entity that does not exist is a caller mistake, not a server
@@ -629,10 +641,19 @@ async function route(
   if (segments[0] === 'setup-status' && method === 'GET') return service.setupStatus()
   // Explicitly start missing first-run downloads; admin-only via the default map.
   if (segments[0] === 'setup-ensure' && method === 'POST') return service.ensureSetup()
+  if (segments[0] === 'processing') {
+    if (segments.length === 1 && method === 'GET') return service.processingStatus()
+    if (segments.length === 2 && segments[1] === 'pause' && method === 'POST') return service.pauseAllProcessing()
+    if (segments.length === 2 && segments[1] === 'resume' && method === 'POST') return service.resumeAllProcessing()
+    return undefined
+  }
   if (segments[0] === 'embeddings' && segments[1] === 'status' && method === 'GET') {
     const status = service.embeddingStatus()
-    // The model directory is a server path; only administrators need it.
-    return user?.permissions.includes('settings') === true ? status : { ...status, modelDir: undefined }
+    // Worker stderr, paths and probe diagnostics can contain local paths.
+    if (user.permissions.includes('settings')) return status
+    return { ...status, modelDir: undefined, lanes: status.lanes?.map(
+      ({ modelDir: _path, lastError: _error, blockedReason: _reason, ...publicLane }) => publicLane,
+    ) }
   }
   // Park/resume the discrete-GPU embedding lane while interactive OCR/models
   // use it. POST defaults to the `settings` permission.

@@ -70,9 +70,11 @@ export async function parseDocumentBuffer(
   buffer: Uint8Array,
   fileName: string,
   mimeType?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted()
   const ext = extensionOf(fileName)
-  if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer)
+  if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer, signal)
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
     return parseDocx(buffer)
   }
@@ -232,7 +234,7 @@ export function averageLineLength(text: string): number {
  * x within a line — the same line-reassembly Cherry's OCR pipeline applies
  * to detected text boxes.
  */
-async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
+async function extractTextWithLayout(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
   const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as {
     getDocument(input: Record<string, unknown>): {
       promise: Promise<{ numPages: number; getPage(n: number): Promise<unknown> }>
@@ -263,6 +265,7 @@ async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
     const doc = await loadingTask.promise as { numPages: number; getPage(n: number): Promise<unknown> }
     const pages: string[] = []
     for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+      signal?.throwIfAborted()
       const page = await doc.getPage(pageNumber) as {
         getTextContent(): Promise<{ items?: Array<{ str?: string; transform?: number[] }> }>
       }
@@ -299,13 +302,14 @@ async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
 }
 
 /** OCR fallback shared by the empty-text and corrupt-text-layer paths. */
-async function ocrFallback(bytes: Uint8Array): Promise<string> {
+async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
   const { isOcrReady, ocrPdfText } = await import('./ocr.js')
   if (!isOcrReady()) return ''
-  return await ocrPdfText(bytes)
+  signal?.throwIfAborted()
+  return await ocrPdfText(bytes, signal)
 }
 
-async function parsePdf(buffer: Uint8Array): Promise<string> {
+async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   // Primary engine: pdf-parse (pdf.js). On failure or an empty extraction,
   // fall back to @firecrawl/anydoc (Cherry's AnydocReader fallback posture):
   // anydoc detects the format by content signature and returns structured
@@ -321,6 +325,7 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
   } catch (error) {
     primaryError = error instanceof Error ? error : new Error(String(error))
   }
+  signal?.throwIfAborted()
   if (text.trim().length > 0) {
     // A text layer exists — decide whether it is usable:
     // - healthy lines (avg ≥ 5 chars): keep it;
@@ -336,9 +341,10 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
         // OCR enriches the text layer but is never allowed to discard a usable
         // extraction: an Ovis failure leaves the native text in place.
         try {
-          const recognized = await ocrFallback(buffer)
+          const recognized = await ocrFallback(buffer, signal)
           if (stripPageMarkers(recognized).trim().length >= text.trim().length * 0.8) return recognized
         } catch {
+          signal?.throwIfAborted()
           // keep the extraction; the scanned inserts stay unindexed this pass
         }
       }
@@ -346,20 +352,22 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
     }
     let reassembled = ''
     try {
-      reassembled = await extractTextWithLayout(buffer)
+      reassembled = await extractTextWithLayout(buffer, signal)
     } catch {
       // reassembly unavailable — fall through to OCR
     }
     if (averageLineLength(reassembled) >= 12 && reassembled.trim().length > 0) return reassembled
     let recognized = ''
     try {
-      recognized = await ocrFallback(buffer)
+      recognized = await ocrFallback(buffer, signal)
     } catch {
+      signal?.throwIfAborted()
       // continue to anydoc
     }
     if (recognized.trim().length > 0) return recognized
     // anydoc as the last resort before the fragmented original.
     try {
+      signal?.throwIfAborted()
       const anydoc = await loadAnydoc()
       const markdown = (await anydoc.toMarkdownBytes(Buffer.from(buffer))).trim()
       if (markdown.length > 0) return markdown
@@ -368,6 +376,7 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
     }
     return text
   }
+  signal?.throwIfAborted()
   try {
     const anydoc = await loadAnydoc()
     const markdown = (await anydoc.toMarkdownBytes(Buffer.from(buffer))).trim()
@@ -383,11 +392,13 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
   try {
     const { isOcrReady, ocrPdfText } = await import('./ocr.js')
     ocrReady = isOcrReady()
+    signal?.throwIfAborted()
     if (ocrReady) {
-      const recognized = await ocrPdfText(buffer)
+      const recognized = await ocrPdfText(buffer, signal)
       if (recognized.trim().length > 0) return recognized
     }
   } catch (error) {
+    signal?.throwIfAborted()
     // The models ARE downloaded (isOcrReady() was true), so this is an engine
     // failure — telling the user to download models they already have sends them
     // in the wrong direction (issue #17).

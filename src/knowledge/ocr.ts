@@ -562,8 +562,8 @@ function crc32(buffer: Buffer): number {
  * limit. Partial text is never returned as a successful import (issues #17
  * and #37).
  */
-export async function ocrPdfText(bytes: Uint8Array): Promise<string> {
-  const pages = await ovisOcrPdfPages(bytes)
+export async function ocrPdfText(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+  const pages = await ovisOcrPdfPages(bytes, signal)
   // Mark each recognized page so ingestion can attach pageIndex to its parsed
   // blocks and chunks. The token keeps the marker unforgeable by document text;
   // it is stripped before any text is stored.

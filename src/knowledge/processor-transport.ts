@@ -1,4 +1,5 @@
 /** Bounded transport for optional document processors. Never retries mutations. */
+import type { ProcessingGate } from './processing-gate.js'
 import { readResponseBytes } from './response-body.js'
 import { httpFetchPinnedNoRedirect, rememberValidatedHost, resolveAllAddresses } from './net.js'
 import { isBlockedUrlHost } from './url-document.js'
@@ -23,14 +24,33 @@ export function checkProcessingAbort(signal: AbortSignal): void {
   if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException('Processing canceled.', 'AbortError')
 }
 
-export function processingBudget(timeoutMs: number, external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+export function processingBudget(timeoutMs: number, external?: AbortSignal, gate?: ProcessingGate): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController()
   const cancel = () => controller.abort(new DOMException('Processing canceled.', 'AbortError'))
-  const timer = setTimeout(() => controller.abort(new ProcessorError('timeout', 'MinerU processing exceeded its total time budget.')), timeoutMs)
-  timer.unref?.()
+  // Time parked by an operator is not part of a document's processing budget.
+  let remaining = timeoutMs
+  let started = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const update = (paused: boolean): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+      remaining -= performance.now() - started
+    }
+    if (paused || controller.signal.aborted) return
+    started = performance.now()
+    timer = setTimeout(() => controller.abort(new ProcessorError('timeout', 'MinerU processing exceeded its total time budget.')), Math.max(0, remaining))
+    timer.unref?.()
+  }
+  const unsubscribe = gate?.onChange(update)
   external?.addEventListener('abort', cancel, { once: true })
   if (external?.aborted) cancel()
-  return { signal: controller.signal, dispose: () => { clearTimeout(timer); external?.removeEventListener('abort', cancel) } }
+  update(gate?.paused ?? false)
+  return { signal: controller.signal, dispose: () => {
+    unsubscribe?.()
+    clearTimeout(timer)
+    external?.removeEventListener('abort', cancel)
+  } }
 }
 
 export async function processingDelay(ms: number, signal: AbortSignal): Promise<void> {

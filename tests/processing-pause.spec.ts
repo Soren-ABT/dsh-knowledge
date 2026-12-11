@@ -1,0 +1,374 @@
+/**
+ * Global processing pause/resume.
+ *
+ * The service-level tests prove the admission gate, suspension of running
+ * jobs, worker disposal and resume. The HTTP tests cover the settings
+ * permission, the trusted-panel header on mutations, and the 409 shape an
+ * import/upload receives while paused.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { processingBudget } from '../src/knowledge/processor-transport.js'
+import { ProcessingGate } from '../src/knowledge/processing-gate.js'
+import { KnowledgeService, ProcessingPausedError } from '../src/knowledge/index.js'
+import { knowledgeRoute } from '../src/knowledge/http.js'
+import type { Config } from '../src/knowledge/config.js'
+
+function latch() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  while (cleanups.length > 0) await cleanups.pop()!()
+})
+
+function config(patch: Partial<Config> = {}): Config {
+  return {
+    embeddingProvider: 'none',
+    embeddingModel: '',
+    embeddingBaseUrl: '',
+    embeddingApiKey: '',
+    rerankModel: '',
+    chunkStorePath: '',
+    topK: 6,
+    searchMode: 'auto',
+    ...patch,
+  } as unknown as Config
+}
+
+function fakeWebServer() {
+  return { host: '127.0.0.1', register() { return () => undefined } }
+}
+
+async function mountService(patch: Partial<Config> = {}): Promise<KnowledgeService> {
+  const ctx = new Context()
+  ctx.provide('webServer', fakeWebServer())
+  await ctx.plugin(KnowledgeService, config(patch))
+  const service = ctx.get('knowledge') as unknown as KnowledgeService
+  await service.whenReady()
+  return service
+}
+
+async function startServer(service: KnowledgeService): Promise<string> {
+  const route = knowledgeRoute(service)
+  if (route.kind !== 'prefix') throw new Error('expected prefix route')
+  const server = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('missing address')
+  cleanups.push(async () => {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() })
+  })
+  return `http://127.0.0.1:${address.port}/knowledge`
+}
+
+interface Envelope<T> { ok: boolean; value?: T; error?: { code: string; message: string } }
+
+async function call(
+  root: string,
+  method: string,
+  path: string,
+  options: { body?: unknown; cookie?: string; panel?: boolean } = {},
+): Promise<{ status: number; body: Envelope<unknown>; headers: Headers }> {
+  const response = await fetch(`${root}${path}`, {
+    method,
+    headers: {
+      ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(method !== 'GET' && options.panel !== false ? { 'x-dsh-knowledge-management': '1' } : {}),
+      ...(options.cookie !== undefined ? { cookie: options.cookie } : {}),
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  })
+  let body: Envelope<unknown>
+  try { body = await response.json() as Envelope<unknown> }
+  catch { body = { ok: false, error: { code: 'non_json', message: 'non-JSON' } } }
+  return { status: response.status, body, headers: response.headers }
+}
+
+function cookieOf(headers: Headers): string {
+  const set = headers.getSetCookie()[0]
+  if (set === undefined) throw new Error('missing Set-Cookie')
+  return set.split(';')[0]!
+}
+
+async function makeFiles(count: number): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'kb-pause-import-'))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  for (let index = 0; index < count; index++) {
+    await writeFile(join(dir, `document-${index}.md`), `# document ${index}\n\n${'pause cancellation body '.repeat(60)}`)
+  }
+  return dir
+}
+
+async function waitForJob(service: KnowledgeService, jobId: string, timeoutMs = 10_000): Promise<ReturnType<KnowledgeService['importJobs']>[number] | undefined> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const job = service.importJobs().find(entry => entry.jobId === jobId)
+    if (job?.done === true) return job
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  return service.importJobs().find(entry => entry.jobId === jobId)
+}
+
+describe('processing pause (service)', () => {
+  it('excludes time spent parked from the processing timeout and releases cancelled waiters', async () => {
+    vi.useFakeTimers()
+    const shutdown = new AbortController()
+    const gate = new ProcessingGate(shutdown.signal, new Set())
+    const budget = processingBudget(1000, undefined, gate)
+    try {
+      vi.advanceTimersByTime(700)
+      gate.pause()
+      vi.advanceTimersByTime(60_000)
+      expect(budget.signal.aborted).toBe(false)
+      const owner = new AbortController()
+      const parked = gate.wait('b', owner.signal)
+      owner.abort()
+      await expect(parked).rejects.toMatchObject({ name: 'AbortError' })
+      gate.resume()
+      vi.advanceTimersByTime(299)
+      expect(budget.signal.aborted).toBe(false)
+      vi.advanceTimersByTime(1)
+      expect(budget.signal.aborted).toBe(true)
+    } finally { budget.dispose(); vi.useRealTimers() }
+  })
+
+  it('deletes a parked direct text import without a resume or an orphaned batch', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'delete', config: { embeddingProvider: 'local', embeddingModel: 'fixture' } })
+    const started = latch()
+    const target = service as unknown as { embedTextsOnce(config: unknown, texts: string[], signal: AbortSignal): Promise<number[][]> }
+    vi.spyOn(target, 'embedTextsOnce').mockImplementation(async (_config, _texts, signal) => {
+      started.resolve()
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    })
+    const added = service.addTextDocument({ baseId: base.id, title: 'parked', content: 'cancel this direct upload' })
+    const rejected = expect(added).rejects.toMatchObject({ name: 'AbortError' })
+    await started.promise
+    await service.pauseAllProcessing()
+    const document = service.listDocuments(base.id)[0]!
+    await service.deleteDocument(document.id)
+    await rejected
+    expect(service.processingStatus().active.documents).toBe(0)
+    expect(service.listChunks(document.id)).toHaveLength(0)
+    await service.resumeAllProcessing()
+    expect(service.listDocuments(base.id)).toHaveLength(0)
+  })
+
+  it('blocks imports, uploads, directory jobs and reindexes while paused', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'paused' })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'seed', content: 'seed body' })
+
+    const paused = await service.pauseAllProcessing()
+    expect(paused.paused).toBe(true)
+    expect(service.processingStatus().paused).toBe(true)
+    await expect(service.addTextDocument({ baseId: base.id, title: 'blocked', content: 'blocked' })).rejects.toBeInstanceOf(ProcessingPausedError)
+    await expect(service.addFileDocument({ baseId: base.id, fileName: 'x.md', contentBase64: Buffer.from('x').toString('base64') }))
+      .rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.reindexDocument(doc.id)).rejects.toMatchObject({ code: 'processing_paused' })
+    await expect(service.startReindexBase(base.id)).rejects.toMatchObject({ code: 'processing_paused' })
+
+    const resumed = await service.resumeAllProcessing()
+    expect(resumed.paused).toBe(false)
+    expect(service.processingStatus().paused).toBe(false)
+    const added = await service.addTextDocument({ baseId: base.id, title: 'allowed', content: 'allowed again' })
+    expect(added.title).toBe('allowed')
+  })
+
+  it('keeps the same job and cursor through repeated pauses without a durable resume store', async () => {
+    const service = await mountService({ importConcurrency: 1 })
+    const base = await service.createBase({ name: 'imports' })
+    const dir = await makeFiles(24)
+    const { jobId } = await service.importDirectory({ baseId: base.id, path: dir })
+    for (let i = 0; i < 4; ++i) {
+      await service.pauseAllProcessing()
+      const count = service.directoryImportStatus(jobId)?.imported
+      await new Promise(resolve => setTimeout(resolve, 25))
+      expect(service.directoryImportStatus(jobId)).toMatchObject({ done: false, cancelled: false, imported: count })
+      await service.resumeAllProcessing()
+    }
+    expect(await waitForJob(service, jobId)).toMatchObject({ imported: 24, errors: 0, skipped: 0, done: true, cancelled: false })
+    expect(service.listDocuments(base.id)).toHaveLength(24)
+  })
+
+  it('resumes every remaining reindex root in place', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'reindex' })
+    for (let index = 0; index < 12; index++) {
+      await service.addTextDocument({ baseId: base.id, title: 'doc-' + index, content: 'body ' + index + ' reindex work'.repeat(40) })
+    }
+    const started = await service.startReindexBase(base.id)
+    await service.pauseAllProcessing()
+    expect(service.reindexJobStatus(started.jobId)).toMatchObject({ cancelled: false, done: false })
+    await service.resumeAllProcessing()
+    expect(await waitForJob(service, started.jobId)).toMatchObject({ imported: 12, errors: 0, done: true })
+  })
+
+  it('does not wake a cancelled import or deadlock a base delete while paused', async () => {
+    const service = await mountService({ importConcurrency: 2 })
+    const dir = await makeFiles(24)
+    const left = await service.createBase({ name: 'left' })
+    const right = await service.createBase({ name: 'right' })
+    const cancelled = await service.importDirectory({ baseId: left.id, path: dir })
+    const removed = await service.importDirectory({ baseId: right.id, path: dir })
+    await service.pauseAllProcessing()
+    service.cancelDirectoryImport(cancelled.jobId)
+    await service.deleteBase(right.id)
+    for (const job of [cancelled, removed]) {
+      expect(await waitForJob(service, job.jobId, 2000)).toMatchObject({ cancelled: true, done: true })
+    }
+    const count = service.listDocuments(left.id).length
+    await service.resumeAllProcessing()
+    await service.waitForIdle()
+    expect(service.listDocuments(left.id)).toHaveLength(count)
+  })
+
+  it('interrupts only the unfinished embedding batch and never publishes a lexical downgrade', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'batch', config: { embeddingProvider: 'local', embeddingModel: 'fixture', embeddingBatchSize: 2, chunkSize: 128 } })
+    const calls: string[][] = []
+    const started = latch()
+    const target = service as unknown as { embedTextsOnce(config: unknown, texts: string[], signal: AbortSignal): Promise<number[][]> }
+    vi.spyOn(target, 'embedTextsOnce').mockImplementation(async (_config, texts, signal) => {
+      calls.push(texts)
+      if (calls.length === 2) {
+        started.resolve()
+        await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      }
+      return texts.map(() => [0.6, 0.8])
+    })
+    const upload = service.addTextDocument({ baseId: base.id, title: 'batch', content: 'Long paragraph for a test. '.repeat(80) })
+    await started.promise
+    await service.pauseAllProcessing()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(calls).toHaveLength(2)
+    expect(service.stats(base.id).chunkCount).toBe(0)
+    await service.resumeAllProcessing()
+    const doc = await upload
+    expect(calls[2]).toEqual(calls[1])
+    expect(doc.embeddingError).toBeUndefined()
+    expect(doc.chunkCount).toBeGreaterThan(2)
+    expect(service.listChunks(doc.id).every(row => row.embedding?.length === 2)).toBe(true)
+  })
+
+  it('queues a resume behind an overlapping worker shutdown', async () => {
+    const service = await mountService()
+    const stopping = latch()
+    const started = latch()
+    const fake = { dispose: async () => { started.resolve(); await stopping.promise } }
+    ;(service as unknown as { localEmbedder: unknown }).localEmbedder = fake
+    const pause = service.pauseAllProcessing()
+    await started.promise
+    const resume = service.resumeAllProcessing()
+    await Promise.resolve()
+    expect(service.processingStatus().paused).toBe(true)
+    stopping.resolve()
+    await Promise.all([pause, resume])
+    expect(service.processingStatus().paused).toBe(false)
+  })
+
+  it('disposes the embedding pool on pause and rebuilds it on resume', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-pause-model-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+    await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
+    const service = await mountService({
+      embeddingProvider: 'local',
+      localEmbeddingDevice: 'auto',
+      localEmbeddingLanes: 'cpu:1',
+      ovModelDir: dir,
+      ovPython: process.execPath,
+    })
+    expect(service.processingStatus().embedding.workers).toBe(true)
+    const fake = { dispose: vi.fn(async () => {}), status: () => ({}), embed: async () => [] }
+    ;(service as unknown as { localEmbedder: unknown }).localEmbedder = fake
+    const paused = await service.pauseAllProcessing()
+    expect(paused.disposedEmbedder).toBe(true)
+    expect(fake.dispose).toHaveBeenCalledTimes(1)
+    expect(service.processingStatus().embedding.workers).toBe(false)
+
+    const resumed = await service.resumeAllProcessing()
+    expect(resumed.embedderRestored).toBe(true)
+    expect(service.processingStatus().embedding.workers).toBe(true)
+  })
+})
+
+describe('processing pause (HTTP)', () => {
+  it('requires the panel header for pause/resume mutations in trusted-local mode', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'http' })
+    const root = await startServer(service)
+
+    expect((await call(root, 'GET', '/processing')).body.value).toMatchObject({ paused: false })
+    const unguarded = await call(root, 'POST', '/processing/pause', { panel: false })
+    expect(unguarded.status).toBe(403)
+    expect(unguarded.body.error?.message).toContain('knowledge panel')
+    const guarded = await call(root, 'POST', '/processing/pause')
+    expect(guarded.status).toBe(200)
+    expect(guarded.body.value).toMatchObject({ paused: true })
+
+    const upload = await call(root, 'POST', `/bases/${base.id}/documents`, { body: { title: 'blocked', content: 'blocked' } })
+    expect(upload.status).toBe(409)
+    expect(upload.body.error?.code).toBe('processing_paused')
+
+    const resumed = await call(root, 'POST', '/processing/resume')
+    expect(resumed.status).toBe(200)
+    expect(resumed.body.value).toMatchObject({ paused: false })
+  })
+
+  it('requires the settings permission and returns 409 for paused imports', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-pause-auth-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+    const users = join(dir, 'users.json')
+    const policy = join(dir, 'policy.json')
+    await writeFile(users, JSON.stringify({
+      users: {
+        admin: { password: 'admin-pw', groups: ['KB-Admins'], paths: ['**'] },
+        reader: { password: 'reader-pw', groups: ['KB-Readers', 'KB-Policy'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policy, JSON.stringify({
+      read: ['KB-Readers'], settings: ['KB-Admins'], sync: ['KB-Admins'], models: ['KB-Admins'], policy: ['KB-Admins', 'KB-Policy'],
+    }))
+    const service = await mountService({ authMode: 'ad', adBackend: 'mock', adMockFile: users, adGroupPolicyFile: policy })
+    const base = await service.createBase({ name: 'auth' })
+    const root = await startServer(service)
+
+    const readerLogin = await call(root, 'POST', '/auth/login', { body: { username: 'reader', password: 'reader-pw' } })
+    expect(readerLogin.status).toBe(200)
+    expect(readerLogin.body.value).toMatchObject({ canConfigure: false })
+    const readerCookie = cookieOf(readerLogin.headers)
+    expect((await call(root, 'GET', '/processing', { cookie: readerCookie })).status).toBe(403)
+    const diagnostic = vi.spyOn(service, 'embeddingStatus').mockReturnValue({
+      configured: 'auto', modelDir: '/secret/model',
+      lanes: [{ device: 'GPU.1', backend: 'cuda', enabled: true, qualified: true, calibrated: true,
+        pending: 0, completed: 0, texts: 0, textsPerSecond: 0, modelDir: '/secret/fallback', lastError: '/secret/trace', blockedReason: '/secret/probe' }],
+    })
+    const reader = await call(root, 'GET', '/embeddings/status', { cookie: readerCookie })
+    expect(reader.status).toBe(200)
+    expect(JSON.stringify(reader.body.value)).not.toContain('/secret')
+    diagnostic.mockRestore()
+    expect((await call(root, 'POST', '/processing/pause', { cookie: readerCookie })).status).toBe(403)
+
+    const adminLogin = await call(root, 'POST', '/auth/login', { body: { username: 'admin', password: 'admin-pw' } })
+    expect(adminLogin.status).toBe(200)
+    const adminCookie = cookieOf(adminLogin.headers)
+    expect((await call(root, 'GET', '/processing', { cookie: adminCookie })).status).toBe(200)
+    expect((await call(root, 'POST', '/processing/pause', { cookie: adminCookie })).status).toBe(200)
+    const upload = await call(root, 'POST', `/bases/${base.id}/documents`, {
+      cookie: adminCookie,
+      body: { title: 'blocked', content: 'blocked' },
+    })
+    expect(upload.status).toBe(409)
+    expect(upload.body.error?.code).toBe('processing_paused')
+    expect((await call(root, 'POST', '/processing/resume', { cookie: adminCookie })).status).toBe(200)
+  })
+})
