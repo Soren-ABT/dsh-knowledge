@@ -22,6 +22,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { ArtifactRepository } from './artifacts.js'
 import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
@@ -366,6 +367,7 @@ export interface Store {
   readonly retrievalLane?: RetrievalLane
   /** Original source bytes of uploaded documents (absent on in-memory stores). */
   readonly materialDirectory?: string
+  readonly artifactRepository?: ArtifactRepository
   readonly startupGuard?: string
   readonly raw?: RawFileStore
   /**
@@ -543,6 +545,7 @@ class DomainStore implements Store {
     private readonly chunkDb: ChunkDatabase,
     private readonly rawStore: RawFileStorage,
     readonly materialDirectory: string,
+    readonly artifactRepository = new ArtifactRepository(join(materialDirectory, 'knowledge-artifacts')),
   ) {}
 
   private get bases() {
@@ -665,6 +668,13 @@ class DomainStore implements Store {
     await this.removeDocumentsByBase(id)
     await this.chunkDb.deleteChunksByBase(id)
     this.chunkDb.clearBaseGenerations(id)
+    // The same repository also owns ongoing saves. Keep the removal intent
+    // until both kinds of private material are gone, including after a crash.
+    const cleanup = await Promise.allSettled([this.rawStore.deleteBase(id), this.artifactRepository.deleteBase(id)])
+    if (cleanup.some(result => result.status === 'rejected')) {
+      console.warn('dsh-knowledge: private file cleanup for a deleted base will retry on the next startup')
+      return
+    }
     this.chunkDb.forgetBaseRemoval(id)
   }
 

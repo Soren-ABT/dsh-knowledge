@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { FakeTable } from './helpers/memory-kv-table.js'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
+import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
 import { openStore } from '../src/knowledge/store.js'
 import type { StorageDomainFacility } from '../src/knowledge/store.js'
 import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument } from '../src/knowledge/types.js'
@@ -147,6 +148,30 @@ describe('startup recovery never resumes documents of a removed base', () => {
       expect(store.listChunks('gone')).toEqual([])
       expect(store.listChunks('kept')).toHaveLength(1)
       expect(store.getDocument('kept')).toBeDefined()
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it.each(['raw', 'artifacts'])('retries interrupted %s cleanup on restart before retiring deletion intent', async target => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-delete-material-')), domain = fakeDomain()
+    let store = await domainStore(dir, domain)
+    try {
+      const saved = new Map<string, string>()
+      for (const id of ['gone', 'kept']) {
+        await store.putBase(base(id))
+        const rawFilePath = await store.raw!.write(id, id, '.txt', Buffer.from('private'))
+        const info = await store.artifactRepository!.save(id, id, parsedTextDocument('private', Buffer.from('private'), 'builtin', 'options'))
+        saved.set(id, join(dir, 'knowledge-artifacts', info.artifactId))
+        await store.putDocument(doc(id, id, { rawText: 'private', rawFilePath, processing: info }))
+      }
+      vi.spyOn(target === 'raw' ? store.raw! : store.artifactRepository!, 'deleteBase').mockRejectedValueOnce(new Error('busy'))
+      await store.deleteBase('gone')
+      expect((store as unknown as { chunkDb: ChunkDatabase }).chunkDb.baseRemovals()).toEqual(['gone'])
+      await store.close(); store = await domainStore(dir, domain)
+      expect((store as unknown as { chunkDb: ChunkDatabase }).chunkDb.baseRemovals()).toEqual([])
+      await expect(stat(saved.get('gone')!)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await store.raw!.read('gone/gone.txt')).toBeNull()
+      expect((await stat(saved.get('kept')!)).isDirectory()).toBe(true)
+      expect(await store.raw!.read('kept/kept.txt')).toBeTruthy()
     } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
   })
 

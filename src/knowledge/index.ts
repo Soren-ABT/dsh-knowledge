@@ -1277,7 +1277,7 @@ export class KnowledgeService extends Service {
     await this.initializeAuth()
     this.ctx.effect(() => () => this.authService.dispose(), 'knowledge: dispose auth sessions')
     if (store === undefined) { this.resolveStore(); return }
-    this.artifacts = new ArtifactRepository(store.raw !== undefined
+    this.artifacts = store.artifactRepository ?? new ArtifactRepository(store.raw !== undefined
       ? join(store.materialDirectory ?? dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
       : undefined)
     // Legacy libraries predate the default-import flag. Adopt the only base so
@@ -2511,20 +2511,12 @@ export class KnowledgeService extends Service {
     // paid for to the account ledgers so a later import is not rejected by a
     // stale total. Unmarked rows intentionally credit nothing.
     await this.applyQuotaCredits(credits)
-    try {
+    // Durable stores coordinate the SQLite and material cleanup against a
+    // single removal record. Memory-only hosts have no restart journal.
+    if (!store.artifactRepository) {
       await store.deleteChunksByBase(id)
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: could not remove chunks for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    try {
       await store.raw?.deleteBase(id)
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: could not remove raw files for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    try {
       await this.artifacts.deleteBase(id)
-    } catch (error) {
-      this.ctx.logger.warn(`knowledge: could not remove artifacts for deleted base ${id}: ${error instanceof Error ? error.message : String(error)}`)
     }
     this.endDelegatedWork(id)
     this.access.clear()
