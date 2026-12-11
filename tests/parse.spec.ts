@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
-function makePdf(text: string, scan: boolean | string = false, imageSize = 0, repeats = 1, decoration = ''): Buffer {
+function makePdf(text: string, scan: boolean | string = false, imageSize = 0, repeats = 1, decoration = '', whiteBackground = false): Buffer {
   const objects: string[] = []
   const add = (body: string): number => {
     objects.push(body)
@@ -16,7 +16,7 @@ function makePdf(text: string, scan: boolean | string = false, imageSize = 0, re
   add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> ${imageSize ? '/XObject << /Im 6 0 R >>' : ''} >> >>`)
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
-  if (imageSize) add('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream')
+  if (imageSize) add('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 3 >>\nstream\n' + (whiteBackground ? 'FF>' : '30>') + '\nendstream')
   if (scan) {
     const raster = scan === 'white raster' || scan === 'ink raster'
     const image = raster ? 'q 120 0 0 160 0 0 cm /Separator Do Q' : typeof scan === 'string' ? scan : '12 20 60 60 re f'
@@ -113,6 +113,10 @@ describe('parseDocumentBuffer — PDF', () => {
     const pdf = makePdf('Hello PDF World')
     const text = await parseDocumentBuffer(pdf, 'doc.pdf', 'application/pdf')
     expect(text).toContain('Hello PDF World')
+  })
+
+  it('keeps a short native text page on a proven white raster without OCR', async () => {
+    await expect(parseDocumentBuffer(makePdf('Paid in full', false, 790, 1, '', true), 'receipt.pdf')).resolves.toContain('Paid in full')
   })
 
   it('distinguishes page-sized raster under dense watermark text from a logo on native text', async () => {

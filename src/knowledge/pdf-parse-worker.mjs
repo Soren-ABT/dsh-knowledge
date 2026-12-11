@@ -119,20 +119,23 @@ function vectorInk(bounds, text) {
 // Only certify a blank raster after inspecting its full samples. A small
 // grayscale render cheaply rejects ordinary scans. A mark too fine for that
 // thumbnail still prevents the full-size image from being certified blank.
-function blankRasterPage(lib, page, denseNative = false) {
+function blankRasterPage(lib, page, denseNative = false, hasNative = false) {
   const [l,t,r,b] = page.getBounds()
   const scale = 192 / Math.max(r-l,b-t)
   if (!Number.isFinite(scale) || scale <= 0) return false
   let thumb, device
   try {
-    if (!denseNative) {
+    if (!hasNative) {
       thumb = page.toPixmap(lib.Matrix.scale(scale, scale), lib.ColorSpace.DeviceGray, false)
       if (!thumb.getPixels().every(sample => sample === 255)) return false
     }
-    let remaining = 64 * 1024 * 1024, proved = true, seen = false
+    let remaining = 64 * 1024 * 1024, proved = true, seen = false, colored = false
     device = new lib.Device({
       fillImage(image, _ctm, alpha) {
         if (!proved || !(alpha > 0)) return
+        const mask = image.getMask()
+        if (mask) { mask.destroy(); proved = false; return }
+        if (image.getImageMask()) { proved = false; return }
         const samples = image.getWidth() * image.getHeight() * image.getNumberOfComponents()
         if (!(samples > 0 && samples <= remaining)) { proved = false; return }
         remaining -= samples
@@ -143,12 +146,23 @@ function blankRasterPage(lib, page, denseNative = false) {
             seen = true
             const bytes = pixmap.getPixels()
             const channels = pixmap.getNumberOfComponents()
+            const tinted = bytes.subarray(0, channels).some(sample => sample !== 255)
+            // Several separately positioned solids or a clipping mask can
+            // paint a readable pattern even when every image is one color.
+            if (denseNative && tinted && colored) { proved = false; return }
+            colored ||= tinted
             if ((!space?.isGray() && !space?.isRGB()) || channels <= 0
               || !bytes.every((sample, i) => sample === (denseNative ? bytes[i % channels] : 255))) proved = false
           } finally { space?.destroy() }
         } finally { pixmap.destroy() }
       },
       fillImageMask() { proved = false },
+      clipImageMask() { proved = false },
+      beginMask() { proved = false },
+      clipPath() { if (denseNative) proved = false },
+      clipText() { if (denseNative) proved = false },
+      clipStrokePath() { if (denseNative) proved = false },
+      clipStrokeText() { if (denseNative) proved = false },
     })
     page.run(device, lib.Matrix.identity)
     device.close()
@@ -180,7 +194,7 @@ async function inspectPages(data) {
           ...drawings?.fields,
         })
         try { page.run(device, lib.Matrix.identity); device.close() } finally { device.destroy() }
-        const scan = !!drawings?.requiresOcr() || (coverage.requiresOcr(text) && ((!!text && sparseNative(text)) || !blankRasterPage(lib, page, !!text)))
+        const scan = !!drawings?.requiresOcr() || (coverage.requiresOcr(text) && !blankRasterPage(lib, page, !!text && !sparseNative(text), !!text))
         if (scan) scanned.push(i)
         pages.push({ text, scan })
       } finally { page.destroy() }

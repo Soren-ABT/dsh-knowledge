@@ -78,6 +78,7 @@ export function sharedCellStrings(xml: string): string[] {
 export function worksheetText(xml: string, strings: string[], limit: number): string {
   const lines: string[] = []
   let cells: string[] = [], column = 0, type = '', value = '', capture = false, inCell = false, used = 0, row = 0
+  let formula = '', inFormula = false, phonetic = false
   // Account for each cell and separator before expanding it into a row.
   const reserve = (length: number) => {
     if (length > limit - used) throw new Error('Spreadsheet exceeds the text limit')
@@ -102,19 +103,27 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
         }
         if (column < cells.length || column >= 16384) throw new Error('Invalid spreadsheet column')
         reserve(column - Math.max(0, cells.length - 1))
-        type = attrs.t ?? ''; value = ''; inCell = true
+        type = attrs.t ?? ''; value = ''; formula = ''; inFormula = false; phonetic = false; inCell = true
       }
-      if (inCell && (name === 'v' || name === 't' && type === 'inlineStr')) capture = true
+      if (inCell && name === 'f') inFormula = true
+      if (inCell && name === 'rPh') phonetic = true
+      if (inCell && (name === 'v' || name === 't' && type === 'inlineStr' && !phonetic)) capture = true
     },
     text(part) {
+      if (inFormula) {
+        if (part.length > limit - formula.length) throw new Error('Spreadsheet exceeds the text limit')
+        formula += part
+      }
       if (!capture) return
       if (type !== 's' && part.length > limit - used - value.length) throw new Error('Spreadsheet exceeds the text limit')
       value += part
     },
     close(name) {
       if (name === 'v' || name === 't') capture = false
+      if (name === 'f') inFormula = false
+      if (name === 'rPh') phonetic = false
       if (name === 'c') {
-        const cell = type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
+        const cell = value === '' && formula ? '=' + formula : type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
         reserve(cell.length)
         cells[column] = cell
         inCell = false

@@ -12,6 +12,11 @@ describe('document reading order', () => {
       [root + '/' + first]: '', [root + '/' + last]: '' }
     expect(await officeOrder(archive(files), slides)).toEqual([root + '/' + first, root + '/' + last])
   })
+  it('preserves unevaluated formulas and excludes inline phonetic annotations', () => {
+    const xml = '<worksheet><row r="1"><c><f>SUM(A2:A4)</f></c><c><f>A1+1</f><v>8</v></c><c t="inlineStr"><is><t>東京</t><rPh><t>とうきょう</t></rPh></is></c></row></worksheet>'
+    expect(worksheetText(xml, [], 100)).toBe('=SUM(A2:A4)\t8\t東京')
+  })
+
   it('reads text runs and distinct paragraphs in a slide table', () => {
     expect(presentationText('<a:tbl><a:tc><a:p><a:t>First</a:t><a:t> cell</a:t></a:p></a:tc><a:tc><a:p><a:t>Next</a:t></a:p></a:tc></a:tbl>')).toBe('First cell\nNext')
   })
