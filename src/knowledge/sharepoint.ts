@@ -133,6 +133,7 @@ export interface SharePointSyncOutcome extends SharePointSyncResult {
 
 /** A discarded cursor is only actionable when it came from a delta page. */
 export class GraphDeltaExpired extends Error {}
+class GraphFileTooLarge extends Error {}
 class GraphHttpError extends Error {
   constructor(readonly status: number) { super(`Graph request failed (${status})`) }
 }
@@ -254,7 +255,7 @@ export class GraphClient {
       throw new Error(`SharePoint download failed (${response.status})`)
     }
     return readResponseBytes(response, SHAREPOINT_MAX_FILE_BYTES, combined, () =>
-      new Error(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`))
+      new GraphFileTooLarge(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`))
   }
 
   /** Resolve a stable identity once per sync. Do not infer membership from
@@ -273,6 +274,7 @@ export class GraphClient {
     })
     if (this.sidLookups.size >= 4096) this.sidLookups.delete(this.sidLookups.keys().next().value!)
     this.sidLookups.set(key, lookup)
+    void lookup.catch(() => { if (this.sidLookups.get(key) === lookup) this.sidLookups.delete(key) })
     return lookup
   }
 
@@ -497,44 +499,32 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       await options.checkpoint?.()
       itemsSeen += 1
       const relPath = sharePointRelPath(item)
-      if (item.deleted !== undefined) {
-        if (relPath === undefined && item.id === '') continue
-        const existing = await host.findDocument(baseId, source.driveId, item.id, relPath ?? '')
-        if (existing !== undefined) {
-          try {
-            await host.remove(baseId, existing.id)
-            deleted += 1
-            report.push({ path: relPath ?? item.id, action: 'deleted', documentId: existing.id })
-          } catch (error) {
-            await host.restrict?.(source.driveId, item.id)
-            failed += 1
-            report.push({ path: relPath ?? item.id, action: 'failed', error: errorMessage(error) })
-          }
-        }
-        continue
-      }
-      if (item.folder !== undefined) continue
-      if (item.file === undefined || item.name === undefined || item.name === '') continue
-      if (!isSupportedSharePointFile(item.name)) {
-        const existing = await host.findDocument(baseId, source.driveId, item.id, relPath ?? '')
-        if (existing) {
-          try {
+      const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
+      if (item.folder !== undefined && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
+      const itemPath = relPath ?? item.name ?? item.id
+      const withdraw = async (reason?: string) => {
+        try {
+          const existing = await host.findDocument(baseId, source.driveId, item.id, relPath ?? '')
+          if (existing) {
             await host.remove(baseId, existing.id)
             deleted++
-            report.push({ path: relPath ?? item.name, action: 'deleted', documentId: existing.id })
-          } catch (error) {
-            await host.restrict?.(source.driveId, item.id)
-            failed++
-            report.push({ path: relPath ?? item.name, action: 'failed', error: errorMessage(error) })
-          }
+            report.push({ path: itemPath, action: 'deleted', documentId: existing.id, ...(reason && { reason }) })
+          } else if (reason) report.push({ path: itemPath, action: 'skipped', reason })
+          return !!existing
+        } catch (error) {
+          await host.restrict?.(source.driveId, item.id)
+          failed++
+          report.push({ path: itemPath, action: 'failed', error: errorMessage(error) })
+          return true
         }
+      }
+      if (item.deleted !== undefined) {
+        if (item.id && !await withdraw() && incremental) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
         continue
       }
-      const itemPath = relPath ?? item.name
-      if (item.size !== undefined && item.size > maxFileBytes) {
-        await host.restrict?.(source.driveId, item.id)
-        failed += 1
-        report.push({ path: itemPath, action: 'failed', error: `file exceeds the ${maxFileBytes} byte sync limit` })
+      if (item.folder !== undefined || !item.file || !item.name) continue
+      if (!isSupportedSharePointFile(item.name)) {
+        await withdraw('Unsupported file type')
         continue
       }
       try {
@@ -542,9 +532,13 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         // to the current drive item, never to the event's stale name or path.
         const itemUrl = `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(item.id)}?$select=id,name,eTag,file,size,parentReference`
         const current = await client.get<GraphDriveItem>(itemUrl, signal)
-        if (current.id !== item.id || !current.file || !current.name || !isSupportedSharePointFile(current.name)
-          || typeof current.eTag !== 'string' || !current.eTag.trim() || (current.size ?? 0) > maxFileBytes) {
+        if (current.id !== item.id || !current.file || !current.name
+          || typeof current.eTag !== 'string' || !current.eTag.trim()) {
           throw new Error('SharePoint item is unavailable or has no verifiable version')
+        }
+        if (!isSupportedSharePointFile(current.name) || (current.size ?? 0) > maxFileBytes) {
+          await withdraw(!isSupportedSharePointFile(current.name) ? 'Unsupported file type' : `File exceeds the ${maxFileBytes} byte sync limit`)
+          continue
         }
         const refreshGrant = async () => {
           await options.checkpoint?.()
@@ -560,9 +554,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         await options.checkpoint?.()
         const bytes = await client.downloadItem(source.driveId, item.id, signal)
         if (bytes.byteLength > maxFileBytes) {
-          await host.restrict?.(source.driveId, item.id)
-          failed += 1
-          report.push({ path: itemPath, action: 'failed', error: `file exceeds the ${maxFileBytes} byte sync limit` })
+          await withdraw(`File exceeds the ${maxFileBytes} byte sync limit`)
           continue
         }
         const acl = await refreshGrant()
@@ -584,6 +576,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         else unchanged += 1
         report.push({ path: itemPath, action: result.action, documentId: result.documentId })
       } catch (error) {
+        if (error instanceof GraphFileTooLarge) { await withdraw(error.message); continue }
         await host.restrict?.(source.driveId, item.id)
         failed += 1
         report.push({ path: itemPath, action: 'failed', error: errorMessage(error) })

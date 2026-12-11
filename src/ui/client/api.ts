@@ -76,7 +76,8 @@ export interface SharePointSource {
 
 export interface SharePointSyncItem {
   path: string
-  action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'failed'
+  action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'skipped' | 'failed'
+  readonly reason?: string
   documentId?: string
   error?: string
 }

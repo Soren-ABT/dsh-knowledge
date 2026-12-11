@@ -474,6 +474,25 @@ describe('SharePoint Graph ingestion', () => {
 })
 
 describe('SharePoint Graph vocabulary', () => {
+  it('advances past permanently oversized files only after withdrawing the old publication', async () => {
+    const large = { id: 'large', name: 'big.md', file: {}, size: 1000, eTag: 'v1' }
+    const page = { value: [large], deltaLink: 'https://graph.test/v1.0/next' }
+    const source = { target: 'drive', driveId: 'd', reconciliation: 'current-scan' }
+    const client = { get: vi.fn(async (url: string) => url.includes('/items/') ? large : page), downloadItem: vi.fn() } as unknown as GraphClient
+    const remove = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Busy'))
+    const host = { findDocument: vi.fn(async () => ({ id: 'old' })), remove, restrict: vi.fn() } as unknown as SharePointSyncHost
+    const sync = () => syncSharePoint({ baseId: 'b', source, client, host, maxFileBytes: 100 })
+    expect(await sync()).toMatchObject({ deleted: 1, failed: 0, deltaCommitted: true })
+    expect(await sync()).toMatchObject({ deleted: 0, failed: 1, deltaCommitted: false })
+    expect(host.restrict).toHaveBeenCalledWith('d', 'large')
+    expect(client.downloadItem).not.toHaveBeenCalled()
+  })
+
+  it('requests a fresh enumeration after a folder-only incremental event', async () => {
+    const client = { get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
+    await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)
+  })
+
   it('restricts access and replays a delta if the download and grant span versions', async () => {
     const item = { id: 'a', name: 'file.md', file: {}, eTag: 'v1' }
     const client = {
@@ -544,6 +563,20 @@ describe('SharePoint Graph vocabulary', () => {
       },
     )
     await expect(client.downloadItem('drive', 'item')).rejects.toThrow(/exceeds the 50 MB limit/)
+  })
+
+  it('retries a transient directory identity lookup on the next permission snapshot', async () => {
+    const id = '11111111-1111-1111-1111-111111111111', root = 'https://graph.test/v1.0'
+    let tries = 0
+    const client = new GraphClient({ tenantId: 'test', clientId: 'test', clientSecret: 'fixture', baseUrl: root, resolveDirectorySids: true }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      if (url.endsWith('/permissions')) return Response.json({ value: [{ roles: ['read'], grantedToV2: { user: { id } } }] })
+      return ++tries === 1 ? new Response(null, { status: 503 }) : Response.json({ id, onPremisesSecurityIdentifier: 'S-1-5-21-100-200-300-1002' })
+    })
+    await expect(client.permissions('drive', 'one')).rejects.toThrow()
+    expect((await client.permissions('drive', 'two')).some(entry => entry.principal.includes('S-1-5-21'))).toBe(true)
+    expect(tries).toBe(2)
   })
 
   it('joins paged user and nested group grants by stable SID across different UPN suffixes', async () => {

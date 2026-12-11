@@ -125,7 +125,8 @@ export interface SharePointResolvedDrive {
 export interface SharePointSyncItem {
   /** Drive-relative path of the item (name only when the parent is unknown). */
   readonly path: string
-  readonly action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'failed'
+  readonly action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'skipped' | 'failed'
+  readonly reason?: string
   readonly documentId?: string
   readonly error?: string
 }
