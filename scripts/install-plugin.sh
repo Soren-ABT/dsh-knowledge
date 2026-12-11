@@ -84,7 +84,14 @@ bundles.add('@deepseek-ai/dsh-base')
 bundles.add('@deepseek-ai/dsh-web-app')
 bundles.add('dsh-knowledge')
 pkg.dsh.profile.bundles = [...bundles]
-fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n')
+const temp = file + '.' + require('node:crypto').randomUUID() + '.tmp'
+const mode = fs.statSync(file).mode & 0o777
+const fd = fs.openSync(temp, 'wx', mode)
+try {
+  try { fs.writeFileSync(fd, JSON.stringify(pkg, null, 2) + '\n'); fs.fsyncSync(fd) }
+  finally { fs.closeSync(fd) }
+  fs.renameSync(temp, file)
+} finally { fs.rmSync(temp, { force: true }) }
 JS
 fi
 

@@ -28,6 +28,24 @@ import json
 import os
 import sys
 
+# Pin before importing libraries which may create thread pools. taskset is
+# optional on Linux, and containers can impose a narrower allowed CPU set.
+affinity = os.environ.get('DSH_KNOWLEDGE_CPU_AFFINITY')
+if affinity and len(sys.argv) > 2 and sys.argv[2].lower() == 'cpu' and hasattr(os, 'sched_setaffinity'):
+    requested = set()
+    for item in affinity.split(','):
+        begin, sep, end = item.partition('-')
+        start = int(begin)
+        stop = int(end) if sep else start
+        if start < 0 or stop < start or stop > 65535:
+            raise ValueError('Invalid CPU affinity')
+        requested.update(range(start, stop + 1))
+    if not requested or not requested.issubset(os.sched_getaffinity(0)):
+        raise ValueError('Requested embedding cores are unavailable')
+    os.sched_setaffinity(0, requested)
+    if os.sched_getaffinity(0) != requested:
+        raise RuntimeError('Could not reserve the configured CPU cores')
+
 import numpy as np
 import openvino as ov
 from transformers import AutoTokenizer

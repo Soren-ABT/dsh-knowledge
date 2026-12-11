@@ -83,7 +83,9 @@ export class IgpuEmbedder {
       // real cause there, and a bare "worker exited" hides an unsupported
       // device/op from the lane status and the operator log.
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: this.options.env ?? process.env,
+      env: this.options.affinity && process.platform === 'linux'
+        ? { ...(this.options.env ?? process.env), DSH_KNOWLEDGE_CPU_AFFINITY: this.options.affinity }
+        : this.options.env ?? process.env,
     })
     if (child.stdout === null || child.stdin === null) throw new Error('iGPU worker stdio unavailable')
     let stderr = ''
