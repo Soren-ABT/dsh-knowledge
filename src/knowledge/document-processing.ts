@@ -77,15 +77,16 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
     await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
   }
+  const resumeJobId = matching?.state === 'running' ? matching.progress.jobId : undefined
   let job: ProcessingJobRecord = {
     version: 1, baseId, documentId, sourceHash, fingerprint, state: 'running',
-    progress: { stage: 'checking' }, updatedAt: Date.now(),
+    progress: { stage: 'checking', ...(resumeJobId === undefined ? {} : { jobId: resumeJobId }) }, updatedAt: Date.now(),
     startupAttempts: input.resume ? (matching?.startupAttempts ?? 0) + 1 : 0,
   }
   await artifacts.saveJob(job)
   let progressWrite: Promise<void> = Promise.resolve()
   const progress = (value: ProcessingProgress): void => {
-    const retainedId = value.jobId ?? job.progress.jobId ?? matching?.progress.jobId
+    const retainedId = value.jobId ?? job.progress.jobId
     job = { ...job, progress: { ...value, ...(retainedId !== undefined ? { jobId: retainedId } : {}) }, updatedAt: Date.now() }
     // Keep the external id even after download/normalization stage events.
     const snapshot = job
@@ -108,7 +109,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
           timeoutMs: config.documentProcessingTimeoutMs ?? 1_800_000,
         }, {
           signal: input.signal, gate: input.gate, onProgress: progress,
-          ...(matching?.state === 'running' && matching.progress.jobId !== undefined ? { resumeJobId: matching.progress.jobId } : {}),
+          ...(resumeJobId !== undefined ? { resumeJobId } : {}),
         })
       } catch (error) {
         input.signal?.throwIfAborted()

@@ -32,6 +32,25 @@ describe('bounded automatic startup recovery (#37)', () => {
     expect(parse).not.toHaveBeenCalled()
   })
 
+  it('preserves a running remote job ID if recovery stops immediately after its first checkpoint', async () => {
+    const input = await interrupted(0)
+    const config = { ...input.config, documentProcessorProvider: 'mineru-local' } as KnowledgeConfig
+    const prior = (await input.artifacts.getJob('base', 'document'))!
+    await input.artifacts.saveJob({ ...prior, fingerprint: processorFingerprint(config), progress: { stage: 'parsing', jobId: 'known-local-job' } })
+    const save = input.artifacts.saveJob.bind(input.artifacts)
+    vi.spyOn(input.artifacts, 'saveJob').mockImplementation(async row => {
+      await save(row)
+      throw new Error('stopped after durable checkpoint')
+    })
+    for (const startupAttempts of [1, 2]) {
+      await expect(processDocumentFile({ ...input, config, resume: true })).rejects.toThrow('stopped after durable checkpoint')
+      expect(await input.artifacts.getJob('base', 'document')).toMatchObject({
+        state: 'running', startupAttempts, progress: { stage: 'checking', jobId: 'known-local-job' },
+      })
+    }
+    expect(parse).not.toHaveBeenCalled()
+  })
+
   it('persists the next attempt before invoking a potentially crashing parser', async () => {
     const input = await interrupted(2)
     parse.mockImplementationOnce(async () => {
