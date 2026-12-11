@@ -16,6 +16,18 @@ describe('document reading order', () => {
       [root + '/' + first]: '', [root + '/' + last]: '' }
     expect(await officeOrder(archive(files), slides)).toEqual([root + '/' + first, root + '/' + last])
   })
+  it.each(['xlsx', 'pptx'])('follows a relocated %s main part and its own relationship order', async ext => {
+    const slides = ext === 'pptx', zip = new JSZip(), r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    zip.file('_rels/.rels', `<Relationships><Relationship Type="${r}/officeDocument" Target="/alternate/catalog.xml" Id="main"/></Relationships>`)
+    zip.file('alternate/catalog.xml', slides
+      ? `<presentation xmlns:r="${r}"><sldIdLst><sldId r:id="b"/><sldId r:id="a"/></sldIdLst></presentation>`
+      : `<workbook xmlns:r="${r}"><sheets><sheet r:id="b"/><sheet r:id="a"/></sheets></workbook>`)
+    zip.file('alternate/_rels/catalog.xml.rels', '<Relationships><Relationship Id="a" Target="../parts/apple.xml"/><Relationship Id="b" Target="../parts/berry.xml"/></Relationships>')
+    for (const word of ['apple', 'berry']) zip.file('parts/' + word + '.xml', slides
+      ? `<sld><p><t>${word}</t></p></sld>` : `<worksheet><row><c t="inlineStr"><is><t>${word}</t></is></c></row></worksheet>`)
+    expect(await parseDocumentBuffer(await zip.generateAsync({ type: 'nodebuffer' }), 'relocated.' + ext)).toBe('berry\n\napple')
+  })
+
   it('retains uncached shared formulas, mixed references, cached results and unresolved cells', () => {
     const xml = '<row r="2"><c r="B2"><f t="shared" si="0" ref="B2:C4">SUM(A2,$A2,A$2,$A$2)+LOG10(10)&amp;"A2"</f></c>'
       + '<c r="C2"><f t="shared" si="0"/></c></row><row r="3"><c r="B3"><f t="shared" si="0"/></c>'

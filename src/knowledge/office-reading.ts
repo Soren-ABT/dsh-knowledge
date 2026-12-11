@@ -29,8 +29,22 @@ function orderedNames(zip: Archive, match: RegExp) {
 }
 
 export async function officeOrder(zip: Archive, slides: boolean, sharedPart?: (path: string) => void): Promise<string[]> {
-  const main = slides ? 'ppt/presentation.xml' : 'xl/workbook.xml'
+  let main = slides ? 'ppt/presentation.xml' : 'xl/workbook.xml'
+  const packageRelationships = '_rels/.rels'
+  if (has(zip, packageRelationships)) {
+    let selected: string | undefined
+    readXml(await zip.files[packageRelationships]!.async('string'), { open(name, attrs) {
+      if (name !== 'Relationship' || !['http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument',
+        'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'].includes(attrs.Type ?? '')) return
+      const target = attrs.TargetMode !== 'External' && attrs.Target && internal('', attrs.Target)
+      if (selected || !target || !has(zip, target)) throw new Error('Invalid Office main part relationship')
+      selected = target
+    } })
+    if (!selected) throw new Error('Office main part relationship is missing')
+    main = selected
+  }
   const rels = posix.join(posix.dirname(main), '_rels', posix.basename(main) + '.rels')
+  if (has(zip, packageRelationships) && !has(zip, rels)) throw new Error('Office main part relationships are missing')
   if (!has(zip, main) || !has(zip, rels)) return orderedNames(zip, slides ? /^ppt\/slides\/slide\d+\.xml$/ : /^xl\/worksheets\/sheet\d+\.xml$/)
   const [book, relationships] = await Promise.all([zip.files[main]!.async('string'), zip.files[rels]!.async('string')])
   const targets = new Map<string, string>()
