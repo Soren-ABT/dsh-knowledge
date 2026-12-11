@@ -335,6 +335,52 @@ describe('ChunkDatabase document scope', () => {
   })
 })
 
+describe('bounded legacy upgrades', () => {
+  it('resumes completed hash batches and bundle transactions after an interrupted upgrade', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kb-legacy-upgrade-'))
+    try {
+      const path = join(root, 'chunks.sqlite')
+      const seed = new ChunkDatabase(path)
+      seed.putChunks(Array.from({ length: 700 }, (_, n) => ({ id: 'c' + String(n).padStart(4, '0'), docId: 'seed', baseId: 'base',
+        index: n, text: 'retained passage ' + n, embedding: [1, 0], embeddingModel: 'fixture' })))
+      seed.close()
+      const edit = (work: (db: DatabaseSync) => void) => { const db = new DatabaseSync(path); try { work(db) } finally { db.close() } }
+      edit(db => {
+        db.exec("UPDATE chunk SET embedding_text_hash = NULL; CREATE TRIGGER pause_hash BEFORE UPDATE OF embedding_text_hash ON chunk WHEN OLD.chunk_id = 'c0300' BEGIN SELECT RAISE(ABORT, 'fixture interrupted'); END")
+        db.exec('CREATE TABLE chunk_bundles(doc_id TEXT PRIMARY KEY, base_id TEXT NOT NULL, chunks_json TEXT NOT NULL)')
+        const add = db.prepare('INSERT INTO chunk_bundles VALUES (?, ?, ?)')
+        for (let n = 0; n < 80; n++) {
+          const docId = 'legacy' + String(n).padStart(2, '0')
+          const chunks = Array.from({ length: 8 }, (_, k) => ({ id: docId + '-' + k, docId, baseId: 'base', index: k,
+            text: 'legacy reference ' + n + ' ' + k, embedding: [0, 1], embeddingModel: 'fixture' }))
+          add.run(docId, 'base', JSON.stringify(chunks))
+        }
+        db.exec("CREATE TRIGGER pause_bundles BEFORE DELETE ON chunk_bundles WHEN OLD.doc_id = 'legacy20' BEGIN SELECT RAISE(ABORT, 'fixture interrupted'); END")
+      })
+      expect(() => new ChunkDatabase(path)).toThrow('fixture interrupted')
+      edit(db => {
+        expect(db.prepare('SELECT count(*) AS n FROM chunk WHERE embedding_text_hash IS NOT NULL').get()?.n).toBe(256)
+        db.exec('DROP TRIGGER pause_hash')
+      })
+      expect(() => new ChunkDatabase(path)).toThrow('fixture interrupted')
+      edit(db => {
+        expect(db.prepare('SELECT count(*) AS n FROM chunk_bundles').get()?.n).toBe(64)
+        db.exec('DROP TRIGGER pause_bundles')
+      })
+      const upgraded = new ChunkDatabase(path)
+      try {
+        expect(upgraded.size).toBe(1340)
+        expect(upgraded.getChunk('legacy79-7')?.embedding).toEqual([0, 1])
+        expect(upgraded.vectorProgress('base', ['seed'])).toEqual({ chunks: 700, vectors: 700 })
+      } finally { upgraded.close() }
+      edit(db => {
+        expect(db.prepare('SELECT count(*) AS n FROM chunk WHERE embedding_text_hash IS NULL').get()?.n).toBe(0)
+        expect(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'chunk_bundles'").get()).toBeUndefined()
+      })
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+})
+
 describe('ChunkDatabase FTS migration recovery', () => {
   it('rebuilds the trigram index when a previous migration was interrupted', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-fts-'))

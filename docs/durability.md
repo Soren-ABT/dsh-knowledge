@@ -137,3 +137,7 @@ when UTF-8 encoding of the stored text matches the recorded original digest.
 A successful fallback uses the source MIME type. Transformed HTML, legacy
 files without a digest, PDFs and Office originals can require re-import even
 if their extracted text is still searchable.
+
+### Upgrading a legacy chunk store
+
+At startup the plugin fills missing embedding text hashes in groups of up to 256 passages. An old document bundle is retired in the same database transaction that publishes its passages. Each batch commits independently. If the host stops during the upgrade, open the same profile again to resume. Keep the original backup until counts, search and citations have been checked. A large upgrade still takes time and needs disk space for its transaction log.

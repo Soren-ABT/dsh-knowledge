@@ -369,6 +369,15 @@ export class ChunkDatabase implements RetrievalLane {
     this.path = path
     this.reader = new LexicalReader(path)
     this.db = new DatabaseSync(path)
+    try { this.initialize() } catch (error) {
+      this.reader.close()
+      this.db.close()
+      throw error
+    }
+  }
+
+  private initialize(): void {
+    this.db.exec('PRAGMA busy_timeout = 5000')
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec('PRAGMA foreign_keys = OFF')
@@ -395,13 +404,6 @@ export class ChunkDatabase implements RetrievalLane {
       }
       return 1
     })
-    // Multiple connections can touch the store (a second plugin instance, a
-    // crashed-and-restarted host still holding the old file, the one-time
-    // migration path, or a concurrent checkpoint/VACUUM). SQLite's default
-    // busy_timeout is 0 — a write that meets another connection's lock fails
-    // instantly with SQLITE_BUSY ("database is locked") instead of waiting.
-    // 5s covers short read/write overlaps without hiding a real deadlock.
-    this.db.exec('PRAGMA busy_timeout = 5000')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS chunk (
         chunk_id TEXT PRIMARY KEY,
@@ -761,59 +763,64 @@ export class ChunkDatabase implements RetrievalLane {
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS chunk_emb_width_idx ON chunk(embedding_model) WHERE embedding IS NOT NULL')
     this.db.exec('CREATE INDEX IF NOT EXISTS chunk_emb_hash_idx ON chunk(embedding_text_hash, embedding_model)')
-    const missing = this.db.prepare(
-      'SELECT chunk_id, search_text FROM chunk WHERE embedding IS NOT NULL AND embedding_text_hash IS NULL',
-    ).all() as Array<{ chunk_id: string; search_text: string }>
-    if (missing.length === 0) return
+    // On a current store this partial index is empty. A completed batch removes
+    // its own entries, so reopening after an interruption resumes without a rescan.
+    this.db.exec('CREATE INDEX IF NOT EXISTS chunk_missing_emb_hash_idx ON chunk(chunk_id) WHERE embedding IS NOT NULL AND embedding_text_hash IS NULL')
+    const missing = this.db.prepare('SELECT chunk_id FROM chunk INDEXED BY chunk_missing_emb_hash_idx WHERE embedding IS NOT NULL AND embedding_text_hash IS NULL ORDER BY chunk_id LIMIT 256')
+    const source = this.db.prepare('SELECT search_text FROM chunk WHERE chunk_id = ?')
     const update = this.db.prepare('UPDATE chunk SET embedding_text_hash = ? WHERE chunk_id = ?')
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      for (const row of missing) update.run(hashEmbeddingText(row.search_text), row.chunk_id)
-      this.db.exec('COMMIT')
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
+    while (missing.get()) {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const keys = missing.all() as Array<{ chunk_id: string }>
+        for (const { chunk_id } of keys) {
+          const row = source.get(chunk_id) as { search_text: string }
+          update.run(hashEmbeddingText(row.search_text), chunk_id)
+        }
+        this.db.exec('COMMIT')
+      } catch (error) { this.db.exec('ROLLBACK'); throw error }
+      this.checkpoint()
     }
   }
 
-  /** One-time migration from the previous per-document bundle layout. */
+  /** Retire each legacy bundle in the transaction that publishes its rows.
+   * Only keys are batched. SQLite yields one JSON passage at a time, including
+   * for a large document. Older, already-published documents stay authoritative. */
   private migrateFromBundleLayout(): void {
-    const table = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'chunk_bundles'").get() as { name: string } | undefined
-    if (table === undefined) return
-    const count = (this.db.prepare('SELECT COUNT(*) AS c FROM chunk').get() as { c: number }).c
-    if (count === 0) {
-      const bundles = this.db.prepare('SELECT doc_id, chunks_json FROM chunk_bundles').all() as Array<{ doc_id: string; chunks_json: string }>
-      const insert = this.db.prepare(
-        'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
+    const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_bundles'")
+    if (!legacy.get()) return
+    const insert = this.db.prepare(
+      'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+    const current = this.db.prepare('SELECT 1 FROM chunk WHERE doc_id = ? LIMIT 1')
+    for (;;) {
       this.db.exec('BEGIN IMMEDIATE')
       try {
-        for (const row of bundles) {
-          const chunks = JSON.parse(row.chunks_json) as KnowledgeChunk[]
-          for (const chunk of chunks) {
-            const searchText = searchTextOf(chunk)
-            insert.run(
-              chunk.id,
-              chunk.docId,
-              chunk.baseId,
-              chunk.index,
-              chunk.text,
-              searchText,
-              chunk.heading ?? null,
-              chunk.context ?? null,
-              chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-              chunk.embeddingModel ?? null,
-              chunk.embedding !== undefined ? hashEmbeddingText(searchText) : null,
-            )
+        // Another opener can finish the last batch between write transactions.
+        if (!legacy.get()) { this.db.exec('COMMIT'); return }
+        const batch = this.db.prepare('SELECT doc_id, base_id FROM chunk_bundles ORDER BY doc_id LIMIT 16').all() as Array<{ doc_id: string; base_id: string }>
+        if (!batch.length) { this.db.exec('DROP TABLE chunk_bundles; COMMIT'); return }
+        const kind = this.db.prepare('SELECT json_type(chunks_json) AS kind FROM chunk_bundles WHERE doc_id = ?')
+        const entries = this.db.prepare('SELECT j.value FROM chunk_bundles b, json_each(b.chunks_json) AS j WHERE b.doc_id = ?')
+        const retire = this.db.prepare('DELETE FROM chunk_bundles WHERE doc_id = ?')
+        for (const { doc_id, base_id } of batch) {
+          if (!current.get(doc_id)) {
+            if (kind.get(doc_id)?.kind !== 'array') throw new Error('Invalid legacy document bundle')
+            for (const row of entries.iterate(doc_id)) {
+              const chunk = JSON.parse(String(row.value)) as KnowledgeChunk
+              if (chunk.docId !== doc_id || chunk.baseId !== base_id) throw new Error('Legacy passage does not belong to its document')
+              const searchText = searchTextOf(chunk)
+              insert.run(chunk.id, doc_id, base_id, chunk.index, chunk.text, searchText,
+                chunk.heading ?? null, chunk.context ?? null, chunk.embedding === undefined ? null : encodeEmbedding(chunk.embedding),
+                chunk.embeddingModel ?? null, chunk.embedding === undefined ? null : hashEmbeddingText(searchText))
+            }
           }
+          retire.run(doc_id)
         }
         this.db.exec('COMMIT')
-      } catch (error) {
-        this.db.exec('ROLLBACK')
-        throw error
-      }
+      } catch (error) { this.db.exec('ROLLBACK'); throw error }
+      this.checkpoint()
     }
-    this.db.exec('DROP TABLE IF EXISTS chunk_bundles')
   }
 
   get size(): number {
