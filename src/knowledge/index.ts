@@ -6265,17 +6265,24 @@ export class KnowledgeService extends Service {
     else this.activeRawReads = Math.max(0, this.activeRawReads - 1)
   }
 
-  async getDocumentPageImage(documentId: string, pageIndex: number): Promise<PdfPageImage | undefined> {
+  private assertCitationRevision(documentId: string, revision: string): void {
+    const current = this.requireStore().getDocument(documentId)
+    if (current === undefined) throw new NotFoundError('document not found')
+    if (citationRevision(current) !== revision) throw new ConflictError('This source changed. Reload the citation.')
+  }
+
+  async getDocumentPageImage(documentId: string, pageIndex: number, expectedRevision?: string): Promise<PdfPageImage | undefined> {
     const document = this.requireStore().getDocument(documentId)
     if (document === undefined) return undefined
-    const revision = document.processing?.revision ?? String(document.updatedAt)
-    // A repeated Prev/Next must not read or parse the PDF again. The requested
+    const revision = citationRevision(document)
+    if (expectedRevision !== undefined && expectedRevision !== revision) throw new ConflictError('This source changed. Reload the citation.')
+    // Revisiting a page must not read or parse the PDF again. The requested
     // index is safe to use as a fast key; an out-of-range page simply misses.
     const earlyKey = `${documentId}:${revision}:${pageIndex}`
     const early = this.citationPageImages.get(earlyKey)
     if (early !== undefined) { early.at = Date.now(); return early.image }
     // Read the PDF for this render but do not retain it: the rendered page
-    // cache makes Prev/Next cheap, and a large source PDF must not be pinned in
+    // cache makes scrolling cheap, and a large source PDF must not be pinned in
     // memory for every document the sidebar has viewed.
     await this.acquireRawRead()
     let raw: Awaited<ReturnType<KnowledgeService['getRawFile']>>
@@ -6289,11 +6296,16 @@ export class KnowledgeService extends Service {
       return undefined
     }
     if (!validPageIndex(pageIndex, pageCount)) return undefined
-    const key = `${documentId}:${revision}:${pageIndex}`
+    this.assertCitationRevision(documentId, revision)
+    const key = earlyKey
     const cached = this.citationPageImages.get(key)
     if (cached !== undefined) { cached.at = Date.now(); return cached.image }
     const pending = this.citationImagePending.get(key)
-    if (pending !== undefined) return pending
+    if (pending !== undefined) {
+      const image = await pending
+      this.assertCitationRevision(documentId, revision)
+      return image
+    }
     const work = (async (): Promise<PdfPageImage | undefined> => {
       try {
         return await renderPdfPage(raw.bytes, pageIndex)
@@ -6305,6 +6317,7 @@ export class KnowledgeService extends Service {
     this.citationImagePending.set(key, work)
     try {
       const image = await work
+      this.assertCitationRevision(documentId, revision)
       if (image !== undefined) {
         this.citationPageImages.set(key, { at: Date.now(), image })
         this.pruneCitationImages()
@@ -6329,6 +6342,7 @@ export class KnowledgeService extends Service {
     boxes: readonly CitationRect[]
     reason?: string
     imageUrl?: string
+    revision?: string
     source?: 'text' | 'ocr'
   }> {
     const document = this.requireStore().getDocument(documentId)
@@ -6350,7 +6364,8 @@ export class KnowledgeService extends Service {
         reason: 'The original file is not a PDF. The Markdown view highlights the cited passage.',
       }
     }
-    const revision = document.processing?.revision ?? String(document.updatedAt)
+    const revision = citationRevision(document)
+    this.assertCitationRevision(documentId, revision)
     const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
       const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
       const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
@@ -6476,8 +6491,10 @@ export class KnowledgeService extends Service {
       boxes,
       ...(reason === undefined ? {} : { reason }),
       ...(source === undefined ? {} : { source }),
-      imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}`,
+      revision,
+      imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}&revision=${revision}`,
     }
+    this.assertCitationRevision(documentId, revision)
     return result
   }
 
@@ -6513,7 +6530,7 @@ export class KnowledgeService extends Service {
     }
     const work = (async () => {
       try {
-        const image = await this.getDocumentPageImage(documentId, page)
+        const image = await this.getDocumentPageImage(documentId, page, revision)
         if (image === undefined) return undefined
         const ocr = await ocrPageWords(image.png, chunkText, languages, epoch)
         if (ocr === undefined) return undefined
@@ -8090,6 +8107,13 @@ function baseSourceLines(base: KnowledgeBase, documents: KnowledgeDocument[]): B
     if (lines.length >= MAX) break
   }
   return lines
+}
+
+// Bind all page, OCR and text windows to one publication. Legacy uploads may
+// lack a processing revision, and multiple replacements can share a timestamp.
+function citationRevision(doc: KnowledgeDocument): string {
+  return sha256(JSON.stringify([doc.id, doc.createdAt, doc.updatedAt, doc.rawFilePath, doc.sourceHash,
+    doc.processing?.revision, doc.contentHash ?? (doc.rawText === undefined ? null : sha256(doc.rawText))]))
 }
 
 function sha256(text: string): string {

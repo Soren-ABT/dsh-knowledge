@@ -219,12 +219,15 @@ interface CitationViewResponse {
   boxes: Array<{ x: number; y: number; w: number; h: number }>
   reason?: string
   imageUrl?: string
+  revision?: string
 }
 
 interface OriginalParams { href?: string; title?: string; chunkId?: string; page?: number }
 
 interface OriginalPageProps {
   docId: string
+  revision: string
+  onReload: () => void
   page: number
   active: boolean
   boxes: CitationViewResponse['boxes']
@@ -242,19 +245,27 @@ const NO_BOXES: CitationViewResponse['boxes'] = []
  * leaving the window change. The image reports its natural aspect ratio so a
  * mixed-size PDF does not stretch other pages to the cited page's dimensions.
  */
-const OriginalPage = React.memo(function OriginalPage({ docId, page, active, boxes, title, onRatio }: OriginalPageProps): React.ReactElement {
+const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, onReload, active, boxes, title, onRatio }: OriginalPageProps): React.ReactElement {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   return (
     <>
       <img
-        src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}`}
+        src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}&revision=${revision}`}
         alt={`Page ${page + 1} of ${title}`}
         loading="lazy"
+        onError={() => setStatus('error')}
         onLoad={event => {
           const image = event.currentTarget
-          if (image.naturalWidth > 0 && image.naturalHeight > 0) onRatio(page, image.naturalWidth / image.naturalHeight)
+          if (image.naturalWidth <= 0 || image.naturalHeight <= 0) { setStatus('error'); return }
+          onRatio(page, image.naturalWidth / image.naturalHeight)
+          setStatus('ready')
         }}
       />
-      {active && boxes.map((box, index) => (
+      {status === 'loading' && <span className="kb-original-placeholder">Loading page {page + 1}…</span>}
+      {status === 'error' && <div className="kb-original-placeholder" role="alert">
+        <span>Page {page + 1} is unavailable or has changed. <button type="button" onClick={onReload}>Reload citation</button></span>
+      </div>}
+      {status === 'ready' && active && boxes.map((box, index) => (
         <span
           key={index}
           className="kb-original-box"
@@ -279,6 +290,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const [view, setView] = useState<CitationViewResponse | undefined>()
   const [displayPage, setDisplayPageState] = useState(0)
   const [mounted, setMounted] = useState({ start: 0, end: 0 })
+  const [reload, setReload] = useState(0)
+  const retry = useCallback(() => setReload(current => current + 1), [])
   const [showText, setShowText] = useState(false)
   const [ratios, setRatios] = useState<Record<number, number>>({})
   const [pageWidth, setPageWidth] = useState(0)
@@ -310,7 +323,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       })
       .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => { cancelled = true }
-  }, [docId, chunkId, requestedPage, target?.quote])
+  }, [docId, chunkId, requestedPage, target?.quote, reload])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)
   const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1
@@ -380,12 +393,12 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   }, [])
 
   if (error !== undefined) {
-    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p></section>
+    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p><button type="button" onClick={retry}>Reload citation</button></section>
   }
   if (view === undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>Loading original page…</section>
   }
-  if (view.kind === 'unsupported' || view.imageUrl === undefined || showText) {
+  if (view.kind === 'unsupported' || view.imageUrl === undefined || !view.revision || showText) {
     const url = new URL(params.href!, window.location.origin)
     if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
     return (
@@ -420,7 +433,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
             const ratio = ratios[page] ?? fallbackRatio
             return (
               <div
-                key={page}
+                key={`${view.revision}:${page}`}
                 className="kb-original-page"
                 style={{ aspectRatio: String(ratio) }}
                 data-kb-page={page}
@@ -428,6 +441,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
               >
                 <OriginalPage
                   docId={docId ?? ''}
+                  revision={view.revision!}
+                  onReload={retry}
                   page={page}
                   active={page === view.page}
                   boxes={page === view.page ? view.boxes : NO_BOXES}

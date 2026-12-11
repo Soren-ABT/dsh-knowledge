@@ -188,7 +188,7 @@ describe('raw file MIME (issue #85)', () => {
     const payload = await view.json() as { value: { kind: string; boxes: unknown[]; imageUrl?: string } }
     expect(payload.value.kind).toBe('pdf')
     expect(payload.value.boxes.length).toBeGreaterThan(0)
-    expect(payload.value.imageUrl).toContain('page-image')
+    expect(payload.value.imageUrl).toMatch(/page-image\?page=0&revision=[0-9a-f]{64}$/)
     const image = await fetch(`http://127.0.0.1:${address.port}${payload.value.imageUrl}`)
     expect(image.status).toBe(200)
     expect(image.headers.get('content-type')).toContain('image/png')
@@ -196,6 +196,13 @@ describe('raw file MIME (issue #85)', () => {
     const rawRead = vi.spyOn(service, 'getRawFile')
     const again = await fetch(`http://127.0.0.1:${address.port}${payload.value.imageUrl}`)
     expect(again.status).toBe(200)
+    expect(rawRead).not.toHaveBeenCalled()
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const old = store.getDocument(id)!
+    await store.putDocument({ ...old, sourceHash: 'updated-source-hash' })
+    const stale = await fetch(`http://127.0.0.1:${address.port}${payload.value.imageUrl}`)
+    expect(stale.status).toBe(409)
+    expect(stale.headers.get('content-type')).not.toContain('image/png')
     expect(rawRead).not.toHaveBeenCalled()
     rawRead.mockRestore()
   }, 30_000)

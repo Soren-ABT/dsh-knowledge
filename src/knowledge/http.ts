@@ -1408,7 +1408,7 @@ async function route(
       }
       if (segments[2] === 'page-image' && method === 'GET') {
         const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0
-        const image = await service.getDocumentPageImage(documentId, page)
+        const image = await service.getDocumentPageImage(documentId, page, query.get('revision') ?? undefined)
         if (image === undefined) throw new SourceUnavailableError()
         return {
           rawDownload: true,
