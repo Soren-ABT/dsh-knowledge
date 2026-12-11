@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
-import { DOCUMENT_ROW_BYTES, estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
+import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { originalContentType } from './text-encoding.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -550,7 +550,7 @@ async function assertPathImportQuota(
     directories: includesDirectories ? estimate.directories : 0,
     fileBytes: estimate.fileBytes,
   })
-  const used = (await service.usageOverview()).users.find(entry => entry.userId === user.id)?.storageBytes ?? 0
+  const used = (await service.beginStorageQuota(user.id))?.usedBytes ?? 0
   const additional = Math.max(0, incoming - (estimate.replacementCredit ?? 0))
   if (additional > 0 && used + additional > limit) {
     throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${additional} more bytes`)
@@ -1032,7 +1032,7 @@ async function route(
           ...(typeof file.contentBase64 === 'string' ? { contentBase64: file.contentBase64 } : {}),
         })),
       ...(typeof bodyRequest.baseId === 'string' ? { baseId: bodyRequest.baseId } : {}),
-      ...(bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
+      ...(bodyRequest.conflict === 'keep' || bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
         ? { conflict: bodyRequest.conflict }
         : {}),
       ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
@@ -1176,7 +1176,7 @@ async function route(
         }
         // Capture after the check: closures below lose the narrowing.
         const rawFiles = bodyRequest.files
-        const conflict = bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
+        const conflict = bodyRequest.conflict === 'keep' || bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
           ? bodyRequest.conflict
           : undefined
         const files: AddFilesItem[] = rawFiles.map((file, index) => {
@@ -1193,13 +1193,15 @@ async function route(
             ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
           }
         })
-        const add = (quota?: ImportQuota) => service.addFiles({
-          baseId,
-          files,
-          ...(conflict !== undefined ? { conflict } : {}),
+        const request: AddFilesRequest = {
+          baseId, files, conflict,
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
-        }, quota, user)
-        if (conflict === 'detect' && files.some(file => file.contentBase64 === undefined)) return add()
+        }
+        const add = (quota?: ImportQuota) => service.addFiles(request, quota, user)
+        if (conflict === 'detect') {
+          const detection = await service.addFiles({ ...request, files: files.map(({ fileName }) => ({ fileName })) }, undefined, user)
+          if (detection.status === 'conflicts' || files.some(file => file.contentBase64 === undefined)) return detection
+        }
         if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
           const limit = service.storageLimitFor(user.id)
           if (limit !== undefined) {
@@ -1218,15 +1220,9 @@ async function route(
                 // characters; treating `chunkSize` as bytes overcharged ~2x.
                 return sum + estimateFileStorageBytes(Math.ceil(encoded * 0.75), chunkSize)
               }, 0)
-              const replacing = (conflict ?? service.getConfigFor(baseId).conflictStrategy) === 'replace'
-              const credit = replacing ? service.replacementCredit(baseId, files.map(file => file.fileName), user.id,
-                typeof bodyRequest.parentDirectoryId === 'string' ? bodyRequest.parentDirectoryId : undefined) : 0
-              // Extraction ratios vary. For a replacement, pre-reject only
-              // when even the raw bytes and row overhead alone cannot fit.
-              const minimum = credit > 0 ? files.reduce((sum, file) =>
-                sum + Buffer.byteLength(file.contentBase64 ?? '', 'base64') + DOCUMENT_ROW_BYTES, 0) : incoming
-              const net = Math.max(0, minimum - credit)
-              if (used + net > (quota?.limit ?? limit)) {
+              const ceiling = quota?.limit ?? limit
+              const net = used + incoming > ceiling ? await service.estimateUploadGrowth(request, user) : incoming
+              if (net > 0 && used + net > ceiling) {
                 throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${net} more bytes`)
               }
               // The pre-check is only a fast reject. Queue each document with a

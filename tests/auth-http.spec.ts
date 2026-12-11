@@ -1001,6 +1001,14 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     await service.waitForIdle()
     const used = (await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes
     service.setUserControls('alice', { storageLimitBytes: used })
+    const duplicate = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice, body: { files: [{ fileName: 'alias.txt', contentBase64: payload }] },
+    })
+    expect(duplicate.status).toBe(200)
+    const keep = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice, body: { conflict: 'keep', files: [{ fileName: 'same.txt', contentBase64: Buffer.from('other').toString('base64') }] },
+    })
+    expect(keep.status).toBe(200)
     const detect = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
       cookie: alice,
       body: { conflict: 'detect', files: [{ fileName: 'same.txt' }] },
@@ -1013,6 +1021,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(replace.status, JSON.stringify(replace.body)).toBe(200)
     await service.waitForIdle()
     expect(service.getDocument(service.listDocuments(baseId)[0]!.id).rawText).toContain('replace 1')
+    service.setUserControls('alice', { storageLimitBytes: 1 })
+    const smaller = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice, body: { conflict: 'replace', files: [{ fileName: 'same.txt', contentBase64: Buffer.from('less').toString('base64') }] },
+    })
+    expect(smaller.status).toBe(200)
   }, 30_000)
 
   it('rejects a batch atomically when the whole batch exceeds the quota', async () => {
@@ -1025,7 +1038,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const payload = Buffer.alloc(4096, 97).toString('base64')
     const response = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
       cookie: alice,
-      body: { files: [{ fileName: 'one.txt', contentBase64: payload }, { fileName: 'two.txt', contentBase64: payload }] },
+      body: { files: [{ fileName: 'one.txt', contentBase64: payload }, { fileName: 'two.txt', contentBase64: Buffer.alloc(4096, 98).toString('base64') }] },
     })
     expect(response.status, JSON.stringify(response.body)).toBe(413)
     await service.waitForIdle()

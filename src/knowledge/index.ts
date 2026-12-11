@@ -3250,16 +3250,34 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Preflight may credit a same-name row only once, and only to the
-   * account whose existing marker will actually be released. */
-  replacementCredit(baseId: string, names: readonly string[], userId: string, parentDirectoryId?: string): number {
-    let bytes = 0
-    for (const name of new Set(names)) {
-      const row = this.requireStore().findDocumentByFileName(baseId, name, parentDirectoryId)
-      const paid = row && this.quotaCreditOf(row)
-      if (paid?.userId === userId) bytes += paid.bytes
+  /** Resolve skips before rejecting a batch at the ceiling. Actual writes
+   * repeat the access checks and charge the committed generation. */
+  async estimateUploadGrowth(request: AddFilesRequest, actor: SessionUser): Promise<number> {
+    const store = this.requireStore(), config = this.getConfigFor(request.baseId)
+    const strategy = request.conflict ?? config.conflictStrategy
+    const incoming = new Set<string>(), names = new Set<string>(), replaced = new Set<string>()
+    let growth = 0
+    for (const item of request.files) {
+      if (item.contentBase64 === undefined) continue
+      const bytes = decodeBase64(item.contentBase64), hash = sha256Bytes(bytes)
+      const duplicate = store.findDocumentBySourceHash(request.baseId, hash)
+      if (duplicate && !replaced.has(duplicate.id)) {
+        if (!await this.canAccessDocument(actor, duplicate.id)) throw new NotFoundError('document not found')
+        continue
+      }
+      if (incoming.has(hash)) continue
+      const old = store.findDocumentByFileName(request.baseId, item.fileName, request.parentDirectoryId)
+      if (old && !await this.canAccessDocument(actor, old.id)) throw new NotFoundError('document not found')
+      if (strategy === 'keep' && (old || names.has(item.fileName))) continue
+      incoming.add(hash)
+      const credit = old && strategy === 'replace' && !replaced.has(old.id) ? this.quotaCreditOf(old) : undefined
+      if (old && strategy === 'replace') replaced.add(old.id)
+      names.add(item.fileName)
+      growth += credit?.userId === actor.id
+        ? Math.max(0, bytes.length + DOCUMENT_ROW_BYTES - credit.bytes)
+        : estimateFileStorageBytes(bytes.length, config.chunkSize)
     }
-    return bytes
+    return growth
   }
 
   /**

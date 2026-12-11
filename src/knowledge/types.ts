@@ -624,7 +624,7 @@ export interface AddFilesItem {
 export interface AddFilesRequest {
   readonly baseId: string
   readonly files: readonly AddFilesItem[]
-  readonly conflict?: 'detect' | 'rename' | 'replace'
+  readonly conflict?: 'keep' | 'detect' | 'rename' | 'replace'
   readonly parentDirectoryId?: string
 }
 
