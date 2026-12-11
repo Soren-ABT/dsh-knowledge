@@ -21,7 +21,7 @@ async function mountRawRoute(): Promise<{ origin: string; service: KnowledgeServ
   const service = {
     whenReady: async () => {},
     managementBindHost: '127.0.0.1',
-    getRawFile: async (id: string) => {
+    openRawDownload: async (id: string) => {
       storageCalls.push(id)
       if (id !== 'doc-1') return undefined
       return { bytes: PDF, fileName: 'scan.pdf', mimeType: 'application/pdf' }

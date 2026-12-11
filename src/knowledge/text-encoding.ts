@@ -48,3 +48,32 @@ export function originalContentType(mime: string, bytes: Uint8Array): string {
   if (!encoding && isUtf8(bytes)) encoding = 'utf-8'
   return encoding ? base + '; charset=' + encoding : base
 }
+
+/** Validate the complete original in fixed-size blocks before sending headers. */
+export function originalContentSniffer(mime: string) {
+  const base = mime.replace(new RegExp(charsetPattern.source, 'gi'), '').trim()
+  const inspect = /^text\//i.test(mime)
+  const probes: TextDecoder[] = []
+  if (inspect) for (const name of new Set([declaredCharset(mime), 'utf-8'])) {
+    if (name) try { probes.push(new TextDecoder(name, { fatal: true })) } catch { /* unsupported */ }
+  }
+  const prefix: number[] = []
+  return {
+    update(bytes: Uint8Array) {
+      if (!inspect) return
+      for (let i = 0; prefix.length < 3 && i < bytes.length; i++) prefix.push(bytes[i]!)
+      for (let i = probes.length - 1; i >= 0; i--) {
+        try { probes[i]!.decode(bytes, { stream: true }) } catch { probes.splice(i, 1) }
+      }
+    },
+    finish() {
+      if (!inspect) return mime
+      let encoding = byteOrderMark(Uint8Array.from(prefix))
+      for (const decoder of probes) {
+        if (encoding) break
+        try { decoder.decode(); encoding = decoder.encoding } catch { /* incomplete final character */ }
+      }
+      return encoding ? base + '; charset=' + encoding : base
+    },
+  }
+}

@@ -74,9 +74,11 @@ import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
+import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { CitationLineIndex, citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
+import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
@@ -600,6 +602,8 @@ export class KnowledgeService extends Service {
   private readonly citationOcr = new Map<string, { at: number; page: OcrPage }>()
   private readonly citationOcrPending = new SharedResources<OcrPage | undefined>()
   private activeCitationScans = 0
+  private readonly downloadSlots = new Capacity(4, 24, () => new AuthError(503, 'busy', 'All original downloads are busy. Retry shortly.'))
+  private readonly downloadBytes = new Capacity(128 * 1024 * 1024)
   private readonly rawReadSlots = new Capacity(2, 32)
   private readonly citationSources = new SharedResources<{ bytes: Uint8Array; pageCount: number } | undefined>()
   private readonly recentCitationSources = new Map<string, { at: number; bytes: Uint8Array; pageCount: number }>()
@@ -6928,6 +6932,9 @@ export class KnowledgeService extends Service {
     // the page-sized chunk that also contains unrelated table rows.
     const wanted = quote !== undefined && quote.trim() !== '' ? quote.trim().slice(0, 2_000) : chunkText
     const spanPage = chunk?.docId === documentId ? chunk.sourceSpans?.find(span => span.pageIndex !== undefined)?.pageIndex : undefined
+    const evidence = (page: number): CitationEvidence => ({
+      context: chunkText, regions: chunk?.docId === documentId ? chunk.sourceSpans?.flatMap(span => span.pageIndex === page && span.bbox ? [span.bbox] : []) : undefined,
+    })
     const requested = pageIndex ?? spanPage ?? 0
     const revision = this.citationHeaderRevision(document)
     return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
@@ -6994,16 +7001,16 @@ export class KnowledgeService extends Service {
         return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
       }
       let page = Math.max(0, Math.min(first.pageCount - 1, requested))
-      let match: CitationMatch = matchCitation(first, wanted)
+      let match: CitationMatch = matchCitation(first, wanted, evidence(page))
       // A scanned body can share a page with a native footer. Prefer a
       // verified OCR hit on the cited page to a repeated quote elsewhere.
       const knownPage = pageIndex !== undefined || spanPage !== undefined || first.pageCount === 1
-      const tryKnown = knownPage && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
-      const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!, signal) : undefined
+      const tryKnown = knownPage && !match.ambiguous && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
+      const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!, signal, evidence(page)) : undefined
       const onScan = !!located?.boxes.length
       // Only an initial citation click (no explicit page) searches other pages.
       // Explicit page links should never snap back to a different match.
-      if (!onScan && pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
+      if (!onScan && !match.ambiguous && !located?.ambiguous && pageIndex === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
         // Search outward from the cited page in both directions, nearest page
         // first, under one total budget (the current page counts toward it).
         const limit = Math.min(first.pageCount, 200)
@@ -7030,7 +7037,7 @@ export class KnowledgeService extends Service {
             for (let index = 0; index < batch.length; index += 1) {
               const text = texts[index]
               if (text === undefined) continue
-              const found = matchCitation(text, wanted)
+              const found = matchCitation(text, wanted, evidence(batch[index]!))
               if (found.kind === 'match') { page = batch[index]!; match = found; break }
             }
             if (match.kind !== 'match' && start + batchSize < order.length) {
@@ -7049,14 +7056,14 @@ export class KnowledgeService extends Service {
       let boxes = match.boxes
       let reason = match.reason
       let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
-      if ((onScan || match.kind === 'scan' || (knownPage && match.kind === 'no-match')) && wanted !== undefined) {
-        const ocr = tryKnown ? located : this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted, signal)
+      if (!match.ambiguous && (onScan || match.kind === 'scan' || (knownPage && match.kind === 'no-match')) && wanted !== undefined) {
+        const ocr = tryKnown ? located : this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted, signal, evidence(page))
         if (ocr !== undefined && ocr.boxes.length > 0) {
           boxes = ocr.boxes
           source = 'ocr'
           reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
         } else {
-          reason = this.processingGate.paused
+          reason = ocr?.ambiguous ? 'The passage occurs more than once here. Its exact location could not be verified.' : this.processingGate.paused
             ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
             : 'The cited passage could not be located on this page. Scroll the document or use the extracted text.'
         }
@@ -7089,7 +7096,8 @@ export class KnowledgeService extends Service {
     revision: string,
     chunkText: string,
     signal?: AbortSignal,
-  ): Promise<{ boxes: readonly CitationRect[]; width: number; height: number } | undefined> {
+    evidence: CitationEvidence = {},
+  ): Promise<{ boxes: readonly CitationRect[]; ambiguous?: boolean; width: number; height: number } | undefined> {
     // Key on the installed selection tesseract will actually run, not on the
     // requested script: a host with only `eng` recognizes both an English and
     // a CJK quote with `eng`, so those requests share one page result. When CJK
@@ -7100,10 +7108,15 @@ export class KnowledgeService extends Service {
     const languages = await selectedTesseractLanguages(chunkText)
     signal?.throwIfAborted()
     const key = `${documentId}:${revision}:${page}:${languages.join('+')}`
+    const locate = (words: OcrPage) => {
+      let ambiguous = false
+      const boxes = matchOcrCitation(words, chunkText, evidence, () => { ambiguous = true })
+      return { boxes, ambiguous, width: words.width, height: words.height }
+    }
     const cached = this.citationOcr.get(key)
     if (cached !== undefined) {
       cached.at = Date.now()
-      return { boxes: matchOcrCitation(cached.page, chunkText), width: cached.page.width, height: cached.page.height }
+      return locate(cached.page)
     }
     const pageResult = await this.citationOcrPending.run(key, signal, async owner => {
       const combined = AbortSignal.any([epoch, owner])
@@ -7124,7 +7137,7 @@ export class KnowledgeService extends Service {
         return undefined
       }
     })
-    return !pageResult ? undefined : { boxes: matchOcrCitation(pageResult, chunkText), width: pageResult.width, height: pageResult.height }
+    return !pageResult ? undefined : locate(pageResult)
   }
 
   private pruneCitationOcr(): void {
@@ -7168,13 +7181,47 @@ export class KnowledgeService extends Service {
     return sha256Bytes(bytes) === doc.sourceHash ? bytes : undefined
   }
 
+  /** Keep resources reserved through socket completion, including slow readers. */
+  async openRawDownload(id: string, signal?: AbortSignal) {
+    const done = await this.downloadSlots.acquire(1, signal)
+    let releaseBytes: (() => void) | undefined, close: (() => Promise<void>) | undefined, retained = false
+    const release = async () => { try { await close?.() } finally { releaseBytes?.(); done() } }
+    try {
+      const store = this.requireStore(), doc = documentHeaderById(store, id)
+      if (!doc?.rawFilePath) return undefined
+      const size = await store.raw?.size(doc.rawFilePath) ?? null
+      const large = size !== null && size > 2 * 1024 * 1024 && !!store.raw?.openDownload
+      const cost = large ? downloadStreamCost(size!) : size ?? doc.charCount * 5
+      if (cost > this.downloadBytes.limit || !Number.isSafeInteger(cost) || cost < 0)
+        throw new AuthError(413, 'original_too_large', 'The original exceeds the available download buffer')
+      releaseBytes = await this.downloadBytes.acquire(Math.max(1, cost), signal)
+      signal?.throwIfAborted()
+      if (!samePublication(doc, documentHeaderById(store, id))) return undefined
+      const fileName = doc.fileName ?? doc.title
+      const mimeType = mimeTypeForFileName(fileName, doc.mimeType)
+      if (large) {
+        const opened = await store.raw!.openDownload!(doc.rawFilePath, size!, doc.sourceHash ?? doc.processing?.sourceHash, mimeType ?? 'application/octet-stream', signal)
+        if (!opened) return undefined
+        close = opened.release
+        signal?.throwIfAborted()
+        if (!samePublication(doc, documentHeaderById(store, id))) return undefined
+        retained = true
+        return { ...opened, fileName, mimeType, release }
+      }
+      const raw = await this.getRawFile(id, signal, size)
+      if (!raw || !samePublication(doc, documentHeaderById(store, id))) return undefined
+      retained = true
+      return { ...raw, release }
+    } finally { if (!retained) await release() }
+  }
+
   /** Original source bytes of a file document (for the download route). */
-  async getRawFile(id: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
+  async getRawFile(id: string, signal?: AbortSignal, expectedSize?: number | null): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
     if (doc === undefined || doc.rawFilePath === undefined) return undefined
     const fileName = doc.fileName ?? doc.title
-    const bytes = await store.raw?.read(doc.rawFilePath, signal)
+    const bytes = expectedSize === null ? null : await store.raw?.read(doc.rawFilePath, signal, expectedSize)
     signal?.throwIfAborted()
     if (!samePublication(doc, documentHeaderById(store, id))) return undefined
     if (bytes !== null && bytes !== undefined) {
@@ -7182,6 +7229,7 @@ export class KnowledgeService extends Service {
       if (digest && sha256Bytes(bytes) !== digest) return undefined
       return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
     }
+    if (typeof expectedSize === 'number') return undefined
     const live = store.getDocument(id)
     if (!live || !samePublication(doc, live)) return undefined
     const verified = this.verifiedOriginalText(live)

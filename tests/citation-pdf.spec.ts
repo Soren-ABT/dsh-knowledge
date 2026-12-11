@@ -18,6 +18,16 @@ describe('citation PDF matching', () => {
     expect(() => citationRasterScale(0, 5)).toThrow()
   })
 
+  it('uses the cited row or block for repeated text and withholds an ambiguous highlight', () => {
+    const quote = 'Payment is due in thirty days.'
+    const texts = ['Invoice Cedar', quote, 'Invoice Lilac', quote]
+    const page = { width: 100, height: 100, text: texts.join('\n'), lines: texts.map((text, i) => ({ text, x: 3, y: i * 20, w: 82, h: 8 })) }
+    expect(matchCitation(page, quote)).toMatchObject({ ambiguous: true, boxes: [] })
+    const second = matchCitation(page, quote, { context: 'Invoice Lilac\n' + quote })
+    expect(second.boxes.map(box => box.y)).toEqual([.6])
+    expect(matchCitation(page, quote, { context: page.text, regions: [{ coordinateSpace: 'normalized', x0: 0, x1: 1, y0: .55, y1: .75 }] }).boxes).toEqual(second.boxes)
+  })
+
   it('locates a cited phrase and returns normalized boxes', async () => {
     const page = await readPdfPageText(fixture, 0)
     const match = matchCitation(page, 'cited passage about black holes')

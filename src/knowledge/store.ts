@@ -15,6 +15,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { openOriginalStream, type OriginalStream } from './original-stream.js'
 import { open as openRaw } from 'node:fs/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
@@ -83,6 +84,7 @@ export interface RawFileStore {
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
   read(relativePath: string, signal?: AbortSignal, expectedSize?: number): Promise<Uint8Array | null>
+  openDownload?(path: string, size: number, digest: string | undefined, mime: string, signal?: AbortSignal): Promise<OriginalStream | undefined>
   /** Stream the digest without materializing a second source buffer. */
   digest?(relativePath: string, signal?: AbortSignal): Promise<string | null>
   /** Stored byte size (null when absent). */
@@ -149,6 +151,10 @@ export class RawFileStorage implements RawFileStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
     }
+  }
+
+  openDownload(path: string, size: number, digest: string | undefined, mime: string, signal?: AbortSignal) {
+    return openOriginalStream(this.pathOf(path), size, digest, mime, signal)
   }
 
   async digest(relativePath: string, signal?: AbortSignal): Promise<string | null> {

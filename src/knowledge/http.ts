@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 /**
  * JSON HTTP surface for the knowledge service, served on the same origin as
  * the browser panel at `/knowledge/*`. Responses use a uniform envelope:
@@ -85,6 +87,8 @@ export function knowledgeRoute(service: KnowledgeService): WebRoute {
 }
 
 async function handleRequest(service: KnowledgeService, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let release: (() => void | Promise<void>) | undefined
+  let detach: (() => void) | undefined
   try {
     await service.whenReady()
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
@@ -157,6 +161,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const cancel = () => disconnect.abort()
     if (res.destroyed) return
     res.once('close', cancel)
+    detach = () => { res.removeListener('close', cancel) }
     const readGuard = method === 'GET' && segments[0] === 'documents' && segments[1] && authModeOf(service) !== 'none'
       ? service.documentReadGuard?.(segments[1]) : undefined
     const verifySession = () => {
@@ -168,7 +173,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const signal = session ? AbortSignal.any([session, disconnect.signal]) : disconnect.signal
     const value = await route(service, method, segments, body ?? {}, url.searchParams, current, signal)
       .catch(error => { verifySession(); throw error })
-      .finally(() => res.removeListener('close', cancel))
+    if (isRawDownload(value)) release = value.release
     if (res.destroyed) return
     verifySession()
     if (readGuard && !readGuard()) throw new NotFoundError('document not found')
@@ -177,25 +182,34 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       return
     }
     if (isRawDownload(value)) {
-      const { bytes, fileName, mimeType, inline } = value
+      const { fileName, mimeType, inline } = value
       const mime = mimeTypeForFileName(fileName, mimeType) ?? 'application/octet-stream'
-      const contentType = originalContentType(mime, bytes)
+      const contentType = 'stream' in value ? value.contentType : originalContentType(mime, value.bytes)
       res.writeHead(200, {
         'content-type': contentType,
         'content-disposition': inline === true
           ? `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`
           : `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-        'content-length': String(bytes.byteLength),
+        'content-length': String('stream' in value ? value.size : value.bytes.byteLength),
         'x-content-type-options': 'nosniff',
         'cache-control': 'private, no-store',
         'content-security-policy': "sandbox; default-src 'none'",
       })
-      res.end(Buffer.from(bytes))
+      const chunks = 'stream' in value ? value.stream : [value.bytes]
+      async function* checked() {
+        for await (const bytes of chunks) {
+          signal.throwIfAborted()
+          if (readGuard && !readGuard()) throw new NotFoundError('document not found')
+          yield bytes
+        }
+      }
+      await pipeline(Readable.from(checked()), res, { signal })
       return
     }
     writeJson(res, 200, { ok: true, value })
   } catch (error) {
     if (res.destroyed) return
+    if (res.headersSent) { res.destroy(); return }
     if (error instanceof Error && error.name === 'TimeoutError') {
       writeJson(res, 504, { ok: false, error: { code: 'timeout', message: 'Knowledge request timed out' } })
       return
@@ -266,18 +280,18 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     const message = error instanceof Error ? error.message : String(error)
     writeJson(res, 500, { ok: false, error: { code: 'error', message } })
-  }
+  } finally { detach?.(); await release?.() }
 }
 
 /** Marker for a binary download response (the raw-file route). */
-interface RawDownload {
+type RawDownload = {
   rawDownload: true
-  bytes: Uint8Array
+  release?(): void | Promise<void>
   fileName: string
   mimeType?: string
   /** Serve with `Content-Disposition: inline` for in-panel embedding. */
   inline?: boolean
-}
+} & ({ bytes: Uint8Array } | { stream: AsyncIterable<Uint8Array>; size: number; contentType: string })
 
 function isRawDownload(value: unknown): value is RawDownload {
   return typeof value === 'object' && value !== null && (value as RawDownload).rawDownload === true
@@ -1470,7 +1484,7 @@ async function route(
         // let a missing file surface as a clear "source unavailable" page for
         // browser navigation instead of the generic JSON no-route envelope.
         if (!isValidDocumentId(documentId)) throw new SourceUnavailableError()
-        const raw = await service.getRawFile(documentId, disconnect)
+        const raw = await service.openRawDownload(documentId, disconnect)
         if (raw === undefined) throw new SourceUnavailableError()
         // `?inline=1` serves the bytes for in-panel embedding (Cherry's file
         // preview); the default stays an attachment download.

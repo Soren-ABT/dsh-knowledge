@@ -144,6 +144,15 @@ exit 1
 })
 
 describe('citation OCR boxes', () => {
+  it('locates repeated words from the source context or reports ambiguity', () => {
+    const lines = ['Cedar', 'Balance is owed', 'Lilac', 'Balance is owed']
+    const tsv = ['header', ...lines.flatMap((line, i) => line.split(' ').map((text, j) => word(text, 30 + 70*j, 100*i, 60, 20, i + 1)))].join('\n')
+    const page = parseOcrTsv(tsv, 1000, 500), ambiguous = vi.fn()
+    expect(matchOcrCitation(page, 'Balance is owed', {}, ambiguous)).toEqual([])
+    expect(ambiguous).toHaveBeenCalledOnce()
+    expect(matchOcrCitation(page, 'Balance is owed', { context: 'Lilac. Balance is owed' }).map(box => box.y)).toEqual([.6])
+  })
+
   it('parses normalized word boxes from tesseract TSV', () => {
     const tsv = ['level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext', word('refunds', 100, 50, 200, 20)].join('\n')
     const page = parseOcrTsv(tsv, 1000, 500)

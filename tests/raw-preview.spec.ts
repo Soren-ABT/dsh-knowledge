@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { Context } from '@deepseek-ai/cordis'
+import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -195,6 +196,30 @@ describe('raw file MIME (issue #85)', () => {
     expect(Buffer.from(raw!.bytes).subarray(0, 4).toString()).toBe('%PDF')
   })
 
+  it('bounds simultaneous downloads and verifies each large block before transmitting', async () => {
+    const service = await mountService(), base = await service.createBase({ name: 'large originals' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const bytes = Buffer.alloc(3 * 1024 * 1024, 65), id = 'large'
+    const rawFilePath = await store.raw!.write(base.id, id, '.txt', bytes)
+    await store.putDocument({ id, baseId: base.id, title: 'large.txt', sourceType: 'file', rawFilePath, charCount: bytes.length,
+      sourceHash: createHash('sha256').update(bytes).digest('hex'), chunkCount: 0, createdAt: 1 })
+    const held = await Promise.all(Array.from({ length: 4 }, () => service.openRawDownload(id)))
+    try {
+      const waiting = new AbortController(), pending = service.openRawDownload(id, waiting.signal)
+      waiting.abort()
+      await expect(pending).rejects.toThrow()
+      const opened = held[0]!
+      if (!('stream' in opened)) throw new Error('Expected bounded streaming')
+      expect(opened.contentType).toBe('text/plain; charset=utf-8')
+      const stream = opened.stream[Symbol.asyncIterator]()
+      expect((await stream.next()).value).toEqual(bytes.subarray(0, 256 * 1024))
+      bytes.fill(66, 256 * 1024)
+      await store.raw!.writeRel(base.id, id + '.txt', bytes)
+      await expect(stream.next()).rejects.toThrow(/changed/)
+    } finally { await Promise.all(held.map(handle => handle?.release())) }
+    expect(await service.openRawDownload(id)).toBeUndefined()
+  })
+
   it('reconstructs a missing text original from the stored source', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'text originals' })
@@ -299,7 +324,7 @@ describe('raw file MIME (issue #85)', () => {
   it.each([undefined, '', 'application/octet-stream'])('derives the preview MIME for legacy metadata %s', async mimeType => {
     const service = {
       whenReady: async () => {},
-      getRawFile: async () => ({ bytes: new Uint8Array([1, 2, 3]), fileName: 'scan.pdf', mimeType }),
+      openRawDownload: async () => ({ bytes: new Uint8Array([1, 2, 3]), fileName: 'scan.pdf', mimeType }),
     } as unknown as KnowledgeService
     const route = knowledgeRoute(service)
     if (route.kind !== 'prefix') throw new Error('expected a prefix route')

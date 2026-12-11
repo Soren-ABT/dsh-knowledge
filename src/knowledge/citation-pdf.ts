@@ -1,4 +1,5 @@
 import { hasPdfHeader } from './pdf-signature.mjs'
+import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity } from './shared-work.js'
 /**
  * PDF page rendering and citation-box matching for the original-document
@@ -63,13 +64,6 @@ function mupdf(): Promise<MupdfModule> {
 
 function normalized(text: string): string {
   return text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
-}
-
-function quotePattern(text: string): RegExp | undefined {
-  const words = normalized(text).split(' ').filter(word => word.length > 0)
-  if (words.length === 0) return undefined
-  const escaped = words.slice(0, 240).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  return new RegExp(escaped.join('\\s+'), 'gi')
 }
 
 function boundsOf(page: MupdfPage): { x: number; y: number; w: number; h: number } {
@@ -225,75 +219,70 @@ async function renderPdfPageUnlocked(bytes: Uint8Array, pageIndex: number): Prom
   }
 }
 
-function rectForLines(lines: readonly PdfTextLine[], bounds: { x: number; y: number; w: number; h: number }): CitationRect | undefined {
-  if (lines.length === 0) return undefined
-  const x0 = Math.min(...lines.map(line => line.x))
-  const y0 = Math.min(...lines.map(line => line.y))
-  const x1 = Math.max(...lines.map(line => line.x + line.w))
-  const y1 = Math.max(...lines.map(line => line.y + line.h))
-  if (bounds.w <= 0 || bounds.h <= 0) return undefined
-  return {
-    x: Math.max(0, (x0 - bounds.x) / bounds.w),
-    y: Math.max(0, (y0 - bounds.y) / bounds.h),
-    w: Math.max(0, Math.min(1, (x1 - x0) / bounds.w)),
-    h: Math.max(0, Math.min(1, (y1 - y0) / bounds.h)),
-  }
+function lineRect(line: PdfTextLine, page: PdfPageText): CitationRect | undefined {
+  const x = Math.max(0, line.x / page.width), y = Math.max(0, line.y / page.height)
+  const w = Math.min(1, (line.x + line.w) / page.width) - x
+  const h = Math.min(1, (line.y + line.h) / page.height) - y
+  return w > 0 && h > 0 ? { x, y, w, h } : undefined
 }
 
 export interface CitationMatch {
   readonly kind: 'match' | 'no-match' | 'scan'
   readonly boxes: readonly CitationRect[]
   readonly reason?: string
+  readonly ambiguous?: boolean
 }
 
-/** Match a chunk's text against one page's lines. Pure and view-time only. */
-export function matchCitation(page: PdfPageText, chunkText: string | undefined): CitationMatch {
-  if (page.lines.length === 0) {
-    return { kind: 'scan', boxes: [], reason: 'This page has no text layer, so only the page image can be shown. Use the Markdown view for the extracted text.' }
+export function matchCitation(page: PdfPageText, chunkText: string | undefined, evidence: CitationEvidence = {}): CitationMatch {
+  if (!page.lines.length) return { kind: 'scan', boxes: [], reason: 'This page has no text layer. Use the extracted text for a transcript.' }
+  const wanted = normalized(chunkText ?? '')
+  if (!wanted) return { kind: 'no-match', boxes: [], reason: 'No cited chunk was supplied.' }
+  const lines: Array<{ start: number; end: number; text: string; rect?: CitationRect }> = []
+  let at = 0
+  for (const l of page.lines) {
+    const text = normalized(l.text)
+    if (!text) continue
+    lines.push({ start: at, end: at + text.length, text, rect: lineRect(l, page) })
+    at += text.length + 1
   }
-  if (chunkText === undefined || chunkText.trim().length === 0) {
-    return { kind: 'no-match', boxes: [], reason: 'No cited chunk was supplied; showing the requested page.' }
-  }
-
-  const bounds = { x: 0, y: 0, w: page.width, h: page.height }
-  const pageText = page.lines.map(line => line.text).join('\n')
-  const pattern = quotePattern(chunkText)
-  const direct = pattern === undefined ? null : pattern.exec(pageText)
-  if (direct !== null) {
-    const start = direct.index
-    const end = start + direct[0].length
-    let offset = 0
-    const matched: PdfTextLine[] = []
-    for (const line of page.lines) {
-      const lineEnd = offset + line.text.length
-      if (lineEnd >= start && offset <= end) matched.push(line)
-      offset = lineEnd + 1
-    }
-    const rect = rectForLines(matched, bounds)
-    if (rect !== undefined) return { kind: 'match', boxes: [rect] }
-  }
-
-  // Fallback: the longest run of consecutive page lines that appears inside
-  // the chunk. PDF line breaks and hyphenation differ from the stored chunk,
-  // so exact whole-chunk matching is not reliable.
-  const wanted = normalized(chunkText)
-  let best: { lines: PdfTextLine[]; length: number } | undefined
-  for (let start = 0; start < page.lines.length; start += 1) {
-    let joined = ''
-    for (let end = start; end < Math.min(page.lines.length, start + 24); end += 1) {
-      joined = joined.length === 0 ? page.lines[end]!.text : `${joined} ${page.lines[end]!.text}`
-      const normalizedRun = normalized(joined)
-      if (normalizedRun.length < 12) continue
-      if (wanted.includes(normalizedRun) && (best === undefined || normalizedRun.length > best.length)) {
-        best = { lines: page.lines.slice(start, end + 1), length: normalizedRun.length }
+  const pageText = lines.map(l => l.text).join(' ')
+  const matches: Array<{ start: number; end: number }> = []
+  for (let pos = pageText.indexOf(wanted); pos >= 0 && matches.length <= 128; pos = pageText.indexOf(wanted, pos + 1))
+    matches.push({ start: pos, end: pos + wanted.length })
+  if (!matches.length) {
+    // Preserve line-level evidence when ingestion and PDF line wrapping differ.
+    let length = 0
+    for (let i = 0; i < lines.length; i++) {
+      const start = lines[i]!.start
+      for (let j = i; j < Math.min(lines.length, i + 24); j++) {
+        const end = lines[j]!.end, size = end - start
+        if (size > wanted.length) break
+        const run = pageText.slice(start, end)
+        if (!wanted.includes(run)) break
+        if (size < 12 || size < length) continue
+        if (size > length) { matches.length = 0; length = size }
+        if (matches.length <= 128) matches.push({ start, end })
       }
     }
   }
-  if (best !== undefined) {
-    const rect = rectForLines(best.lines, bounds)
-    if (rect !== undefined) return { kind: 'match', boxes: [rect] }
+  if (matches.length) {
+    // Binary search the first intersecting line to avoid rescanning the page
+    // for each repeated occurrence.
+    const boxesAt = (range: { start: number; end: number }) => {
+      let lo = 0, hi = lines.length
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (lines[mid]!.end <= range.start) lo = mid + 1; else hi = mid }
+      const boxes: CitationRect[] = []
+      for (let i = lo; i < lines.length && lines[i]!.start < range.end; i++) if (lines[i]!.rect) boxes.push(lines[i]!.rect!)
+      return boxes
+    }
+    const pick = matches.length > 128 ? undefined : chooseOccurrence(pageText, normalized(evidence.context ?? ''), matches.map(m => ({
+      ...m, inside: !!evidence.regions?.length && boxesAt(m).some(box => inRegion(box, evidence.regions)),
+    })))
+    if (pick === undefined) return { kind: 'no-match', boxes: [], ambiguous: true, reason: 'The passage occurs more than once here. Its exact location could not be verified.' }
+    const boxes = boxesAt(matches[pick]!)
+    if (boxes.length) return { kind: 'match', boxes }
   }
-  return { kind: 'no-match', boxes: [], reason: 'The cited passage could not be located on this page; showing the page without a highlight. Use the Markdown view for exact lines.' }
+  return { kind: 'no-match', boxes: [], reason: 'The cited passage could not be located on this page. Use the extracted text to inspect it.' }
 }
 
 /** True when the raw bytes are a PDF (the only format the page viewer renders). */

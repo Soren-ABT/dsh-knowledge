@@ -1,3 +1,4 @@
+import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity } from './shared-work.js'
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -230,32 +231,40 @@ function characterBoxes(page: OcrPage): TokenBox[] {
   return boxes
 }
 
-/** Longest common contiguous run; one row of dynamic programming keeps memory
- *  bounded for a page with thousands of words. */
-function longestRun(wanted: readonly string[], boxes: readonly TokenBox[]): { start: number; length: number } {
-  let bestStart = -1
-  let bestLength = 0
-  let previous = new Uint32Array(wanted.length + 1)
-  let current = new Uint32Array(wanted.length + 1)
-  for (let index = 0; index < boxes.length; index += 1) {
-    for (let column = 1; column <= wanted.length; column += 1) {
-      if (boxes[index]!.token === wanted[column - 1]) {
-        const length = previous[column - 1]! + 1
-        current[column] = length
-        if (length > bestLength) {
-          bestLength = length
-          bestStart = index - length + 1
-        }
-      } else {
-        current[column] = 0
+/** A suffix automaton finds the longest contiguous run and ties in one
+ * pass over the OCR tokens. Repeated rows must not default to row one. */
+function longestRun(wanted: readonly string[], boxes: readonly TokenBox[], select: (starts: number[], length: number) => number | undefined) {
+  const states = [{ next: new Map<string, number>(), len: 0, link: -1 }]
+  let last = 0
+  for (const token of wanted) {
+    const cur = states.push({ next: new Map(), len: states[last]!.len + 1, link: 0 }) - 1
+    let p = last
+    while (p >= 0 && !states[p]!.next.has(token)) { states[p]!.next.set(token, cur); p = states[p]!.link }
+    if (p >= 0) {
+      const q = states[p]!.next.get(token)!
+      if (states[p]!.len + 1 === states[q]!.len) states[cur]!.link = q
+      else {
+        const clone = states.push({ next: new Map(states[q]!.next), len: states[p]!.len + 1, link: states[q]!.link }) - 1
+        while (p >= 0 && states[p]!.next.get(token) === q) { states[p]!.next.set(token, clone); p = states[p]!.link }
+        states[q]!.link = states[cur]!.link = clone
       }
     }
-    const swap = previous
-    previous = current
-    current = swap
-    current.fill(0)
+    last = cur
   }
-  return { start: bestStart, length: bestLength }
+  let node = 0, matched = 0, length = 0
+  const starts: number[] = []
+  for (let i = 0; i < boxes.length; i++) {
+    const token = boxes[i]!.token
+    while (node && !states[node]!.next.has(token)) { node = states[node]!.link; matched = states[node]!.len }
+    const next = states[node]!.next.get(token)
+    if (next === undefined) { node = matched = 0; continue }
+    node = next
+    matched++
+    if (matched > length) { length = matched; starts.length = 0 }
+    if (matched === length && starts.length <= 128) starts.push(i - matched + 1)
+  }
+  const start = starts.length === 1 ? starts[0] : starts.length > 128 || !starts.length ? undefined : select(starts, length)
+  return { start: start ?? -1, length, ambiguous: starts.length > 1 && start === undefined }
 }
 
 function boxForRun(boxes: readonly TokenBox[], start: number, length: number, expandLines = false): CitationRect[] {
@@ -320,18 +329,37 @@ function dedupeRects(rects: readonly CitationRect[]): CitationRect[] {
   return unique
 }
 
-export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): CitationRect[] {
+export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, evidence: CitationEvidence = {}, onAmbiguous?: () => void): CitationRect[] {
   if (chunkText === undefined || chunkText.trim() === '') return []
   const characterMode = characterMatching(chunkText)
   const boxes = characterMode ? characterBoxes(page) : tokenBoxes(page)
   if (boxes.length === 0) return []
 
+  const separator = characterMode ? '' : ' '
+  let pageText: string | undefined, starts: number[] = [], context = ''
+  const select = (indices: number[], length: number) => {
+    if (pageText === undefined) {
+      let at = 0
+      starts = boxes.map(box => { const start = at; at += box.token.length + separator.length; return start })
+      pageText = boxes.map(box => box.token).join(separator)
+      context = (characterMode ? normalizedCharacters(evidence.context ?? '') : tokenize(evidence.context ?? '')).join(separator)
+    }
+    const candidates = indices.map(index => {
+      const last = index + length - 1
+      return { start: starts[index]!, end: starts[last]! + boxes[last]!.token.length,
+        inside: !!evidence.regions?.length && boxes.slice(index, last + 1).some(b => inRegion(b.rect, evidence.regions)) }
+    })
+    const pos = chooseOccurrence(pageText, context, candidates)
+    return pos === undefined ? undefined : indices[pos]
+  }
+  let uncertain = false
   const scored: Array<{ score: number; numeric: boolean; rects: CitationRect[] }> = []
   for (const segment of citationSegments(chunkText)) {
     const wanted = characterMode ? normalizedCharacters(segment) : tokenize(segment)
     if (wanted.length === 0) continue
-    const { start, length } = longestRun(wanted, boxes)
+    const { start, length, ambiguous } = longestRun(wanted, boxes, select)
     const minimum = wanted.length <= 2 ? wanted.length : Math.max(4, Math.ceil(wanted.length * 0.75))
+    if (ambiguous && length >= minimum) uncertain = true
     if (start < 0 || length < minimum) continue
     // A table row or list item that starts exactly where the quote starts is a
     // stronger signal than a longer match in the middle of a repeated header.
@@ -364,9 +392,9 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined): 
   // sentences were not separated cleanly.
   const wanted = characterMode ? normalizedCharacters(chunkText) : tokenize(chunkText)
   if (wanted.length === 0) return []
-  const { start, length } = longestRun(wanted, boxes)
+  const { start, length, ambiguous } = longestRun(wanted, boxes, select)
   const minimum = wanted.length <= 4 ? wanted.length : Math.max(3, Math.ceil(wanted.length * 0.4))
-  if (start < 0 || length < minimum) return []
+  if (start < 0 || length < minimum) { if (uncertain || (ambiguous && length >= minimum)) onAmbiguous?.(); return [] }
   return dedupeRects(boxForRun(boxes, start, length))
 }
 
