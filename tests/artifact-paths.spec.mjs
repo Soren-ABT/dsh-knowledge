@@ -26,6 +26,13 @@ describe('package source names and runtime allowlist', () => {
     }
     for (const file of [...allowed].slice(0, 4)) expect(disallowedArtifact(file, allowed)).toBe(false)
   })
+  it('ships only the individual public documents and screenshots', () => {
+    const allowed = new Set(['docs/USAGE.md', 'docs/screenshots/settings.png'])
+    for (const file of allowed) expect(disallowedArtifact(file, allowed)).toBe(false)
+    for (const file of ['docs/private.md', 'docs/releases/draft.md', 'docs/screenshots/local.png', 'docs/screenshots/local.jpeg']) {
+      expect(disallowedArtifact(file, allowed)).toBe(true)
+    }
+  })
   it('rejects stale runtimes and interpreter caches in both scripts and bundles', () => {
     const allowed = new Set(['lib/index.js', 'lib/runtime/embed/cuda_embed.py'])
     for (const path of ['lib/runtime/abandoned.js', 'lib/knowledge/old.mjs', 'scripts/__pycache__/dump', 'scripts/demo.pyc', 'lib/old.js.map']) {
