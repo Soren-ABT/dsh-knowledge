@@ -19,7 +19,8 @@ export function evaluateBuildPolicy(source) {
   const headings = lines
     .map((line, index) => ({ line, index }))
     .filter(({ line }) => /^allowBuilds:\s*(?:#.*)?$/.test(line))
-  if (headings.length !== 1) {
+  if (headings.length !== 1 || lines.some((line, index) => index !== headings[0]?.index &&
+    /^\s*["']?allowBuilds["']?\s*:/.test(line))) {
     return { ok: false, errors: [`expected exactly one top-level allowBuilds mapping, found ${headings.length}`] }
   }
 
@@ -36,6 +37,7 @@ export function evaluateBuildPolicy(source) {
     }
     const name = entry[1].trim()
     const rawValue = entry[2].replace(/\s+#.*$/, '').trim()
+    if (!EXPECTED_DECISIONS.has(name)) errors.push(`line ${index + 1}: unexpected build approval for ${name}`)
     if (decisions.has(name)) {
       errors.push(`line ${index + 1}: duplicate allowBuilds decision for ${name}`)
       continue
@@ -70,6 +72,9 @@ function selfTest() {
   assert.equal(evaluateBuildPolicy(valid.replace('  sharp: true\n', '')).ok, false)
   assert.equal(evaluateBuildPolicy(valid.replace('tesseract.js: false', 'tesseract.js: true')).ok, false)
   assert.equal(evaluateBuildPolicy(`${valid}\nallowBuilds:\n  esbuild: true\n`).ok, false)
+  assert.equal(evaluateBuildPolicy(`${valid}  undeclared: true\n`).ok, false)
+  assert.equal(evaluateBuildPolicy(`${valid}  undeclared: false\n`).ok, false)
+  assert.equal(evaluateBuildPolicy(`${valid}"allowBuilds": {other: true}\n`).ok, false)
   console.log('workspace build policy self-test passed')
 }
 
