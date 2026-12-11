@@ -8,6 +8,7 @@ interface Segment {
   signs?: Uint8Array
 }
 interface CachedDocument {
+  bytes: number
   count: number
   widths: Map<number, Segment>
 }
@@ -50,6 +51,8 @@ export function hamming(query: Uint8Array, rows: Uint8Array, index: number): num
 export class VectorCache {
   readonly documents = new Map<string, CachedDocument>()
   count = 0
+  bytes = 0
+  overflow = false
   complete = false
   lastRow?: number
 
@@ -57,11 +60,19 @@ export class VectorCache {
 
   append(docId: string, id: string, vector: Float32Array, model?: string): void {
     if (!vector.length) return
+    // Charge backing storage, UTF-16 strings and conservative allowances for
+    // entries, array slots and segment bookkeeping. Count sign capacity, not
+    // just the populated prefix of a geometrically growing allocation.
+    let added = 160 + 2 * (id.length + (model?.length ?? 0))
     let doc = this.documents.get(docId)
-    if (!doc) this.documents.set(docId, doc = { count: 0, widths: new Map() })
+    if (!doc) {
+      this.documents.set(docId, doc = { count: 0, bytes: 0, widths: new Map() })
+      added += 512 + 2 * docId.length
+    }
     let segment = doc.widths.get(vector.length)
     if (!segment) {
       segment = this.compact ? { ids: [], models: [], signs: new Uint8Array(Math.ceil(vector.length / 8)) } : { ids: [], models: [], vectors: [], norms: [] }
+      added += 512 + (segment.signs?.byteLength ?? 0)
       doc.widths.set(vector.length, segment)
     }
     if (segment.signs) {
@@ -70,21 +81,28 @@ export class VectorCache {
       if (offset + stride > segment.signs.length) {
         const grown = new Uint8Array(segment.signs.length * 2)
         grown.set(segment.signs)
+        added += grown.byteLength - segment.signs.byteLength
         segment.signs = grown
       }
       encodeSigns(vector, segment.signs, offset)
     } else {
+      added += vector.byteLength + 128
       segment.vectors!.push(vector)
       segment.norms!.push(magnitude(vector))
     }
     segment.ids.push(id)
     segment.models.push(model)
+    doc.bytes += added
+    this.bytes += added
     doc.count++
     this.count++
   }
 
   remove(docId: string): void {
-    this.count -= this.documents.get(docId)?.count ?? 0
+    const doc = this.documents.get(docId)
+    if (!doc) return
+    this.count -= doc.count
+    this.bytes -= doc.bytes
     this.documents.delete(docId)
   }
 }

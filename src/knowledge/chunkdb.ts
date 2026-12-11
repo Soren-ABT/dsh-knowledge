@@ -21,6 +21,7 @@
  * @module dsh-knowledge/knowledge/chunkdb
  */
 
+import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, statSync } from 'node:fs'
@@ -263,9 +264,9 @@ export interface RetrievalDocumentFilter {
 
 export interface RetrievalLane {
   /** FTS5 BM25 hits over the scope (score normalized into [0, 1)). */
-  lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult>
+  lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult>
   /** Brute-force cosine hits over the scope's stored vectors. */
-  vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult>
+  vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult>
 }
 
 export interface StagedDocumentGeneration {
@@ -332,6 +333,7 @@ export class ChunkDatabase implements RetrievalLane {
   private static readonly DOCUMENT_CACHE_BYTES = 64 * 1024 * 1024
   private readonly documentWeights = new Map<string, number>()
   private documentBytes = 0
+  private static readonly VECTOR_CACHE_BYTES = Math.max(1, Math.min(Number(process.env.KB_VECTOR_CACHE_BYTES) || 1024 ** 3, 2 ** 34))
   private static readonly VECTOR_CACHE_LIMIT = Number(process.env.KB_VECTOR_CACHE_LIMIT ?? 400_000)
   private documentCacheDataVersion: number | undefined
 
@@ -1623,7 +1625,7 @@ export class ChunkDatabase implements RetrievalLane {
 
   // ── retrieval lanes ────────────────────────────────────────────────────────
 
-  async lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
+  async lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult> {
     try {
       return await this.lexicalUnchecked(query, baseIds, limit, filter, deadlineAt)
     } catch (error) {
@@ -1637,7 +1639,7 @@ export class ChunkDatabase implements RetrievalLane {
     }
   }
 
-  private async lexicalUnchecked(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
+  private async lexicalUnchecked(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult> {
     throwIfDeadlineExpired(deadlineAt)
     const scope = [...baseIds]
     if (scope.length === 0) return { total: 0, hits: [] }
@@ -1713,7 +1715,8 @@ export class ChunkDatabase implements RetrievalLane {
     return { total, hits }
   }
 
-  async vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
+  async vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult> {
+    signal?.throwIfAborted()
     throwIfDeadlineExpired(deadlineAt)
     if (!baseIds.length || filter?.docIds?.length === 0) return { total: 0, hits: [] }
     const scope = new Set(baseIds)
@@ -1727,23 +1730,33 @@ export class ChunkDatabase implements RetrievalLane {
     let total = 0
     let scanned = 0
     for (const baseId of scope) {
-      const cache = this.ensureVectorCache(baseId, deadlineAt)
+      const cache = this.vectorEntry(baseId)
       const candidates = cache.compact ? new BestScores(Math.max(512, limit)) : undefined
-      for (const [docId, doc] of cache.documents) {
-        if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
-        if (!visible(docId)) continue
-        if (filter?.encoder === undefined) total += doc.count
-        const segment = doc.widths.get(query.length)
-        if (!segment) continue
-        for (let i = 0; i < segment.ids.length; i++) {
-          if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
-          if (filter?.encoder !== undefined) {
-            if (segment.models[i] !== filter.encoder) continue
-            total++
+      for await (const page of this.vectorPages(baseId, cache, deadlineAt, signal)) {
+        for (const [docId, doc] of page.documents) {
+          if ((scanned++ & 255) === 0) {
+            if (scanned > 1 && (scanned & 2047) === 1) await yieldTurn()
+            signal?.throwIfAborted()
+            throwIfDeadlineExpired(deadlineAt)
           }
-          const id = segment.ids[i]!
-          if (candidates) candidates.offer(id, -hamming(signs, segment.signs!, i))
-          else top.offer(id, cosineFloat32(query, segment.vectors![i]!, queryNorm, segment.norms![i]!))
+          if (!visible(docId)) continue
+          if (filter?.encoder === undefined) total += doc.count
+          const segment = doc.widths.get(query.length)
+          if (!segment) continue
+          for (let i = 0; i < segment.ids.length; i++) {
+            if ((scanned++ & 255) === 0) {
+              if (scanned > 1 && (scanned & 2047) === 1) await yieldTurn()
+              signal?.throwIfAborted()
+              throwIfDeadlineExpired(deadlineAt)
+            }
+            if (filter?.encoder !== undefined) {
+              if (segment.models[i] !== filter.encoder) continue
+              total++
+            }
+            const id = segment.ids[i]!
+            if (candidates) candidates.offer(id, -hamming(signs, segment.signs!, i))
+            else top.offer(id, cosineFloat32(query, segment.vectors![i]!, queryNorm, segment.norms![i]!))
+          }
         }
       }
       if (candidates) {
@@ -1764,6 +1777,8 @@ export class ChunkDatabase implements RetrievalLane {
         }
       }
     }
+    signal?.throwIfAborted()
+    throwIfDeadlineExpired(deadlineAt)
     const hits: LaneHit[] = []
     for (const candidate of top.winners()) {
       const chunk = this.getChunk(candidate.id)
@@ -1772,32 +1787,64 @@ export class ChunkDatabase implements RetrievalLane {
     return { total, hits }
   }
 
-  /** Stream vectors only. A timed-out cold query can continue filling its
-   * cache on a later call if no intervening writer changed the snapshot. */
-  private ensureVectorCache(baseId: string, deadlineAt?: number): VectorCache {
+  private vectorEntry(baseId: string): VectorCache {
     const version = this.readPragmaInt('data_version')
     let cache = this.vectorCache.get(baseId)
     if (!cache || cache.version !== version) {
       const { vectors } = this.vectorProgress(baseId)
       cache = new VectorCache(version, vectors > ChunkDatabase.VECTOR_CACHE_LIMIT)
-      this.vectorCache.set(baseId, cache)
+      if (!vectors) cache.complete = true
     }
-    if (cache.complete) return cache
-    const resume = cache.lastRow !== undefined
-    const sql = `SELECT rowid, chunk_id, doc_id, embedding_model, embedding FROM chunk INDEXED BY chunk_base_idx
-      WHERE base_id = ? AND embedding IS NOT NULL ${resume ? 'AND rowid > ?' : ''} ORDER BY rowid`
-    const rows = this.db.prepare(sql).iterate(baseId, ...(resume ? [cache.lastRow!] : [])) as Iterable<{
-      rowid: number; chunk_id: string; doc_id: string; embedding_model: string | null; embedding: Buffer
-    }>
-    let scanned = 0
-    for (const row of rows) {
-      if ((scanned++ & 255) === 0) throwIfDeadlineExpired(deadlineAt)
-      const vector = decodeEmbeddingFloat32(row.embedding)
-      if (vector) cache.append(row.doc_id, row.chunk_id, vector, row.embedding_model ?? undefined)
-      cache.lastRow = row.rowid
-    }
-    cache.complete = true
+    this.vectorCache.delete(baseId)
+    this.vectorCache.set(baseId, cache)
+    this.trimVectorCache()
     return cache
+  }
+
+  private trimVectorCache(): void {
+    let bytes = 0
+    for (const cache of this.vectorCache.values()) bytes += cache.bytes
+    for (const [id, cache] of this.vectorCache) {
+      if (bytes <= ChunkDatabase.VECTOR_CACHE_BYTES && this.vectorCache.size <= 128) break
+      bytes -= cache.bytes
+      this.vectorCache.delete(id)
+    }
+  }
+
+  /** Never hold a SQLite cursor over a yield. A cancelled scan leaves a
+   * resumable prefix. For a base larger than the byte budget, stream the tail
+   * in bounded pages using the same scoring and one shared candidate heap. */
+  private async *vectorPages(baseId: string, cache: VectorCache, deadlineAt?: number, signal?: AbortSignal): AsyncGenerator<VectorCache> {
+    if (cache.complete) { yield cache; return }
+    const read = this.db.prepare(`SELECT rowid, chunk_id, doc_id, embedding_model, embedding
+      FROM chunk INDEXED BY chunk_base_idx WHERE base_id = ? AND rowid > ? ORDER BY rowid LIMIT 256`)
+    let current = cache
+    for (;;) {
+      signal?.throwIfAborted()
+      throwIfDeadlineExpired(deadlineAt)
+      // Other queries can advance the same prefix between pages.
+      if (!current.overflow && !current.complete) {
+        const rows = read.all(baseId, current.lastRow ?? Number.MIN_SAFE_INTEGER) as unknown as Array<{
+          rowid: number; chunk_id: string; doc_id: string; embedding_model: string | null; embedding: Buffer | null
+        }>
+        for (const row of rows) {
+          const vector = row.embedding && decodeEmbeddingFloat32(row.embedding)
+          if (vector) current.append(row.doc_id, row.chunk_id, vector, row.embedding_model ?? undefined)
+          current.lastRow = row.rowid
+          if (current === cache && current.bytes >= ChunkDatabase.VECTOR_CACHE_BYTES * 0.98) { current.overflow = true; break }
+        }
+        if (!current.overflow && rows.length < 256) current.complete = true
+        if (current === cache && this.vectorCache.get(baseId) === cache) this.trimVectorCache()
+      }
+      if (current.complete) { yield current; return }
+      if (current.overflow || current !== cache) {
+        yield current
+        const next: VectorCache = new VectorCache(cache.version, cache.compact)
+        next.lastRow = current.lastRow
+        current = next
+      }
+      await yieldTurn()
+    }
   }
 
   /** Every committed publication supplies the entire new document. Updating
@@ -1811,6 +1858,7 @@ export class ChunkDatabase implements RetrievalLane {
       if (chunk.embedding?.length) cache.append(chunk.docId, chunk.id, Float32Array.from(chunk.embedding), chunk.embeddingModel)
     }
     if (cache.compact !== (cache.count > ChunkDatabase.VECTOR_CACHE_LIMIT)) this.vectorCache.delete(baseId)
+    this.trimVectorCache()
   }
 
   /** Fold the WAL into the main database file. Without this a machine reboot

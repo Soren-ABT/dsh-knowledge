@@ -6,12 +6,36 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const original = process.env.KB_VECTOR_CACHE_LIMIT
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   if (original === undefined) delete process.env.KB_VECTOR_CACHE_LIMIT
   else process.env.KB_VECTOR_CACHE_LIMIT = original
   vi.resetModules()
 })
 
 describe('ChunkDatabase binary coarse lane', () => {
+  it('bounds all cached bases and scores the uncached tail without dropping the last hit', async () => {
+    vi.stubEnv('KB_VECTOR_CACHE_BYTES', '24000')
+    vi.resetModules()
+    const { ChunkDatabase } = await import('../src/knowledge/chunkdb.js')
+    const db = new ChunkDatabase(':memory:')
+    try {
+      const state = db as unknown as { vectorCache: Map<string, { bytes: number }> }
+      for (let n = 0; n < 6; n++) {
+        const baseId = 'base' + n
+        db.putChunkBatch(Array.from({ length: 750 }, (_, i) => ({
+          id: baseId + i, docId: 'd' + n, baseId, index: i, text: 'a', embedding: i === 749 ? [1, 0] : [-1, 0],
+        })))
+        for (let pass = 0; pass < 2; pass++) {
+          expect(await db.vector([1, 0], [baseId], 1)).toMatchObject({ total: 750, hits: [{ id: baseId + 749 }] })
+          expect([...state.vectorCache.values()].reduce((sum, cache) => sum + cache.bytes, 0)).toBeLessThanOrEqual(24000)
+        }
+      }
+      const stop = new AbortController()
+      setImmediate(() => stop.abort())
+      await expect(db.vector([1, 0], ['base0'], 5, undefined, undefined, stop.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    } finally { db.close() }
+  })
+
   it('uses Hamming candidates and exact rescoring when the cache limit is exceeded', async () => {
     process.env.KB_VECTOR_CACHE_LIMIT = '1'
     vi.resetModules()

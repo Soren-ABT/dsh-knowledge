@@ -162,7 +162,7 @@ export class KnowledgeSearch {
       // order are identical; only the wall clock overlaps.
       const wantLexical = requestedMode !== 'vector'
       const lexicalSoon = wantLexical
-        ? lane.lexical(query, scope, poolSize, documentFilter, deadlineAt)
+        ? lane.lexical(query, scope, poolSize, documentFilter, deadlineAt, signal)
             .then(hits => ({ hits }))
             .catch((error: unknown) => ({ error }))
         : undefined
@@ -188,7 +188,7 @@ export class KnowledgeSearch {
       if (useVector) {
         vectorAttempted = true
         try {
-          vec = await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt)
+          vec = await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt, signal)
           vectorSucceeded = true
           vectorReturned = vec.hits.length
           total = Math.max(total, vec.total)
