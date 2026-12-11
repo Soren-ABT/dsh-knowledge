@@ -15,6 +15,7 @@ import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js'
+import type { Store } from '../src/knowledge/store.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const pdfState = vi.hoisted(() => ({ fail: false, pages: 1, footer: false, lines: undefined as undefined | string[] }))
@@ -151,6 +152,22 @@ describe('citation view resilience', () => {
       expect(['pdf', 'scan']).toContain(view.kind)
       expect(view.pageCount).toBeGreaterThan(0)
     } finally { release(); await knowledge.resumeAllProcessing() }
+  })
+
+  it.each([false, true])('opens extracted text from a retained legacy PDF and pins scrolling to its text revision (no artifact %s)', async noArtifact => {
+    const { knowledge, docId } = await serviceFixture()
+    const store = (knowledge as unknown as { store: Store }).store, doc = store.getDocument(docId)!
+    const { rawText: _text, ...legacy } = doc
+    await store.putDocument(noArtifact ? { ...legacy, processing: undefined, contentHash: undefined } : legacy)
+    const original = await knowledge.getCitationView(docId, undefined, 0)
+    expect(original.revision).toBeTruthy()
+    const window = await knowledge.getCitationText(docId, { revision: original.revision })
+    expect(window.text).toContain('ALPHAUNIQUE')
+    expect(window.revision).not.toBe(original.revision)
+    await expect(knowledge.getCitationText(docId, { after: 0, revision: original.revision })).rejects.toThrow(/changed/)
+    await expect(knowledge.getCitationText(docId, { after: 0, revision: window.revision })).resolves.toHaveProperty('revision', window.revision)
+    await store.putDocument({ ...store.getDocument(docId)!, updatedAt: (doc.updatedAt ?? doc.createdAt) + 1 })
+    await expect(knowledge.getCitationText(docId, { revision: original.revision })).rejects.toThrow(/changed/)
   })
 
   it('requires an explicit quote to belong to the selected chunk', async () => {

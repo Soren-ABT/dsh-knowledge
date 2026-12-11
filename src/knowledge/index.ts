@@ -5529,7 +5529,7 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
       }
     }
-    const text = await this.rebuildText(document)
+    const text = await this.rebuildText(document, true)
     if (text.trim().length === 0) {
       const detail = sourceFailures.length > 0
         ? sourceFailures.join('; ')
@@ -7351,9 +7351,11 @@ export class KnowledgeService extends Service {
     return passageText(this.requireStore().listChunksByDoc(doc.id, undefined, 0, false), doc.contentHash)
   }
 
-  private async rebuildText(doc: KnowledgeDocument): Promise<string> {
+  private async rebuildText(doc: KnowledgeDocument, allowMissing = false): Promise<string> {
     const source = await this.storedText(doc)
-    if (source.approximate) throw new Error('Only saved passages are available. Restore the original or its matching parsed artifact to rebuild this document.')
+    // Only a failed source reparse can use an empty result to report the
+    // original processor diagnostics. Never publish an unverified projection.
+    if (source.approximate && !(allowMissing && !source.text.trim())) throw new Error('Only saved passages are available. Restore the original or its matching parsed artifact to rebuild this document.')
     return source.text
   }
 
@@ -7400,7 +7402,10 @@ export class KnowledgeService extends Service {
     const { before, after, chunkId, quote } = options
     const adjacent = before !== undefined || after !== undefined
     const offset = before ?? after
-    if ((adjacent || options.revision !== undefined) && options.revision !== revision) {
+    // An initial switch from the original PDF carries its publication token.
+    // Subsequent offsets belong exclusively to the returned text projection.
+    if (options.revision !== revision && (adjacent || (options.revision !== undefined
+      && options.revision !== this.citationHeaderRevision(doc)))) {
       throw new ConflictError('This source changed. Reload the citation.')
     }
     if (offset !== undefined && (offset > source.length || offset !== snapSliceEnd(source, offset))) {
