@@ -75,10 +75,42 @@ export function sharedCellStrings(xml: string): string[] {
   return strings
 }
 
+const columnNumber = (label: string) => [...label.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0)
+function columnLabel(n: number): string {
+  let result = ''
+  while (n > 0) { n--; result = String.fromCharCode(65 + n % 26) + result; n = Math.floor(n / 26) }
+  return result
+}
+
+type SharedFormula = { text: string; column: number; row: number; range: string }
+
+/** Translate unambiguous A1 references. Quoted literals and function names
+ * are copied verbatim. Structured, external or otherwise unsupported syntax
+ * is reported explicitly rather than publishing a different expression. */
+function relativeFormula(master: SharedFormula, column: number, row: number): string | undefined {
+  const rect = /^([A-Z]{1,3})([1-9]\d{0,6}):([A-Z]{1,3})([1-9]\d{0,6})$/i.exec(master.range)
+  if (!rect || [column, master.column].some(c => c < columnNumber(rect[1]!) || c > columnNumber(rect[3]!))
+    || [row, master.row].some(r => r < Number(rect[2]) || r > Number(rect[4]))) return undefined
+  const token = /"(?:""|[^"])*"|[A-Z_][A-Z0-9_.]*(?=\s*\()|(\$?)([A-Z]{1,3})(\$?)([1-9]\d{0,6})(?![A-Z0-9_.$])|(?:TRUE|FALSE)\b|(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[\s:,+\-*/^&%=<>()]/giy
+  const out: string[] = []
+  for (let pos = 0; pos < master.text.length;) {
+    const match = token.exec(master.text)
+    if (!match || match.index !== pos) return undefined
+    pos = token.lastIndex
+    if (!match[2]) { out.push(match[0]); continue }
+    const c = columnNumber(match[2]) + (match[1] ? 0 : column - master.column)
+    const r = Number(match[4]) + (match[3] ? 0 : row - master.row)
+    if (c < 1 || c > 16384 || r < 1 || r > 1048576) return undefined
+    out.push(match[1]! + columnLabel(c) + match[3]! + String(r))
+  }
+  return out.join('')
+}
+
 export function worksheetText(xml: string, strings: string[], limit: number): string {
   const lines: string[] = []
   let cells: string[] = [], column = 0, type = '', value = '', capture = false, inCell = false, used = 0, row = 0
-  let formula = '', inFormula = false, phonetic = false
+  let formula = '', inFormula = false, phonetic = false, shared: string | undefined, range = '', retained = 0
+  const masters = new Map<string, SharedFormula>()
   // Account for each cell and separator before expanding it into a row.
   const reserve = (length: number) => {
     if (length > limit - used) throw new Error('Spreadsheet exceeds the text limit')
@@ -99,13 +131,16 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
         if (attrs.r) {
           const match = /^([A-Z]{1,3})(\d+)$/i.exec(attrs.r)
           if (!match || +match[2]! !== row) throw new Error('Invalid spreadsheet cell')
-          column = [...match[1]!.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
+          column = columnNumber(match[1]!) - 1
         }
         if (column < cells.length || column >= 16384) throw new Error('Invalid spreadsheet column')
         reserve(column - Math.max(0, cells.length - 1))
-        type = attrs.t ?? ''; value = ''; formula = ''; inFormula = false; phonetic = false; inCell = true
+        type = attrs.t ?? ''; value = ''; formula = ''; inFormula = false; shared = undefined; range = ''; phonetic = false; inCell = true
       }
-      if (inCell && name === 'f') inFormula = true
+      if (inCell && name === 'f') {
+        inFormula = true
+        if (attrs.t === 'shared') { shared = attrs.si ?? ''; range = attrs.ref ?? '' }
+      }
       if (inCell && name === 'rPh') phonetic = true
       if (inCell && (name === 'v' || name === 't' && type === 'inlineStr' && !phonetic)) capture = true
     },
@@ -123,7 +158,22 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
       if (name === 'f') inFormula = false
       if (name === 'rPh') phonetic = false
       if (name === 'c') {
-        const cell = value === '' && formula ? '=' + formula : type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
+        let unresolved = ''
+        if (shared !== undefined) {
+          const previous = masters.get(shared)
+          if (formula) {
+            if (previous) { retained -= previous.text.length + previous.range.length + shared.length + 32; masters.delete(shared) }
+            const size = formula.length + range.length + shared.length + 32
+            if (/^\d+$/.test(shared) && size <= limit - retained) {
+              masters.set(shared, { text: formula, row, column: column + 1, range }); retained += size
+            }
+          } else if (value === '') {
+            formula = previous ? relativeFormula(previous, column + 1, row) ?? '' : ''
+            if (!formula) unresolved = '[Unresolved shared formula at ' + columnLabel(column + 1) + row + ']'
+          }
+        }
+        const cell = value === '' && (formula || unresolved) ? (formula ? '=' + formula : unresolved)
+          : type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value
         reserve(cell.length)
         cells[column] = cell
         inCell = false

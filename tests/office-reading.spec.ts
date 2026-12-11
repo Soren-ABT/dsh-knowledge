@@ -12,6 +12,18 @@ describe('document reading order', () => {
       [root + '/' + first]: '', [root + '/' + last]: '' }
     expect(await officeOrder(archive(files), slides)).toEqual([root + '/' + first, root + '/' + last])
   })
+  it('retains uncached shared formulas, mixed references, cached results and unresolved cells', () => {
+    const xml = '<row r="2"><c r="B2"><f t="shared" si="0" ref="B2:C4">SUM(A2,$A2,A$2,$A$2)+LOG10(10)&amp;"A2"</f></c>'
+      + '<c r="C2"><f t="shared" si="0"/></c></row><row r="3"><c r="B3"><f t="shared" si="0"/></c>'
+      + '<c r="C3"><f t="shared" si="0"/><v>12</v></c></row><row r="4"><c r="B4"><f t="shared" si="missing"/></c></row>'
+    const text = worksheetText('<worksheet>' + xml + '</worksheet>', [], 1000)
+    expect(text).toContain('=SUM(B2,$A2,B$2,$A$2)+LOG10(10)&"A2"')
+    expect(text).toContain('=SUM(A3,$A3,A$2,$A$2)+LOG10(10)&"A2"\t12')
+    expect(text).toContain('[Unresolved shared formula at B4]')
+    const external = '<worksheet><row><c><f t="shared" si="0" ref="A1:A2">Table1[Amount]</f></c></row><row><c><f t="shared" si="0"/></c></row></worksheet>'
+    expect(worksheetText(external, [], 1000)).toBe('=Table1[Amount]\n[Unresolved shared formula at A2]')
+  })
+
   it('preserves unevaluated formulas and excludes inline phonetic annotations', () => {
     const xml = '<worksheet><row r="1"><c><f>SUM(A2:A4)</f></c><c><f>A1+1</f><v>8</v></c><c t="inlineStr"><is><t>東京</t><rPh><t>とうきょう</t></rPh></is></c></row></worksheet>'
     expect(worksheetText(xml, [], 100)).toBe('=SUM(A2:A4)\t8\t東京')
