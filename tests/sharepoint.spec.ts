@@ -315,6 +315,33 @@ describe('SharePoint Graph ingestion', () => {
     expect(service.listDocuments(id)).toEqual([])
   })
 
+  it('starts a new reconciliation when a processed item disappears from a split page', async () => {
+    let retry = false
+    const { server } = startFakeGraph((_url, res) => {
+      const first = { id: 'item1', name: 'policy.md', file: {} }
+      const second = { id: 'item2', name: 'handbook.md', file: {} }
+      const folders = Array.from({ length: 1999 }, (_, i) => ({ id: 'dir-' + i, folder: {} }))
+      res.end(JSON.stringify({ value: retry ? [second] : [first, ...folders, second],
+        deltaLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=authoritative` }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'First listing', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ failed: 0, created: 1, deltaCommitted: false, truncated: true })
+    const old = service.listDocuments(id)[0]!
+    expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
+    retry = true
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
+    expect(service.listDocuments(id).map(doc => doc.fileName)).toEqual(['handbook.md'])
+    expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
+  })
+
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
     let stage = 0
     let reached!: (send: () => void) => void

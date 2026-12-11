@@ -513,8 +513,11 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     pages += 1
     if (!Array.isArray(page.value)) throw new Error('Graph returned no delta items')
     const items = page.value
-    // Replay the page when the server changed its prefix between requests.
-    if (offset > 0 && (offset > items.length || digest(items.slice(0, offset)) !== prefixHash)) offset = 0
+    // The already-processed prefix may have lost items. Replaying this page
+    // alone would bless their old reconciliation marks and stale grants.
+    if (offset > 0 && (offset > items.length || digest(items.slice(0, offset)) !== prefixHash)) {
+      throw new GraphDeltaExpired('Graph changed a partially processed page')
+    }
     for (let i = offset; i < items.length; i++) {
       const item = items[i]!
       if (itemsSeen >= maxItems) {
