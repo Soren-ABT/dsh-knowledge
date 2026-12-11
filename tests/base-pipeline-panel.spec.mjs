@@ -82,4 +82,33 @@ describe.skipIf(!hasJsdom)('BasePipelinePanel polling', () => {
       page.window.close()
     }
   }, 15_000)
+
+  it('does not abort an in-flight poll on the two-second interval', async () => {
+    const page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true,
+    })
+    const doc = page.window.document
+    const signals = []
+    let release
+    page.window.fetch = (_url, init) => {
+      signals.push(init.signal)
+      return new Promise(resolve => {
+        release = () => resolve({ json: async () => ({ ok: true, value: snapshot(1) }) })
+      })
+    }
+    page.window.eval(fixture)
+    page.window.renderPipeline()
+    try {
+      // The 2 s tick must skip while the first request is still pending; the
+      // old code aborted it here and started another request.
+      await new Promise(resolve => setTimeout(resolve, 2_100))
+      expect(signals).toHaveLength(1)
+      expect(signals[0].aborted).toBe(false)
+      release()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('1 files'), { timeout: 5_000 })
+    } finally {
+      page.window.unmountPipeline()
+      page.window.close()
+    }
+  }, 15_000)
 })

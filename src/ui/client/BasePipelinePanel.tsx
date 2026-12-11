@@ -30,28 +30,42 @@ export function BasePipelinePanel({ baseId }: { baseId: string }): JSX.Element |
   const [failed, setFailed] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
   // A poll that started earlier can finish after a newer one; only the newest
-  // response may publish. Abort the previous request before starting the next
-  // so a slow base switch cannot settle on the old base's snapshot.
+  // response may publish. A request is never aborted by the interval: aborting
+  // every tick kept a slow host from ever finishing a snapshot and made the
+  // panel flicker/blank. Only unmount or a base change aborts, plus a 10-second
+  // request timeout that frees the slot for the next tick. The previous request
+  // stays in flight, so a tick that finds one simply skips.
   const requestSequence = useRef(0)
 
   useEffect(() => {
     let cancelled = false
+    let inFlight = false
     let controller: AbortController | undefined
     const load = async (): Promise<void> => {
+      if (cancelled || inFlight) return
+      inFlight = true
       const sequence = ++requestSequence.current
-      controller?.abort()
-      controller = new AbortController()
+      const request = new AbortController()
+      controller = request
+      const timeout = window.setTimeout(() => request.abort(), 10_000)
       try {
         const response = await fetch(`/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}`, {
           credentials: 'same-origin',
-          signal: controller.signal,
+          signal: request.signal,
         })
         const envelope = await response.json() as { ok: boolean; value?: PipelineSnapshot }
         if (cancelled || sequence !== requestSequence.current) return
         if (envelope.ok && envelope.value) { setSnapshot(envelope.value); setFailed(false) }
         else setFailed(true)
       } catch {
-        if (!cancelled && sequence === requestSequence.current) setFailed(true)
+        // An abort from unmount/base change is expected; a timeout abort keeps
+        // the last good snapshot and retries on the next tick. Only a real
+        // request failure is surfaced.
+        if (!cancelled && sequence === requestSequence.current && !request.signal.aborted) setFailed(true)
+      } finally {
+        window.clearTimeout(timeout)
+        if (controller === request) controller = undefined
+        inFlight = false
       }
     }
     void load()

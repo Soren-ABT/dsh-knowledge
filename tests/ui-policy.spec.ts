@@ -26,16 +26,20 @@ describe('knowledge UI policy', () => {
     expect(panel).toMatch(/setToasts\(prev => prev\.filter\(toast => toast\.id !== id\)\)/)
   })
 
-  it('guards the pipeline poll against out-of-order snapshots', async () => {
+  it('guards the pipeline poll against out-of-order snapshots without aborting in flight', async () => {
     const panel = await source('BasePipelinePanel.tsx')
 
-    // Each poll takes a sequence number, aborts the previous request, and only
-    // the newest sequence may publish. A slow older response must not replace
-    // a newer snapshot after a base switch or a delayed fetch.
+    // Each poll takes a sequence number and only the newest sequence may
+    // publish. A tick that finds a request in flight skips instead of aborting
+    // it: aborting every 2 s stopped a slow host from ever settling a snapshot.
+    // Only unmount/base change and the 10 s request timeout abort.
     expect(panel).toContain('requestSequence')
     expect(panel).toMatch(/sequence !== requestSequence\.current/)
-    expect(panel).toMatch(/controller\?\.abort\(\)/)
-    expect(panel).toMatch(/signal: controller\.signal/)
+    expect(panel).toContain('inFlight')
+    expect(panel).toMatch(/if \(cancelled \|\| inFlight\) return/)
+    expect(panel).toMatch(/setTimeout\(\(\) => request\.abort\(\), 10_000\)/)
+    expect(panel).toMatch(/inFlight = false/)
+    expect(panel).toMatch(/return \(\) => \{ cancelled = true; controller\?\.abort\(\)/)
   })
 
   it('previews the real impact and confirms a cascading directory delete', async () => {
