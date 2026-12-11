@@ -14,7 +14,7 @@ import { documentGrep } from './document-grep.js'
 import { migrateModelFiles } from './model-migration.js'
 import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { sourceDirectory, readPathSnapshot, readPathDigest } from './source-files.js'
+import { sourceDirectory, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -1663,16 +1663,15 @@ export class KnowledgeService extends Service {
         const parsed = await this.artifacts.load(doc.baseId, id, candidate.processing)
         processed = { text: parsed.text, parsed, processing: candidate.processing }
       } else if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
-        const bytes = await store.raw?.read(doc.rawFilePath)
-        if (!bytes?.byteLength) {
+        const size = await store.raw?.size(doc.rawFilePath)
+        if (!size) {
           this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
           await this.removePublishedDocument(doc, await this.captureQuotaCredits([doc]))
           return
         }
-        processed = await this.extractDocumentText({
-          baseId: doc.baseId, documentId: doc.id, fileName: doc.fileName ?? doc.title,
-          mimeType: doc.mimeType, bytes, resume: true, signal: controller.signal,
-        })
+        processed = await this.withStoredSource(doc.baseId, doc.rawFilePath, undefined, controller.signal,
+          bytes => this.extractDocumentText({ baseId: doc.baseId, documentId: doc.id, fileName: doc.fileName ?? doc.title,
+            mimeType: doc.mimeType, bytes, resume: true, signal: controller.signal }), doc.sourceHash)
       }
       controller.signal.throwIfAborted()
       try {
@@ -2251,12 +2250,15 @@ export class KnowledgeService extends Service {
             continue
           }
           let rawFilePath: string | undefined
+          let restoredHash = doc.sourceHash ?? doc.processing?.sourceHash
           const restoredSourcePath = doc.sourcePath
           if (store.raw !== undefined && doc.rawFilePath !== undefined) {
-            const raw = await store.raw.read(doc.rawFilePath)
-            if (raw === null) throw new Error('Restore source file is missing')
+            const storage = store.raw
             const ext = rawExtensionOf(doc.rawFilePath)
-            rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
+            rawFilePath = await this.withStoredSource(base.id, doc.rawFilePath, undefined, this.shutdown.signal, async bytes => {
+              restoredHash ??= sha256Bytes(bytes)
+              return storage.write(base.id, crypto.randomUUID(), ext, bytes)
+            }, restoredHash)
           }
           const documentId = crypto.randomUUID()
           try {
@@ -2284,7 +2286,7 @@ export class KnowledgeService extends Service {
               ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
               ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
               ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
-              ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
+              ...(restoredHash !== undefined ? { sourceHash: restoredHash } : {}),
               ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
               ...(doc.fileMtime !== undefined ? { fileMtime: doc.fileMtime } : {}),
               text,
@@ -3062,6 +3064,25 @@ export class KnowledgeService extends Service {
     return stored
   }
 
+  private async withStoredSource<T>(baseId: string, path: string | undefined, fallback: string | undefined,
+    signal: AbortSignal, use: (bytes: Uint8Array) => Promise<T>, expectedHash?: string): Promise<T> {
+    const raw = this.requireStore().raw
+    const size = path ? await raw?.size(path) : undefined
+    const length = size ?? (fallback === undefined ? undefined : Buffer.byteLength(fallback, 'base64'))
+    if (length === undefined) throw new Error('raw copy is missing — cannot parse the file')
+    const release = await sourceBufferBudget.acquire(Math.max(1, length), signal)
+    try {
+      const bytes = await this.processingGate.parse(baseId, signal, async attempt => {
+        if (path && raw) return raw.read(path, attempt, length)
+        return fallback === undefined ? null : decodeBase64(fallback)
+      })
+      signal.throwIfAborted()
+      if (!bytes || bytes.byteLength !== length) throw new Error('stored source changed before parsing')
+      if (expectedHash && sha256Bytes(bytes) !== expectedHash) throw new Error('Stored source differs from the recorded digest')
+      return await use(bytes)
+    } finally { release() }
+  }
+
   /** Create a separate closure scope. The lock callback captures the decoded
    * buffer and original request, neither belongs to a disk-backed queue. */
   private queueUploadedDocument(stored: KnowledgeDocument, quota?: ImportQuota, fallbackPayload?: string): void {
@@ -3083,26 +3104,10 @@ export class KnowledgeService extends Service {
     this.enqueueIngest(baseId, async () => {
       try {
         await this.processingGate.wait(baseId, taskController.signal)
-        // Prefer re-reading the persisted raw copy (the queue never holds file
-        // contents in memory); fall back to the request payload only when the
-        // deployment has no raw backend (e.g. in-memory test stores).
-        let bytes: Uint8Array | null = rawFilePath !== undefined ? (await store.raw?.read(rawFilePath)) ?? null : null
-        if (bytes === null && fallbackPayload !== undefined) bytes = decodeBase64(fallbackPayload)
-        if (bytes === null) throw new Error('raw copy is missing — cannot parse the file')
-        // Cherry's fileProcessorId posture: when the MinerU remote processor
-        // is configured, PDFs go through the API first (scanned/complex
-        // layouts get true layout-aware Markdown); any failure falls back to
-        // the local pipeline. A double failure reports BOTH reasons, so the
-        // row shows why the remote processor rejected the file (log-only
-        // before) instead of just the local parser's complaint.
-        const extracted = await this.extractDocumentText({
-          baseId,
-          documentId: docId,
-          fileName,
-          ...(mimeType !== undefined ? { mimeType } : {}),
-          bytes,
-          signal: taskController.signal,
-        })
+        // Reserve source bytes before reading from disk or joining the parser
+        // queue. All bases and path imports use the same weighted budget.
+        const extracted = await this.withStoredSource(baseId, rawFilePath, fallbackPayload, taskController.signal,
+          bytes => this.extractDocumentText({ baseId, documentId: docId, fileName, mimeType, bytes, signal: taskController.signal }), sourceHash)
         const text = extracted.text
         if (text.trim().length === 0) {
           throw new Error('parsed document is empty')
@@ -4652,7 +4657,7 @@ export class KnowledgeService extends Service {
     const extension = extname(document.rawFilePath).toLowerCase()
     if (!['.md', '.markdown', '.txt', '.csv', '.json', '.html', '.htm'].includes(extension)) return document
     try {
-      const existing = await store.raw.read(document.rawFilePath)
+      const existing = await store.raw.size(document.rawFilePath)
       if (existing !== null) return document
       const verified = this.verifiedOriginalText(document)
       if (!verified) return document
@@ -5076,37 +5081,30 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
       } finally { owned?.release() }
     }
-    if (document.rawFilePath !== undefined) {
-      const raw = await store.raw?.read(document.rawFilePath, signal)
-      if (raw !== null && raw !== undefined && raw.byteLength > 0) {
-        if (failedLiveSourceWasPdf && extensionOf(document.fileName ?? document.title) === 'pdf'
-          && failedLiveSourceHash !== undefined && createHash(`sha256`).update(raw).digest(`hex`) === failedLiveSourceHash) {
-          // The live path already failed on these exact bytes. A second MinerU
-          // request in the same reindex cannot help and may incur another cost.
-          this.ctx.logger.warn('knowledge: stored raw source matches the failed live source; skipping duplicate parse')
-        } else {
-          try {
-            // A distinct cached source is still a valid recovery candidate.
-            const processed = await this.extractDocumentText({
-              baseId: document.baseId,
-              documentId: document.id,
-              fileName: document.fileName ?? document.title,
-              ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}),
-              bytes: raw,
-              signal,
-            })
-            const { text } = processed
-            if (text.trim().length > 0) return { text, processed }
-            throw new Error('parsed document is empty')
-          } catch (error) {
-            signal?.throwIfAborted()
-            const reason = error instanceof Error ? error.message : String(error)
-            sourceFailures.push(`stored raw source: ${reason}`)
-            this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
+    if (document.rawFilePath !== undefined && store.raw) {
+      snapshot?.release()
+      try {
+        const result = await this.withStoredSource(document.baseId, document.rawFilePath, undefined, signal ?? this.shutdown.signal, async raw => {
+          const hash = sha256Bytes(raw)
+          if (failedLiveSourceWasPdf && extensionOf(document.fileName ?? document.title) === 'pdf' && hash === failedLiveSourceHash) {
+            this.ctx.logger.warn('knowledge: stored raw source matches the failed live source; skipping duplicate parse')
+            return undefined
           }
-        }
-      } else {
-        this.ctx.logger.warn(`knowledge: raw source file missing for "${document.title}", falling back to stored text`)
+          const expectedHash = document.sourceHash ?? document.processing?.sourceHash
+          if (expectedHash && expectedHash !== hash) throw new Error('stored raw source does not match its recorded digest')
+          const processed = await this.extractDocumentText({
+            baseId: document.baseId, documentId: document.id, fileName: document.fileName ?? document.title,
+            ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}), bytes: raw, signal,
+          })
+          if (!processed.text.trim()) throw new Error('parsed document is empty')
+          return { text: processed.text, processed }
+        })
+        if (result) return result
+      } catch (error) {
+        signal?.throwIfAborted()
+        const reason = error instanceof Error ? error.message : String(error)
+        sourceFailures.push(`stored raw source: ${reason}`)
+        this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
       }
     }
     const text = document.rawText?.trim()
@@ -7134,7 +7132,10 @@ export class KnowledgeService extends Service {
     const fileName = doc.fileName ?? doc.title
     const bytes = await store.raw?.read(doc.rawFilePath, signal)
     signal?.throwIfAborted()
+    if (!samePublication(doc, documentHeaderById(store, id))) return undefined
     if (bytes !== null && bytes !== undefined) {
+      const digest = doc.sourceHash ?? doc.processing?.sourceHash
+      if (digest && sha256Bytes(bytes) !== digest) return undefined
       return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
     }
     const live = store.getDocument(id)

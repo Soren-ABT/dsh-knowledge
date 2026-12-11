@@ -893,6 +893,43 @@ describe('DomainStore wiring', () => {
   }, 30_000)
 })
 
+describe('shared input memory during upload', () => {
+  it('admits stored sources across two bases against one byte budget', async () => {
+    const dir = await tempDir(), ctx = new Context()
+    ctx.provide('webServer', { register: () => () => {} })
+    ctx.provide('storageDomain', { open: async () => fakeDomain() })
+    const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+    const service = ctx.get('knowledge') as KnowledgeService
+    const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')
+    const text = 'a small upload for the read gate'
+    const hold = await sourceBufferBudget.acquire(sourceBufferBudget.limit - Buffer.byteLength(text))
+    let allow!: () => void
+    const gate = new Promise<void>(resolve => { allow = resolve })
+    try {
+      const store = (service as unknown as { requireStore(): import('../src/knowledge/store.js').Store }).requireStore()
+      const read = store.raw!.read.bind(store.raw!)
+      let active = 0, peak = 0
+      const reads = vi.spyOn(store.raw!, 'read').mockImplementation(async (...args) => {
+        peak = Math.max(peak, ++active)
+        try { await gate; return await read(...args) } finally { active-- }
+      })
+      for (const name of ['first', 'second']) {
+        const base = await service.createBase({ name })
+        await service.addFileDocument({ baseId: base.id, fileName: name + '.md', contentBase64: Buffer.from(text).toString('base64') })
+      }
+      await vi.waitFor(() => expect(active).toBe(1))
+      allow()
+      await service.waitForIdle()
+      expect(reads).toHaveBeenCalledTimes(2)
+      expect(peak).toBe(1)
+    } finally {
+      hold(); allow()
+      await fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('KnowledgeService restart', () => {
   it('reapplies persisted runtime overrides (cache dir + HF mirror) on a fresh start without an explicit save', async () => {
     const dir = await tempDir()

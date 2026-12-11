@@ -202,6 +202,19 @@ describe('raw file MIME (issue #85)', () => {
     expect(Buffer.from(raw!.bytes).toString()).toContain('Restored text.')
   })
 
+  it('withholds changed original bytes and leaves no restored base after a digest mismatch', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'stored original' })
+    const { id } = await service.addFileDocument({ baseId: base.id, fileName: 'note.txt', contentBase64: Buffer.from('Published source').toString('base64') })
+    await service.waitForIdle()
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const path = store.getDocument(id)!.rawFilePath!
+    await store.raw!.writeRel(base.id, path.slice(base.id.length + 1), Buffer.from('Different source'))
+    expect(await service.getRawFile(id)).toBeUndefined()
+    await expect(service.restoreBase(base.id, 'unpublished copy')).rejects.toThrow(/digest/)
+    expect(store.listBases().map(row => row.id)).toEqual([base.id])
+  })
+
   it('never serves extracted markup or a different text encoding as an original', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'original bytes' })

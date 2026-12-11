@@ -82,7 +82,7 @@ export interface RawFileStore {
    */
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
-  read(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | null>
+  read(relativePath: string, signal?: AbortSignal, expectedSize?: number): Promise<Uint8Array | null>
   /** Stream the digest without materializing a second source buffer. */
   digest?(relativePath: string, signal?: AbortSignal): Promise<string | null>
   /** Stored byte size (null when absent). */
@@ -125,9 +125,26 @@ export class RawFileStorage implements RawFileStore {
     return `${baseId}/${relativePath.replace(/\\/g, '/')}`
   }
 
-  async read(relativePath: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+  async read(relativePath: string, signal?: AbortSignal, expectedSize?: number): Promise<Uint8Array | null> {
     try {
-      return await readFile(this.pathOf(relativePath), { signal })
+      if (expectedSize === undefined) return await readFile(this.pathOf(relativePath), { signal })
+      signal?.throwIfAborted()
+      const handle = await openRaw(this.pathOf(relativePath), 'r')
+      try {
+        const before = await handle.stat()
+        if (!before.isFile() || before.size !== expectedSize) throw new Error('stored source changed before reading')
+        const bytes = Buffer.allocUnsafe(expectedSize)
+        for (let at = 0; at < expectedSize;) {
+          signal?.throwIfAborted()
+          const { bytesRead } = await handle.read(bytes, at, Math.min(512 * 1024, expectedSize - at), at)
+          if (!bytesRead) throw new Error('stored source changed while reading')
+          at += bytesRead
+        }
+        const after = await handle.stat()
+        if (before.size !== after.size || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) throw new Error('stored source changed while reading')
+        signal?.throwIfAborted()
+        return bytes
+      } finally { await handle.close() }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
