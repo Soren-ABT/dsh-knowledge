@@ -26,7 +26,7 @@ import {
   type GraphPermission,
   type SharePointSyncHost,
 } from '../src/knowledge/sharepoint.js'
-import type { KnowledgeDocument } from '../src/knowledge/types.js'
+import type { KnowledgeBase, KnowledgeDocument } from '../src/knowledge/types.js'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -265,6 +265,7 @@ describe('SharePoint Graph ingestion', () => {
     const base = await service.createBase({ name: 'Pause' })
     await service.renameBase(base.id, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
     const impl = service as unknown as { sharePointHost(id: string, drive: string): SharePointSyncHost
+      store: { getBase(id: string): KnowledgeBase; getDocument(id: string): KnowledgeDocument }
       recordSharePointSync(id: string, drive: string, last: object, token?: string, continuation?: undefined, link?: string): Promise<void> }
     const host = impl.sharePointHost(base.id, 'drive')
     let release!: () => void, reached!: () => void
@@ -281,12 +282,12 @@ describe('SharePoint Graph ingestion', () => {
     const cursor = impl.recordSharePointSync(base.id, 'drive', { status: 'synced' }, 'next', undefined, 'https://fixture.test/delta?token=next')
     try {
       await new Promise(done => setTimeout(done, 15))
-      expect(service.getDocument(service.listDocuments(base.id)[0]!.id).sharePointWithheld).toBe(true)
-      expect(service.sharePointStatus(base.id).source).not.toHaveProperty('deltaToken')
+      expect(impl.store.getDocument(service.listDocuments(base.id)[0]!.id).sharePointWithheld).toBe(true)
+      expect(impl.store.getBase(base.id).config?.sharepoint?.deltaToken).toBeUndefined()
     } finally { await service.resumeAllProcessing() }
     const [{ documentId }] = await Promise.all([syncing, cursor])
     expect(service.getDocument(documentId).acl?.[0]?.principal).toBe('new')
-    expect(service.sharePointStatus(base.id).source?.deltaToken).toBe('next')
+    expect(impl.store.getBase(base.id).config?.sharepoint?.deltaToken).toBe('next')
   })
 
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
