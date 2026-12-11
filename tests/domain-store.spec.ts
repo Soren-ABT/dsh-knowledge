@@ -1,3 +1,4 @@
+import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
 import { embeddingKey } from '../src/knowledge/embedding-runtime.js'
 import { describe, expect, it, vi } from 'vitest'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -899,34 +900,31 @@ describe('KnowledgeService restart', () => {
       vi.stubEnv('DSH_HOME', dir)
       const domain = fakeDomain()
       const facility = { open: async () => domain }
-      const mount = async (): Promise<KnowledgeService> => {
+      const mount = async () => {
         const ctx = new Context()
         ctx.provide('webServer', { routes: [], register: () => () => {} })
         ctx.provide('storageDomain', facility)
-        await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
-        return ctx.get('knowledge') as KnowledgeService
-      }
-      const closeStore = async (service: KnowledgeService): Promise<void> => {
-        await (service as unknown as { store: { close(): Promise<void> } }).store.close()
+        const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+        return { service: ctx.get('knowledge') as KnowledgeService, fiber }
       }
 
       // First "run": mount, save runtime overrides, tear down.
-      const service1 = await mount()
+      const first = await mount()
       const modelsDir = join(dir, 'models')
-      await service1.setConfig({ localModelCacheDir: modelsDir, hfEndpoint: 'https://hf-mirror.com' })
-      await closeStore(service1)
+      await first.service.setConfig({ localModelCacheDir: modelsDir, hfEndpoint: 'https://hf-mirror.com' })
+      await first.fiber.dispose()
 
       // Second "run" on the same domain — the restart scenario. The saved
       // overrides must be live again from the first request: model checks use
       // the restored cache dir, downloads use the restored mirror.
       const { localModelCacheDir, getHfEndpoint } = await import('../src/knowledge/embed.js')
-      const service2 = await mount()
+      const second = await mount()
       try {
-        expect(localModelCacheDir()).toBe(resolve(modelsDir))
-        expect(getHfEndpoint()).toBe('https://hf-mirror.com')
-        expect(service2.getConfig().localModelCacheDir).toBe(resolve(modelsDir))
+        expect(withNativeOwner(second.service[nativeOwner], localModelCacheDir)).toBe(resolve(modelsDir))
+        expect(withNativeOwner(second.service[nativeOwner], getHfEndpoint)).toBe('https://hf-mirror.com')
+        expect(second.service.getConfig().localModelCacheDir).toBe(resolve(modelsDir))
       } finally {
-        await closeStore(service2)
+        await second.fiber.dispose()
       }
     } finally {
       await rm(dir, { recursive: true, force: true })
