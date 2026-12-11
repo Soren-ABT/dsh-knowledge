@@ -2264,8 +2264,8 @@ export class KnowledgeService extends Service {
     const signal = AbortSignal.any([this.shutdown.signal, stop.signal, ...(request ? [request] : [])])
     const authorize = async (headers: readonly DocumentHeader[]) => {
       signal.throwIfAborted()
-      if (this.authMode === 'ad' && (!actor || !await this.canAccessBase(actor, source.id, signal, true)
-        || (await this.access.allowedRows(actor, headers, signal, true)).size !== headers.length)) {
+      if ((this.authMode === 'ad' && (!actor || !await this.canAccessBase(actor, source.id, signal, true)))
+        || (await this.access.allowedRows(actor, headers, signal, true)).size !== headers.length) {
         const error = new AuthError(403, 'forbidden', 'Restoring requires current access to every source document')
         stop.abort(error)
         throw error

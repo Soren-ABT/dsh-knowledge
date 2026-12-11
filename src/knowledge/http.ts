@@ -815,11 +815,13 @@ async function route(
   if (segments[0] === 'imports' && segments.length === 1 && method === 'GET') {
     const all = service.importJobs()
     const bases = service.listBases()
-    const ownerOf = (baseId: string): string | undefined => bases.find(base => base.id === baseId)?.config?.ownerId
+    const live = new Map(bases.map(base => [base.id, base]))
     // A private base's job belongs to its owner, even when the caller is an
     // administrator. Global settings must not turn into a cross-user watcher.
     const jobs = all.filter(job => {
-      const owner = ownerOf(job.baseId)
+      const base = live.get(job.baseId)
+      if (!base) return false
+      const owner = base.config?.ownerId
       return owner === undefined || authModeOf(service) === 'none' || owner === user.id
     })
     if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return jobs

@@ -1240,6 +1240,22 @@ describe('KnowledgeService', () => {
     expect(service.getDocument(item.id).processing?.revision).not.toBe(service.getDocument(file.id).processing?.revision)
   })
 
+  it('denies a restore of withheld Graph content before creating a base or contacting a provider in trusted mode', async () => {
+    const service = await mountService()
+    const source = await service.createBase({ name: 'pending', config: { sharepoint: { target: 'drive', driveId: 'd' } } })
+    const doc = await service.addTextDocument({ baseId: source.id, title: 'source', content: 'pending revision' })
+    const store = (service as unknown as { store: Store }).store
+    await store.putDocument({ ...store.getDocument(doc.id)!, sharePointDriveId: 'd', sharePointItemId: 'item', sharePointWithheld: true })
+    const sender = vi.fn()
+    vi.stubGlobal('fetch', sender)
+    try {
+      await expect(service.restoreBase(source.id, 'copy', { embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.test',
+        embeddingModel: 'm' })).rejects.toThrow(/every source document/)
+      expect(sender).not.toHaveBeenCalled()
+      expect(service.listBases().some(base => base.name === 'copy')).toBe(false)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('preserves SMB and SharePoint security config when restore switches models', async () => {
     const service = await mountService()
     const source = await service.createBase({

@@ -1374,6 +1374,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const bob = await login(root, 'bob', 'bob-pw')
     const dave = await login(root, 'dave', 'dave-pw')
 
+    jobs.set('deleted-base-job', { ...directoryJob, baseId: 'deleted-private-base', done: true })
+    const summaries = await call(root, 'GET', '/imports', { cookie: bob })
+    expect(summaries.status).toBe(200)
+    expect(JSON.stringify(summaries.body.value)).not.toContain('deleted-base-job')
+
     // A job id from the other map is not addressable through this route.
     expect((await call(root, 'GET', '/reindex/fake-directory-job', { cookie: bob })).status).toBe(404)
     expect((await call(root, 'GET', '/import-directory/fake-reindex-job', { cookie: bob })).status).toBe(404)
