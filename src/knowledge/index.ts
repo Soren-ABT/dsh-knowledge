@@ -472,18 +472,19 @@ function displayUrl(value: string): string {
 }
 
 export function redactBaseConfig(config: BaseConfig): BaseConfig {
+  const { sharepoint: drive, smb: mount, ...settings } = config
   let smb: BaseConfig['smb']
-  if (config.smb !== undefined) {
-    const { localRoot: _localRoot, ...rest } = config.smb
+  if (mount) {
+    const { localRoot: _localRoot, ...rest } = mount
     smb = rest
   }
   let sharepoint: BaseConfig['sharepoint']
-  if (config.sharepoint !== undefined) {
-    const { deltaToken: _deltaToken, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = config.sharepoint
+  if (drive) {
+    const { deltaToken: _deltaToken, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = drive
     sharepoint = rest
   }
   return {
-    ...config,
+    ...settings,
     embeddingApiKey: '',
     rerankApiKey: '',
     mineruApiKey: '',
@@ -2461,7 +2462,7 @@ export class KnowledgeService extends Service {
       if (config && patch && 'sharepoint' in patch) {
         const proposed = config.sharepoint
         const prior = current.config?.sharepoint
-        if (proposed != null && (!proposed.driveId?.trim?.() || !proposed.target?.trim?.())) throw new ConflictError('A SharePoint source needs a resolved drive ID and target')
+        if (proposed != null && (typeof proposed.driveId !== 'string' || !proposed.driveId.trim() || typeof proposed.target !== 'string' || !proposed.target.trim())) throw new ConflictError('A SharePoint source needs a resolved drive ID and target')
         if (prior && proposed && prior.driveId === proposed.driveId) {
           // Only synchronization owns cursors, progress and reconciliation.
           config = { ...config, sharepoint: prior }
@@ -2713,7 +2714,7 @@ export class KnowledgeService extends Service {
     deltaLink?: string,
   ): Promise<void> {
     const store = this.requireStore()
-    await store.patchBase(baseId, current => {
+    const updated = await store.patchBase(baseId, current => {
       if (current.config?.sharepoint?.driveId !== driveId) throw new ConflictError('Graph source changed during synchronization')
       const nextSource: SharePointSource = {
         ...current.config.sharepoint,
@@ -2723,6 +2724,7 @@ export class KnowledgeService extends Service {
       }
       return { ...current, config: { ...current.config, sharepoint: nextSource }, updatedAt: Date.now() }
     })
+    if (!updated) throw new NotFoundError(`Graph base no longer exists`)
   }
 
   private sharePointHost(baseId: string, driveId: string): SharePointSyncHost {
@@ -8234,7 +8236,7 @@ export class KnowledgeService extends Service {
     if (base.config?.ownerId !== undefined) return false
     // A graph base needs the signed-in user's identity for its per-item
     // permission snapshot; the ticketless service context cannot match one.
-    if (base.config?.sharepoint !== undefined) return false
+    if (base.config?.sharepoint) return false
     return base.config?.smb === undefined
   }
 
@@ -9011,7 +9013,7 @@ function baseSourceLines(base: KnowledgeBase, documents: KnowledgeDocument[]): B
   const MAX = 4
   // A graph-backed base is one origin, not a list of its first files: the
   // panel shows the drive target (and sync state) instead of four filenames.
-  if (base.config?.sharepoint !== undefined) {
+  if (base.config?.sharepoint) {
     return [{
       sourceId: base.id,
       kind: 'sharepoint',

@@ -54,7 +54,7 @@ export function probeForDocument(
   if (smb === undefined) return undefined
   // Graph-backed documents carry their own permission snapshot; never probe
   // them against the base's (unrelated) SMB share.
-  if (base.config?.sharepoint !== undefined) return undefined
+  if (base.config?.sharepoint) return undefined
   if (doc.sourceType === 'text' || doc.sourceType === 'url') return undefined
   const sourcePath = doc.sourcePath
   // A file uploaded through the panel keeps an internal copy; it has no
@@ -134,7 +134,7 @@ export class AccessController {
     if (base.config?.shared === true) return true
     // A graph base is visible so the panel can show its sync status; its
     // documents are filtered individually by their Graph permission snapshot.
-    if (base.config?.sharepoint !== undefined) return true
+    if (base.config?.sharepoint) return true
     const smb = base.config?.smb
     if (smb === undefined) return true
     const parts = splitParts(smb.prefix)
@@ -196,7 +196,7 @@ export class AccessController {
         allowed.add(id)
         continue
       }
-      if (base.config?.sharepoint !== undefined) {
+      if (base.config?.sharepoint) {
         if (sharePointAllows(user, doc)) allowed.add(id)
         continue
       }

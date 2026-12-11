@@ -457,7 +457,7 @@ describe('SharePoint Graph ingestion', () => {
       await expect(service.renameBase(base.id, { config: { sharepoint: proposed } as never })).rejects.toThrow(/previous drive/)
     }
     const originalBinding = baseStore.getBase(base.id) as typeof base
-    for (const sharepoint of [undefined, { target: 'other', driveId: 'other' }]) {
+    for (const sharepoint of [null, undefined, { target: 'other', driveId: 'other' }]) {
       // Simulate a store created by an older release, including explicit sharing.
       await baseStore.putBase({ ...originalBinding, config: { ...originalBinding.config, sharepoint, shared: true } })
       expect(await service.canAccessDocument(toUser('u-nobody'), secret.id)).toBe(false)
@@ -467,6 +467,7 @@ describe('SharePoint Graph ingestion', () => {
 
       expect(JSON.stringify(service.modelInventory(base.id, 0, 100, false))).not.toContain(secret.id)
       expect(service.stats(base.id, true).documentCount).toBe(0)
+      expect(service.listBases([base.id], true)[0]?.documentCount).toBe(0)
     }
     await baseStore.putBase(originalBinding)
 
