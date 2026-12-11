@@ -35,7 +35,8 @@ const CONCURRENCIES = [1, 4]
 const EMBED_LATENCY_MS = 25
 const jsonOnly = process.argv.includes('--json')
 const repsIndex = process.argv.indexOf('--reps')
-const REPS = repsIndex >= 0 ? Math.max(1, Number(process.argv[repsIndex + 1]) || 5) : 5
+const REPS = repsIndex >= 0 ? Number(process.argv[repsIndex + 1]) : 5
+if (!Number.isSafeInteger(REPS) || REPS < 1) throw new Error('--reps requires a positive integer')
 
 /** Deterministic 4-dim vector: same text → same embedding. */
 function vectorFor(text) {
@@ -149,7 +150,8 @@ async function oneRun(scanDir, importConcurrency, embeddingProvider) {
 
 function median(values) {
   const sorted = [...values].sort((left, right) => left - right)
-  return sorted[Math.floor(sorted.length / 2)]
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
 
 async function main() {
