@@ -1104,6 +1104,27 @@ describe('KnowledgeService', () => {
     expect(service.listBases().some(base => base.name === 'failed')).toBe(false)
   })
 
+  it('copies pathless folders and parsed evidence while rejecting publication overrides', async () => {
+    const service = await mountService()
+    const source = await service.createBase({ name: 'folders', config: {
+      ownerId: 'owner', shared: false, smb: { server: 'server', share: 'share', prefix: 'folder' },
+    } })
+    const root = await service.createDirectory(source.id, 'root')
+    const leaf = await service.createDirectory(source.id, 'leaf', root.id)
+    const file = await service.addFileDocument({ baseId: source.id, fileName: 'upload.md',
+      parentDirectoryId: leaf.id, contentBase64: Buffer.from('retained upload').toString('base64') })
+    await service.waitForIdle()
+    const restored = await service.restoreBase(source.id, 'copy', { ownerId: 'other', shared: true })
+    expect(restored.config).toMatchObject({ ownerId: 'owner', shared: false })
+    const rows = service.listDocuments(restored.id)
+    expect(rows).toHaveLength(3)
+    const item = rows.find(row => row.title === 'upload.md')!
+    expect(item.parentDirectoryId).toBe(rows.find(row => row.title === 'leaf')?.id)
+    expect(service.getDocument(item.id).rawText).toContain('retained upload')
+    expect(service.getDocument(item.id).processing?.revision).toBeTruthy()
+    expect(service.getDocument(item.id).processing?.revision).not.toBe(service.getDocument(file.id).processing?.revision)
+  })
+
   it('preserves SMB and SharePoint security config when restore switches models', async () => {
     const service = await mountService()
     const source = await service.createBase({

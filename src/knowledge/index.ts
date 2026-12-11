@@ -2004,7 +2004,7 @@ export class KnowledgeService extends Service {
   /** Cherry-style restore: re-embed every source document into a fresh base
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
-  async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
+  async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig, actor?: SessionUser): Promise<KnowledgeBase> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const source = store.getBase(sourceBaseId)
@@ -2014,6 +2014,23 @@ export class KnowledgeService extends Service {
     // switches models), otherwise the source config carries over. A private
     // source keeps its owner: stripping ownerId turned an admin restore into a
     // public copy of private material.
+    const sourceHeaders = documentHeaders(store, sourceBaseId)
+    // Restoring can send the source to a different embedding provider. Deny
+    // the entire operation before creating a destination or reading any bytes.
+    const policy = accessPolicy(source)
+    if (this.authMode === 'ad') {
+      if (!actor || !await this.canAccessBase(actor, source.id)
+        || (await this.access.allowedRows(actor, sourceHeaders)).size !== sourceHeaders.length) {
+        throw new AuthError(403, 'forbidden', 'Restoring requires access to every source document')
+      }
+    }
+    const assertCurrent = (header: DocumentHeader) => {
+      const current = store.getDocument(header.id)
+      if (!current || !samePublication(header, current) || policy !== accessPolicy(store.getBase(source.id))) {
+        throw new Error('Source changed during restore. Retry the restore.')
+      }
+      return current
+    }
     const mergedConfig = mergeRestoreConfig(source.config, config)
     const restoredOwner = mergedConfig?.ownerId
     const base = await this.createBase({
@@ -2027,30 +2044,23 @@ export class KnowledgeService extends Service {
             ...(restoredOwner !== undefined ? { ownerId: restoredOwner } : {}),
           },
     })
-    const isSmb = source.config?.smb !== undefined
-    const sourceLocalRoot = source.config?.smb?.localRoot
-    // Preserve folder containers first so restored files keep their parent
-    // chain and therefore their SMB path identity for ACL probes.
-    const directoryIds = new Map<string, string>()
-    const sourceHeaders = documentHeaders(store, sourceBaseId)
-    const directories = sourceHeaders
-      .filter(doc => doc.sourceType === 'directory')
-      .sort((a, b) => (a.sourcePath?.split('/').length ?? 0) - (b.sourcePath?.split('/').length ?? 0))
+    // Assign every container ID before writing any row. Pathless folders
+    // have no meaningful filesystem depth to sort by.
+    const directories = sourceHeaders.filter(doc => doc.sourceType === 'directory')
+    const directoryIds = new Map(directories.map(doc => [doc.id, crypto.randomUUID()]))
     let restored = 0
     const failures: string[] = []
     try {
       for (const doc of directories) {
         await this.processingGate.wait(base.id)
-        const restoredPath = isSmb ? doc.sourcePath : (sourceLocalRoot === undefined ? undefined : withinLocalRoot(sourceLocalRoot, doc.sourcePath))
-        if (restoredPath === undefined) continue
-        const id = crypto.randomUUID()
-        directoryIds.set(doc.id, id)
+        assertCurrent(doc)
+        const id = directoryIds.get(doc.id)!
         await store.putDocument({
           id,
           baseId: base.id,
           title: doc.title,
           sourceType: 'directory',
-          sourcePath: restoredPath,
+          sourcePath: doc.sourcePath,
           ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
             ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
             : {}),
@@ -2063,34 +2073,27 @@ export class KnowledgeService extends Service {
       for (const header of sourceHeaders) {
         if (header.sourceType === 'directory') continue
         await this.processingGate.wait(base.id)
-        const doc = store.getDocument(header.id)
-        if (!doc || doc.baseId !== sourceBaseId) continue
+        const doc = assertCurrent(header)
         const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
-        if (text.trim().length === 0) continue
+        if (!text.trim() || (doc.incomplete && !doc.rawText) || doc.processing?.completeness === 'partial') {
+          failures.push(`${doc.title}: source is empty or incomplete`)
+          continue
+        }
         let rawFilePath: string | undefined
-        // An SMB document's source path is part of its identity: the per-user
-        // probe needs the exact share path later. Preserve it even when it sits
-        // outside the configured local mount; the probe then denies that reader.
-        const localRoot = source.config?.smb?.localRoot
-        const restoredSourcePath = isSmb
-          ? doc.sourcePath
-          : localRoot === undefined ? undefined : withinLocalRoot(localRoot, doc.sourcePath)
-        // Never restore an SMB document without the path its ACL is derived
-        // from; dropping identity would silently turn it into an unrestricted doc.
-        if (isSmb && doc.sourceType !== 'url' && doc.sourceType !== 'text' && restoredSourcePath === undefined) continue
-        // Copy the original bytes only after the identity guard: a skipped SMB
-        // document must not leave an orphan raw file in the restored base.
+        const restoredSourcePath = doc.sourcePath
         if (store.raw !== undefined && doc.rawFilePath !== undefined) {
           const raw = await store.raw.read(doc.rawFilePath)
-          if (raw !== null) {
-            const ext = rawExtensionOf(doc.rawFilePath)
-            rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
-          }
+          if (raw === null) throw new Error('Restore source file is missing')
+          const ext = rawExtensionOf(doc.rawFilePath)
+          rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
         }
         const documentId = crypto.randomUUID()
         try {
+          const processed = doc.processing ? await this.artifacts.copyRevision(
+            source.id, doc.id, doc.processing, base.id, documentId) : undefined
+          assertCurrent(header)
           const next = await this.ingestDocument({
-            documentId,
+            documentId, processed,
             baseId: base.id,
             title: doc.title,
             sourceType: doc.sourceType,
@@ -2126,6 +2129,7 @@ export class KnowledgeService extends Service {
           if (store.getDocument(documentId)?.baseId === base.id) {
             await this.deleteDocument(documentId, { recursive: true })
           }
+          await this.deleteOrphanArtifacts(base.id, documentId)
           if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath).catch(() => undefined)
         }
       }
@@ -2135,9 +2139,9 @@ export class KnowledgeService extends Service {
       await this.deleteBase(base.id).catch(() => undefined)
       throw error
     }
-    if (restored === 0 && failures.length > 0) {
+    if (failures.length > 0) {
       await this.deleteBase(base.id).catch(() => undefined)
-      throw new Error(`restore failed for every document: ${failures[0]}`)
+      throw new Error(`restore failed for ${failures.length} of ${restored + failures.length} documents. ${failures.slice(0, 5).join(', ')}`)
     }
     return base
   }
@@ -8403,30 +8407,11 @@ function mergeBaseConfig(existing: BaseConfig | undefined, patch: BaseConfig): B
   return merged as BaseConfig
 }
 
-/**
- * Drop `ownerId` from a caller-supplied base config. Ownership is decided by
- * `createBaseFor` from the authenticated principal; letting a patch or a
- * restore payload carry it would transfer a private base to another account.
- */
-/**
- * Restore rebuilds a copy, not a replacement: an embedding override changes
- * only the keys it names. Security coordinates such as SMB mounts, Graph
- * drives, and probe credentials stay with the source base unless the caller
- * explicitly overrides them, so a model switch cannot silently drop ACLs.
- */
+/* Restore is a rebuild, never an implicit publication or ACL migration. */
 function mergeRestoreConfig(source: BaseConfig | undefined, override: BaseConfig | undefined): BaseConfig | undefined {
-  if (override === undefined) return source
-  if (source === undefined) return override
-  return {
-    ...source,
-    ...override,
-    ...(source.smb !== undefined || override.smb !== undefined
-      ? { smb: { ...source.smb, ...override.smb } as BaseConfig['smb'] }
-      : {}),
-    ...(source.sharepoint !== undefined || override.sharepoint !== undefined
-      ? { sharepoint: { ...source.sharepoint, ...override.sharepoint } as BaseConfig['sharepoint'] }
-      : {}),
-  }
+  if (!override) return source
+  const { ownerId: _owner, shared: _shared, smb: _smb, sharepoint: _drive, ...processing } = override
+  return { ...source, ...processing }
 }
 
 /** Return `path` only when it is inside `root`; anything else is not a source. */

@@ -284,6 +284,9 @@ describe('SharePoint Graph ingestion', () => {
     expect(await service.canAccessDocument(toUser('u-bob'), secret.id)).toBe(true)
     expect(await service.canAccessDocument(undefined, policy.id)).toBe(false)
 
+    const settings = { ...toUser('u-alice'), permissions: ['read', 'settings'] as const }
+    await expect(service.restoreBase(base.id, 'unauthorized', { shared: true }, settings)).rejects.toMatchObject({ status: 403 })
+    expect(service.listBases().some(candidate => candidate.name === 'unauthorized')).toBe(false)
     const readerBase = (await service.listBasesFor(toUser('u-alice'))).find(row => row.id === base.id)
     expect(readerBase).toBeDefined()
     expect(readerBase?.sourceInfo).toBeUndefined()
