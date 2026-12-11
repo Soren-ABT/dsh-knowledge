@@ -32,6 +32,25 @@ describe('managed model migrations', () => {
     expect(await readFile(join(src, 'vendor/docs/config.json'), 'utf8')).toBe('{}')
   })
 
+  it('retains original models when directory writes cannot be flushed', async () => {
+    const { src, dst, model, commit } = await fixture()
+    const { open } = await import('node:fs/promises')
+    const handle = await open(join(src, model, 'model.onnx'), 'r')
+    const proto = Object.getPrototypeOf(handle), sync = proto.sync
+    await handle.close()
+    const spy = vi.spyOn(proto, 'sync').mockImplementation(async function (this: typeof handle) {
+      if ((await this.stat()).isDirectory()) throw Object.assign(new Error('directory sync unavailable'), { code: 'EINVAL' })
+      return sync.call(this)
+    })
+    try {
+      const warn = vi.fn()
+      expect(await migrateModelFiles(src, dst, commit, warn)).toBe(1)
+      expect(commit).toHaveBeenCalledOnce()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('original files were retained'))
+      expect(await readFile(join(src, model, 'model.onnx'))).toEqual(await readFile(join(dst, model, 'model.onnx')))
+    } finally { spy.mockRestore() }
+  })
+
   it('refuses existing destinations, and rolls back when the durable write fails', async () => {
     const { src, dst, model, run, commit } = await fixture()
     await mkdir(join(dst, model), { recursive: true })

@@ -1,7 +1,7 @@
 import { modelArtifactFingerprint } from './model-fingerprint.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { copyFile, link, lstat, mkdir, readFile, realpath, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, link, lstat, mkdir, open, readFile, realpath, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -43,11 +43,26 @@ async function digest(path: string) {
   return hash.digest('hex')
 }
 
+/** Return false when this filesystem cannot flush directories. Data I/O
+ * errors still stop the switch. The caller retains originals on a false result. */
+async function syncPath(path: string, directory: boolean): Promise<boolean> {
+  try {
+    const handle = await open(path, 'r')
+    try { await handle.sync() } finally { await handle.close() }
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (directory && (['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code ?? '')
+      || (process.platform === 'win32' && ['EISDIR', 'EPERM', 'EACCES'].includes(code ?? '')))) return false
+    throw error
+  }
+}
+
 /** Stage on the destination volume. SQLite's write lock is released by the OS
  * on process death. A durable plan identifies the exact inode of each staged
  * model, including one renamed into its destination just before a crash. */
-export async function copyModelGroups(root: string, target: string, groups: ModelGroup[], commit: () => Promise<void>): Promise<void> {
-  if (!groups.length) { await commit(); return }
+export async function copyModelGroups(root: string, target: string, groups: ModelGroup[], commit: () => Promise<void>): Promise<boolean> {
+  if (!groups.length) { await commit(); return true }
   const directory = join(target, '.dsh-model-migrations')
   await childDir(target, directory)
   const path = join(directory, 'journal.sqlite')
@@ -58,6 +73,22 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
   let handles: string[] = []
   const parts = (i: number) => join(stage!, String(i))
   const promoted: number[] = []
+  let durable = true
+  // The cache root may itself have just been created recursively.
+  const directories = new Set<string>()
+  const registerParents = (dir: string) => {
+    while (!directories.has(dir)) {
+      directories.add(dir)
+      if (dirname(dir) === dir) break
+      dir = dirname(dir)
+    }
+  }
+  const flushDirectories = async () => {
+    for (const dir of [...directories].sort((a,b) => b.length - a.length)) {
+      if (!await syncPath(dir, true)) durable = false
+    }
+    directories.clear()
+  }
   try {
     db.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE')
     const app = Number(db.prepare('PRAGMA application_id').get()?.application_id)
@@ -87,6 +118,12 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
         else await writeFile(parts(i), '', { flag: 'wx', mode: 0o600 })
         handles.push(identity(await info(parts(i)))!)
       }
+      registerParents(stage)
+      for (const [i, group] of groups.entries()) {
+        if (group.directory) registerParents(parts(i))
+        else await syncPath(parts(i), false)
+      }
+      await flushDirectories()
       db.prepare('INSERT INTO plan VALUES (?,?,?,?)').run(root, token, signature, JSON.stringify(handles))
       // No destination data exists until its ownership is durable.
       db.exec('COMMIT; BEGIN IMMEDIATE')
@@ -118,6 +155,8 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
           // stable across the sub-millisecond rounding used by utimes.
           await utimes(copy, original.atimeMs / 1000, (Math.trunc(original.mtimeMs) + .5) / 1000)
         }
+        await syncPath(copy, false)
+        registerParents(dirname(copy))
         if (Math.trunc((await stat(copy)).mtimeMs) !== Math.trunc(original.mtimeMs)) throw new Error('Target could not retain the validated model timestamp')
       }
       if (group.directory) for (const marker of ['.dsh-embedding-ready.json', '.dsh-rerank-ready.json']) {
@@ -131,12 +170,14 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
         if (saved.fingerprint !== copied.fingerprint) throw new Error('Validated model includes additional files. Source retained: ' + group.name)
       }
     }
+    await flushDirectories()
     for (const group of groups) for (const file of group.files) {
       if (await stamp(file.source) !== file.signature) throw new Error('Model changed during migration')
     }
     for (const [i, group] of groups.entries()) {
       const dest = join(target, group.name)
       await childDir(target, dirname(dest))
+      registerParents(dirname(dest))
       const existing = await info(dest)
       if (existing) {
         if (identity(existing) !== handles[i]) throw new Error('Model destination changed during migration')
@@ -146,6 +187,8 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
       else await link(parts(i), dest)
       promoted.push(i)
     }
+    registerParents(stage)
+    await flushDirectories()
     await commit()
     switched = true
     db.prepare('DELETE FROM plan WHERE source=?').run(root)
@@ -165,4 +208,5 @@ export async function copyModelGroups(root: string, target: string, groups: Mode
     for (const [i, group] of groups.entries()) if (!group.directory) await unlink(parts(i)).catch(() => {})
     await rmdir(stage).catch(() => {})
   }
+  return durable
 }

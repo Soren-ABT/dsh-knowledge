@@ -69,7 +69,11 @@ export async function migrateModelFiles(from: string, to: string, commit: () => 
     }
   }
   groups.sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-  await copyModelGroups(root, target, groups, commit)
+  const durable = await copyModelGroups(root, target, groups, commit)
+  if (!durable) {
+    warn('Active model cache moved. The destination cannot confirm durable directory writes, so the original files were retained.')
+    return groups.filter(group => group.directory).length
+  }
   const parents = new Set<string>()
   const files = groups.flatMap(group => group.files)
   for (const { source, signature } of files) {
