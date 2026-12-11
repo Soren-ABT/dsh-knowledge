@@ -596,6 +596,7 @@ export class KnowledgeService extends Service {
     baseId => this.getConfigFor(baseId),
     message => this.warn(message),
     config => this.runtimeFor(config),
+    active => this.setEmbeddingSearchActive(active),
   )
   private artifacts = new ArtifactRepository()
   private processingQueue = new ProcessingQueue()
@@ -7068,11 +7069,9 @@ export class KnowledgeService extends Service {
       const signal = execution.signal === undefined ? epoch : AbortSignal.any([epoch, execution.signal])
       execution = { ...execution, signal }
     }
-    this.setEmbeddingSearchActive(true)
     try {
       return await this.searchAuthorizedInner(user, request, execution)
     } finally {
-      this.setEmbeddingSearchActive(false)
       this.store?.recordUsage(user?.id ?? 'service', 'search', Math.ceil(request.query.length / 4), Date.now() - startedAt)
     }
   }

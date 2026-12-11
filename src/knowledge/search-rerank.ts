@@ -18,7 +18,7 @@ const RERANK_TITLE_TOKENS = 64
 export class SearchReranker {
   private readonly rerankLogState = new Map<string, string>()
 
-  constructor(private readonly warn: (message: string) => void) {}
+  constructor(private readonly warn: (message: string) => void, private readonly localInference?: (active: boolean) => void) {}
 
   /** One canonical rerank stage for both single-query retrieval and RRF-fused
    * multi-query retrieval. It owns contextual input, deadline/retry policy,
@@ -66,6 +66,8 @@ export class SearchReranker {
     const rerankTimeoutMs = rerankModel.startsWith('local:')
       ? config.localRerankTimeoutMs + (localRerankChildIsWarm() ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
       : 60_000
+    const local = rerankModel.startsWith('local:')
+    if (local) this.localInference?.(true)
     try {
       const scores = await rerankCandidates(
         config.rerankBaseUrl,
@@ -116,6 +118,8 @@ export class SearchReranker {
       const rerank = this.degradedRerankStatus(rerankModel, candidateCount, Date.now() - rerankStartedAt, detail)
       this.logRerankFailure(rerankModel, detail.code, candidateCount, rerank.elapsedMs ?? 0, rerankTechnicalMessage(error))
       return { hits: original, reranked: false, rerank }
+    } finally {
+      if (local) this.localInference?.(false)
     }
   }
 

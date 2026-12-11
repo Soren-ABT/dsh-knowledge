@@ -124,7 +124,10 @@ describe('KnowledgeService', () => {
       title: 'foxes',
       content: 'The quick brown fox jumps over the lazy dog. Foxes are quick and brown.',
     })
-    const result = await service.search({ query: 'quick brown fox', baseId: base.id })
+    const lease = vi.spyOn(service as unknown as { setEmbeddingSearchActive(value: boolean): void }, 'setEmbeddingSearchActive')
+    const result = await service.search({ query: 'quick brown fox', mode: 'lexical', baseId: base.id }, { rerank: 'skip' })
+    await service.search({ query: '', baseId: base.id })
+    expect(lease).not.toHaveBeenCalled()
     expect(result.hits.length).toBeGreaterThan(0)
     expect(result.hits[0].documentTitle).toBe('foxes')
   })

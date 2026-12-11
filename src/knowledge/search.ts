@@ -51,8 +51,9 @@ export class KnowledgeSearch {
     private readonly getConfigFor: (baseId?: string) => KnowledgeConfig,
     private readonly warn: (message: string) => void,
     private readonly runtimeFor?: (config: KnowledgeConfig) => EmbeddingRuntime | undefined,
+    private readonly localInference?: (active: boolean) => void,
   ) {
-    this.reranker = new SearchReranker(warn)
+    this.reranker = new SearchReranker(warn, localInference)
   }
 
   async search(request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
@@ -441,9 +442,11 @@ export class KnowledgeSearch {
       const cacheKey = JSON.stringify([identity, query])
       const cached = queryVectorCache.get(cacheKey)
       if (cached !== undefined) return [...cached]
+      const local = config.embeddingProvider === 'local'
+      if (local) this.localInference?.(true)
       const [vector] = await embedTexts(
         config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal, undefined, runtime, 'query',
-      )
+      ).finally(() => { if (local) this.localInference?.(false) })
       throwIfAborted(signal)
       if (identity !== embeddingKey(config, this.runtimeFor?.(config))) throw new EmbeddingChangedError()
       const width = identity && this.getStore().embeddingWidthFor(identity)
