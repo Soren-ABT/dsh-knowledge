@@ -1,3 +1,4 @@
+import { ProcessingGate } from '../src/knowledge/processing-gate.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { Context } from '@deepseek-ai/cordis'
@@ -139,6 +140,23 @@ describe('self-hosted MinerU V1', () => {
     await expect(extractWithMineruLocal(source, 'doc.pdf', { apiUrl: 'http://mineru.test', tier: 'basic' }, { resumeJobId: 'job-1' }))
       .rejects.toMatchObject({ code: 'invalid_response' })
     expect(calls.every(call => call.method === 'GET')).toBe(true)
+  })
+
+  it('parks a submitted job without polling, consuming its timeout or submitting again', async () => {
+    const state = { running: true }
+    const { calls } = await mockService(state)
+    const gate = new ProcessingGate(new AbortController().signal, new Set())
+    const result = extractWithMineruLocal(source, 'doc.pdf', { apiUrl: 'http://mineru.test', tier: 'basic', timeoutMs: 800 }, {
+      gate, onProgress: progress => { if (progress.jobId && state.running) gate.pause() },
+    })
+    await vi.waitFor(() => expect(gate.paused).toBe(true))
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    expect(calls.filter(c => c.url.includes('/parse/jobs'))).toHaveLength(1)
+    state.running = false
+    gate.resume()
+    await expect(result).resolves.toHaveProperty('document')
+    expect(calls.filter(c => c.method === 'POST' && c.url.includes('/parse/jobs'))).toHaveLength(1)
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false)
   })
 
   it('cancels polling promptly and issues bounded best-effort job deletion', async () => {

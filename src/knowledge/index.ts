@@ -7930,7 +7930,10 @@ export class KnowledgeService extends Service {
     for (;;) {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
       try {
-        return await this.processingGate.run(undefined, signal, attempt => this.embedTextsOnce(config, texts, attempt))
+        const embed = (owner: AbortSignal) => this.embedTextsOnce(config, texts, owner)
+        return config.embeddingProvider === 'local'
+          ? await this.processingGate.run(undefined, signal, embed)
+          : await this.processingGate.once(undefined, signal, embed)
       } catch (error) {
         // A provider input-count cap is handled by the caller, which retries
         // the same slice with a smaller batch; OOM is handled inside the local

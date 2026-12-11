@@ -6,6 +6,7 @@ import { checkProcessingAbort, identifier, object, processingBudget, processingD
 export { ProcessorError } from './processor-transport.js'
 export interface MineruLocalSettings { apiUrl: string; apiKey?: string; tier?: MineruTier; timeoutMs?: number }
 export interface MineruLocalOptions {
+  gate?: import('./processing-gate.js').ProcessingGate
   signal?: AbortSignal
   onProgress?: (progress: ProcessingProgress) => void
   /** Only resume a persisted job bound by the caller to these source bytes/options. */
@@ -86,8 +87,8 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
   if (!name || name.length > 512 || /[\x00-\x1f\x7f]/.test(name)) throw new ProcessorError('invalid_input', 'Invalid document filename.')
   const tier = settings.tier ?? 'standard'
   if (!tiers.has(tier)) throw new ProcessorError('invalid_config', 'Unsupported MinerU tier.')
-  const budget = processingBudget(timeout(settings, 30 * 60 * 1000), options.signal)
-  const transport = new ProcessorTransport(settings.apiUrl, settings.apiKey, budget.signal)
+  const budget = processingBudget(timeout(settings, 30 * 60 * 1000), options.signal, options.gate)
+  const transport = new ProcessorTransport(settings.apiUrl, settings.apiKey, budget.signal, options.gate)
   let jobId: string | undefined
   const progress = (stage: ProcessingProgress['stage']) => options.onProgress?.({ stage, ...(jobId ? { jobId } : {}) })
   try {
@@ -146,7 +147,8 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
     const archive = await transport.bytes(transport.endpoint(`/v1/files/${outputId}/content`), { allowRedirects: true, maxBytes: MINERU_ARCHIVE_LIMITS.compressedBytes })
     if (archive.byteLength !== output.bytes) throw new ProcessorError('invalid_response', 'MinerU ZIP download size does not match the output manifest.')
     progress('normalizing')
-    const normalized = await normalizeMineruArchive(archive, bytes, { tier, processorVersion: supported.version, partial: state === 'partial', signal: budget.signal })
+    const normalize = (signal: AbortSignal) => normalizeMineruArchive(archive, bytes, { tier, processorVersion: supported.version, partial: state === 'partial', signal })
+    const normalized = options.gate ? await options.gate.run(undefined, budget.signal, normalize) : await normalize(budget.signal)
     checkProcessingAbort(budget.signal)
     progress('completed')
     return normalized

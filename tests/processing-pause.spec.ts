@@ -286,6 +286,28 @@ describe('processing pause (service)', () => {
     expect(service.listDocuments(left.id)).toHaveLength(count)
   })
 
+  it('holds an accepted remote embedding response without paying for a replay', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'remote', config: { embeddingProvider: 'openai', embeddingModel: 'fixture', embeddingBaseUrl: 'https://example.invalid' } })
+    const started = latch(), reply = latch()
+    const target = service as unknown as { embedTextsOnce(config: unknown, texts: string[], signal: AbortSignal): Promise<number[][]> }
+    const post = vi.spyOn(target, 'embedTextsOnce').mockImplementation(async (_config, texts, signal) => {
+      started.resolve()
+      await reply.promise
+      signal.throwIfAborted()
+      return texts.map(() => [0.6, 0.8])
+    })
+    const upload = service.addTextDocument({ baseId: base.id, title: 'remote', content: 'one request' })
+    await started.promise
+    await service.pauseAllProcessing()
+    reply.resolve()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(service.listDocuments(base.id)[0]?.chunkCount).toBe(0)
+    await service.resumeAllProcessing()
+    expect((await upload).chunkCount).toBe(1)
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it('interrupts only the unfinished embedding batch and never publishes a lexical downgrade', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'batch', config: { embeddingProvider: 'local', embeddingModel: 'fixture', embeddingBatchSize: 2, chunkSize: 128 } })

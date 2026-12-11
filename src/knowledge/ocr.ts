@@ -366,7 +366,7 @@ export async function disposeOcrWorker(): Promise<void> {
  * rendering — scanned pages are embedded images), normalize to RGBA.
  * Exported for tests (the decoded shape drives normalizeRgba's branches).
  */
-export async function extractPdfImages(bytes: Uint8Array): Promise<Array<PdfImage & { page: number }>> {
+export async function extractPdfImages(bytes: Uint8Array, signal?: AbortSignal): Promise<Array<PdfImage & { page: number }>> {
   const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as {
     getDocument(input: Record<string, unknown>): {
       promise: Promise<{ numPages: number; getPage(n: number): Promise<unknown> }>
@@ -393,6 +393,7 @@ export async function extractPdfImages(bytes: Uint8Array): Promise<Array<PdfImag
     const pageCount = doc.numPages
     let totalRasterBytes = 0
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+      signal?.throwIfAborted()
       const page = await doc.getPage(pageNumber) as {
         getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[][] }>
         objs: {
@@ -402,13 +403,14 @@ export async function extractPdfImages(bytes: Uint8Array): Promise<Array<PdfImag
       }
       const ops = await page.getOperatorList()
       for (let i = 0; i < ops.fnArray.length; i += 1) {
+        signal?.throwIfAborted()
         if (ops.fnArray[i] !== pdfjs.OPS.paintImageXObject) continue
         if (out.length >= MAX_OCR_IMAGES) throw ocrError('ocr_incomplete', `OCR image limit exceeded at page ${pageNumber}; split the PDF or use MinerU`)
         const name = ops.argsArray[i][0] as string
         // pdfjs decodes images asynchronously; objs.get() throws until the
         // decode lands. Poll has() with a timeout; a failed decode (e.g.
         // unsupported codec) fails the import rather than losing that image.
-        const image = await waitForImage(page, name, 5000)
+        const image = await waitForImage(page, name, 5000, signal)
         if (image === null || image.width <= 0 || image.height <= 0 || !image.data) {
           throw ocrError('ocr_incomplete', `OCR image decoding failed at page ${pageNumber}`)
         }
@@ -433,7 +435,7 @@ export async function extractPdfImages(bytes: Uint8Array): Promise<Array<PdfImag
 async function waitForImage(
   page: { objs: { has(name: string): boolean; get(name: string): { width: number; height: number; data: Uint8ClampedArray | Uint8Array } | null } },
   name: string,
-  timeoutMs: number,
+  timeoutMs: number, signal?: AbortSignal,
 ): Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array } | null> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -441,6 +443,7 @@ async function waitForImage(
       const resolved = page.objs.get(name)
       if (resolved !== null) return resolved
     }
+    signal?.throwIfAborted()
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   return null

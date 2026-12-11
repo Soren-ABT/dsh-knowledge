@@ -107,7 +107,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
           tier: config.mineruTier ?? 'basic',
           timeoutMs: config.documentProcessingTimeoutMs ?? 1_800_000,
         }, {
-          signal: input.signal, onProgress: progress,
+          signal: input.signal, gate: input.gate, onProgress: progress,
           ...(matching?.state === 'running' && matching.progress.jobId !== undefined ? { resumeJobId: matching.progress.jobId } : {}),
         })
       } catch (error) {
@@ -121,7 +121,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
       } else {
         try {
           progress({ stage: 'parsing' })
-          const text = await extractPdfWithMineru(bytes, input.fileName, { apiHost: config.mineruApiHost, apiKey: config.mineruApiKey }, input.signal)
+          const text = await extractPdfWithMineru(bytes, input.fileName, { apiHost: config.mineruApiHost, apiKey: config.mineruApiKey }, input.signal, input.gate)
           output = parsedTextDocument(text, bytes, 'mineru', fingerprint)
         } catch (error) { input.signal?.throwIfAborted(); remoteFailure = error }
       }
@@ -151,7 +151,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
           provider: config.imageCaptionProvider, model: config.imageCaptionModel,
           baseUrl: config.imageCaptionBaseUrl, apiKey: config.imageCaptionApiKey,
           embeddingBaseUrl: config.embeddingBaseUrl,
-        })
+        }, input.signal, input.gate)
         input.signal?.throwIfAborted()
         if (caption.trim()) {
           const start = output.document.text.length + 2
@@ -170,6 +170,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
     output = { ...output, document: { ...output.document, optionsFingerprint: fingerprint } }
     progress({ stage: 'normalizing' })
     await progressWrite
+    await input.gate?.wait(baseId, input.signal)
     const processing = await artifacts.save(baseId, documentId, output)
     input.signal?.throwIfAborted()
     await artifacts.saveJob({ ...job, state: 'completed', artifact: processing, progress: { stage: 'completed' }, updatedAt: Date.now() })

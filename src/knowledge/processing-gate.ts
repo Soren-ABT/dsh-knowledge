@@ -110,6 +110,17 @@ export class ProcessingGate {
     }
   }
 
+  /** A request accepted by an external provider may be billed. Let it
+   * settle exactly once, retaining the response until publication can resume.
+   * Delete, timeout and shutdown still cancel the underlying connection. */
+  async once<T>(baseId: string | undefined, signal: AbortSignal | undefined, work: (owner: AbortSignal) => Promise<T>): Promise<T> {
+    const owner = signal ? AbortSignal.any([signal, this.shutdown]) : this.shutdown
+    await this.wait(baseId, owner)
+    const value = await work(owner)
+    await this.wait(baseId, owner)
+    return value
+  }
+
   /** Only restart an interrupted, repeatable local step, never a commit or a
    * remote submission. Ordinary failures retain the provider retry policy. */
   async run<T>(baseId: string | undefined, signal: AbortSignal | undefined, work: (attempt: AbortSignal) => Promise<T>): Promise<T> {

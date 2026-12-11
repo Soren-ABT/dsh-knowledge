@@ -80,7 +80,7 @@ export interface ProcessorRequest {
 
 export class ProcessorTransport {
   readonly base: URL
-  constructor(apiUrl: string, private readonly apiKey: string | undefined, readonly signal: AbortSignal) {
+  constructor(apiUrl: string, private readonly apiKey: string | undefined, readonly signal: AbortSignal, private readonly gate?: ProcessingGate) {
     this.base = processorUrl(apiUrl.replace(/\/+$/, '') + '/')
     if (this.base.search) throw new ProcessorError('invalid_config', 'The MinerU service URL must not include a query.')
     if (apiKey && /[\r\n]/.test(apiKey)) throw new ProcessorError('invalid_config', 'Invalid MinerU authentication configuration.')
@@ -89,9 +89,16 @@ export class ProcessorTransport {
   endpoint(path: string): URL { return processorUrl(path.replace(/^\//, ''), this.base) }
 
   async bytes(target: URL, options: ProcessorRequest = {}): Promise<Uint8Array> {
+    if (this.gate && (!options.method || options.method === 'GET')) {
+      return this.gate.run(undefined, this.signal, attempt =>
+        new ProcessorTransport(this.base.href, this.apiKey, attempt).bytes(target, options))
+    }
+    // Never retry a mutation after a pause. Its response may contain the
+    // only copy of the accepted job ID, which the caller must checkpoint.
     let url = target
     const originalOrigin = target.origin
     for (let redirect = 0; redirect <= 4; redirect++) {
+      await this.gate?.wait(undefined, this.signal)
       checkProcessingAbort(this.signal)
       const headers = new Headers(url.origin === originalOrigin ? options.headers : undefined)
       // Never propagate service credentials to a storage host, including another port.

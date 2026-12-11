@@ -48,13 +48,15 @@ const CAPTION_PROMPT = '请用简洁的中文描述这张图片/图表的内容�
  * one block (page order), or '' when the provider is off / nothing to
  * caption / the provider failed.
  */
-export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig): Promise<string> {
+export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig, signal?: AbortSignal,
+  gate?: import('./processing-gate.js').ProcessingGate): Promise<string> {
   if (config.provider === 'off') return ''
   const model = config.model.trim()
   if (model === '') return ''
   let images: Array<{ page: number; png: Buffer }> = []
   try {
-    const extracted = await extractPdfImages(bytes)
+    const extract = (attempt?: AbortSignal) => extractPdfImages(bytes, attempt)
+    const extracted = gate ? await gate.run(undefined, signal, extract) : await extract(signal)
     images = extracted
       .filter(image => image.width >= MIN_CAPTION_EDGE && image.height >= MIN_CAPTION_EDGE
         && image.width * image.height <= MAX_CAPTION_PIXELS)
@@ -65,6 +67,7 @@ export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig)
         return { page: image.page, png }
       })
   } catch (error) {
+    signal?.throwIfAborted()
     console.warn(`[dsh-knowledge] caption image extraction failed: ${error instanceof Error ? error.message : String(error)}`)
     return ''
   }
@@ -77,9 +80,11 @@ export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig)
   let firstError = ''
   for (const { page, png } of images) {
     try {
-      const text = await captionImage(png, config)
+      const describe = (attempt?: AbortSignal) => captionImage(png, config, attempt)
+      const text = gate ? await gate.once(undefined, signal, describe) : await describe(signal)
       if (text.trim().length > 0) descriptions.push(`（第 ${page} 页图表描述）${text.trim()}`)
     } catch (error) {
+      signal?.throwIfAborted()
       failures += 1
       if (firstError === '') firstError = error instanceof Error ? error.message : String(error)
     }
@@ -92,17 +97,17 @@ export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig)
 }
 
 /** Describe one PNG through the configured vision provider. */
-async function captionImage(png: Buffer, config: CaptionConfig): Promise<string> {
-  if (config.provider === 'ollama') return captionViaOllama(png, config)
-  return captionViaOpenAI(png, config)
+async function captionImage(png: Buffer, config: CaptionConfig, signal?: AbortSignal): Promise<string> {
+  if (config.provider === 'ollama') return captionViaOllama(png, config, signal)
+  return captionViaOpenAI(png, config, signal)
 }
 
-async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<string> {
+async function captionViaOpenAI(png: Buffer, config: CaptionConfig, signal?: AbortSignal): Promise<string> {
   const baseUrl = config.baseUrl.trim() === '' ? config.embeddingBaseUrl : config.baseUrl.trim()
   if (baseUrl === '') throw new Error('captioning base URL is empty (set it or the embedding base URL)')
   const base64 = png.toString('base64')
   const response = await httpFetchPinned(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
+    method: 'POST', signal,
     headers: {
       'content-type': 'application/json',
       ...(config.apiKey !== '' ? { authorization: `Bearer ${config.apiKey}` } : {}),
@@ -128,11 +133,11 @@ async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<str
   return content
 }
 
-async function captionViaOllama(png: Buffer, config: CaptionConfig): Promise<string> {
+async function captionViaOllama(png: Buffer, config: CaptionConfig, signal?: AbortSignal): Promise<string> {
   const baseUrl = config.baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : config.baseUrl.trim().replace(/\/+$/, '')
   const base64 = png.toString('base64')
   const response = await httpFetchPinned(`${baseUrl}/api/chat`, {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       model: config.model.trim(),

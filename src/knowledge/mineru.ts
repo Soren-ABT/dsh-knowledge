@@ -10,6 +10,8 @@
  * @module dsh-knowledge/knowledge/mineru
  */
 
+import { processingBudget, processingDelay } from './processor-transport.js'
+import type { ProcessingGate } from './processing-gate.js'
 import JSZip from 'jszip'
 import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, rememberValidatedHost, normalizeHostname } from './net.js'
 import { isBlockedUrlHost } from './url-document.js'
@@ -104,6 +106,7 @@ export async function extractPdfWithMineru(
   fileName: string,
   settings: MineruSettings,
   signal?: AbortSignal,
+  gate?: ProcessingGate,
 ): Promise<string> {
   const host = settings.apiHost.trim() === '' ? 'https://mineru.net' : settings.apiHost.trim().replace(/\/+$/, '')
   // A self-hosted MinerU can be configured by DNS name (mineru.internal) that
@@ -121,6 +124,7 @@ export async function extractPdfWithMineru(
   }
 
   // 1. Create the batch task and get a signed upload URL.
+  await gate?.wait(undefined, signal)
   const batch = await apiJson<BatchData>(`${host}/api/v4/file-urls/batch`, settings, {
     method: 'POST',
     body: JSON.stringify({
@@ -136,6 +140,7 @@ export async function extractPdfWithMineru(
   const safeUploadUrl = await safeProcessorUrl(uploadUrl, 'upload URL', hostPrivate)
 
   // 2. PUT the file bytes to the signed URL.
+  await gate?.wait(undefined, signal)
   const upload = await httpFetchPinnedNoRedirect(safeUploadUrl, {
     method: 'PUT',
     headers: batch.data.headers?.[0],
@@ -146,45 +151,48 @@ export async function extractPdfWithMineru(
   if (!upload.ok) throw new Error(`mineru upload failed: HTTP ${upload.status}`)
 
   // 3. Poll the batch result until the file is done (or failed).
-  const deadline = Date.now() + EXTRACT_TIMEOUT_MS
-  while (Date.now() < deadline) {
-    if (signal?.aborted === true) throw new Error('mineru extraction aborted (document was deleted)')
-    await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
-    const result = await apiJson<{ extract_result?: ExtractFileResult[] }>(
-      `${host}/api/v4/extract-results/batch/${batch.data.batch_id}`,
-      settings,
-      signal !== undefined ? { signal } : undefined,
-    )
-    if (result.code !== 0) throw new Error(`mineru poll failed: ${result.msg ?? 'non-zero code'}`)
-    const fileResult = result.data.extract_result?.[0]
-    if (fileResult === undefined) continue
-    if (fileResult.state === 'failed') {
-      throw new Error(`mineru extract failed: ${fileResult.err_msg ?? 'unknown error'}`)
+  const budget = processingBudget(EXTRACT_TIMEOUT_MS, signal, gate)
+  const poll = (attempt: AbortSignal) => apiJson<{ extract_result?: ExtractFileResult[] }>(
+    `${host}/api/v4/extract-results/batch/${encodeURIComponent(batch.data.batch_id)}`, settings, { signal: attempt },
+  )
+  try {
+    for (;;) {
+      await processingDelay(POLL_INTERVAL_MS, budget.signal)
+      const result = gate ? await gate.run(undefined, budget.signal, poll) : await poll(budget.signal)
+      if (result.code !== 0) throw new Error(`mineru poll failed: ${result.msg ?? 'non-zero code'}`)
+      const fileResult = result.data.extract_result?.[0]
+      if (fileResult === undefined) continue
+      if (fileResult.state === 'failed') {
+        throw new Error(`mineru extract failed: ${fileResult.err_msg ?? 'unknown error'}`)
+      }
+      if (fileResult.state === 'done') {
+        if (!fileResult.full_zip_url) throw new Error('mineru extract done without a result zip')
+        // 4. Download the zip and pull the Markdown out of it.
+        const safeZipUrl = await safeProcessorUrl(fileResult.full_zip_url, 'result URL', hostPrivate)
+        const download = async (signal: AbortSignal) => {
+          const zipResponse = await httpFetchPinnedNoRedirect(safeZipUrl, {
+            timeoutMs: 120000,
+            ...(signal !== undefined ? { signal } : {}),
+          })
+          if (!zipResponse.ok) throw new Error(`mineru result download failed: HTTP ${zipResponse.status}`)
+          return readResponseBytes(
+            zipResponse,
+            MAX_RESULT_BYTES,
+            signal,
+            () => new Error('mineru result archive exceeds the 64 MiB limit'),
+          )
+        }
+        const zipBytes = gate ? await gate.run(undefined, budget.signal, download) : await download(budget.signal)
+        const zip = await JSZip.loadAsync(zipBytes)
+        const markdownEntry = Object.values(zip.files).find(
+          entry => !entry.dir && /\.md$/i.test(entry.name) && !entry.name.includes('__assets__'),
+        )
+        if (markdownEntry === undefined) throw new Error('mineru result zip contains no markdown')
+        await gate?.wait(undefined, budget.signal)
+        const markdown = await readZipEntryText(markdownEntry)
+        if (markdown.trim().length === 0) throw new Error('mineru returned empty markdown')
+        return markdown
+      }
     }
-    if (fileResult.state === 'done') {
-      if (!fileResult.full_zip_url) throw new Error('mineru extract done without a result zip')
-      // 4. Download the zip and pull the Markdown out of it.
-      const safeZipUrl = await safeProcessorUrl(fileResult.full_zip_url, 'result URL', hostPrivate)
-      const zipResponse = await httpFetchPinnedNoRedirect(safeZipUrl, {
-        timeoutMs: 120000,
-        ...(signal !== undefined ? { signal } : {}),
-      })
-      if (!zipResponse.ok) throw new Error(`mineru result download failed: HTTP ${zipResponse.status}`)
-      const zipBytes = await readResponseBytes(
-        zipResponse,
-        MAX_RESULT_BYTES,
-        signal ?? AbortSignal.timeout(120_000),
-        () => new Error('mineru result archive exceeds the 64 MiB limit'),
-      )
-      const zip = await JSZip.loadAsync(zipBytes)
-      const markdownEntry = Object.values(zip.files).find(
-        entry => !entry.dir && /\.md$/i.test(entry.name) && !entry.name.includes('__assets__'),
-      )
-      if (markdownEntry === undefined) throw new Error('mineru result zip contains no markdown')
-      const markdown = await readZipEntryText(markdownEntry)
-      if (markdown.trim().length === 0) throw new Error('mineru returned empty markdown')
-      return markdown
-    }
-  }
-  throw new Error('mineru extract timed out')
+  } finally { budget.dispose() }
 }
