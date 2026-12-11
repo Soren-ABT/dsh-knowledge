@@ -1547,14 +1547,16 @@ Rules (`src/knowledge/acl.ts`):
    serialized to the browser.
 6. On logout, expiry sweep (every 30 s), or plugin disposal, the ticket cache
    directory is removed.
-7. A server restart clears every session and every ticket; users must sign in
-   again. Local-admin sessions also clear on restart; the password hash is
-   durable.
+7. After a restart everyone must sign in again. The local administrator password
+   hash remains on disk. An abrupt shutdown can leave private Kerberos ticket
+   files behind. Follow the crash-cleanup instructions in this guide.
 
-Ten failed attempts in a 60-second window trigger a temporary block. The
-service tracks both the account across peers and the account at a given peer.
-Successful sign-in clears the relevant counters. A group-resolution outage
-returns 503.
+Within a 60-second window, the service allows 10 outstanding or failed sign-ins
+per account and 30 per peer address. It allows 10 sign-ins to run at once
+across the service. Several users behind the same proxy can share the peer
+limit. A successful sign-in clears its account counter and releases its own
+peer reservation. Other failures from that address expire normally. A group
+lookup outage returns HTTP 503.
 
 ### 7.6 Shared bases
 

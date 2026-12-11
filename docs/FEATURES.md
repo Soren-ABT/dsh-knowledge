@@ -1847,11 +1847,11 @@ Additional permission checks apply to the following operations.
 | `POST /knowledge/local-ocr/download` | `models` | none | `409 ocr_managed`. Use the managed installer. |
 | `DELETE /knowledge/local-ocr/remove` | `models` | none | `409 ocr_managed`. The legacy release is never removed. |
 | `GET /knowledge/local-ollama/tags` | `models` | query `baseUrl` | `{models: [{name, size?}]}`. |
-| `POST /knowledge/local-ollama/pull` | `models` | `{model, baseUrl?}` | `{started: true, jobId}`. Poll the returned attempt ID for completion. An active attempt on the same server and model is reused. A retry after cancellation gets a new ID. |
+| `POST /knowledge/local-ollama/pull` | `models` | `{model, baseUrl?}` | `{started: true, jobId, endpoint}`. Poll the returned attempt ID for completion. An active attempt on the same server and model is reused. A retry after cancellation gets a new ID. |
 | `DELETE /knowledge/local-ollama/pull` | `models` | query `model` and `jobId` | `{cancelled: true}`. |
 | `DELETE /knowledge/local-ollama/delete` | `models` | `{model, baseUrl?}` | `{deleted: true}`. |
 | `GET /knowledge/local-ollama/status` | `models` | query `model` and `jobId` | Pull status for this server and model. |
-| `GET /knowledge/local-ollama/pulls` | `models` | none | `{pulls: [...]}` with job IDs for in-flight pulls. A client without a job ID can select by name only when the name identifies one job. |
+| `GET /knowledge/local-ollama/pulls` | `models` | none | `{pulls: [...]}` with job IDs and safe endpoint labels for in-flight pulls. A client without a job ID can select by name only when the name identifies one job. |
 
 ### 7.8 Managed MinerU routes
 
