@@ -5,7 +5,7 @@
  * chunk list routes that already exist.
  * @module dsh-knowledge/client/source-viewer
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 
 const TAB_ID = 'dsh-knowledge-source'
@@ -108,6 +108,7 @@ export function locateChunk(text: string, chunkText: string): { start: number; e
 
 import { renderMarkdown } from './source-markdown.js'
 import { quoteBefore } from './citation-quote.js'
+import { clampPage, pageAtOffset, pageStripLayout, pageWindow } from './source-window.js'
 
 export function KnowledgeSource(props: SourceProps): React.ReactElement {
   const info = props.useTabInfo()
@@ -222,33 +223,34 @@ interface OriginalParams { href?: string; title?: string; chunkId?: string; page
 interface OriginalPageProps {
   docId: string
   page: number
-  width: number
-  height: number
   active: boolean
   boxes: CitationViewResponse['boxes']
   title: string
+  onRatio: (page: number, ratio: number) => void
 }
 
-function OriginalPage({ docId, page, width, height, active, boxes, title }: OriginalPageProps): React.ReactElement {
-  const holder = useRef<HTMLDivElement | null>(null)
-  const [shown, setShown] = useState(active)
-  useEffect(() => {
-    if (active) { setShown(true); return }
-    const node = holder.current
-    if (node === null) return
-    if (typeof IntersectionObserver === 'undefined') { setShown(true); return }
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) { setShown(true); observer.disconnect() }
-    }, { root: document.scrollingElement, rootMargin: '1200px 0px' })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [active])
+/** Shared empty array so inactive pages keep a referentially stable prop and
+ *  React.memo can skip them when the window moves. */
+const NO_BOXES: CitationViewResponse['boxes'] = []
+
+/**
+ * One page image. Memoized because moving the mounted window used to re-render
+ * every page in the strip on each scroll event; now only the pages entering or
+ * leaving the window change. The image reports its natural aspect ratio so a
+ * mixed-size PDF does not stretch other pages to the cited page's dimensions.
+ */
+const OriginalPage = React.memo(function OriginalPage({ docId, page, active, boxes, title, onRatio }: OriginalPageProps): React.ReactElement {
   return (
-    <div ref={holder} className="kb-original-page" style={{ aspectRatio: `${width} / ${height}` }}
-      data-kb-page={page} aria-label={`Page ${page + 1}`}>
-      {shown
-        ? <img src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}`} alt={`Page ${page + 1} of ${title}`} />
-        : <div className="kb-original-placeholder">Page {page + 1}</div>}
+    <>
+      <img
+        src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}`}
+        alt={`Page ${page + 1} of ${title}`}
+        loading="lazy"
+        onLoad={event => {
+          const image = event.currentTarget
+          if (image.naturalWidth > 0 && image.naturalHeight > 0) onRatio(page, image.naturalWidth / image.naturalHeight)
+        }}
+      />
       {active && boxes.map((box, index) => (
         <span
           key={index}
@@ -256,9 +258,9 @@ function OriginalPage({ docId, page, width, height, active, boxes, title }: Orig
           style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
         />
       ))}
-    </div>
+    </>
   )
-}
+})
 
 export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
   const info = useTabInfo()
@@ -268,10 +270,13 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
   const requestedPage = params.page ?? target?.page
   const chunkId = params.chunkId ?? target?.chunkId
   const [view, setView] = useState<CitationViewResponse | undefined>()
-  const [displayPage, setDisplayPage] = useState(0)
+  const [displayPage, setDisplayPageState] = useState(0)
+  const [ratios, setRatios] = useState<Record<number, number>>({})
+  const [pageWidth, setPageWidth] = useState(0)
   const [error, setError] = useState<string | undefined>()
   const scroller = useRef<HTMLDivElement | null>(null)
-  const pageRefs = useRef<Array<HTMLDivElement | null>>([])
+  const displayPageRef = useRef(0)
+  const pendingScrollPage = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (docId === undefined) { setError('The citation did not include a document.'); return }
     let cancelled = false
@@ -280,43 +285,84 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.quote !== undefined) query.set('quote', target.quote)
     setView(undefined)
+    setDisplayPageState(0)
+    displayPageRef.current = 0
+    setRatios({})
+    setPageWidth(0)
     setError(undefined)
     void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`)
       .then(next => {
         if (cancelled) return
         setView(next)
-        setDisplayPage(next.page)
-        requestAnimationFrame(() => requestAnimationFrame(() => { scrollToPage(next.page) }))
+        displayPageRef.current = next.page
+        setDisplayPageState(next.page)
+        pendingScrollPage.current = next.page
       })
       .catch((failure: unknown) => { if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => { cancelled = true }
   }, [docId, chunkId, requestedPage, target?.quote])
+
+  const pageCount = Math.max(1, view?.pageCount ?? 0)
+  const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1
+  const layout = useMemo(
+    () => pageStripLayout(pageCount, pageWidth, page => ratios[page] ?? fallbackRatio),
+    [pageCount, pageWidth, ratios, fallbackRatio],
+  )
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+
+  // Re-measure the strip when the side panel is resized. The page wrappers use
+  // CSS aspect-ratio, so only the scroll offsets depend on this width.
   useEffect(() => {
-    pageRefs.current = pageRefs.current.slice(0, view?.pageCount ?? 0)
-  }, [view?.pageCount])
-  const scrollToPage = (index: number): void => {
     const container = scroller.current
-    const node = pageRefs.current[index]
-    if (container === null || node === null || node === undefined) return
-    const offset = node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+    if (container === null || view === undefined) return
+    const measure = (): void => { setPageWidth(Math.max(0, container.clientWidth - 24)) }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [view])
+
+  const applyDisplayPage = useCallback((next: number): void => {
+    if (next === displayPageRef.current) return
+    displayPageRef.current = next
+    setDisplayPageState(next)
+  }, [])
+
+  const scrollToPage = useCallback((index: number): void => {
+    const container = scroller.current
+    if (container === null) return
+    const offset = layoutRef.current.offsets[index] ?? 0
     container.scrollTop = Math.max(0, offset - 8)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (view === undefined || pageWidth <= 0 || pendingScrollPage.current === undefined) return
+    const targetPage = pendingScrollPage.current
+    pendingScrollPage.current = undefined
+    scrollToPage(targetPage)
+  }, [view, pageWidth, scrollToPage])
+
+  const onRatio = useCallback((page: number, ratio: number): void => {
+    if (!Number.isFinite(ratio) || ratio <= 0) return
+    setRatios(current => current[page] === ratio ? current : { ...current, [page]: ratio })
+  }, [])
+
   const goTo = (next: number): void => {
     if (view === undefined) return
-    const bounded = Math.max(0, Math.min(view.pageCount - 1, next))
+    const bounded = clampPage(next, view.pageCount)
+    applyDisplayPage(bounded)
     scrollToPage(bounded)
-    setDisplayPage(bounded)
   }
   const onScroll = (): void => {
     const container = scroller.current
     if (container === null || view === undefined) return
     const marker = container.scrollTop + container.clientHeight * 0.35
-    let current = 0
-    for (let index = 0; index < view.pageCount; index += 1) {
-      const node = pageRefs.current[index]
-      if (node !== null && node !== undefined && node.offsetTop <= marker) current = index
-    }
-    setDisplayPage(current)
+    applyDisplayPage(pageAtOffset(layoutRef.current.offsets, marker))
   }
   if (error !== undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p></section>
@@ -324,6 +370,10 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
   if (view === undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>Loading original page…</section>
   }
+  const mounted = pageWindow(displayPage, pageCount)
+  const topSpacer = layout.offsets[mounted.start] ?? 0
+  const mountedEnd = (layout.offsets[mounted.end] ?? 0) + (layout.heights[mounted.end] ?? 0)
+  const bottomSpacer = Math.max(0, layout.total - mountedEnd)
   return (
     <section style={{ minHeight: '100%' }}>
       <div className="kb-original-bar">
@@ -342,19 +392,30 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
         </p>
       ) : (
         <div ref={scroller} className="kb-original-scroll" onScroll={onScroll}>
-          {Array.from({ length: Math.max(1, view.pageCount) }, (_, page) => (
-            <div key={page} ref={node => { pageRefs.current[page] = node }}>
-              <OriginalPage
-                docId={docId ?? ''}
-                page={page}
-                width={view.width}
-                height={view.height}
-                active={page === view.page}
-                boxes={page === view.page ? view.boxes : []}
-                title={params.title ?? 'the original document'}
-              />
-            </div>
-          ))}
+          {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden />}
+          {Array.from({ length: mounted.end - mounted.start + 1 }, (_, offset) => {
+            const page = mounted.start + offset
+            const ratio = ratios[page] ?? fallbackRatio
+            return (
+              <div
+                key={page}
+                className="kb-original-page"
+                style={{ aspectRatio: String(ratio) }}
+                data-kb-page={page}
+                aria-label={`Page ${page + 1}`}
+              >
+                <OriginalPage
+                  docId={docId ?? ''}
+                  page={page}
+                  active={page === view.page}
+                  boxes={page === view.page ? view.boxes : NO_BOXES}
+                  title={params.title ?? 'the original document'}
+                  onRatio={onRatio}
+                />
+              </div>
+            )
+          })}
+          {bottomSpacer > 0 && <div style={{ height: bottomSpacer }} aria-hidden />}
         </div>
       )}
     </section>
