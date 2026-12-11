@@ -151,6 +151,15 @@ describe('citation OCR boxes', () => {
     expect(page.words[0]).toMatchObject({ text: 'refunds', x: 0.1, y: 0.1, w: 0.2, h: 0.04 })
   })
 
+  it('keeps equal line and paragraph numbers in separate blocks distinct', () => {
+    const page = parseOcrTsv(['header', word('travel', 40, 100, 80, 20), word('refund', 130, 100, 80, 20),
+      word('different', 640, 100, 80, 20).replace(/^5\t1\t1/, '5\t1\t2')].join('\n'), 1000, 500)
+    expect(page.words[0]!.line).not.toEqual(page.words[2]!.line)
+    const boxes = matchOcrCitation(page, 'travel refund different')
+    expect(boxes).toHaveLength(2)
+    expect(boxes.every(box => box.w < 0.25)).toBe(true)
+  })
+
   it('finds the longest run for a quote despite punctuation differences', () => {
     const tsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',

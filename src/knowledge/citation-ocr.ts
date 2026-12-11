@@ -112,6 +112,7 @@ export interface OcrPage {
 /** Parse tesseract's TSV word output and normalize every box to 0..1. */
 export function parseOcrTsv(tsv: string, width: number, height: number): OcrPage {
   const words: OcrWord[] = []
+  const identities = new Map<string, number>()
   if (width <= 0 || height <= 0) return { width, height, words }
   const lines = tsv.split(/\r?\n/)
   for (const line of lines.slice(1)) {
@@ -126,9 +127,13 @@ export function parseOcrTsv(tsv: string, width: number, height: number): OcrPage
     const w = Number(cells[8])
     const h = Number(cells[9])
     if (![left, top, w, h].every(Number.isFinite) || w <= 0 || h <= 0) continue
+    // Tesseract restarts paragraph and line numbers for each block.
+    const key = cells.slice(1, 5).join('\t')
+    const lineId = identities.get(key) ?? identities.size
+    identities.set(key, lineId)
     words.push({
       text,
-      line: Number(cells[3]) * 1000 + Number(cells[4]),
+      line: lineId,
       x: Math.max(0, Math.min(1, left / width)),
       y: Math.max(0, Math.min(1, top / height)),
       w: Math.max(0, Math.min(1, w / width)),
