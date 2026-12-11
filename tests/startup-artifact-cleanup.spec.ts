@@ -127,6 +127,10 @@ describe('startup artifact cleanup (issue #73)', () => {
     for (const info of [live, job, stale]) await utimes(join(dir, info.artifactId), old, old)
     await repository.saveJob({ version: 1, baseId: 'base', documentId: 'doc', sourceHash: 'hash',
       fingerprint: 'options', state: 'running', progress: { stage: 'parsing' }, updatedAt: 1, artifact: job })
+    const abandoned = await repository.save('base', 'gone', output)
+    await utimes(join(dir, 'base', 'gone'), old, old)
+    await repository.collectOrphans('base', id => id === 'gone', new AbortController().signal)
+    await expect(stat(join(dir, abandoned.artifactId))).rejects.toMatchObject({ code: 'ENOENT' })
     const canceled = new AbortController()
     canceled.abort()
     expect(await repository.collectDocument('base', 'doc', [], Date.now(), canceled.signal)).toBe(0)

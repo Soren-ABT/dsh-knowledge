@@ -1524,6 +1524,7 @@ export class KnowledgeService extends Service {
         if (!bytes?.byteLength) {
           this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
           await store.deleteDocument(id)
+          await this.deleteOrphanArtifacts(doc.baseId, id)
           return
         }
         processed = await this.extractDocumentText({
@@ -1719,6 +1720,15 @@ export class KnowledgeService extends Service {
     const targets = documentHeaders(store)
       .filter(doc => store.getBase(doc.baseId) !== undefined)
       .map(doc => ({ baseId: doc.baseId, documentId: doc.id }))
+    // A row may already be gone after a crash during deletion. Limit cleanup
+    // to known bases and verify against live metadata immediately before rm.
+    const live = new Set(targets.map(target => target.documentId))
+    for (const base of store.listBases()) {
+      if (signal.aborted) return
+      await this.artifacts.collectOrphans(base.id, id =>
+        !live.has(id) && !this.indexing.has(id) && store.getBase(base.id) !== undefined
+        && store.getDocument(id) === undefined && !store.getStagedDocumentGeneration(id), signal).catch(() => {})
+    }
     if (targets.length === 0 || signal.aborted) return
     let cursor = 0
     let removed = 0
@@ -2593,10 +2603,21 @@ export class KnowledgeService extends Service {
       const current = store.getDocument(documentId)
       if (candidatePath && current?.rawFilePath !== candidatePath) await store.raw?.delete(candidatePath).catch(() => {})
       if (placeholder && current && !current.sourceHash) await store.deleteDocument(documentId)
+      if (placeholder) await this.deleteOrphanArtifacts(input.baseId, documentId)
       throw error
     } finally {
       this.indexing.delete(documentId)
       this.processingProgress.delete(documentId)
+    }
+  }
+
+  private async deleteOrphanArtifacts(baseId: string, documentId: string): Promise<void> {
+    if (this.requireStore().getDocument(documentId)) return
+    this.evictCitationCaches(documentId)
+    try {
+      await this.artifacts.deleteDocument(baseId, documentId)
+    } catch {
+      this.ctx.logger.warn(`knowledge: artifact cleanup deferred for ${documentId}`)
     }
   }
 
@@ -2614,6 +2635,7 @@ export class KnowledgeService extends Service {
       await store.deleteChunks(documentId, baseId)
       if (doc.rawFilePath !== undefined) await store.raw?.delete(doc.rawFilePath).catch(() => {})
       await store.deleteDocument(documentId)
+      await this.deleteOrphanArtifacts(baseId, documentId)
       await this.applyQuotaCredits(credits)
       await this.touchBase(baseId)
     })
@@ -7717,6 +7739,7 @@ export class KnowledgeService extends Service {
       ['document row', async () => {
         if (store.getDocument(document.id) !== undefined) await store.deleteDocument(document.id)
       }],
+      ['parsed artifacts', () => this.deleteOrphanArtifacts(document.baseId, document.id)],
     ]
     for (const [label, step] of steps) {
       try {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile, rename, rm, stat, readdir } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rename, rm, stat, lstat, readdir } from 'node:fs/promises'
 import { resolve, relative, join, isAbsolute } from 'node:path'
 import type { DocumentProcessingInfo, ParsedDocument, ProcessingOutput, ProcessingProgress } from './processing-types.js'
 
@@ -188,6 +188,24 @@ export class ArtifactRepository {
     this.memoryJobs.delete(key)
     for (const entry of this.memory.keys()) if (entry.startsWith(`${key}/`)) this.memory.delete(entry)
     if (this.root !== undefined) await rm(this.path(key), { recursive: true, force: true })
+  }
+
+  /** Recover interrupted deletes without following links or touching fresh
+   * work. Restrict enumeration to bases positively identified by this store. */
+  async collectOrphans(baseId: string, absent: (id: string) => boolean, signal: AbortSignal): Promise<void> {
+    if (this.root === undefined || signal.aborted) return
+    const dir = this.path(component(baseId))
+    if (!(await lstat(dir)).isDirectory()) return
+    const cutoff = Date.now() - 7 * 24 * 3600_000
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (signal.aborted) return
+      if (!entry.isDirectory() || !/^[a-zA-Z0-9_-]{1,160}$/.test(entry.name) || !absent(entry.name)) continue
+      const key = this.key(baseId, entry.name)
+      const info = await lstat(this.path(key))
+      if (!info.isDirectory() || info.mtimeMs > cutoff || signal.aborted || this.saves.has(key)
+        || this.jobWrites.has(key) || !absent(entry.name)) continue
+      await this.deleteDocument(baseId, entry.name)
+    }
   }
 
   /** Background GC. Resolve live/staged pins at deletion time; keep job
