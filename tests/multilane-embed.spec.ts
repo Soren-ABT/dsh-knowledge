@@ -180,6 +180,16 @@ describe('MultiLaneEmbedder', () => {
     expect(status.lastDevice).toBeDefined()
   }, 15_000)
 
+  it('groups similarly sized rows for padded inference and returns results in request order', async () => {
+    const { pool, log } = await poolFor('igpu')
+    const texts = Array.from({ length: 16 }, (_, i) => 'text-' + i + (i % 2 === 0 ? '界'.repeat(300) : ''))
+    const vectors = await pool.embed(texts)
+    expect(vectors.map(row => row[0])).toEqual(texts.map((_, i) => i + 1))
+    expect(recordedTexts(log).map(batch => batch.texts)).toEqual([
+      texts.filter((_, i) => i % 2 === 0), texts.filter((_, i) => i % 2 === 1),
+    ])
+  })
+
   it('prefers the NPU for a single-text query and leaves the other lanes idle', async () => {
     const { pool, log } = await poolFor('igpu,npu,cpu:1')
     const [vector] = await pool.embed(['text-42'])

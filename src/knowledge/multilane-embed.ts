@@ -212,6 +212,23 @@ interface Job {
   fullLength?: boolean
 }
 
+/**
+ * OpenVINO pads every row to the longest passage in its batch. Keep a
+ * bounded lookahead and take the closest neighbours of the oldest pending
+ * row. When packed CUDA is active, FIFO was faster end to end. Length is
+ * a scheduling hint only. Tokenization still sees the exact text.
+ */
+function takeSimilar(queue: Job[], count: number): Job[] {
+  const window = queue.slice(0, 128)
+  const first = window.find(job => !job.call.settled)
+  if (first === undefined) return []
+  const target = first.text.length
+  const offsets = window.map((_, index) => index).filter(i => !window[i]!.call.settled)
+  offsets.sort((a, b) => Math.abs(window[a]!.text.length - target) - Math.abs(window[b]!.text.length - target))
+  const selected = offsets.slice(0, count).sort((a, b) => b - a)
+  return selected.map(i => queue.splice(i, 1)[0]!).reverse()
+}
+
 interface Lane extends EmbeddingLaneDescriptor {
   worker: IgpuEmbedder
   cuda: boolean
@@ -1236,9 +1253,20 @@ export class MultiLaneEmbedder {
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
       if (lane.shortNpu) {
-        const index = queue.findIndex(job => !job.call.settled && !job.fullLength)
+        let index = queue.findIndex(job => !job.call.settled && !job.fullLength)
+        if (index >= 0 && !hasCuda && queue === this.bulkQueue) {
+          const end = Math.min(index + 128, queue.length)
+          for (let i = index + 1; i < end; i++) {
+            const candidate = queue[i]!
+            if (!candidate.call.settled && !candidate.fullLength && candidate.text.length < queue[index]!.text.length) index = i
+          }
+        }
         if (index >= 0) return queue.splice(index, 1)
         continue
+      }
+      if (queue === this.bulkQueue && !hasCuda && capacity > 1 && capacity < queue.length) {
+        const similar = takeSimilar(queue, capacity)
+        if (similar.length > 0) return similar
       }
       while (batch.length < capacity && queue.length > 0) {
         const job = queue.shift()
