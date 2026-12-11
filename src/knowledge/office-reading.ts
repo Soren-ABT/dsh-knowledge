@@ -40,12 +40,23 @@ export async function officeOrder(zip: Archive, slides: boolean): Promise<string
     if (path && has(zip, path)) targets.set(attrs.Id, path)
   } })
   const parts: string[] = []
-  readXml(book, { open(name, attrs) {
-    if (name !== (slides ? 'sldId' : 'sheet')) return
-    const id = attrs['r:id'] ?? Object.entries(attrs).find(([key]) => key.endsWith(':id'))?.[1]
+  const vocabulary = slides ? 'presentationml' : 'spreadsheetml'
+  const mainUris = new Set(['', 'http://schemas.openxmlformats.org/' + vocabulary + '/2006/main',
+    'http://purl.oclc.org/ooxml/' + vocabulary + '/main'])
+  const relationshipUris = new Set(['http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+    'http://purl.oclc.org/ooxml/officeDocument/relationships'])
+  const expected = slides ? ['presentation', 'sldIdLst', 'sldId'] : ['workbook', 'sheets', 'sheet']
+  const path: Array<{ local: string; uri: string }> = []
+  const parser = new SaxesParser({ xmlns: true })
+  parser.on('opentag', tag => {
+    path.push({ local: tag.local, uri: tag.uri })
+    if (path.length !== 3 || !mainUris.has(tag.uri) || !path.every((node, n) => node.uri === tag.uri && node.local === expected[n])) return
+    const id = Object.values(tag.attributes).find(attr => attr.local === 'id' && relationshipUris.has(attr.uri))?.value
     if (!id || !targets.has(id)) throw new Error('Office part relationship is missing')
     parts.push(targets.get(id)!)
-  } })
+  })
+  parser.on('closetag', () => { path.pop() })
+  parser.write(book).close()
   return parts
 }
 

@@ -5,9 +5,12 @@ import { parseDocumentBuffer } from '../src/knowledge/parse.js'
 const archive = (files: Record<string, string>) => ({files: Object.fromEntries(Object.entries(files).map(([name, value]) => [name, {async: async () => value}]))})
 describe('document reading order', () => {
   it.each([true, false])('follows relationships when internal filenames disagree with display order', async slides => {
-    const root = slides ? 'ppt' : 'xl', stem = slides ? 'presentation' : 'workbook', tag = slides ? 'p:sldId' : 'sheet'
+    const root = slides ? 'ppt' : 'xl', stem = slides ? 'presentation' : 'workbook', tag = slides ? 'sldId' : 'sheet'
     const first = slides ? 'slides/slide10.xml' : 'worksheets/sheet10.xml', last = slides ? 'slides/slide2.xml' : 'worksheets/sheet2.xml'
-    const files = { [root + '/' + stem + '.xml']: '<book><' + tag + ' r:id="b"/><' + tag + ' r:id="a"/></book>',
+    const main = 'http://schemas.openxmlformats.org/' + (slides ? 'presentationml' : 'spreadsheetml') + '/2006/main'
+    const list = slides ? 'sldIdLst' : 'sheets'
+    const extensions = slides ? '<extLst><ext><p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"><p14:section><p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p14:section></p14:sectionLst></ext></extLst>' : ''
+    const files = { [root + '/' + stem + '.xml']: `<${stem} xmlns="${main}" xmlns:link="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><${list}><${tag} link:id="b"/><${tag} link:id="a"/></${list}>${extensions}</${stem}>`,
       [root + '/_rels/' + stem + '.xml.rels']: '<r><Relationship Id="a" Target="' + last + '"/><Relationship Id="b" Target="' + first + '"/></r>',
       [root + '/' + first]: '', [root + '/' + last]: '' }
     expect(await officeOrder(archive(files), slides)).toEqual([root + '/' + first, root + '/' + last])
