@@ -128,13 +128,13 @@ export class ArtifactRepository {
     }
     const candidate = this.path(`${key}.pending`)
     const target = this.path(key)
-    await mkdir(candidate, { recursive: true })
+    await mkdir(candidate, { recursive: true, mode: 0o700 })
     try {
-      await writeFile(join(candidate, 'document.json'), parsed, { flag: 'wx' })
-      for (const [id, bytes] of assets) await writeFile(join(candidate, `${id}.blob`), bytes, { flag: 'wx' })
-      if (output.originalResult !== undefined) await writeFile(join(candidate, 'upstream.zip'), output.originalResult, { flag: 'wx' })
+      await writeFile(join(candidate, 'document.json'), parsed, { flag: 'wx', mode: 0o600 })
+      for (const [id, bytes] of assets) await writeFile(join(candidate, `${id}.blob`), bytes, { flag: 'wx', mode: 0o600 })
+      if (output.originalResult !== undefined) await writeFile(join(candidate, 'upstream.zip'), output.originalResult, { flag: 'wx', mode: 0o600 })
       // Manifest last. A crashed candidate can never be mistaken for a ready revision.
-      await writeFile(join(candidate, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx' })
+      await writeFile(join(candidate, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', mode: 0o600 })
       await rename(candidate, target)
       return info
     } catch (error) {
@@ -230,7 +230,7 @@ export class ArtifactRepository {
       if (this.root === undefined) { this.memoryJobs.set(key, job); return }
       await mkdir(this.path(key), { recursive: true })
       const candidate = this.path(`${key}/job-${randomUUID()}.tmp`)
-      await writeFile(candidate, JSON.stringify(job), { flag: 'wx' })
+      await writeFile(candidate, JSON.stringify(job), { flag: 'wx', mode: 0o600 })
       await rename(candidate, this.path(`${key}/job.json`))
     })
     this.jobWrites.set(key, write)

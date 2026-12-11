@@ -117,15 +117,15 @@ export class RawFileStorage implements RawFileStore {
   async write(baseId: string, docId: string, ext: string, bytes: Uint8Array): Promise<string> {
     const relativePath = `${baseId}/${docId}${ext}`
     const full = this.pathOf(relativePath)
-    await mkdir(dirname(full), { recursive: true })
-    await writeFile(full, bytes)
+    await mkdir(dirname(full), { recursive: true, mode: 0o700 })
+    await writeFile(full, bytes, { mode: 0o600 })
     return relativePath
   }
 
   async writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string> {
     const full = this.pathOf(`${baseId}/${relativePath.replace(/\\/g, '/')}`)
-    await mkdir(dirname(full), { recursive: true })
-    await writeFile(full, bytes)
+    await mkdir(dirname(full), { recursive: true, mode: 0o700 })
+    await writeFile(full, bytes, { mode: 0o600 })
     return `${baseId}/${relativePath.replace(/\\/g, '/')}`
   }
 
@@ -470,20 +470,19 @@ export async function openStore(
     const chunkStorePath = resolveChunkStorePath(options?.chunkStorePath)
     chunkDb = new ChunkDatabase(chunkStorePath)
     const root = await materialRoot(chunkStorePath, chunkDb.storageIdentity(), chunkDb.hasStoredContent() || (domain.table(TABLES.documents)?.size ?? 0) > 0)
-    await migrateLegacyChunkFile(options?.legacyJsonPath ?? legacyChunkFilePath(), chunkDb, message => console.warn(message))
     // Original source bytes live next to the chunk store (Cherry's `raw/`
     // material store): `<chunkStoreDir>/knowledge-raw`.
     const raw = new RawFileStorage(join(root, 'knowledge-raw'))
     const store = new DomainStore(domain, chunkDb, raw, root)
-    await store.initialize()
     let recovery: InterruptedImportRecovery | undefined
-    // A load that returns documents while the base table is empty is a partial
-    // read, not a deleted library. Touch nothing: every reconciliation below
-    // assumes base metadata is authoritative and would delete real work.
-    if (store.listBases().length === 0 && chunkDb.hasStoredContent()) {
-      store.startupGuard = 'Base metadata is empty while indexed content exists. Restore the matching domain metadata and reopen the profile.'
-      console.warn('dsh-knowledge: ' + store.startupGuard)
-    } else try {
+    store.startupGuard = store.inventoryProblem()
+    if (!store.startupGuard) {
+      await migrateLegacyChunkFile(options?.legacyJsonPath ?? legacyChunkFilePath(), chunkDb, message => console.warn(message),
+        new Set(store.listBases().map(base => base.id)))
+      await store.initialize()
+    }
+    if (store.startupGuard) console.warn('dsh-knowledge: ' + store.startupGuard)
+    else try {
       await store.recoverDocumentGenerations()
       // Startup self-healing: drop documents a crashed import left behind
       // (pure placeholders with no recoverable text), then reconcile stale
@@ -555,6 +554,19 @@ class DomainStore implements Store {
     return this.domain.table(TABLES.documents)
   }
 
+  inventoryProblem(): string | undefined {
+    const saved = this.readGlobal().storageIdentity
+    if (saved && saved !== this.chunkDb.storageIdentity()) return 'The domain metadata belongs to a different SQLite database. Restore its matching database and material tree.'
+    const bases = new Set(this.listBases().map(base => base.id))
+    const removals = new Set(saved ? this.chunkDb.baseRemovals() : [])
+    if (this.chunkDb.storedBaseIds().some(id => !bases.has(id) && !removals.has(id))
+        || (!this.chunkDb.documentsMigrated() && [...this.legacyDocuments.entries()].some(([, doc]) => !bases.has(doc.baseId)))) {
+      return (bases.size ? 'Base metadata does not cover the indexed sources.' : 'Base metadata is empty while indexed content exists.')
+        + ' Restore the matching domain metadata and reopen the profile.'
+    }
+    return undefined
+  }
+
   /**
    * Called by {@link openStore} before any recovery pass reads documents.
    * Moves the rows an old build kept in the domain JSON unit into SQLite and
@@ -563,6 +575,11 @@ class DomainStore implements Store {
    * imported document, which is exactly the O(n²) this move removes.
    */
   async initialize(): Promise<void> {
+    if (!this.readGlobal().storageIdentity) await this.writeGlobal({ storageIdentity: this.chunkDb.storageIdentity() })
+    for (const id of this.chunkDb.baseRemovals()) {
+      if (this.getBase(id)) this.chunkDb.forgetBaseRemoval(id)
+      else await this.finishBaseRemoval(id)
+    }
     await this.migrateLegacyDocuments()
   }
 
@@ -630,13 +647,25 @@ class DomainStore implements Store {
 
   deleteBase(id: string): Promise<void> {
     return this.writeDocuments(async () => {
-      await this.metadata.run(() => this.bases.delete(id))
+      // Only an explicit removal can authorize startup to finish a missing scope.
+      this.chunkDb.recordBaseRemoval(id)
+      try { await this.metadata.run(() => this.bases.delete(id)) } catch (error) {
+        if (this.getBase(id)) this.chunkDb.forgetBaseRemoval(id)
+        throw error
+      }
       // Collect the base's document rows too. Removing only the base row
       // would leave unreachable records behind that startup recovery would
       // re-queue forever.
-      await this.removeDocumentsByBase(id)
+      await this.finishBaseRemoval(id)
       if (this.getDefaultBaseId() === id) await this.setDefaultBaseId(undefined)
     })
+  }
+
+  private async finishBaseRemoval(id: string): Promise<void> {
+    await this.removeDocumentsByBase(id)
+    await this.chunkDb.deleteChunksByBase(id)
+    this.chunkDb.clearBaseGenerations(id)
+    this.chunkDb.forgetBaseRemoval(id)
   }
 
   deleteDocumentsByBase(baseId: string): Promise<void> {
@@ -880,11 +909,11 @@ class DomainStore implements Store {
   recoverDocumentGenerations(): Promise<number> {
     const documentCount = this.chunkDb.countDocumentRows()
     const bases = this.listBases()
-    if (bases.length === 0 && documentCount > 0) {
-      console.warn('dsh-knowledge: refusing generation recovery: base metadata is empty')
+    if (this.startupGuard || this.inventoryProblem()) {
+      console.warn('dsh-knowledge: refusing generation recovery: base inventory is incomplete')
       return Promise.resolve(0)
     }
-    // Generation recovery deletes chunks for rows whose document/base is
+    // Generation recovery deletes chunks for rows whose document is
     // missing. With no documents loaded but live bases or journals, that
     // "missing" is a transient metadata read, not deleted content.
     if (documentCount === 0
@@ -897,7 +926,8 @@ class DomainStore implements Store {
       for (const pending of this.chunkDb.pendingDocumentGenerations()) {
         const doc = pending.document
         const current = this.chunkDb.getDocumentRow(doc.id)
-        if (current === undefined || this.getBase(doc.baseId) === undefined) {
+        if (this.getBase(doc.baseId) === undefined) continue
+        if (current === undefined) {
           await this.chunkDb.deleteChunks(doc.id, doc.baseId)
           this.chunkDb.discardDocumentGenerations(doc.id)
           continue
@@ -911,8 +941,8 @@ class DomainStore implements Store {
       }
       for (const staged of this.chunkDb.stagedDocumentHeaders()) {
         const current = this.chunkDb.getDocumentHeaderRow(staged.id)
-        if (current === undefined || this.getBase(staged.baseId) === undefined
-          || current.baseId !== staged.baseId || current.createdAt !== staged.createdAt) this.chunkDb.discardDocumentGenerations(staged.id)
+        if (this.getBase(staged.baseId) === undefined) continue
+        if (current === undefined || current.baseId !== staged.baseId || current.createdAt !== staged.createdAt) this.chunkDb.discardDocumentGenerations(staged.id)
       }
       return recovered
     })
@@ -1027,29 +1057,12 @@ class DomainStore implements Store {
     let removed = 0
     const resume: string[] = []
     const documents = this.chunkDb.listDocumentHeaders()
-    // The same metadata-transient hazard as orphan-chunk cleanup: if the base
-    // table did not load, every document looks like the leftover of a removed
-    // base and recovery would delete the whole library. Refuse to delete on an
-    // empty base table, and cap one recovery pass at max(50, 10% of documents).
-    if (this.listBases().length === 0 && documents.length > 0) {
-      console.warn(`dsh-knowledge: refusing interrupted-import recovery for ${documents.length} document(s): base metadata is empty`)
-      return { removed: 0, resume: [] }
-    }
+    // Missing base metadata cannot authorize deleting an indexed source.
+    if (this.startupGuard || documents.some(doc => this.getBase(doc.baseId) === undefined)) return { removed: 0, resume: [] }
     const removalCap = Math.max(50, Math.floor(documents.length * 0.1))
     const published = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
     for (const doc of documents) {
       const id = doc.id
-      // A document whose base no longer exists can never be re-indexed: it is a
-      // leftover of a base removal, not a crash mid-import. Collect it instead
-      // of resuming it (and rewriting the whole metadata unit) on every boot.
-      if (this.getBase(doc.baseId) === undefined) {
-        if (removed >= removalCap) continue
-        await this.chunkDb.deleteChunks(id)
-        await this.writeDocumentRowDeletion(id)
-        this.chunkDb.discardDocumentGenerations(id)
-        removed += 1
-        continue
-      }
       // Only a live base can retain a published generation awaiting metadata.
       const pending = published.get(id)
       if (pending !== undefined && pending.previousCreatedAt === doc.createdAt && pending.document.baseId === doc.baseId) continue
@@ -1098,7 +1111,7 @@ class DomainStore implements Store {
    * drifted from the chunk store (historical stale metadata).
    */
   async reconcileChunkCounts(actual: ReadonlyMap<string, number>): Promise<void> {
-    if (this.listBases().length === 0 && this.chunkDb.countDocumentRows() > 0) return
+    if (this.startupGuard || this.inventoryProblem()) return
     for (const header of this.chunkDb.listDocumentHeaders()) {
       const chunkCount = actual.get(header.id) ?? 0
       if ((header.chunkCount ?? 0) === chunkCount) continue
@@ -1125,8 +1138,8 @@ class DomainStore implements Store {
       console.warn(`dsh-knowledge: refusing to remove ${stored.length} raw source file(s): document metadata is empty`)
       return 0
     }
-    if (this.listBases().length === 0 && this.chunkDb.countDocumentRows() > 0) {
-      console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
+    if (this.startupGuard || this.inventoryProblem()) {
+      console.warn('dsh-knowledge: refusing orphan cleanup: base inventory is incomplete')
       return 0
     }
     const referenced = new Set<string>()
@@ -1172,8 +1185,8 @@ class DomainStore implements Store {
   }
 
   async reconcileOrphanChunks(): Promise<number> {
-    if (this.listBases().length === 0 && this.chunkDb.countDocumentRows() > 0) {
-      console.warn('dsh-knowledge: refusing orphan cleanup: base metadata is empty')
+    if (this.startupGuard || this.inventoryProblem()) {
+      console.warn('dsh-knowledge: refusing orphan cleanup: base inventory is incomplete')
       return 0
     }
     const documents = this.chunkDb.listDocumentHeaders()
@@ -1272,6 +1285,7 @@ class DomainStore implements Store {
     enabled: boolean
     enabledBaseIds: string[]
     defaultBaseId: string | undefined
+    storageIdentity: string | undefined
     adminPasswordHash: string | undefined
   } {
     const global = this.domain.global.get() as {
@@ -1280,6 +1294,7 @@ class DomainStore implements Store {
       enabled?: boolean
       enabledBaseIds?: string[]
       defaultBaseId?: string
+      storageIdentity?: string
       adminPasswordHash?: string
     }
     return {
@@ -1288,6 +1303,7 @@ class DomainStore implements Store {
       enabled: global.enabled ?? true,
       enabledBaseIds: global.enabledBaseIds ?? [],
       defaultBaseId: global.defaultBaseId,
+      storageIdentity: global.storageIdentity,
       adminPasswordHash: global.adminPasswordHash,
     }
   }
@@ -1305,6 +1321,7 @@ class DomainStore implements Store {
     enabled?: boolean
     enabledBaseIds?: string[]
     defaultBaseId?: string
+    storageIdentity?: string
     adminPasswordHash?: string
   }): Promise<void> {
     const next = this.globalWriteChain.then(async () => {

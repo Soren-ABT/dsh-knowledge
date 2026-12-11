@@ -2001,7 +2001,8 @@ export class KnowledgeService extends Service {
             return [current?.processing?.revision, staged?.revision]
               .filter((value): value is string => value !== undefined)
           }
-          removed += await this.artifacts.collectDocument(target.baseId, target.documentId, pinned, Date.now(), signal)
+          const count = await this.artifacts.collectDocument(target.baseId, target.documentId, pinned, Date.now(), signal)
+          removed += count
         } catch {
           deferred += 1
         }

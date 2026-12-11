@@ -25,7 +25,7 @@ import { WalCheckpoint } from './wal-checkpoint.js'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, statSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -373,7 +373,13 @@ export class ChunkDatabase implements RetrievalLane {
   private ended = false
 
   constructor(path: string) {
-    mkdirSync(dirname(path), { recursive: true })
+    if (path && path !== ':memory:') {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      // SQLite derives WAL and journal permissions from the database. Create
+      // it privately even when the operator selects a shared parent directory.
+      try { closeSync(openSync(path, 'wx', 0o600)) }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    }
     this.path = path
     this.reader = new LexicalReader(path)
     this.db = new DatabaseSync(path)
@@ -1224,6 +1230,30 @@ export class ChunkDatabase implements RetrievalLane {
     const value = this.readMeta('storage-identity')
     if (!value || !/^[0-9a-f]{32}$/.test(value)) throw new Error('Invalid knowledge database identity')
     return value
+  }
+
+  /** Compact inventory of all published and staged SQLite base scopes. */
+  storedBaseIds(): string[] {
+    return (this.db.prepare(`SELECT DISTINCT base_id FROM document UNION SELECT base_id FROM passage_count_base
+      UNION SELECT base_id FROM document_generation_stage UNION SELECT base_id FROM document_generation_commit`)
+      .all() as Array<{ base_id: string }>).map(row => row.base_id)
+  }
+
+  baseRemovals(): string[] {
+    const rows = this.db.prepare("SELECT key FROM chunk_meta WHERE key GLOB 'remove-base:*'").all() as Array<{ key: string }>
+    return rows.map(row => row.key.slice('remove-base:'.length))
+  }
+
+  recordBaseRemoval(id: string): void { this.writeMeta('remove-base:' + id, '1') }
+  forgetBaseRemoval(id: string): void { this.db.prepare('DELETE FROM chunk_meta WHERE key=?').run('remove-base:' + id) }
+
+  clearBaseGenerations(baseId: string): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id IN (SELECT doc_id FROM document_generation_stage WHERE base_id=?)').run(baseId)
+      for (const table of ['document_generation_stage', 'document_generation_commit']) this.db.prepare(`DELETE FROM ${table} WHERE base_id=?`).run(baseId)
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
 
   hasStoredContent(): boolean {
@@ -2230,7 +2260,7 @@ function normalizeBm25(raw: number): number {
  *
  * @returns the number of documents migrated by this call.
  */
-export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase, log: (message: string) => void): Promise<number> {
+export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase, log: (message: string) => void, bases?: ReadonlySet<string>): Promise<number> {
   if (db.legacyChunksMigrated()) return 0
   let raw: string
   try {
@@ -2268,6 +2298,9 @@ export async function migrateLegacyChunkFile(jsonPath: string, db: ChunkDatabase
       else byDoc.set(row.docId, [chunk])
       owners.set(row.id, row.docId)
     }
+  }
+  if (bases && [...byDoc.values()].some(rows => !bases.has(rows[0]!.baseId))) {
+    throw new Error('Legacy chunk inventory does not match the domain metadata. Restore the matching files before migration.')
   }
   const authoritativeDocuments = db.documentsMigrated()
   const alreadyStored = db.docIdsWithChunks()

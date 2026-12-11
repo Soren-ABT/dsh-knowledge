@@ -1933,7 +1933,8 @@ describe('empty base metadata guard', () => {
       const store = await openStore({ open: async () => domain } as unknown as StorageDomainFacility, { chunkStorePath: join(dir, 'chunks.sqlite') })
       try {
         expect(store.listBases()).toEqual([])
-        expect(store.getDocument('doc-1')).toMatchObject({ title: 'kept', rawText: 'kept' })
+        expect(store.startupGuard).toMatch(/metadata is empty/)
+        expect(tables.documents.get('doc-1')).toMatchObject({ title: 'kept', rawText: 'kept' })
       } finally {
         await store.close()
       }

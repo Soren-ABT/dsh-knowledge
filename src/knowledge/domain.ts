@@ -377,6 +377,8 @@ export const knowledgeDomainSpec = defineDomain({
       groups: z.array(z.string()).optional(),
       enabled: z.boolean().optional(),
       enabledBaseIds: z.array(z.string()).optional(),
+      /** Identity of the SQLite file paired with this domain in a verified profile. */
+      storageIdentity: z.string().regex(/^[a-f0-9]{32}$/).optional(),
       /** Base that receives imports made without an explicit base selection. */
       defaultBaseId: z.string().optional(),
       /** scrypt hash of the local admin password (`authMode: local`). */

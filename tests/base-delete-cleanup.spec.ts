@@ -67,8 +67,8 @@ describe('deleting a base collects its documents', () => {
       await store.putChunks([chunk('c1', 'd1', 'b1')])
 
       // KnowledgeService.deleteBase runs these two in this order.
-      await store.deleteChunksByBase('b1')
       await store.deleteBase('b1')
+      await store.deleteChunksByBase('b1')
 
       expect(store.getDocument('d1')).toBeUndefined()
       expect(store.listChunks('b1')).toEqual([])
@@ -109,7 +109,72 @@ describe('startup recovery never resumes documents of a removed base', () => {
     } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
   })
 
-  it('collects an orphan even when its published generation awaits metadata acknowledgement', async () => {
+  it('rejects a domain from another database even when the same base ID exists in both', async () => {
+    const dirs = await Promise.all(['one', 'two'].map(name => mkdtemp(join(tmpdir(), 'kb-identity-' + name))))
+    const domains = [fakeDomain(), fakeDomain()]
+    try {
+      for (const [i, domain] of domains.entries()) {
+        const store = await domainStore(dirs[i]!, domain)
+        try {
+          await store.putBase(base('shared')); await store.setDefaultBaseId('shared')
+          await store.putDocument(doc('d', 'shared', { rawText: String(i), chunkCount: 1 }))
+          await store.putChunks([chunk('chunk' + i, 'd', 'shared')])
+        } finally { await store.close() }
+      }
+      const mismatched = await domainStore(dirs[0]!, domains[1]!)
+      try { expect(mismatched.startupGuard).toMatch(/different SQLite/) } finally { await mismatched.close() }
+      const restored = await domainStore(dirs[0]!, domains[0]!)
+      try {
+        expect(restored.startupGuard).toBeUndefined()
+        expect(restored.getDocument('d')?.rawText).toBe('0')
+      } finally { await restored.close() }
+    } finally { await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true }))) }
+  })
+
+  it('finishes an explicitly recorded base removal after a crash', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-delete-journal-')), domain = fakeDomain()
+    let store = await domainStore(dir, domain)
+    try {
+      for (const id of ['gone', 'kept']) {
+        await store.putBase(base(id)); await store.putDocument(doc(id, id, { rawText: id, chunkCount: 1 }))
+        await store.putChunks([chunk(id, id, id)])
+      }
+      const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
+      vi.spyOn(db, 'deleteChunksByBase').mockRejectedValueOnce(new Error('interrupted cleanup'))
+      await expect(store.deleteBase('gone')).rejects.toThrow('interrupted cleanup')
+      await store.close(); store = await domainStore(dir, domain)
+      expect(store.startupGuard).toBeUndefined()
+      expect(store.listChunks('gone')).toEqual([])
+      expect(store.listChunks('kept')).toHaveLength(1)
+      expect(store.getDocument('kept')).toBeDefined()
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('repeated opens preserve documents, vectors and raw bytes after a partial restore', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-partial-restore-')), domain = fakeDomain()
+    let store = await domainStore(dir, domain)
+    try {
+      for (const id of ['left', 'right']) {
+        await store.putBase(base(id))
+        const path = await store.raw!.write(id, id, '.txt', Buffer.from(id))
+        await store.putDocument(doc(id, id, { rawFilePath: path, chunkCount: 1 }))
+        await store.putChunks([{ ...chunk(id, id, id), embedding: [1, 0], embeddingModel: 'test' }])
+      }
+      await domain.table('bases').delete('right')
+      for (let i = 0; i < 2; i++) {
+        await store.close(); store = await domainStore(dir, domain)
+        expect(store.startupGuard).toMatch(/does not cover/)
+        expect(store.getDocument('right')).toBeDefined()
+        expect(store.listChunks('right')[0]?.embedding).toEqual([1, 0])
+        expect(Buffer.from((await store.raw!.read('right/right.txt'))!).toString()).toBe('right')
+      }
+      await domain.table('bases').put('right', base('right'))
+      await store.close(); store = await domainStore(dir, domain)
+      expect(store.startupGuard).toBeUndefined()
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('preserves a committed generation pending acknowledgement when a restored domain omits a base', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-kb-orphan-generation-'))
     const domain = fakeDomain()
     const store = await domainStore(dir, domain)
@@ -126,12 +191,14 @@ describe('startup recovery never resumes documents of a removed base', () => {
         .rejects.toMatchObject({ published: true })
       acknowledge.mockRestore()
       await domain.table('bases').delete('b1')
+      expect(await store.recoverDocumentGenerations()).toBe(0)
+      expect(await store.reconcileOrphanChunks()).toBe(0)
 
-      expect(await store.recoverInterruptedImports(Date.now())).toEqual({ removed: 1, resume: [] })
-      expect(store.getDocument('d1')).toBeUndefined()
-      expect(store.listChunksByDoc('d1')).toEqual([])
+      expect(await store.recoverInterruptedImports(Date.now())).toEqual({ removed: 0, resume: [] })
+      expect(store.getDocument('d1')).toBeDefined()
+      expect(store.listChunksByDoc('d1')).toHaveLength(1)
       const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
-      expect(db.pendingDocumentGeneration('d1')).toBeUndefined()
+      expect(db.pendingDocumentGeneration('d1')).toBeDefined()
       expect(await store.recoverInterruptedImports(Date.now())).toEqual({ removed: 0, resume: [] })
     } finally {
       await store.close()
@@ -139,31 +206,33 @@ describe('startup recovery never resumes documents of a removed base', () => {
     }
   })
 
-  it('discards staged chunks when collecting a removed base directory record', async () => {
+  it('preserves a staged directory generation when base metadata is incomplete', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-kb-orphan-staged-'))
     const domain = fakeDomain()
     const store = await domainStore(dir, domain)
     try {
       await store.putBase(base('b1'))
       // Keep one live base so startup recovery is not refusing on an empty
-      // base table; the removed base still has to be collected.
+      // base table; a partial inventory must be protected as well.
       await store.putBase(base('b2'))
       const directory = doc('d1', 'b1', { sourceType: 'directory', errorCode: 'parse_failed' })
       await store.putDocument(directory)
       await store.stageDocumentGeneration(directory, [chunk('c1', 'd1', 'b1')])
       await domain.table('bases').delete('b1')
+      expect(await store.recoverDocumentGenerations()).toBe(0)
+      expect(await store.reconcileOrphanChunks()).toBe(0)
 
-      expect(await store.recoverInterruptedImports(Date.now())).toEqual({ removed: 1, resume: [] })
+      expect(await store.recoverInterruptedImports(Date.now())).toEqual({ removed: 0, resume: [] })
       const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
-      expect(db.getStagedDocumentGeneration('d1')).toBeUndefined()
-      expect(store.getDocument('d1')).toBeUndefined()
+      expect(db.getStagedDocumentGeneration('d1')).toBeDefined()
+      expect(store.getDocument('d1')).toBeDefined()
     } finally {
       await store.close()
       await rm(dir, { recursive: true, force: true })
     }
   })
 
-  it('collects a base-less document whatever its embedding state', async () => {
+  it('preserves the complete legacy unit when one source scope cannot be matched', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-kb-base-gone-'))
     const domain = fakeDomain()
     const bases = domain.table('bases') as unknown as FakeTable<string, unknown>
@@ -183,12 +252,14 @@ describe('startup recovery never resumes documents of a removed base', () => {
 
     const store = await domainStore(dir, domain)
     try {
-      // openStore's healing pass already collected the base-less row.
+      // Recovery has no authority to migrate or delete either legacy row.
+      expect(store.startupGuard).toMatch(/does not cover/)
+      expect(documents.get('orphan')).toBeDefined()
       expect(store.getDocument('orphan')).toBeUndefined()
       const recovery = await store.recoverInterruptedImports(Date.now() + 1)
-      expect(recovery.resume).toEqual(['live'])
+      expect(recovery.resume).toEqual([])
       expect(recovery.removed).toBe(0)
-      expect(store.getDocument('live')).toBeDefined()
+      expect(documents.get('live')).toBeDefined()
     } finally {
       await store.close()
       await rm(dir, { recursive: true, force: true })
