@@ -480,6 +480,48 @@ describe('desktop knowledge panel (#83)', () => {
     expect(createBase).not.toHaveBeenCalled()
   })
 
+  it('stops before a second sibling when folder creation cannot be confirmed', async () => {
+    const createDirectory = vi.fn().mockRejectedValue(new Error('Cannot confirm creation'))
+    const addFileDocument = vi.fn()
+    Object.assign(page.window.panelApi, { createDirectory, addFileDocument,
+      listDocuments: async () => [], stats: async () => ({}), getIndexingStatus: async () => [] })
+    doc.querySelector('.kb-card').click()
+    const input = () => doc.querySelector('input[webkitdirectory]')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    const files = ['a.txt', 'b.txt'].map(name => {
+      const file = new page.window.File([name], name)
+      Object.defineProperty(file, 'webkitRelativePath', { value: 'root/' + name })
+      return file
+    })
+    Object.defineProperty(input(), 'files', { value: files })
+    input().dispatchEvent(new page.window.Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('2 folderUnconfirmed'))
+    expect(createDirectory).toHaveBeenCalledTimes(1)
+    expect(addFileDocument).not.toHaveBeenCalled()
+    expect(doc.body.textContent).not.toContain('continueFolder')
+  })
+
+  it.each(['added', 'partial'])('reports %s before an unrelated list refresh fails', async status => {
+    let uploaded = false
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [], getIndexingStatus: async () => [],
+      stats: async () => { if (uploaded) throw new Error('offline'); return {} },
+      addFiles: async (_, files, strategy) => {
+        if (strategy === 'detect') return { status: 'clean' }
+        uploaded = true
+        return { status, accepted: status === 'added' ? files : files.slice(0, 1), uncertainFile: 'b.txt' }
+      },
+    })
+    doc.querySelector('.kb-card').click()
+    const input = () => doc.querySelector('input[type="file"]:not([webkitdirectory])')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    Object.defineProperty(input(), 'files', { value: ['a.txt', 'b.txt'].map(name => new page.window.File([name], name)) })
+    input().dispatchEvent(new page.window.Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('folderRefreshFailed'))
+    expect(doc.body.textContent).toContain(status === 'added' ? '2 uploadAccepted' : '1/2 uploadAccepted')
+    if (status === 'partial') expect(doc.body.textContent).toContain('1 uploadUnconfirmed b.txt')
+  })
+
   it('stops a folder on a processing pause and reports all unsubmitted files', async () => {
     const addFileDocument = vi.fn(async () => ({ skipped: true }))
       .mockResolvedValueOnce({ id: 'one' })

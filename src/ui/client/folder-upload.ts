@@ -13,20 +13,23 @@ export class FolderUpload {
   get remaining(): number { return this.files.length - this.cursor }
 
   async submit(api: KnowledgeApi, read: (file: File) => Promise<string>, stop: () => boolean) {
-    const counts = { added: 0, skipped: 0, failed: 0, firstError: '' }
+    const counts = { added: 0, skipped: 0, failed: 0, unconfirmed: 0, firstError: '' }
     while (this.remaining && !stop()) {
       const file = this.files[this.cursor]!
       const parts = file.webkitRelativePath?.split('/').slice(0, -1) ?? []
       if (!parts.length) parts.push(this.name)
       let parent = this.parent
       let path = ''
+      let creating = false
       try {
         for (const part of parts) {
           if (stop()) return counts
           path += '/' + part
           let id = this.directories.get(path)
           if (!id) {
+            creating = true
             id = (await api.createDirectory(this.baseId, part, parent)).id
+            creating = false
             this.directories.set(path, id)
           }
           parent = id
@@ -39,8 +42,14 @@ export class FolderUpload {
         else counts.added++
       } catch (error) {
         if ((error as { code?: string })?.code === 'processing_paused') break
-        counts.failed++
         if (!counts.firstError) counts.firstError = error instanceof Error ? error.message : String(error)
+        if (creating) {
+          // A missing acknowledgement may mean the directory exists. Do
+          // not replay creation for the next sibling or offer blind resume.
+          counts.unconfirmed = this.remaining
+          return counts
+        }
+        counts.failed++
       }
       this.cursor++
     }

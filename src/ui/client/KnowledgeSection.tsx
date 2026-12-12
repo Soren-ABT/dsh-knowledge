@@ -1026,6 +1026,12 @@ function KnowledgeWorkspace(props: {
     notify('error', err instanceof Error ? err.message : String(err))
   }, [notify])
 
+  const refreshAfterUpload = useCallback(async (): Promise<void> => {
+    if (!panelRef.current) return
+    try { await reloadDocuments() }
+    catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
+  }, [reloadDocuments, notify, t])
+
   const runFileImport = useCallback(async (
     files: File[],
     conflict?: 'rename' | 'replace',
@@ -1098,8 +1104,6 @@ function KnowledgeWorkspace(props: {
       }
     }
     const failed = accepted.length - submitted
-    if (selectedBaseId === baseId) await reloadDocuments()
-    else await selectBase(baseId)
     const imported = accepted.length - failed - skipped
     if (failed === 0 && skipped === 0) {
       notify('success', `${accepted.length} ${t('uploadAccepted')}`)
@@ -1108,7 +1112,9 @@ function KnowledgeWorkspace(props: {
       if (skipped > 0) notify('warning', `${skipped} ${t('conflictSkipped')}`)
       if (failed > 0) notify('warning', `${failed} ${t('uploadUnconfirmed')} ${firstError}`)
     }
-  }, [api, notify, reloadDocuments, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase])
+    if (selectedBaseId === baseId) await refreshAfterUpload()
+    else await selectBase(baseId)
+  }, [api, notify, refreshAfterUpload, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase])
 
   const resolveConflict = useCallback((resolution: 'rename' | 'replace' | 'cancel'): void => {
     if (pendingConflict === null || pendingResolution !== null) return
@@ -1170,21 +1176,24 @@ function KnowledgeWorkspace(props: {
   const transferFolder = async (job: FolderUpload): Promise<void> => {
     if (job.running || pausedRef.current) return
     job.running = true
+    let resumable = false
     setFolderTransfers(current => new Map(current).set(job.baseId, job))
     try {
       const result = await job.submit(api, readFileAsBase64, () => pausedRef.current || !panelRef.current)
       if (result.added) notify('success', `${result.added} ${t('uploadAccepted')}`)
       if (result.skipped) notify('info', `${result.skipped} ${t('existingFilesKept')}`)
       if (result.failed) notify('error', `${result.failed} ${t('importFailed')}: ${result.firstError}`)
-      if (job.remaining) notify('warning', `${job.remaining} ${t('folderPaused')}`)
+      if (result.unconfirmed) {
+        notify('warning', `${result.unconfirmed} ${t('folderUnconfirmed')} ${result.firstError}`)
+      } else if (job.remaining) {
+        resumable = true
+        notify('warning', `${job.remaining} ${t('folderPaused')}`)
+      }
     } finally {
       job.running = false
-      if (!job.remaining) removeTransfer(job.baseId)
+      if (!resumable) removeTransfer(job.baseId)
       else setFolderTransfers(current => new Map(current))
-      if (panelRef.current) {
-        try { await reloadDocuments() }
-        catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
-      }
+      await refreshAfterUpload()
     }
   }
 
