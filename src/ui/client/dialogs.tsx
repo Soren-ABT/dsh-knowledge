@@ -334,11 +334,17 @@ export function CreateBaseDialog(props: {
   const [connectionOpen, setConnectionOpen] = useState(false)
   const [saved, setSaved] = useState(false)
   const initial = props.sharepointSettings
-  const [tenantId, setTenantId] = useState(initial?.sharepointTenantId ?? '')
-  const [clientId, setClientId] = useState(initial?.sharepointClientId ?? '')
+  // Configuration can arrive after the dialog opens. Use saved values
+  // until each field is edited, including an intentional empty string.
+  const [tenantDraft, setTenantId] = useState<string>()
+  const [clientDraft, setClientId] = useState<string>()
   const [clientSecret, setClientSecret] = useState('')
-  const [baseUrl, setBaseUrl] = useState(initial?.sharepointBaseUrl ?? '')
-  const [tokenUrl, setTokenUrl] = useState(initial?.sharepointTokenUrl ?? '')
+  const [baseDraft, setBaseUrl] = useState<string>()
+  const [tokenDraft, setTokenUrl] = useState<string>()
+  const tenantId = tenantDraft ?? initial?.sharepointTenantId ?? ''
+  const clientId = clientDraft ?? initial?.sharepointClientId ?? ''
+  const baseUrl = baseDraft ?? initial?.sharepointBaseUrl ?? ''
+  const tokenUrl = tokenDraft ?? initial?.sharepointTokenUrl ?? ''
   const secretSaved = props.sharepointSettings?.sharepointClientSecret !== undefined
     && props.sharepointSettings.sharepointClientSecret !== ''
   const canConnect = props.canConfigureSharePoint === true

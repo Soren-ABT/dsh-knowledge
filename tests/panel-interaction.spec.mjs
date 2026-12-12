@@ -46,9 +46,9 @@ beforeAll(async () => {
           <div data-shell-overlay=""><KnowledgePanel store={store} api={api} t={t} /></div>
         </>))
         let models
-        window.showCreate = (allowed, onCreate, onClose) => {
+        window.showCreate = (allowed, onCreate, onClose, sharepointSettings) => {
           models ??= createRoot(document.body.appendChild(document.createElement('div')))
-          flushSync(() => models.render(<CreateBaseDialog groups={[]} canConfigureSharePoint={allowed}
+          flushSync(() => models.render(<CreateBaseDialog groups={[]} canConfigureSharePoint={allowed} sharepointSettings={sharepointSettings}
             onCreate={onCreate} onClose={onClose} t={t} />))
         }
         window.showModels = api => {
@@ -134,6 +134,25 @@ it('compares retries to the saved Graph settings when drive creation fails', asy
   button('create').click()
   await vi.waitFor(() => expect(createBase).toHaveBeenCalledTimes(2))
   expect(setConfig).toHaveBeenLastCalledWith({ sharepointTenantId: 'A' })
+})
+
+it('loads late Graph settings without replacing an edited field', async () => {
+  const show = settings => page.window.showCreate(true, vi.fn(), vi.fn(), settings)
+  show()
+  const select = doc.querySelector('option[value="sharepoint"]').closest('select')
+  select.value = 'sharepoint'
+  select.dispatchEvent(new page.window.Event('change', { bubbles: true }))
+  const connection = () => [...doc.querySelectorAll('button')].find(el => el.textContent.trim().startsWith('sharePointConnection'))
+  await vi.waitFor(() => expect(connection()).toBeTruthy())
+  connection().click()
+  const tenant = () => doc.querySelector('input[placeholder="sharePointTenantId"]')
+  await vi.waitFor(() => expect(tenant()?.value).toBe(''))
+  show({ sharepointTenantId: 'A' })
+  expect(tenant().value).toBe('A')
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(tenant(), 'B')
+  tenant().dispatchEvent(new page.window.Event('input', { bubbles: true }))
+  show({ sharepointTenantId: 'C' })
+  expect(tenant().value).toBe('B')
 })
 
 it('limits Graph creation to settings users and closes stale Graph forms', async () => {
