@@ -42,12 +42,12 @@ beforeAll(async () => {
   fixture = result.outputFiles[0].text
 })
 
-function browser(api) {
+function browser(api, width = () => 524) {
   const { window } = new JSDOM('<div id="root"></div>', {
     url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
   })
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
-  Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', { get: () => 524 })
+  Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', { get: width })
   Object.defineProperty(window.HTMLElement.prototype, 'clientHeight', { get: () => 700 })
   window.fetch = async url => {
     const value = await api(new URL(url, window.location.href))
@@ -402,6 +402,33 @@ describe('continuous source viewer', () => {
       resize(4000)
       await vi.waitFor(() => expect(panel.scrollTop).toBeGreaterThan(150))
       expect(panel.scrollTop).toBeLessThan(300)
+    } finally { close() }
+  })
+
+  it.each([524, 300])('restores the reading page after a transcript round trip at width %i', async nextWidth => {
+    let width = 524
+    const { window, doc, close } = browser(url => url.pathname.endsWith('/text-window')
+      ? { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'r1' }
+      : { kind: 'pdf', page: 1, pageCount: 50, width: 500, height: 500, revision: 'r1',
+        imageUrl: 'page-image', boxes: [{ x: .1, y: .5, w: .2, h: .02 }] }, () => width)
+    const button = label => [...doc.querySelectorAll('button')].find(node => node.textContent === label)
+    const panel = () => doc.querySelector('.kb-original-scroll')
+    try {
+      window.show()
+      await vi.waitFor(() => expect(panel()?.scrollTop).toBeGreaterThan(0))
+      panel().scrollTop = 9800
+      panel().dispatchEvent(new window.Event('scroll'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 20 of 50'))
+      button('Extracted text').click()
+      await vi.waitFor(() => expect(button('Back to original')).toBeTruthy())
+      width = nextWidth
+      button('Back to original').click()
+      await vi.waitFor(() => expect(panel()?.scrollTop).toBeGreaterThan(4500))
+      expect(doc.body.textContent).toContain('Page 20 of 50')
+      if (width === 524) expect(panel().scrollTop).toBeCloseTo(9800)
+      button('Return to citation').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 2 of 50'))
+      expect(panel().scrollTop).toBeLessThan(1000)
     } finally { close() }
   })
 

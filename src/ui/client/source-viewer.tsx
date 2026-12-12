@@ -522,7 +522,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       .finally(() => { checkingSession.current = undefined })
   }
   const displayPageRef = useRef(0)
-  const pendingScrollPage = useRef<number | undefined>(undefined)
+  const pendingScroll = useRef<'citation' | 'reading' | undefined>(undefined)
   useEffect(() => {
     if (docId === undefined) { setError('The citation did not include a document.'); return }
     if (target?.invalidPage && !chunkId) { setError('Invalid page number. Use a positive whole number.'); return }
@@ -546,7 +546,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         setDisplayPageState(next.page)
         origin.current = 0
         setMounted({ ...pageWindow(next.page, next.pageCount), origin: 0 })
-        pendingScrollPage.current = next.page
+        pendingScroll.current = 'citation'
       })
       .catch((failure: unknown) => { if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => request.abort()
@@ -608,7 +608,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const measure = (): void => {
       const measured = Math.max(0, container.clientWidth - 24)
       setPageWidth(measured)
-      if (measured === pageWidth && pageWidth > 0) {
+      if (!pendingScroll.current && measured === pageWidth && pageWidth > 0) {
         if (anchoredToCitation.current && container.clientHeight !== position.current.height) toCitation()
         else onScroll()
       }
@@ -626,14 +626,18 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   useLayoutEffect(() => {
     const container = scroller.current
     if (container === null || view === undefined || pageWidth <= 0) return
+    // A remounted strip starts at zero. Wait for the actual panel width
+    // before mapping the saved page and offset onto the current geometry.
+    if (container.clientWidth - 24 !== pageWidth) return
+    const pending = pendingScroll.current
+    pendingScroll.current = undefined
     const previous = layoutRef.current
     layoutRef.current = layout
     const saved = position.current
     position.current = { ...saved, width: pageWidth }
-    if (pendingScrollPage.current !== undefined || (anchoredToCitation.current && previous !== layout)) {
-      pendingScrollPage.current = undefined
+    if (pending === 'citation' || (anchoredToCitation.current && (pending || previous !== layout))) {
       toCitation()
-    } else if (previous !== layout) {
+    } else if (pending === 'reading' || previous !== layout) {
       if (saved.top > 0) {
         const marker = saved.top + saved.height * 0.35 - 12
         moveStrip(container, restorePageMarker(previous, layout, marker) - container.clientHeight * 0.35 + 12)
@@ -664,7 +668,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
           {view.retryable && <button type="button" onClick={retry}>Retry original</button>}
         </div>}
         {showText && <div className="kb-original-bar"><button type="button" onClick={() => {
-          pendingScrollPage.current = view.page
+          pendingScroll.current = 'reading'
           setShowText(false)
         }}>Back to original</button></div>}
         <KnowledgeSource revision={view.revision} onReload={view.revision ? () => { setShowText(false); retry() } : undefined} useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
