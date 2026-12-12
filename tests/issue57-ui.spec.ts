@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
 import { permanentRequestFailure } from '../src/ui/client/api.js'
 import { C, style } from '../src/ui/client/theme.js'
@@ -34,6 +35,7 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
   const module = { exports: {} as Record<string, (props: Record<string, unknown>) => Element> }
   const modules: Record<string, unknown> = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '../../setting-limits.js': limits,
     './api.js': { permanentRequestFailure },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
