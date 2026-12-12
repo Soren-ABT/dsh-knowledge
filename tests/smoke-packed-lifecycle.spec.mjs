@@ -32,17 +32,28 @@ describe('packed smoke process lifecycle', () => {
     expect(await availableSmokePort(port)).toBe(port)
   })
 
-  it('observes a signal exit without waiting again or targeting a stale PID', async () => {
+  it('does not attempt cleanup after a failed spawn', async () => {
+    const child = new FakeChild()
+    child.pid = undefined
+    await terminateProcessTree(child)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('checks the detached group after early launcher exit without sending a terminating signal (present %s)', async present => {
     const child = new FakeChild()
     child.signalCode = 'SIGTERM'
-    // No real PID can be targeted even if the early exit regresses.
-    child.pid = undefined
-    const readPid = vi.fn(() => undefined)
-    Object.defineProperty(child, 'pid', { get: readPid })
-    await terminateProcessTree(child)
-    expect(readPid).not.toHaveBeenCalled()
-    expect(child.listenerCount('exit')).toBe(0)
-    expect(child.kill).not.toHaveBeenCalled()
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (present) return true
+      throw Object.assign(new Error('no group'), { code: 'ESRCH' })
+    })
+    try {
+      if (present || process.platform === 'win32') {
+        await expect(terminateProcessTree(child)).rejects.toThrow('Cannot confirm descendant shutdown')
+      } else await terminateProcessTree(child)
+      expect(probe.mock.calls).toEqual(process.platform === 'win32' ? [] : [[-child.pid, 0]])
+      expect(child.kill).not.toHaveBeenCalled()
+      expect(child.listenerCount('exit')).toBe(0)
+    } finally { probe.mockRestore() }
   })
 
   it('rejects a host that exits just after serving a successful route', async () => {
@@ -110,8 +121,21 @@ describe('packed smoke process lifecycle', () => {
     expect(child.listenerCount('error')).toBe(0)
   })
 
+  it.skipIf(process.platform === 'win32')('rejects an uninstall that leaves a detached group running', async () => {
+    const child = new FakeChild()
+    const probe = vi.spyOn(process, 'kill').mockReturnValue(true)
+    try {
+      const pending = runSupervised('dsh', [], { timeoutMs: 100, spawnImpl: () => child })
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      await expect(pending).resolves.toMatchObject({ kind: 'spawn_error', cleanupFailed: true })
+      expect(probe.mock.calls).toEqual([[-child.pid, 0]])
+    } finally { probe.mockRestore() }
+  })
+
   it('reports a clean zero exit', async () => {
     const child = new FakeChild()
+    child.pid = undefined
     const outcomePromise = runSupervised('dsh', ['plugin', 'remove'], {
       timeoutMs: 100,
       spawnImpl: () => child,

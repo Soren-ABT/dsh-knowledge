@@ -29,6 +29,11 @@ function signalGroup(pid, signal) {
   }
 }
 
+function verifyExitedGroup(pid) {
+  // Probe only. The original PID may already have been recycled.
+  if (signalGroup(pid, 0)) throw new Error('Cannot confirm descendant shutdown after launcher exit')
+}
+
 async function waitForGroup(child, pid, graceMs) {
   const deadline = performance.now() + graceMs
   while (signalGroup(pid, 0)) {
@@ -44,7 +49,11 @@ async function waitForGroup(child, pid, graceMs) {
 
 /** Terminate only the process tree rooted at a child this runner spawned. */
 export async function terminateProcessTree(child, graceMs = DEFAULT_TERMINATION_GRACE_MS) {
-  if (child.exitCode !== null || child.signalCode != null || child.pid === undefined) return
+  if (child.pid === undefined) return // Failed spawn, no process was created.
+  if (child.exitCode !== null || child.signalCode != null) {
+    if (process.platform === 'win32') throw new Error('Cannot confirm descendant shutdown after launcher exit')
+    return verifyExitedGroup(child.pid)
+  }
   if (process.platform === 'win32') {
     const result = spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: graceMs })
     if (result.status !== 0) throw new Error('Could not confirm process tree cleanup with taskkill')
@@ -89,7 +98,13 @@ export function runSupervised(executable, args, options) {
     }
     child.once('error', error => { if (!timedOut) finish({ kind: 'spawn_error', error }) })
     child.once('exit', (code, signal) => {
-      if (!timedOut) finish({ kind: 'exited', code, signal })
+      if (timedOut) return
+      try {
+        if (process.platform !== 'win32' && child.pid !== undefined) verifyExitedGroup(child.pid)
+        finish({ kind: 'exited', code, signal })
+      } catch (error) {
+        finish({ kind: 'spawn_error', error, cleanupFailed: true })
+      }
     })
     timeout = setTimeout(() => {
       if (settled) return

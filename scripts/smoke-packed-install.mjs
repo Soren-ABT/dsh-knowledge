@@ -122,7 +122,6 @@ async function main() {
     NO_COLOR: '1',
     PATH: process.env.PATH ?? process.env.Path ?? '',
   }
-  let child
   let cleanupPending = false
   let output = ''
   try {
@@ -163,21 +162,31 @@ async function main() {
     run(process.execPath, [installedGuides], { env, stdio: 'inherit' })
 
     const port = await availableSmokePort(Number(process.env.DSH_SMOKE_PORT ?? 0))
-    child = spawn(dsh, [...dshPrefix, '--profile', 'web', '--no-open', '--port', String(port)], {
+    const child = spawn(dsh, [...dshPrefix, '--profile', 'web', '--no-open', '--port', String(port)], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
       shell: process.platform === 'win32' && dsh.endsWith('.cmd'),
     })
-    child.stdout?.on('data', chunk => { output += chunk.toString() })
-    child.stderr?.on('data', chunk => { output += chunk.toString() })
-    child.once('error', error => { output += `\nspawn error: ${error.message}` })
-    await waitForKnowledge(port, child, () => output)
     cleanupPending = true
-    await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
-    await availableSmokePort(port)
-    cleanupPending = false
+    try {
+      child.stdout?.on('data', chunk => { output += chunk.toString() })
+      child.stderr?.on('data', chunk => { output += chunk.toString() })
+      child.once('error', error => { output += `\nspawn error: ${error.message}` })
+      await waitForKnowledge(port, child, () => output)
+    } finally {
+      try {
+        await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
+        await availableSmokePort(port)
+        cleanupPending = false
+      } finally {
+        // A surviving descendant can still hold the launcher's output pipes.
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        if (cleanupPending) child.unref()
+      }
+    }
     console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
     const uninstall = await runSupervised(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'remove', 'dsh-knowledge'], {
       env,
@@ -203,16 +212,8 @@ async function main() {
     if (output !== '') console.error(`\n--- captured DSH output ---\n${output}`)
     throw error
   } finally {
-    try {
-      if (!cleanupPending && child !== undefined && child.exitCode === null && child.signalCode == null) {
-        cleanupPending = true
-        await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
-        cleanupPending = false
-      }
-    } finally {
-      if (cleanupPending) console.error(`Process cleanup unconfirmed. Preserved temporary profile at ${root}`)
-      else await rm(root, { recursive: true, force: true })
-    }
+    if (cleanupPending) console.error(`Process cleanup unconfirmed. Preserved temporary profile at ${root}`)
+    else await rm(root, { recursive: true, force: true })
   }
 }
 
