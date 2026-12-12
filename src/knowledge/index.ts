@@ -378,6 +378,7 @@ const userCancellation = new DOMException('Processing aborted by user', 'AbortEr
 // Root diagnostics describe the scan, not an attempted file. Retain the
 // existing error detail wire format without counting warnings toward ETA.
 function failedItems(job: BackgroundJob): number {
+  if (job.failed !== undefined) return job.failed
   return job.kind === 'directory' ? job.errors.reduce((n, item) => n + Number(item.file !== '.'), 0) : job.errors.length
 }
 
@@ -395,6 +396,8 @@ function treeJobCounts(sync: DirectorySyncResult) {
 }
 
 interface BackgroundJob {
+  /** Flat files can settle before their ordered error details are ready. */
+  failed?: number
   /** Files and directories are discovered while processing the tree. */
   readonly recursiveTree?: boolean
   readonly baseId: string
@@ -4454,6 +4457,7 @@ export class KnowledgeService extends Service {
       for (const doc of documentHeaders(store, job.baseId)) {
         if (doc.sourceType === 'file' && doc.sourcePath !== undefined) pathIds.set(this.sourcePathKey(doc.sourcePath), doc.id)
       }
+      job.failed = 0
       const failedByIndex: Array<string | undefined> = new Array(files.length)
       let flushCursor = 0
       const flushErrors = (): void => {
@@ -4465,6 +4469,7 @@ export class KnowledgeService extends Service {
         }
       }
       const failFile = (index: number, error: unknown): void => {
+        job.failed! += 1
         failedByIndex[index] = error instanceof Error ? error.message : String(error)
         if (options.resumed) {
           job.retainResumeRecord = true

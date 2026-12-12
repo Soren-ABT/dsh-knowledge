@@ -301,6 +301,28 @@ describe('directory import concurrency', () => {
     expect(concurrent.snapshot).toEqual(sequential.snapshot)
   })
 
+  it('counts settled failures while an earlier file holds up the ordered details', async () => {
+    const scanDir = await makeScanDir('slow-first', { 'a.md': '', 'b.md': '', 'c.md': '' })
+    const { service } = await mount(2)
+    const base = await service.createBase({ name: 'progress' })
+    const target = service as unknown as { ingestPathFile(): Promise<never> }
+    let finish!: () => void
+    const hold = new Promise<void>(resolve => { finish = resolve })
+    vi.spyOn(target, 'ingestPathFile').mockRejectedValue(new Error('fast failure')).mockImplementationOnce(async () => {
+      await hold
+      throw new Error('first failure')
+    })
+    const { jobId } = await service.importDirectory({ baseId: base.id, path: scanDir })
+    try {
+      await waitFor(() => service.directoryImportStatus(jobId)?.failed === 2)
+      expect(service.directoryImportStatus(jobId)?.errors).toEqual([])
+      expect(service.importJobs().find(item => item.jobId === jobId)?.errors).toBe(2)
+      expect(await service.pipelineSnapshot(base.id)).toMatchObject({ import: { doneCount: 2, failed: 2, etaSeconds: expect.any(Number) } })
+    } finally { finish() }
+    await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    expect(service.directoryImportStatus(jobId)?.errors.map(row => row.error)).toEqual(['first failure', 'fast failure', 'fast failure'])
+  })
+
   it('isolates failing files at concurrency 4 and reports them in file order', async () => {
     const files: Record<string, string> = { '00-broken.md': '', '99-broken.md': '' }
     for (let index = 0; index < 6; index += 1) files[`doc-${index}.md`] = markdownFor(index)
