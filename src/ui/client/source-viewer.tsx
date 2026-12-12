@@ -44,9 +44,10 @@ interface SourceProps { useTabInfo: () => TabInfo }
 
 interface CitationTarget { docId: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; href: string }
 
-function publishedOriginal(target: CitationTarget, publication: string): string {
+function publishedOriginal(target: CitationTarget, publication: string, page?: number): string {
   const url = new URL(target.href)
   url.searchParams.set('publication', publication)
+  if (page !== undefined) url.hash = 'page=' + (page + 1)
   return url.href
 }
 
@@ -652,6 +653,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   if (view.kind === 'unsupported' || view.imageUrl === undefined || !view.revision || showText) {
     const url = new URL(params.href!, window.location.origin)
     if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
+    if (view.kind !== 'unsupported') url.hash = 'page=' + (view.page + 1)
     return (
       <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
         {view.kind === 'unsupported' && view.reason && <div className="kb-original-bar" role={view.retryable ? 'alert' : 'status'}>
@@ -678,7 +680,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         <span style={{ opacity: .7 }}>Page {displayPage + 1} of {Math.max(1, view.pageCount)}</span>
         <button type="button" onClick={toCitation}>Return to citation</button>
         <button type="button" onClick={() => setShowText(true)}>Extracted text</button>
-        {target && view.publication && <a href={publishedOriginal(target, view.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
+        {target && view.publication && <a href={publishedOriginal(target, view.publication, view.page)} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
       </div>
       {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
         <p className="kb-original-note">{view.reason}</p>

@@ -94,7 +94,7 @@ describe('continuous source viewer', () => {
 
   it.each([true, false])('pins the external original to the displayed publication (PDF %s)', async pdf => {
     const { window, doc, close } = browser(() => pdf
-      ? { kind: 'pdf', page: 1, pageCount: 2, revision: 'page', publication: 'published', width: 500, height: 690, imageUrl: 'page-image', boxes: [] }
+      ? { kind: 'pdf', page: 2, pageCount: 3, revision: 'page', publication: 'published', width: 500, height: 690, imageUrl: 'page-image', boxes: [] }
       : { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'projection', publication: 'published' })
     try {
       window.show(pdf)
@@ -103,7 +103,7 @@ describe('continuous source viewer', () => {
       const href = new URL(anchor().href)
       expect(href.searchParams.get('publication')).toBe('published')
       expect(href.searchParams.get('chunk')).toBe('c1')
-      expect(href.hash).toBe('#page=2')
+      expect(href.hash).toBe(pdf ? '#page=3' : '#page=2')
     } finally { close() }
   })
 
