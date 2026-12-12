@@ -777,6 +777,10 @@ export interface BaseSourceInfo {
 
 /** Summary of one knowledge base, for listing UIs. */
 export interface BaseSummary {
+  /** UI hints derived before path and credential redaction. Writes recheck authorization. */
+  readonly canImportPath?: boolean
+  readonly canUploadFiles?: boolean
+  readonly canSyncDrive?: boolean
   readonly id: string
   readonly name: string
   readonly description: string

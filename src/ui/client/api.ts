@@ -188,6 +188,10 @@ export interface BaseSourceInfo {
 }
 
 export interface BaseSummary {
+  /** UI hints derived before path and credential redaction. Writes recheck authorization. */
+  readonly canImportPath?: boolean
+  readonly canUploadFiles?: boolean
+  readonly canSyncDrive?: boolean
   id: string
   name: string
   description: string
@@ -836,7 +840,7 @@ export class KnowledgeApi {
   }
 
   /** Run one Microsoft Graph delta sync for a SharePoint/OneDrive base. */
-  syncSharePoint(baseId: string): Promise<SharePointSyncResult> {
+  syncSharePoint(baseId: string): Promise<SharePointSyncResult | { completed: true }> {
     return this.call('POST', `/bases/${encodeURIComponent(baseId)}/sharepoint/sync`, {}, 10 * 60_000)
   }
 

@@ -158,6 +158,16 @@ describe('processing pause (service)', () => {
     } finally { budget.dispose(); vi.useRealTimers() }
   })
 
+  it('rejects folder upload containers while paused without mutating the base', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'paused' })
+    await service.pauseAllProcessing()
+    try {
+      await expect(service.createDirectory(base.id, 'folder')).rejects.toMatchObject({ code: 'processing_paused' })
+      expect(service.listDocuments(base.id)).toEqual([])
+    } finally { await service.resumeAllProcessing() }
+  })
+
   it('distinguishes published vectors, repairable rows and failures from completed empty results', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'progress' })

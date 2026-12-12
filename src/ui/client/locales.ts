@@ -26,7 +26,7 @@ export type KnowledgeKey =
   | 'sharePointConnection' | 'sharePointConnectionHint' | 'sharePointTenantId' | 'sharePointClientId'
   | 'sharePointClientSecret' | 'sharePointSecretSaved' | 'sharePointBaseUrl' | 'sharePointTokenUrl'
   | 'sharePointSettingsSaved' | 'syncNow' | 'syncRunning' | 'sharePointNeverSynced'
-  | 'sharePointLastSync' | 'sharePointSyncSummary' | 'sharePointSyncFailed' | 'sharePointSource'
+  | 'sharePointLastSync' | 'sharePointSyncSummary' | 'sharePointSyncFailed' | 'sharePointSyncPartial' | 'sharePointSyncReturned' | 'sharePointSource'
   | 'sharePointAdminOnly' | 'sharePointStatus'
   | 'newBase'
   | 'baseName'
@@ -509,6 +509,8 @@ export const zh: Record<KnowledgeKey, string> = {
   sharePointLastSync: '上次同步',
   sharePointSyncSummary: '新增 {created}，更新 {updated}，删除 {deleted}，失败 {failed}',
   sharePointSyncFailed: '同步失败',
+  sharePointSyncPartial: '同步未完成，请再次同步',
+  sharePointSyncReturned: '本轮同步已结束，请联系管理员查看详情。',
   sharePointSource: 'Graph 驱动器',
   sharePointAdminOnly: '只有管理员可以修改 Graph 连接设置。',
   sharePointStatus: '同步状态',
@@ -994,6 +996,8 @@ export const en: Record<KnowledgeKey, string> = {
   sharePointLastSync: 'Last sync',
   sharePointSyncSummary: '{created} created, {updated} updated, {deleted} deleted, {failed} failed',
   sharePointSyncFailed: 'Sync failed',
+  sharePointSyncPartial: 'Sync incomplete. Run sync again',
+  sharePointSyncReturned: 'Sync pass ended. Ask an administrator for details.',
   sharePointSource: 'Graph drive',
   sharePointAdminOnly: 'Only an administrator can change the Graph connection settings.',
   sharePointStatus: 'Sync status',

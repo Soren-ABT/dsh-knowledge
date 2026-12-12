@@ -4223,7 +4223,8 @@ export class KnowledgeService extends Service {
     }
     const create = async () => {
       if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
-      this.requireUploadParent(baseId, parentDirectoryId)
+      if (!sourcePath) this.assertProcessingActive()
+      this.requireLocalUpload(baseId, parentDirectoryId)
       if (quota) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
       try {
         await store.putDocument(document)
@@ -4558,6 +4559,7 @@ export class KnowledgeService extends Service {
    * role may target a mapped share that an administrator attached to this
    * base. Resolve once before quota scans and use only the approved spelling. */
   async authorizedImportPath(user: SessionUser, baseId: string, path: string, caller?: AbortSignal): Promise<string> {
+    if (this.requireStore().getBase(baseId)?.config?.sharepoint) throw new ConflictError('Graph sources must be updated by Graph sync')
     if (user.permissions.includes('settings')) return path
     const lifetime = this.authService.sessionSignal(user)
     return this.processingGate.parse(baseId, caller ? AbortSignal.any([caller, lifetime]) : lifetime,
@@ -8791,7 +8793,22 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const signal = caller ? AbortSignal.any([caller, this.shutdown.signal]) : this.shutdown.signal
     signal.throwIfAborted()
-    if (this.authMode !== 'ad' && !store.listBases().some(base => this.graphNeedsProjection(base))) return this.listBases([...this.visibleBaseIds(user)])
+    const capabilities = (summary: BaseSummary): BaseSummary => {
+      if (!user) return summary
+      const config = store.getBase(summary.id)?.config
+      const manage = user.permissions.includes('settings')
+      const sync = user.permissions.includes('sync')
+      const writable = manage || this.baseOwnedBy(user, summary.id)
+      const root = config?.smb?.localRoot
+      return { ...summary,
+        canImportPath: sync && !config?.sharepoint && (manage || (!!root && isAbsolute(root) && !config?.shared)),
+        canUploadFiles: writable && !config?.sharepoint,
+        canSyncDrive: sync && writable && !!config?.sharepoint,
+      }
+    }
+    if (this.authMode !== 'ad' && !store.listBases().some(base => this.graphNeedsProjection(base))) {
+      return this.listBases([...this.visibleBaseIds(user)]).map(capabilities)
+    }
     const reader = !user?.permissions.includes('settings')
     const candidates = store.listBases().filter(base => this.ownerAllows(user, base))
       .map(base => ({ id: base.id, base, policy: accessPolicy(base) }))
@@ -8816,7 +8833,7 @@ export class KnowledgeService extends Service {
     return admitted.flatMap(({ id, policy }) => {
       const live = store.getBase(id)
       return live && this.ownerAllows(user, live) && accessPolicy(live) === policy
-        ? [summarizeBase(live, byBase.get(id) ?? [], defaultId, reader)] : []
+        ? [capabilities(summarizeBase(live, byBase.get(id) ?? [], defaultId, reader))] : []
     })
   }
 

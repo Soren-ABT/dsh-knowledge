@@ -503,6 +503,7 @@ describe('SharePoint Graph ingestion', () => {
 
     const documents = service.listDocuments(base.id)
     expect(documents.map(doc => doc.title).sort()).toEqual(['handbook.md', 'policy.md', 'secret.md'])
+    await expect(service.createDirectory(base.id, 'folder')).rejects.toThrow(/Graph sync/)
     const upload = { fileName: 'policy.md', contentBase64: Buffer.from('Local replacement').toString('base64') }
     await expect(service.addFileDocument({ baseId: base.id, ...upload, conflict: 'replace' })).rejects.toThrow(/Graph sync/)
     await expect(service.addFiles({ baseId: base.id, files: [upload], conflict: 'replace' })).rejects.toThrow(/Graph sync/)

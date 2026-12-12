@@ -359,6 +359,7 @@ function KnowledgeWorkspace(props: {
   const [groups, setGroups] = useState<string[]>([])
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([])
   const [filter, setFilter] = useState('')
+  const [processingPaused, setProcessingPaused] = useState(false)
   const [selectedBaseId, setSelectedBaseId] = useState<string | null>(null)
   const selectedBaseRef = useRef<string | null>(null)
   const [directoryScans, setDirectoryScans] = useState<DirectoryScanProgress[]>([])
@@ -712,12 +713,17 @@ function KnowledgeWorkspace(props: {
       await run(async () => {
         try {
           const result = await api.syncSharePoint(base.id)
-          const summary = t('sharePointSyncSummary')
-            .replace('{created}', String(result.created))
-            .replace('{updated}', String(result.updated))
-            .replace('{deleted}', String(result.deleted))
-            .replace('{failed}', String(result.failed))
-          notify(result.failed > 0 || result.truncated ? 'warning' : 'success', `${t('syncNow')}: ${summary}`)
+          if ('completed' in result) {
+            notify('info', t('sharePointSyncReturned'))
+          } else {
+            const summary = t('sharePointSyncSummary')
+              .replace('{created}', String(result.created))
+              .replace('{updated}', String(result.updated))
+              .replace('{deleted}', String(result.deleted))
+              .replace('{failed}', String(result.failed))
+            const partial = result.status === 'partial' || !result.deltaCommitted || result.failed > 0 || result.truncated
+            notify(partial ? 'warning' : 'success', `${t(partial ? 'sharePointSyncPartial' : 'syncNow')}: ${summary}`)
+          }
         } catch (error) {
           notify('error', `${t('sharePointSyncFailed')}: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -1492,11 +1498,10 @@ function KnowledgeWorkspace(props: {
 
   const selectedBase = bases.find(b => b.id === selectedBaseId) ?? null
   const canManage = auth.canConfigure
-  const ownsBase = (base: BaseSummary): boolean => !!auth.user && base.config?.ownerId === auth.user.id
-  const canUpload = canManage || (selectedBase !== null && ownsBase(selectedBase))
+  const ownsBase = (base: BaseSummary): boolean => !!auth.user && !base.config?.shared && base.config?.ownerId === auth.user.id
+  const canUpload = !processingPaused && selectedBase?.canUploadFiles === true
   const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
-  const canImportPath = canSync && (canManage || (selectedBase?.config?.smb !== undefined
-    && !selectedBase.config.shared && !selectedBase.config.sharepoint))
+  const canImportPath = !processingPaused && selectedBase?.canImportPath === true
   const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
   useEffect(() => {
     if (!hasScheduledSources || selectedBaseId === null) return
@@ -1670,7 +1675,7 @@ function KnowledgeWorkspace(props: {
     { key: 'path', label: t('tabPath'), onSelect: () => promptForPath() },
     { key: 'url', label: t('tabUrl'), onSelect: () => promptForUrl() },
     { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
-  ].filter(item => item.key === 'path' ? canImportPath : item.key === 'file' ? canUpload : canManage)
+  ].filter(item => item.key === 'path' ? canImportPath : canUpload && (item.key === 'file' || canManage))
 
   const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
     if (doc.sourceType === 'directory') {
@@ -1882,7 +1887,7 @@ function KnowledgeWorkspace(props: {
                     </button>
                   ) : (
                     <>
-                      {selectedBase.config?.sharepoint !== undefined && canSync && (
+                      {selectedBase.canSyncDrive && !processingPaused && (
                         <button
                           className="kb-row"
                           style={style.ghostButton}
@@ -1931,6 +1936,7 @@ function KnowledgeWorkspace(props: {
                         .replace('{deleted}', String(last.deleted))
                         .replace('{failed}', String(last.failed))}</span>
                     )}
+                    {last?.status === 'partial' && <span>· {t('sharePointSyncPartial')}</span>}
                     {last?.status === 'failed' && <span style={{ color: C.danger }}>· {last.error ?? t('sharePointSyncFailed')}</span>}
                     {auth.canConfigure && (
                       <button
@@ -2013,7 +2019,7 @@ function KnowledgeWorkspace(props: {
                     </div>
                   )}
 
-                  <BasePipelinePanel key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
+                  <BasePipelinePanel onPauseChange={setProcessingPaused} key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
 
                   {canManage && stats !== null && stats.documentCount > 0 && !stats.embedded
                     && globalConfig !== null

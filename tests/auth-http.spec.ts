@@ -174,6 +174,7 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
       alice: { password: 'alice-pw', groups: ['KB-Readers', 'Engineering'], paths: ['Engineering', 'Engineering/pub.md'] },
       bob: { password: 'bob-pw', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
       carol: { password: 'carol-pw', groups: ['KB-Readers'], paths: ['**'] },
+      operator: { password: 'operator-pw', groups: ['KB-Readers', 'KB-Sync'], paths: ['Engineering', 'Engineering/**'] },
       limited: { password: 'limited-pw', groups: ['KB-Sync'], paths: ['Engineering', 'Engineering/allowed.md'] },
       dave: { password: 'dave-pw', groups: ['KB-Sync'], paths: ['Engineering', 'Engineering/**'] },
       erin: { password: 'erin-pw', groups: ['KB-Models'], paths: ['**'] },
@@ -771,6 +772,18 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await update('bob')).status).toBe(200)
     expect(service.getDocument(directory.id).syncIntervalMinutes).toBe(60)
     await service.setDirectorySyncInterval(directory.id, 0)
+  })
+
+  it('exposes a delegated import capability without disclosing SMB coordinates', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-path-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const { root, engineeringBaseId: id } = await adFixture(dir)
+    const cookie = await login(root, 'operator', 'operator-pw')
+    const bases = (await call(root, 'GET', '/bases', { cookie })).body.value as Array<{ id: string }>
+    const summary = bases.find(base => base.id === id)
+    expect(summary).toMatchObject({ canImportPath: true, canUploadFiles: false, canSyncDrive: false })
+    expect(summary).not.toHaveProperty('config.smb')
+    expect(JSON.stringify(summary)).not.toContain(dir)
   })
 
   it.each(['import-directory', 'import-directory-tree', 'import-path'])('filters denied descendants from %s before billing and reading', async operation => {

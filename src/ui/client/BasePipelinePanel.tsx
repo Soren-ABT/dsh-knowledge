@@ -55,7 +55,7 @@ const Line = ({ label, detail, value, color }: { label: string; detail: string; 
 )
 
 /** Live scan → import → embed → OCR pipeline bars for the selected base. */
-export function BasePipelinePanel({ baseId, canManage = false }: { baseId: string; canManage?: boolean }): JSX.Element | null {
+export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: { baseId: string; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
   const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
   const [failed, setFailed] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
@@ -116,6 +116,11 @@ export function BasePipelinePanel({ baseId, canManage = false }: { baseId: strin
     const timer = setInterval(() => { void load() }, 2000)
     return () => { cancelled = true; controller?.abort(); clearInterval(timer) }
   }, [baseId])
+
+  const paused = snapshot?.processing?.paused
+  useEffect(() => {
+    if (paused !== undefined) onPauseChange?.(paused)
+  }, [paused, onPauseChange])
 
   if (failed || snapshot === null) return null
   const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
