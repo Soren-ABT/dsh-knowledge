@@ -79,11 +79,14 @@ HTTP surface:
 - `/drives/{driveId}/root/delta` is paged until a delta link is returned;
   `@odata.nextLink`/`@odata.deltaLink` are accepted alongside the SDK-style
   `nextLink`/`deltaLink` names.
-- The opaque delta cursor is persisted in `config.sharepoint.deltaToken` and is
-  only committed after a complete run with **zero** item failures. Bounded
-  runs save the next page and an offset separately. Sync again to continue.
-  A changed page prefix is replayed. Failed items keep the last committed
-  cursor for a retry after the remaining pages have been checked.
+- The saved cursor is the complete URL in `config.sharepoint.deltaLink`.
+  Graph can return a valid URL without a separate token. The optional
+  `deltaToken` field supports compatibility with earlier versions.
+  The new cursor commits after a complete pass with no unresolved items.
+  Bounded runs save a page URL and offset separately. Sync again to continue.
+  If the already processed portion of that page changed, the plugin discards
+  the enumeration and starts a full pass within the remaining sync budget.
+  Unresolved failures keep the last committed cursor for a retry.
 - Downloads are bounded (50 MiB per file) and each sync is bounded (100 pages /
   2,000 delta items). A cursor reset within a sync uses the remaining budget.
   If more data remains at either limit, the sync returns `status: "partial"` and
