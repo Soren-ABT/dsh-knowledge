@@ -1090,7 +1090,7 @@ sharepointTokenUrl: ''       # empty = public-cloud login host
 https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token
 ```
 
-The secret is returned only to an administrator (`settings`) in `GET /knowledge/config`. Readers get an empty string. The same values can be set at runtime from the panel's Graph credentials dialog.
+The secret is returned only to an administrator (`settings`) in `GET /knowledge/config`. The reader response omits all five connection fields. The same values can be set at runtime from the panel's Graph credentials dialog.
 
 ### 6.3 Create and sync a base
 

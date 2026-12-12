@@ -405,8 +405,8 @@ knowledge domain); `authMode` and `ad*` are deployment-only.
 
 Replace `<base>` with the DSH origin and add a session cookie if the deployment
 uses `local` or `ad` mode. In `none` mode every request is the trusted local
-admin, but it must come from a loopback peer with a loopback `Host`, and
-non-GET examples need `x-dsh-knowledge-management: 1` (included below).
+admin and requires a loopback peer with a loopback `Host` by default.
+In every mode, non-GET requests need `x-dsh-knowledge-management: 1`.
 
 ```sh
 curl -sS '<base>/knowledge/auth/status'
@@ -1122,7 +1122,7 @@ the panel.
 | `adGroupPolicyFile` | `''` | Overrides the AD file's policy path. |
 | `sharepointTenantId` | `''` | Runtime-settable by `settings`. |
 | `sharepointClientId` | `''` | Runtime. |
-| `sharepointClientSecret` | `''` | Runtime; redacted for readers; stored plaintext in the domain. |
+| `sharepointClientSecret` | `''` | Stored as plaintext in the domain. Omitted from reader responses. |
 | `sharepointBaseUrl` | `''` | Empty = `https://graph.microsoft.com/v1.0`; sovereign clouds. |
 | `sharepointTokenUrl` | `''` | Empty = public-cloud login host. |
 | `chunkStorePath` | `''` | Deployment; empty = `<DSH_HOME>/storages/knowledge-chunks.sqlite`. |

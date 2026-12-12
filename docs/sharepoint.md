@@ -49,9 +49,8 @@ test proxies possible, e.g. `https://graph.microsoft.us/v1.0`. The token scope
 is derived from the origin of `sharepointBaseUrl` (`<origin>/.default`).
 
 The same five values can be set at runtime from the panel by an administrator
-(`settings` permission). Readers without that permission receive an empty
-`sharepointClientSecret` from `GET /knowledge/config`; no other reader-facing
-route exposes the secret.
+(`settings` permission). For readers without that permission, `GET /knowledge/config`
+omits all five Graph connection fields, including `sharepointClientSecret`.
 
 ## Creating a base
 

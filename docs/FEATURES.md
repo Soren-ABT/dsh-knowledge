@@ -746,8 +746,8 @@ acknowledged state.
 | `POST /knowledge/processing/pause` | Returns `{paused: true, disposedEmbedder}` after local worker shutdown. |
 | `POST /knowledge/processing/resume` | Returns `{paused: false, embedderRestored}`. Workers load lazily. |
 
-All three routes require `settings`. Trusted-local mutations also require
-`x-dsh-knowledge-management: 1`. While paused, new processing requests receive
+All three routes require `settings`. Both POST requests require
+`x-dsh-knowledge-management: 1` in every authentication mode. While paused, new processing requests receive
 HTTP 409 with `error.code = "processing_paused"`. Existing imports, OCR,
 embedding and reindex operations retain their cursors and document ownership.
 The gate interrupts repeatable inference work and lets an atomic write finish.
