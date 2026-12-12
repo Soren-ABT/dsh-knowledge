@@ -928,7 +928,7 @@ boot.
 | Binary coarse cache | base, document and width | One sign bit per dimension with exact rescoring | Same invalidation rules |
 | Query vector cache | runtime fingerprint, provider, base URL, model, query | 256 entries LRU | Process-local with no TTL |
 | OCR discovery | `DSH_HOME`, configured root generation | one install | 30 s cache; reset after install |
-| ACL decisions | user, document, probe digest | 50,000-entry sweep threshold | 60 s TTL; `access.clear()` on base config changes |
+| ACL decisions | user, session ticket, probe digest | 50,000 entries, oldest insertion evicted first | 60 s TTL; `access.clear()` on base config changes |
 | Auto-retrieve history | agent id | 2 recent queries, 50 injected chunk ids | Agent disposal or service teardown |
 
 Publication updates the affected document's segments. A legacy batch upsert
@@ -1601,8 +1601,9 @@ Probe resolution (`probeForDocument`):
 
 Evaluation:
 
-- Decisions are cached per user, document, and probe digest for 60 seconds.
-  Denials are cached too.
+- Allows and denials are cached for 60 seconds per user, session ticket and
+  probe digest. Files sharing a folder can reuse its decision in folder mode.
+  A new ticket starts with separate decisions. Failed checks are never cached.
 - A principal without a ticket (service tools or a local reader) cannot prove
   access and is denied.
 - Any worker error denies.
