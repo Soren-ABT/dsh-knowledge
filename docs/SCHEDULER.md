@@ -14,7 +14,10 @@ The queue holds individual passages. Every worker takes another batch when it
 finishes. Each passage keeps its original request and result index. This lets
 a slow device finish its current work while faster devices take new requests.
 The service keeps up to four batches and 128 outstanding passages per document.
-Imports and reindex jobs each respect the selected base's concurrency limit.
+Each directory import and background reindex captures the selected base's
+document limit when it starts. Files in nested folders and standalone files
+share that job's slots. A folder waiting for children holds no slot. Ordinary
+file uploads use a separate queue of five per base.
 
 | Device | Work assigned | Limits |
 |---|---|---|

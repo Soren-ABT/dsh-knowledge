@@ -416,6 +416,7 @@ interface DirectoryScan {
  *  `estimatePathImport` stop at DIRECTORY_MAX_FILES; the tree walk must use
  *  the same ceiling or it can create more rows than the pre-scan charged. */
 interface DirectorySyncBudget {
+  readonly slots: Capacity
   files: number
   pendingFiles: number
   quotaExhausted?: boolean
@@ -670,6 +671,7 @@ export class KnowledgeService extends Service {
   private readonly shutdown = new AbortController()
   /** Preserve processor checkpoints through nested reparses and queued file
    * work on every automatic recovery path, including renewed AD sessions. */
+  private readonly reindexSlots = new AsyncLocalStorage<Capacity>()
   private readonly recovery = new AsyncLocalStorage<true>()
   get serviceSignal(): AbortSignal { return this.shutdown.signal }
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
@@ -6166,7 +6168,8 @@ export class KnowledgeService extends Service {
       children.push(document)
       childrenByParent.set(document.parentDirectoryId, children)
     }
-    const budget: DirectorySyncBudget = { files: 0, pendingFiles: 0, capReached: false }
+    const slots = this.reindexSlots.getStore() ?? new Capacity(clampInt(this.getConfigFor(root.baseId).importConcurrency, 1, 8, 2))
+    const budget: DirectorySyncBudget = { slots, files: 0, pendingFiles: 0, capReached: false }
     this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0 })
     try {
       const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource)
@@ -6429,7 +6432,7 @@ export class KnowledgeService extends Service {
     // Run siblings concurrently, draining before descending into a directory.
     // Slots cover in-flight changes too. At the ceiling one reader may still
     // verify unchanged files until it encounters the first real change.
-    const concurrency = clampInt(this.getConfigFor(directory.baseId).importConcurrency, 1, 8, 2)
+    const concurrency = budget.slots.limit
     const files: string[] = []
     const flushFiles = async (): Promise<void> => {
       if (files.length === 0) return
@@ -6441,19 +6444,22 @@ export class KnowledgeService extends Service {
       const worker = async (): Promise<void> => {
         try {
           while (cursor < files.length && !stopped && !budget.capReached) {
-            await this.processingGate.nextItem(directory.baseId)
-            this.assertSourceSession()
-            if (stopped || budget.capReached || cursor >= files.length) return
-            if (active > 0 && budget.files + active >= this.directoryMaxFiles) return
-            if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
-            this.assertIndexTargetAlive(directory.id, directory.baseId)
-            const index = cursor++
-            budget.pendingFiles--
-            active++
+            const release = await budget.slots.acquire(1, this.shutdown.signal)
             try {
-              results[index] = await syncFile(files[index]!)
-              while (results[next] !== undefined) items.push(results[next++]!)
-            } finally { active-- }
+              await this.processingGate.nextItem(directory.baseId)
+              this.assertSourceSession()
+              if (stopped || budget.capReached || cursor >= files.length) return
+              if (active > 0 && budget.files + active >= this.directoryMaxFiles) return
+              if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+              this.assertIndexTargetAlive(directory.id, directory.baseId)
+              const index = cursor++
+              budget.pendingFiles--
+              active++
+              try {
+                results[index] = await syncFile(files[index]!)
+                while (results[next] !== undefined) items.push(results[next++]!)
+              } finally { active-- }
+            } finally { release() }
           }
         } catch (error) { stopped = true; throw error }
       }
@@ -7025,6 +7031,7 @@ export class KnowledgeService extends Service {
     // Reindexing is I/O-and-parse bound more than embed bound on repaired
     // files; overlap independent roots the same way directory import does.
     const concurrency = clampInt(this.getConfigFor(baseId).importConcurrency, 1, 8, 2)
+    const slots = new Capacity(concurrency)
     let cursor = 0
     let stopped = false
     const worker = async (): Promise<void> => {
@@ -7034,50 +7041,58 @@ export class KnowledgeService extends Service {
         if (stopped) return
         const id = roots[cursor++]
         if (id === undefined) return
-        const admin = plan.mode !== 'backfill' && job.importedBy && store.raw ? this.sourceAdmin.getStore() : undefined
-        if (admin && !this.authService.sessionActive(admin)) {
-          stopped = true
-          job.suspended = true
-          return
-        }
-        const doc = store.getDocument(id)
-        if (doc?.baseId === baseId && recovered?.has(id) && recovered.get(id) === documentRevision(doc)) {
-          if (doc.embeddingError) job.errors.push({ file: doc.title, error: doc.embeddingError })
-          else job.imported++
-          await settled(id)
-          continue
-        }
-        if (!doc || doc.baseId !== baseId || (this.indexing.has(id) && !(plan.mode === 'full' && this.directoryScans.has(id)))
-          || (doc.sourceType === 'directory' && (doc.sourcePath === undefined || plan.mode !== 'full'))
-          || (plan.mode === 'damaged' && !isDamageCandidate(doc))) {
-          job.skipped++
-          await settled(id)
-          continue
-        }
-        job.current = doc.title
+        // Waiting for a directory lock or for children must not hold a
+        // file slot. Its leaves compete with independent roots in this job.
+        const directory = documentHeaderById(store, id)?.sourceType === 'directory'
+        const release = directory ? undefined : await slots.acquire(1, this.shutdown.signal)
         try {
-          const result = await this.reindexDocument(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : { rebuildTree: plan.mode === 'full' })
-          if (result.sync && result.sync.failed > 0) {
-            job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
-          } else if (result.embeddingError) {
-            job.errors.push({ file: doc.title, error: result.embeddingError })
-          } else job.imported += 1
-        } catch (error) {
-          if (job.cancelled || this.shutdown.signal.aborted) return
+          if (stopped || job.cancelled || this.shutdown.signal.aborted) return
+          if (this.processingGate.paused && !await this.waitForJobResume(job)) return
+          const admin = plan.mode !== 'backfill' && job.importedBy && store.raw ? this.sourceAdmin.getStore() : undefined
           if (admin && !this.authService.sessionActive(admin)) {
             stopped = true
             job.suspended = true
             return
           }
-          job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
-        }
-        await settled(id)
+          const doc = store.getDocument(id)
+          if (doc?.baseId === baseId && recovered?.has(id) && recovered.get(id) === documentRevision(doc)) {
+            if (doc.embeddingError) job.errors.push({ file: doc.title, error: doc.embeddingError })
+            else job.imported++
+            await settled(id)
+            continue
+          }
+          if (!doc || doc.baseId !== baseId || (this.indexing.has(id) && !(plan.mode === 'full' && this.directoryScans.has(id)))
+            || (doc.sourceType === 'directory' && (doc.sourcePath === undefined || plan.mode !== 'full'))
+            || (plan.mode === 'damaged' && !isDamageCandidate(doc))) {
+            job.skipped++
+            await settled(id)
+            continue
+          }
+          job.current = doc.title
+          try {
+            const result = await this.reindexDocument(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : { rebuildTree: plan.mode === 'full' })
+            if (result.sync && result.sync.failed > 0) {
+              job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
+            } else if (result.embeddingError) {
+              job.errors.push({ file: doc.title, error: result.embeddingError })
+            } else job.imported += 1
+          } catch (error) {
+            if (job.cancelled || this.shutdown.signal.aborted) return
+            if (admin && !this.authService.sessionActive(admin)) {
+              stopped = true
+              job.suspended = true
+              return
+            }
+            job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
+          }
+          await settled(id)
+        } finally { release?.() }
       }
     }
     // Stop claiming roots on a fatal checkpoint error. The final snapshot
     // must include the outcome of every already-started root.
     const workers = Array.from({ length: Math.min(concurrency, roots.length) }, async () => {
-      try { await this.processingGate.withJob(job, worker) } catch (error) {
+      try { await this.reindexSlots.run(slots, () => this.processingGate.withJob(job, worker)) } catch (error) {
         stopped = true
         throw error
       }

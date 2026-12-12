@@ -119,9 +119,9 @@ The implementation is deliberately split:
 │          ┌──────────────┼──────────────┐                                 │
 │          ▼              ▼              ▼                                 │
 │    local embedding  local rerank   OCR / MinerU                          │
-│    child process    child process  child process / HTTP                  │
+│    worker pool      child process  child process / HTTP                  │
 │          │                                                               │
-│    query worker (separate child, never queued behind indexing)            │
+│    query routing depends on the embedding provider                        │
 │                                                                          │
 │  browser client bundle (lib/client.js) ── sidebar entry + Knowledge panel  │
 └──────────────────────────────────────────────────────────────────────────┘
@@ -247,8 +247,9 @@ Key ingestion properties:
 - `chunkSize`/`chunkOverlap` are **token budgets** converted to characters using
   the document's measured chars/token ratio (`src/knowledge/chunk.ts`). The
   deployment patch sets 800/100; the schema defaults are 1024/200.
-- Ingest concurrency is 5 per base (`INGEST_CONCURRENCY` in
-  `src/knowledge/index.ts`); there is no global cap across bases.
+- File uploads can run five at once per base. Directory imports and
+  background reindexes allow one to eight documents per job. All bases
+  share the global parser limit.
 - Server scans support eight directory levels and up to 60,000 files per
   pass. A flat scan reports `partial` and a limit error if it omits content.
   Tree sync counts only changed or added files. Browser uploads use a separate
@@ -263,7 +264,7 @@ Key ingestion properties:
    filter (`docIds`, `excludeDocIds`, title includes/excludes, source types,
    update-time bounds). Exclusions are applied before candidate limits.
 3. Runs the lexical FTS5 lane and, when embeddings are configured, the vector
-   lane on a dedicated query worker. `auto` mode uses hybrid when vectors exist
+   lane using the configured query embedding provider. `auto` mode uses hybrid when vectors exist
    and lexical otherwise.
 4. Fuses the two ranked lists with reciprocal rank fusion (RRF), with
    `rrfVectorWeight` weighting the vector lane; optional MMR for diversity.
@@ -1154,15 +1155,13 @@ populated base's embedding model is rejected until the base is rebuilt.
 - Downloads are resumable, integrity-checked against the downloader's reported
   size, cancellable, and not tied to the HTTP request that started them. A
   cancelled download never deletes a complete, validated model.
-- Local embeddings run in a child process; document batches use one child, and
-  interactive queries use a separate query child so they do not queue behind
-  indexing. Local reranking has its own child. At the initial snapshot the
-  query child was not idle-released or explicitly disposed by
-  `disposeLocalModelWorker`; a parallel fix adds teardown, but it still has no
-  idle timeout (review item).
-- Local embedding batch size is capped at 8 regardless of the configured
-  `embeddingBatchSize`; allocation failures halve it further and remember the
-  reduced size for the model.
+- The built-in local CPU embedding path uses separate indexing and query
+  children. Its document batches are capped at eight and can shrink after
+  allocation failures. Local reranking has a separate worker.
+- A single OpenVINO device and the automatic multi-device pool use their own
+  workers. Budget memory for every enabled worker and its model. CPU workers
+  can have multiple instances. Query priority and batch sizes depend on the
+  devices. See [scheduling](SCHEDULER.md) for the limits.
 - `localModelCacheDir` moves the cache root. Saving the field only changes the
   pointer; use **Migrate models to this directory** to move existing weights.
 - `hfEndpoint` supports mirrors; the settings panel also shows an Ollama
@@ -1295,7 +1294,7 @@ processes at the same files.
 | `topK` | More results = more context; the tool renderer still caps at 8,192 tokens. |
 | `localWorkerIdleTimeoutMs` | Frees indexing model memory after idle; 0 keeps it hot. The query worker is separate. |
 | `autoRetrieveWeight` | Per-base injection seats; 0 excludes a base. |
-| Ingest concurrency | 5 per base, unbounded across bases; local embeddings share one child, so many bases can contend. |
+| Ingest concurrency | Five uploads per base. Directory imports and reindexes each use one to eight slots. Shared parsers and inference workers can limit throughput. |
 | Vector cache | Per-base brute-force cache; memory scales with total embedded chunks (1024 floats × 4 bytes per chunk by default). |
 
 Measured numbers (from `docs/performance.md`, development machine: RTX PRO

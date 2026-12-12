@@ -130,8 +130,10 @@ MinerU may lose job IDs on restart; explicitly reparse after a `job_lost` error.
 Artifacts live beside the chunk database in `knowledge-artifacts`. Live, staged,
 and recoverable job revisions are protected. Startup removes unreferenced
 revisions older than seven days for existing documents; deleting a document
-removes its artifacts. SQLite publication and DomainKV metadata updates use a
-recovery journal, not a claimed cross-database atomic transaction.
+removes its artifacts. SQLite publishes the document, its passages and its recovery
+journal in one transaction. A separate acknowledgement retires the journal.
+Back up the database, raw files, artifacts and the domain store together.
+The domain holds separate data such as base settings.
 
 ## Verification / 验证
 

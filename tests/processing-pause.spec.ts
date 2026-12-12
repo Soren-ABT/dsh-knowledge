@@ -356,6 +356,33 @@ describe('processing pause (service)', () => {
     expect(peak).toBe(3)
   })
 
+  it('shares one fixed file budget across a bound tree and an independent reindex root', async () => {
+    const service = await mountService({ importConcurrency: 2 })
+    const base = await service.createBase({ name: 'shared budget' })
+    const tree = await service.importDirectoryTree(base.id, await makeFiles(5))
+    await service.addTextDocument({ baseId: base.id, title: 'manual', content: 'independent evidence' })
+    await service.waitForIdle()
+    const original = service.reindexDocument.bind(service)
+    const config = service.getConfigFor.bind(service)
+    let changed = false
+    vi.spyOn(service, 'getConfigFor').mockImplementation(id => ({ ...config(id), importConcurrency: changed ? 5 : 2 }))
+    let active = 0, peak = 0, leaves = 0
+    vi.spyOn(service, 'reindexDocument').mockImplementation(async (id, options) => {
+      changed = true
+      if (id === tree.sourceId) return original(id, options)
+      leaves++
+      peak = Math.max(peak, ++active)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 20))
+        return await original(id, options)
+      } finally { active-- }
+    })
+    const started = await service.startReindexBase(base.id)
+    expect(await waitForJob(service, started.jobId)).toMatchObject({ imported: 2, errors: 0 })
+    expect(leaves).toBe(6)
+    expect(peak).toBe(2)
+  })
+
   it('reindexes the leaves of unbound folders once even though the containers are skipped', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'manual folders' })
