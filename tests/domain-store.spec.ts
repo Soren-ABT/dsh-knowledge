@@ -1330,6 +1330,29 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('retries a failed original-file measurement without caching a smaller quota baseline', async () => {
+    const dir = await tempDir(), domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      const { id: baseId } = await service.createBase({ name: 'measurement', config: { ownerId: 'alice' } })
+      const bytes = Buffer.from('原始资料内容'.repeat(100))
+      await service.addFileDocument({ baseId, fileName: 'notes.txt', contentBase64: bytes.toString('base64') },
+        await service.beginStorageQuota('alice'))
+      await service.waitForIdle()
+      const charged = (await service.beginStorageQuota('alice'))!.usedBytes
+      await closeStore(service)
+      service = await mount(dir, domain)
+      const stat = vi.spyOn(storeOf(service).raw!, 'size')
+      const fault = Object.assign(new Error('disk busy'), { code: 'EIO' })
+      stat.mockRejectedValueOnce(fault)
+      await expect(service.beginStorageQuota('alice')).rejects.toThrow(StorageUnavailableError)
+      stat.mockRejectedValueOnce(fault)
+      await expect(service.usageOverview()).rejects.toThrow(StorageUnavailableError)
+      expect((await service.beginStorageQuota('alice'))!.usedBytes).toBe(charged)
+      expect((await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes).toBe(charged)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it.each([true, false])('settles restored multibyte originals even if later publication fails (paid %s)', async paid => {
     const dir = await tempDir()
     const domain = fakeDomain()

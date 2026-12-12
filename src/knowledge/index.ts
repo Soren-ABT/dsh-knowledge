@@ -5781,8 +5781,13 @@ export class KnowledgeService extends Service {
    *  falls back to the document's character count, exactly as usageOverview. */
   private async rawBytesOf(rawFilePath: string | undefined): Promise<number | undefined> {
     if (rawFilePath === undefined) return undefined
-    const size = await this.requireStore().raw?.size(rawFilePath).catch(() => null)
-    return size ?? undefined
+    // The raw store returns null for a missing original. A transient
+    // measurement error must not become a smaller permanent quota seed.
+    try {
+      return await this.requireStore().raw?.size(rawFilePath) ?? undefined
+    } catch {
+      throw new StorageUnavailableError('Cannot measure original file storage. Retry when storage is available.')
+    }
   }
 
   /** File rebuilds and URL refreshes publish through the same generation journal. */
@@ -9169,10 +9174,8 @@ export class KnowledgeService extends Service {
         const user = entry(holder)
         user.documents += 1
         user.chunks += document.chunkCount
-        const rawBytes = document.rawFilePath === undefined
-          ? undefined
-          : await store.raw?.size(document.rawFilePath).catch(() => null)
-        user.storageBytes += storedDocumentBytes(rawBytes ?? undefined, document.charCount, document.chunkCount)
+        const rawBytes = await this.rawBytesOf(document.rawFilePath)
+        user.storageBytes += storedDocumentBytes(rawBytes, document.charCount, document.chunkCount)
       }
     }
     const managed = new Map(store.listManagedUsers().map(entry => [entry.userId, entry]))
