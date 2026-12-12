@@ -43,7 +43,17 @@ const finish = action('finish_research', 'Finish once the question is resolved o
       ...list, maxItems: 6, description: 'Use [] when the question is answered. Only list missing facts that would change the answer. Exclude optional follow-ups and hypothetical uncertainties.',
     } }, ['findings', 'gaps'])
 
-interface Route { provider: string; model: string }
+export interface Route { provider: string; model: string }
+
+// A combined installation can share the active chat model. A standalone
+// indexer must have its own explicitly configured model route.
+export function indexerRoute(fallback?: Route): Route | undefined {
+  const provider = process.env.DSH_KNOWLEDGE_RESEARCH_PROVIDER?.trim()
+  const model = process.env.DSH_KNOWLEDGE_RESEARCH_MODEL?.trim()
+  if (!provider && !model) return fallback
+  if (!provider || !model) throw new Error('Set both the indexer research provider and model.')
+  return { provider, model }
+}
 
 /** Each decision gets the bounded public state, never a transcript of reasoning or another tool's privileges. */
 export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): Decide {
@@ -111,7 +121,7 @@ function retrievedLinks(report: ResearchReport, origin?: string): string[] {
   return links
 }
 
-function render(report: ResearchReport, origin?: string): string {
+export function render(report: ResearchReport, origin?: string): string {
   if (report.gaps[0] === notConfirmed) return notConfirmed
   const lines = [
     `Library research — ${report.status}`,
@@ -155,7 +165,7 @@ interface CreditQuestions {
   }): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>
 }
 
-async function confirmResearch(ctx: Context, agent: unknown, question: string, signal: AbortSignal) {
+export async function confirmResearch(ctx: Context, agent: unknown, question: string, signal: AbortSignal) {
   const channel = ctx.get('userQuestions') as CreditQuestions | undefined
   if (!channel || !agent) return false
   const pending = AbortSignal.any([signal, AbortSignal.timeout(180_000)])
@@ -180,26 +190,35 @@ async function confirmResearch(ctx: Context, agent: unknown, question: string, s
   }
 }
 
-export function registerResearchTool(ctx: Context): void {
+export interface ResearchBridge {
+  origin: string
+  execute(args: { question: string; baseId?: string; baseIds?: string[]; maxSteps?: number },
+    session: string, signal: AbortSignal, confirm: () => Promise<boolean>, decide: Decide | undefined,
+    progress: (preview: string, step?: import('./research.js').ResearchStep) => void): Promise<ResearchReport>
+}
+
+export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): void {
   const capacity = new Capacity(2, 0, () => new Error('Two investigations are already active. Try again later.'))
-  const knowledge = ctx.knowledge
-  const presence = knowledge.chatPresence
-  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
-    const decision = await next()
-    if (decision.kind === 'enter' && !signal.aborted) {
-      const prompt = [...decision.messages].reverse().find(m => m.source?.kind === 'user')
-      if (prompt) {
-        const source = prompt.source
-        const rpcId = source && 'rpcId' in source && typeof source.rpcId === 'string' ? source.rpcId : undefined
-        presence.begin(agent.id, prompt.id, rpcId, () => {
-          if (agent.status === 'running') agent.cancel({ kind: 'user' }, { keepInbox: true })
-        })
+  const knowledge = bridge ? undefined : ctx.knowledge
+  if (knowledge) {
+    const presence = knowledge.chatPresence
+    ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+      const decision = await next()
+      if (decision.kind === 'enter' && !signal.aborted) {
+        const prompt = [...decision.messages].reverse().find(m => m.source?.kind === 'user')
+        if (prompt) {
+          const source = prompt.source
+          const rpcId = source && 'rpcId' in source && typeof source.rpcId === 'string' ? source.rpcId : undefined
+          presence.begin(agent.id, prompt.id, rpcId, () => {
+            if (agent.status === 'running') agent.cancel({ kind: 'user' }, { keepInbox: true })
+          })
+        }
       }
-    }
-    return decision
-  })
-  ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') presence.end(agent.id) })
-  ctx.on('agent/disposed', ({ agent }) => presence.end(agent.id))
+      return decision
+    })
+    ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') presence.end(agent.id) })
+    ctx.on('agent/disposed', ({ agent }) => presence.end(agent.id))
+  }
   ctx.tools.register(defineTool({
     name: 'knowledge_research',
     description: 'Call this tool immediately when the user requests deep research or asks for obscure information. '
@@ -231,29 +250,51 @@ export function registerResearchTool(ctx: Context): void {
       presentationMeta: (_args, report: ResearchReport) => ({
         status: report.status, ...(report.gaps[0] === notConfirmed ? { unconfirmed: true } : {}), timeline: report.timeline ?? [], elapsedMs: report.elapsedMs ?? 0,
       }),
-      render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report, knowledge.citationOrigin?.()) }],
+      render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report, bridge?.origin ?? knowledge?.citationOrigin?.()) }],
     },
     async execute(args, exec) {
       assertSearchScope(args.baseId, args.baseIds)
-      const route = exec.agent?.model?.current()
+      if (!knowledge) {
+        if (!bridge || !exec.agent) throw new Error('Research needs an active chat.')
+        const activity = activityFor(exec.agent.session, exec.callId)
+        const selected = exec.agent.model?.current()
+        const llm = ctx.get('llm')
+        let report: ResearchReport | undefined
+        try {
+          report = await bridge.execute(args, exec.agent.id, exec.signal,
+            () => confirmResearch(ctx, exec.agent, args.question, exec.signal),
+            selected && llm ? modelDecisions(llm, selected) : undefined, activity.progress)
+          return toolOutput(activity.result(report))
+        } finally { activity.end(report) }
+      }
+      const presence = knowledge.chatPresence
+      const config = knowledge.getConfig()
+      const harness = config.researchPlacement === 'harness'
+      const selected = exec.agent?.model?.current()
+      const route = harness ? selected : indexerRoute(selected)
       const llm = ctx.get('llm')
       if (route && llm) {
         const signal = AbortSignal.any([exec.signal, knowledge.serviceSignal])
-        const confirmed = await confirmResearch(ctx, exec.agent, args.question, signal)
+        const confirmed = (!exec.agent || presence.claim(exec.agent.id)) && await confirmResearch(ctx, exec.agent, args.question, signal)
         signal.throwIfAborted()
         if (!confirmed) {
           return { status: 'unavailable' as const, plan: [], steps: [], findings: [], gaps: [notConfirmed] }
         }
       }
       const release = await capacity.acquire(1, exec.signal)
-      const run = exec.agent && presence.research(exec.agent.id)
+      const run = exec.agent && presence.research(exec.agent.id, harness ? config.researchDisconnectSeconds ?? 15 : undefined)
       const activity = activityFor(exec.agent?.session, exec.callId)
       let report: ResearchReport | undefined
       try {
+        const decide = route && llm ? modelDecisions(llm, route) : undefined
+        const active: Decide | undefined = decide && run && harness
+          ? (turn, signal) => run.decide(signal, request => decide(turn, request))
+          : decide
+        activity.progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
         report = await runResearch(knowledge, {
           question: args.question, baseIds: args.baseId === undefined ? args.baseIds : [args.baseId],
           maxSteps: args.maxSteps, agentId: exec.agent?.id, signal: exec.signal, progress: activity.progress,
-        }, route && llm ? modelDecisions(llm, route) : undefined)
+        }, active)
         const output = toolOutput(activity.result(report))
         exec.signal.throwIfAborted()
         if (report.status === 'complete') {

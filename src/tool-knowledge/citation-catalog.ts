@@ -44,6 +44,19 @@ export class CitationCatalog {
         index = this.sources.length
         this.sources.push({ href, label, doc: target.documentId, chunk: target.chunkId, research: false })
       }
+      // A split deployment only receives bounded excerpts. The indexer
+      // supplies their UTF-16 offsets alongside the current publication.
+      if (!this.read && (kind === 'knowledge_search' || kind === 'knowledge_read_document') && target.processingRevision) {
+        const range = excerptRange(new URL(href).searchParams.get('excerpt') ?? '')
+        const label = content.lastIndexOf('[source: ', offset)
+        const start = content.indexOf(']\n', label) + 2
+        if (range && label >= 0 && start > label && offset - 1 - start === range.end - range.start &&
+            content.slice(label, start).includes('; docId=' + target.documentId + '; chunkId=' + target.chunkId + ';')) {
+          const source = this.sources[index]!
+          source.passage = content.slice(start, offset - 1)
+          source.offset = range.start
+        }
+      }
       if (this.read && (kind === 'knowledge_search' || kind === 'context') && target.processingRevision && target.pageIndex !== undefined) {
         noteEvidence(this.sources[index]!, content, offset, target.processingRevision, this.read)
       }

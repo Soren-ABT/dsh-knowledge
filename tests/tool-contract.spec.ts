@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fakeDomain } from './helpers/memory-kv-table.js'
 import { parseOriginalSourceUrl } from '../src/knowledge/citations.js'
+import { IndexClient } from '../src/bridge.js'
+import { serveIndex } from '../src/tool-knowledge/index-channel.js'
+import { indexHandler } from '../src/tool-knowledge/index-host.js'
 import { modelDecisions } from '../src/tool-knowledge/research-tool.js'
 import { runResearch, type ResearchReport, type ResearchTurn } from '../src/tool-knowledge/research.js'
 import { ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
@@ -154,6 +157,65 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setEnabled(true)
     await harness.knowledge.setEnabledBaseIds([])
     await harness.knowledge.setConfig({ injectUsagePrompt: true, acknowledgeFirst: true })
+  })
+
+  it.runIf(process.platform !== 'win32')('keeps originals on the indexer and runs both placement policies over a real private connection', async () => {
+    const { knowledge, ctx, primaryBase, foreignDoc, primaryDoc } = await mountHarness()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-link-'))
+    const path = join(dir, 'index.sock')
+    const stop = await serveIndex(path, indexHandler(ctx))
+    const client = new IndexClient(path, 'https://kb.example')
+    const plan = (turn: ResearchTurn) => {
+      const source = turn.evidence.find(hit => hit.text.includes('needle invoice policy'))?.source
+      return !turn.plan.length
+        ? { name: 'search_library', args: { query: 'needle', plan: ['Find the invoice rule'] } }
+        : { name: 'finish_research', args: { findings: [{ source, quote: 'needle invoice policy', claim: 'Found the invoice policy.' }], gaps: [] } }
+    }
+    const routes: string[] = []
+    ctx.provide('llm', {
+      async *stream(opts: GenerateOptions) {
+        routes.push(opts.model)
+        const action = plan(JSON.parse((opts.messages[0]!.content[0] as { text: string }).text))
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', name: action.name, id: ToolCallId('step'), arguments: JSON.stringify(action.args) } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      },
+    } as never)
+    vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_PROVIDER', 'fixture')
+    vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_MODEL', 'remote')
+    try {
+      await knowledge.setEnabledBaseIds([primaryBase.id])
+      for (const placement of ['harness', 'indexer'] as const) {
+        const name = 'chat-' + placement
+        await knowledge.setConfig({ researchPlacement: placement, researchDisconnectSeconds: 1 })
+        await client.watch(name, 'message-1', undefined, vi.fn())
+        const result = await client.request(name, signal, { kind: 'search', query: 'needle' })
+        expect(result).toContain('needle invoice policy')
+        expect(result).not.toContain('foreign')
+        expect(await client.request(name, signal, { kind: 'read', documentId: primaryDoc.id, index: 1 })).toContain('needle')
+        await expect(client.request(name, signal, { kind: 'read', documentId: foreignDoc.id, index: 0 })).rejects.toThrow()
+        const confirm = vi.fn(async () => true)
+        const decide = vi.fn(async (turn: ResearchTurn) => plan(turn))
+        const progress = vi.fn()
+        const run = () => client.execute({ question: 'Invoice policy?' }, name, signal, confirm, decide, progress)
+        const report = await run()
+        expect(report.gaps).toEqual([])
+        expect(report.status).toBe('complete')
+        expect(report.findings[0]?.quote).toBe('needle invoice policy')
+        expect((await run()).status).toBe('unavailable')
+        expect(confirm).toHaveBeenCalledTimes(1)
+        expect(decide).toHaveBeenCalledTimes(placement === 'harness' ? 2 : 0)
+        expect(progress.mock.calls.some(([, row]) => row?.kind === 'verify')).toBe(true)
+        client.end(name)
+      }
+      expect(routes).toEqual(['remote', 'remote'])
+      expect((await knowledge.usageOverview()).research.completed).toBe(2)
+    } finally {
+      vi.unstubAllEnvs()
+      client.dispose()
+      await stop()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('returns JSON evidence immediately after file import with optional processor fields absent', async () => {

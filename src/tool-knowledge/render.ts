@@ -397,7 +397,7 @@ export function fitHeadTailToTokens(text: string, maxTokens: number): string {
   return best
 }
 
-function sourceLabel(hit: SearchHit, baseName?: string): string {
+export function sourceLabel(hit: SearchHit, baseName?: string): string {
   const baseId = safeLabelValue(hit.baseId)
   const docId = safeLabelValue(hit.docId)
   const chunkId = safeLabelValue(hit.chunkId)

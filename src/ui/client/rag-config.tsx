@@ -904,6 +904,21 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   onChange={(e) => patch({ autoRetrieve: e.target.checked })}
                 />
               </FieldRow>
+              {scope === 'global' && <>
+                <FieldRow label={t('researchPlacement')} hint={t('researchPlacementHint')}>
+                  <select style={style.input} aria-label={t('researchPlacement')} value={values.researchPlacement ?? 'indexer'}
+                    onChange={e => patch({ researchPlacement: e.target.value === 'harness' ? 'harness' : 'indexer' })}>
+                    <option value="indexer">{t('researchIndexer')}</option>
+                    <option value="harness">{t('researchHarness')}</option>
+                  </select>
+                </FieldRow>
+                {values.researchPlacement === 'harness' &&
+                  <FieldRow label={t('researchDisconnect')} hint={t('researchDisconnectHint')}>
+                    <input type="number" style={style.input} aria-label={t('researchDisconnect')} min={0} max={300}
+                      value={values.researchDisconnectSeconds ?? 15}
+                      onChange={e => patch({ researchDisconnectSeconds: Math.min(300, Math.max(0, Math.trunc(Number(e.target.value)))) })} />
+                  </FieldRow>}
+              </>}
               <FieldRow label={t('autoRetrieveMode')} hint={t('autoRetrieveModeHint')}>
                 <select
                   style={style.input}

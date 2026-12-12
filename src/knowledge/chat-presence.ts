@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { untilAbort } from './shared-work.js'
 import { InvalidRequestError } from './service-errors.js'
 
 interface Page {
@@ -16,6 +17,11 @@ interface Turn {
   cancel: () => void
   auxiliary: AbortController
   researching: boolean
+  claimed?: boolean
+  grace?: number
+  active?: AbortController
+  resume?: () => void
+  waiting?: Promise<void>
   timer?: NodeJS.Timeout
 }
 
@@ -75,20 +81,60 @@ export class ChatPresence {
   }
 
   begin(session: string, messageId: string, rpcId: string | undefined, cancel: () => void): void {
-    this.end(session)
+    const current = this.turns.get(session)
     const runId = createHash('sha256').update(JSON.stringify([session, rpcId ?? messageId])).digest('hex')
+    if (current?.runId === runId) return
+    this.end(session)
     this.turns.set(session, { rpcId, runId, cancel, auxiliary: new AbortController(), researching: false })
     this.reconcile(session)
   }
 
+  currentRun(session: string) { return this.turns.get(session)?.runId }
+
   auxiliarySignal(session: string) { return this.turns.get(session)?.auxiliary.signal }
 
-  research(session: string) {
+  // A turn owns one approval even if a provider emits parallel calls.
+  claim(session: string) {
+    const turn = this.turns.get(session)
+    if (turn?.claimed) return false
+    if (turn) turn.claimed = true
+    return true
+  }
+
+  research(session: string, graceSeconds?: number) {
     const turn = this.turns.get(session)
     if (!turn) return
     turn.researching = true
     clearTimeout(turn.timer)
-    return { runId: turn.runId, userId: () => turn.owner?.userId ?? null }
+    turn.timer = undefined
+    turn.grace = graceSeconds === undefined ? undefined : graceSeconds * 1000
+    this.reconcile(session)
+    return {
+      runId: turn.runId, userId: () => turn.owner?.userId ?? null,
+      // Only the interrupted model request is retried. Search results,
+      // the step counter and the outer deadline remain with runResearch.
+      async decide<T>(signal: AbortSignal, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+        for (;;) {
+          signal.throwIfAborted()
+          if (!turn.researching) throw new DOMException('Turn ended', 'AbortError')
+          if (turn.waiting) {
+            await untilAbort(turn.waiting, signal)
+            continue
+          }
+          const active = turn.active = new AbortController()
+          const request = AbortSignal.any([signal, active.signal])
+          try {
+            const result = await untilAbort(call(request), request)
+            request.throwIfAborted()
+            return result
+          } catch (error) {
+            if (!active.signal.aborted || signal.aborted || !turn.researching) throw error
+          } finally {
+            if (turn.active === active) turn.active = undefined
+          }
+        }
+      },
+    }
   }
 
   private reconcile(session: string) {
@@ -98,24 +144,38 @@ export class ChatPresence {
     const rpcId = turn.rpcId
     const matches = views.filter(view => view.expires > Date.now() && view.submissions.delete(rpcId))
     if (!turn.owner && matches.length === 1) turn.owner = matches[0]
-    if (!turn.owner || turn.researching) return
+    if (!turn.owner || (turn.researching && turn.grace === undefined)) return
     if (views.some(view => view.disconnect && view.userId === turn.owner!.userId)) {
       clearTimeout(turn.timer)
       turn.timer = undefined
-    } else if (!turn.timer) {
+      turn.resume?.()
+      turn.waiting = turn.resume = undefined
+    } else if (!turn.timer && !turn.waiting) {
       // A reload or a second viewer can take over during this interval.
       turn.timer = setTimeout(() => {
-        if (this.turns.get(session) !== turn || turn.researching) return
+        if (this.turns.get(session) !== turn) return
+        if (turn.researching) {
+          turn.timer = undefined
+          turn.waiting = new Promise<void>(resolve => { turn.resume = resolve })
+          turn.active?.abort()
+          return
+        }
         this.end(session)
         turn.auxiliary.abort()
         turn.cancel()
-      }, 3_000)
+      }, turn.grace ?? 3_000)
       turn.timer.unref()
     }
   }
 
   end(session: string) {
-    clearTimeout(this.turns.get(session)?.timer)
+    const turn = this.turns.get(session)
+    if (!turn) return
+    clearTimeout(turn.timer)
+    turn.researching = false
+    turn.active?.abort()
+    turn.resume?.()
+    turn.waiting = turn.resume = undefined
     this.turns.delete(session)
   }
 

@@ -7,6 +7,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { registerIndexHost } from './index-host.js'
 import { registerActivity } from './research-activity.js'
 import { registerChatCitations } from './chat-citations.js'
 import { registerToolAccess } from './tool-access.js'
@@ -28,6 +29,7 @@ export {
 export const inject = ['knowledge', 'tools', 'systemPrompt']
 
 export function apply(ctx: Context): void {
+  registerIndexHost(ctx)
   registerToolAccess(ctx)
   registerChatCitations(ctx)
   registerActivity(ctx)

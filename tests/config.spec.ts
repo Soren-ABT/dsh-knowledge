@@ -71,6 +71,8 @@ describe('resolveConfig', () => {
     const { chunkStorePath: _chunkStorePath, ...expected } = base
     expect(resolveConfig(base, {})).toEqual({
       ...expected,
+      researchPlacement: 'indexer',
+      researchDisconnectSeconds: 15,
       mineruLocalUrl: 'http://127.0.0.1:8000',
       mineruLocalApiKey: '',
       mineruTier: 'basic',

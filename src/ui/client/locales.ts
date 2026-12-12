@@ -337,6 +337,7 @@ export type KnowledgeKey =
   | 'autoRetrieveEvery'
   | 'autoRetrieveFirst'
   | 'autoRetrieveManual'
+  | 'researchPlacement' | 'researchPlacementHint' | 'researchIndexer' | 'researchHarness' | 'researchDisconnect' | 'researchDisconnectHint'
   | 'acknowledgeFirst'
   | 'acknowledgeFirstHint'
   | 'autoRetrieveCitation'
@@ -1015,6 +1016,12 @@ export const zh: Record<KnowledgeKey, string> = {
   autoRetrieveEvery: '每条消息',
   autoRetrieveFirst: '每个智能体首次成功时',
   autoRetrieveManual: '手动（模型请求时）',
+  researchPlacement: '深度研究',
+  researchPlacementHint: '索引服务器可在离线后继续运行。Harness 使用当前聊天模型并在最后一位查看者离开后暂停研究。',
+  researchIndexer: '索引服务器',
+  researchHarness: 'Harness',
+  researchDisconnect: '暂停前等待（秒）',
+  researchDisconnectHint: '允许 0–300 秒重新连接。请在五分钟期限内重新打开聊天以继续。',
   acknowledgeFirst: '检索前先回应',
   acknowledgeFirstHint: '让模型先说明理解了什么、将去查找，然后开始检索。',
   autoRetrieveCitation: '自动检索时要求引用来源标签',
@@ -1675,6 +1682,12 @@ export const en: Record<KnowledgeKey, string> = {
   autoRetrieveEvery: 'Every message',
   autoRetrieveFirst: 'First successful retrieval per agent',
   autoRetrieveManual: 'Manual (model-requested)',
+  researchPlacement: 'Deep research',
+  researchPlacementHint: 'The indexing server can keep working after you leave. Harness uses the current chat model and pauses research when the last viewer leaves.',
+  researchIndexer: 'Indexing server',
+  researchHarness: 'Harness',
+  researchDisconnect: 'Pause after (seconds)',
+  researchDisconnectHint: 'Allow 0–300 seconds for the last viewer to reconnect. Reopen the chat to resume within the five-minute deadline.',
   acknowledgeFirst: 'Acknowledge before searching',
   acknowledgeFirstHint: 'Ask the model to say what it understood and that it will look into it before searching.',
   autoRetrieveCitation: 'Ask the model to cite auto-retrieve source labels',

@@ -240,6 +240,8 @@ export const configOverridesSchema = z.object({
   hfEndpoint: z.string().optional(),
   mineruPythonIndexUrl: z.string().optional(),
   autoRetrieveCitation: z.boolean().optional(),
+  researchPlacement: z.enum(['indexer', 'harness']).optional(),
+  researchDisconnectSeconds: z.number().int().min(0).max(300).optional(),
   collapseWorking: z.boolean().optional(),
   localModelCacheDir: z.string().optional(),
   ocrInstallDir: z.string().optional(),
@@ -316,6 +318,8 @@ export interface ConfigOverrides {
   acknowledgeFirst?: boolean
   notificationWebhookUrl?: string
   autoRetrieveCitation?: boolean
+  researchPlacement?: 'indexer' | 'harness'
+  researchDisconnectSeconds?: number
   injectUsagePrompt?: boolean
   /** Collapse per-turn working rows into one non-expandable `Working` row. */
   collapseWorking?: boolean

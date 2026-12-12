@@ -130,6 +130,8 @@ export interface Config {
    * source labels" instruction from the injected header.
    */
   autoRetrieveCitation?: boolean
+  researchPlacement?: 'indexer' | 'harness'
+  researchDisconnectSeconds?: number
   /** Include the short available-base list in the system prompt. */
   injectUsagePrompt?: boolean
   /**
@@ -242,6 +244,8 @@ export const Config: Schema<Config> = Schema.object({
   acknowledgeFirst: Schema.boolean().default(false),
   notificationWebhookUrl: Schema.string().default(''),
   autoRetrieveCitation: Schema.boolean().default(true),
+  researchPlacement: Schema.union(['indexer', 'harness']).default('indexer'),
+  researchDisconnectSeconds: Schema.number().min(0).max(300).step(1).default(15),
   injectUsagePrompt: Schema.boolean().default(true),
   collapseWorking: Schema.boolean().default(false),
   autoRetrieveWeight: Schema.number().default(3),
@@ -330,6 +334,8 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     autoRetrieveMode: overrides.autoRetrieveMode ?? config.autoRetrieveMode,
     acknowledgeFirst: overrides.acknowledgeFirst ?? config.acknowledgeFirst ?? false,
     notificationWebhookUrl: overrides.notificationWebhookUrl ?? config.notificationWebhookUrl ?? '',
+    researchPlacement: overrides.researchPlacement ?? config.researchPlacement ?? 'indexer',
+    researchDisconnectSeconds: overrides.researchDisconnectSeconds ?? config.researchDisconnectSeconds ?? 15,
     autoRetrieveCitation: overrides.autoRetrieveCitation ?? config.autoRetrieveCitation ?? true,
     injectUsagePrompt: overrides.injectUsagePrompt ?? config.injectUsagePrompt ?? true,
     collapseWorking: overrides.collapseWorking ?? config.collapseWorking ?? false,

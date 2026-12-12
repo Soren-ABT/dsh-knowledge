@@ -1800,6 +1800,8 @@ function readerConfig(config: KnowledgeConfig) {
     autoRetrieve: config.autoRetrieve,
     autoRetrieveMode: config.autoRetrieveMode,
     autoRetrieveWeight: config.autoRetrieveWeight,
+    researchPlacement: config.researchPlacement,
+    researchDisconnectSeconds: config.researchDisconnectSeconds,
     autoRetrieveCitation: config.autoRetrieveCitation,
     acknowledgeFirst: config.acknowledgeFirst,
     injectUsagePrompt: config.injectUsagePrompt,

@@ -629,6 +629,8 @@ export interface KnowledgeConfig {
   readonly notificationWebhookUrl?: string
   /** Ask the model to cite the auto-retrieve source labels (default true). */
   readonly autoRetrieveCitation?: boolean
+  readonly researchPlacement?: 'indexer' | 'harness'
+  readonly researchDisconnectSeconds?: number
   /** Include the available-base list in the system prompt (default true). */
   readonly injectUsagePrompt?: boolean
   /**

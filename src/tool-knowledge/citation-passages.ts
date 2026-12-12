@@ -10,6 +10,7 @@ export interface PassageSource {
   research: boolean
   quoted?: boolean
   passage?: string
+  offset?: number
   visible?: string[]
 }
 
@@ -36,7 +37,10 @@ function match(source: PassageSource, phrase: string) {
   if (!source.passage || !phrase || phrase.length > 600) return
   if (source.visible && !source.visible.some(v => v.includes(fold(phrase)))) return
   const range = locateCitationText(source.passage, source.passage, () => [], phrase)
-  if (range) return { ...source, href: withExcerpt(source.href, range) }
+  if (range) {
+    const offset = source.offset ?? 0
+    return { ...source, href: withExcerpt(source.href, { start: range.start + offset, end: range.end + offset }) }
+  }
 }
 
 // Resolve verbatim spans only. On a paraphrase accept a contiguous run

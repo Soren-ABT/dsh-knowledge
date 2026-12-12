@@ -2562,6 +2562,13 @@ export class KnowledgeService extends Service {
       }
       resolveOcr3Root(overrides.ocrInstallDir)
     }
+    if (overrides.researchPlacement !== undefined && !['indexer', 'harness'].includes(overrides.researchPlacement)) {
+      throw new InvalidRequestError('Choose Harness or the indexing server for research.')
+    }
+    const grace = overrides.researchDisconnectSeconds
+    if (grace !== undefined && (!Number.isInteger(grace) || grace < 0 || grace > 300)) {
+      throw new InvalidRequestError('Research disconnect delay must be 0–300 seconds.')
+    }
     const current = store.getConfigOverrides()
     const next = { ...current, ...overrides }
     checkLayout(resolveConfig(this.baseConfig, next), overrides)
@@ -9263,6 +9270,14 @@ export class KnowledgeService extends Service {
    * listener bound (or non-web embeddings) degrade to "source unavailable".
    */
   citationOrigin(): string | undefined {
+    const external = process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
+    if (external) {
+      const url = new URL(external)
+      if (url.origin !== external || !(url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1'))) {
+        throw new Error('Set a public HTTPS origin without a trailing slash.')
+      }
+      return external
+    }
     try {
       return this.ctx.webServer.getOrigin()
     } catch {

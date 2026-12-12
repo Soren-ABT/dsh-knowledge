@@ -335,6 +335,8 @@ export interface KnowledgeConfig {
   acknowledgeFirst?: boolean
   /** Ask the model to cite auto-retrieve source labels (default true). */
   autoRetrieveCitation?: boolean
+  researchPlacement?: 'indexer' | 'harness'
+  researchDisconnectSeconds?: number
   injectUsagePrompt?: boolean
   /**
    * Fold each turn's context injections, thinking, tool calls and progress

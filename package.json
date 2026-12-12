@@ -31,6 +31,10 @@
       "types": "./lib/types/tool-knowledge/index.d.ts",
       "default": "./lib/tool-knowledge/index.js"
     },
+    "./bridge": {
+      "types": "./lib/types/bridge.d.ts",
+      "default": "./lib/bridge.js"
+    },
     "./client": {
       "types": "./lib/types/ui/client/index.d.ts",
       "default": "./lib/client.js"

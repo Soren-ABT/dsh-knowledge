@@ -1,0 +1,185 @@
+import type { Context } from '@deepseek-ai/cordis'
+import { z } from 'zod'
+import type { KnowledgeService } from '../knowledge/index.js'
+import { Capacity, untilAbort } from '../knowledge/shared-work.js'
+import { withExcerpt } from '../knowledge/citations.js'
+import { locateCitationText } from '../knowledge/citation-text.js'
+import { serveIndex, type Channel } from './index-channel.js'
+import { runResearch, ResearchOutputLimit, type Decide } from './research.js'
+import { indexerRoute, modelDecisions } from './research-tool.js'
+import { clipAroundQuery, sourceLabel, CITATION_GUIDANCE } from './render.js'
+import { requireDocumentEnabled } from './tool-access.js'
+import { buildAutoRetrieveMessage } from './auto-retrieve.js'
+
+const id = z.string().min(1).max(160)
+const scope = z.array(id).max(128).optional()
+const session = z.object({ session: id })
+const turn = session.extend({ run: z.string().regex(/^[a-f0-9]{64}$/) })
+const request = z.discriminatedUnion('kind', [
+  session.extend({ kind: z.literal('watch'), message: id, rpc: id.optional() }),
+  turn.extend({ kind: z.literal('context'), text: z.string().max(16000) }),
+  turn.extend({ kind: z.literal('bases') }),
+  turn.extend({ kind: z.literal('search'), query: z.string().trim().min(1).max(2000), baseIds: scope,
+    topK: z.number().int().min(1).max(8).optional() }),
+  turn.extend({ kind: z.literal('read'), documentId: id, index: z.number().int().nonnegative().max(10000000) }),
+  turn.extend({ kind: z.literal('research'), question: z.string().trim().min(1).max(2000), baseIds: scope,
+    maxSteps: z.number().int().min(3).max(16).optional() }),
+])
+type Request = z.infer<typeof request>
+
+function scopeOf(service: KnowledgeService, baseIds?: string[]) {
+  if (!service.isEnabled()) return []
+  return service.resolveInvocationScope(baseIds).enabled.filter(b => service.baseVisibleToService(b.id))
+}
+
+// Only bounded, model-visible text crosses this channel. In particular a
+// SearchHit may also contain neighboring text and private storage metadata.
+async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 'search' | 'read'}>, signal: AbortSignal) {
+  const bases = scopeOf(service, req.kind === 'search' ? req.baseIds : undefined).map(b => b.id)
+  if (!bases.length) return 'No visible libraries.'
+  const guards = new Map<string, () => boolean>()
+  const accepts = (doc: string) => {
+    if (!guards.has(doc)) guards.set(doc, service.documentReadGuard(doc))
+    return guards.get(doc)!()
+  }
+  const omitted = service.omittedFor(req.session)
+  const query = req.kind === 'search' ? req.query : ''
+  const hits = req.kind === 'search'
+    ? (await service.search({ query, baseIds: bases, topK: req.topK ?? 4 }, { signal, accepts, omitted })).hits
+    : (() => {
+      const doc = requireDocumentEnabled(service, req.documentId)
+      if (!bases.includes(doc.baseId) || !accepts(doc.id)) return []
+      return service.listChunks(doc.id, 1, req.index, undefined, false).map(chunk => ({
+        ...chunk, chunkId: chunk.id, docId: doc.id, documentTitle: doc.title, baseId: doc.baseId, score: 1,
+      }))
+    })()
+  signal.throwIfAborted()
+  const visible = new Set(scopeOf(service, bases).map(base => base.id))
+  const lines: string[] = []
+  for (const hit of hits) {
+    if (!guards.get(hit.docId)?.() || !visible.has(hit.baseId) || omitted.has(hit.chunkId) ||
+        !service.documentVisibleToService(hit.docId)) continue
+    const excerpt = clipAroundQuery(hit.text, query, 480)
+    const citation = service.citationFor(hit)
+    const range = locateCitationText(hit.text, hit.text, () => [], excerpt.replace(/^…|…$/g, '').trim())
+    const href = citation && range ? withExcerpt(citation.href, range) : citation?.href
+    const text = range ? hit.text.slice(range.start, range.end) : excerpt
+    lines.push(sourceLabel(hit) + '\n' + text + (citation && href ? '\n[' + citation.label + '](' + href + ')' : ''))
+  }
+  return lines.length ? CITATION_GUIDANCE + '\n\n' + lines.join('\n\n') : 'No matching passages.'
+}
+
+function harnessDecisions(connection: Channel): Decide {
+  let seq = 0
+  // Keep exactly one outstanding read even when a viewer leaves mid-step.
+  // An interrupted response cannot be used for a later attempt.
+  let pending: Promise<any> | undefined
+  return async (state, signal) => {
+    const attempt = ++seq
+    connection.send({ kind: 'decide', attempt, state })
+    const pause = () => {
+      if (!connection.signal.aborted) connection.send({ kind: 'pause', attempt })
+    }
+    signal.addEventListener('abort', pause, { once: true })
+    try {
+      for (;;) {
+        pending ??= connection.read()
+        const next = await untilAbort(pending, signal)
+        pending = undefined
+        if (next.kind !== 'decision') throw new Error('Unexpected research response.')
+        if (next.attempt !== attempt) continue
+        if (next.truncated) throw new ResearchOutputLimit()
+        return next.action
+      }
+    } finally { signal.removeEventListener('abort', pause) }
+  }
+}
+
+export function indexHandler(ctx: Context) {
+  const service = ctx.knowledge
+  const presence = service.chatPresence
+  const slots = new Capacity(2, 0, () => new Error('Research at capacity.'))
+  const watchers = new Map<string, Channel>()
+  return async (connection: Channel) => {
+    const signal = AbortSignal.any([connection.signal, service.serviceSignal])
+    const req = request.parse(await untilAbort(connection.read(), AbortSignal.any([signal, AbortSignal.timeout(5000)])))
+    await untilAbort(service.whenReady(), signal)
+    const send = (value: unknown) => connection.send({ kind: 'result', value })
+    if (req.kind === 'watch') {
+      if (watchers.has(req.session)) throw new Error('Turn already running.')
+      watchers.set(req.session, connection)
+      try {
+        presence.begin(req.session, req.message, req.rpc, () => {
+          if (!connection.signal.aborted) connection.send({ kind: 'cancel' })
+        })
+        connection.send({ kind: 'watching', run: presence.currentRun(req.session) })
+        await untilAbort(connection.read(), signal)
+      } finally {
+        watchers.delete(req.session)
+        presence.end(req.session)
+      }
+      return
+    }
+    const check = () => {
+      signal.throwIfAborted()
+      if (!watchers.has(req.session) || presence.currentRun(req.session) !== req.run) throw new Error('Expired research turn.')
+    }
+    check()
+    if (req.kind === 'bases') return send(scopeOf(service).map(({ id, name }) => ({ id, name })))
+    if (req.kind === 'search' || req.kind === 'read') {
+      const text = await excerpts(service, req, signal)
+      check()
+      return send(text)
+    }
+    if (req.kind === 'context') {
+      const context = await buildAutoRetrieveMessage(service, { id: req.session, inject() {} }, req.text, signal)
+      check()
+      if (!context?.current()) return send(null)
+      send(context.message)
+      context.commit()
+      return
+    }
+    const config = service.getConfig()
+    const harness = config.researchPlacement === 'harness'
+    const route = harness ? undefined : indexerRoute()
+    const llm = ctx.get('llm')
+    if (!harness && (!route || !llm)) return connection.send({ kind: 'unconfigured' })
+    if (!presence.claim(req.session)) return connection.send({ kind: 'duplicate' })
+    connection.send({ kind: 'approve', harness })
+    const approved = await untilAbort(connection.read(), AbortSignal.any([signal, AbortSignal.timeout(185000)]))
+    if (approved.kind !== 'confirm') return
+    check()
+    const release = await slots.acquire(1, signal)
+    try {
+      const run = presence.research(req.session, harness ? config.researchDisconnectSeconds ?? 15 : undefined)!
+      const decide = harness ? harnessDecisions(connection) : modelDecisions(llm!, route!)
+      const progress = (preview: string, step?: unknown) => {
+        check()
+        connection.send({ kind: 'progress', preview, step })
+      }
+      progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
+      // Keep reading during indexer inference so Stop/disconnect is observed
+      // even when no progress frame is due.
+      if (!harness) void connection.read().catch(() => {})
+      const report = await runResearch(service, {
+        question: req.question, baseIds: req.baseIds, maxSteps: req.maxSteps, agentId: req.session, signal, progress,
+      }, (state, deadline) => {
+        check()
+        return run.decide(deadline, active => decide(state, active))
+      })
+      check()
+      if (report.status === 'complete') service.recordCompletedResearch(run.runId, run.userId())
+      send(report)
+    } finally { release() }
+  }
+}
+
+export function registerIndexHost(ctx: Context) {
+  const socket = process.env.DSH_KNOWLEDGE_INDEX_SOCKET
+  if (!socket) return
+  ctx.effect(() => {
+    const ready = serveIndex(socket, indexHandler(ctx))
+    void ready.catch(error => ctx.logger('knowledge').error('Cannot start index connection', error))
+    return async () => { const stop = await ready; await stop() }
+  }, 'knowledge: private index connection')
+}
