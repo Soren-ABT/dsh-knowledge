@@ -4347,7 +4347,10 @@ export class KnowledgeService extends Service {
     // indexing tasks as well so the embedding bar follows actual checkpoints.
     const progress = new Map<string, { stage: string; progress?: number }>()
     for (const [id, task] of this.indexing) {
-      if (task.baseId === baseId) progress.set(id, { stage: task.phase, progress: task.progress })
+      if (task.baseId === baseId) progress.set(id, {
+        stage: task.queued ? 'queued' : task.phase,
+        progress: task.phase === 'embedding' ? task.progress : undefined,
+      })
     }
     for (const [id, stage] of this.processingProgress) {
       if (progress.get(id)?.stage !== 'embedding') progress.set(id, stage)
@@ -4406,7 +4409,7 @@ export class KnowledgeService extends Service {
     }
     const active = [...progress.entries()]
       .filter(([docId]) => byId.has(docId))
-      .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress ?? 0 }))
+      .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress }))
     return {
       baseId,
       processing: privileged ? this.processingStatus() : this.processingState(),

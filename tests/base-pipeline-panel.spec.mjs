@@ -40,6 +40,27 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it.each([
+    [undefined, undefined, 'idle', false],
+    ['embedding', 50, 'idle', false],
+    ['queued', undefined, 'waiting', false],
+    ['parsing', undefined, '1 active', true],
+    ['normalizing', 0, '1 active', true],
+    ['parsing', 60, '1 active', false],
+  ])('shows extraction activity independently of folder history for %s at %s', async (stage, progress, detail, busy) => {
+    const { window } = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const base = snapshot(1)
+    if (stage) base.active.push({ documentId: 'file', title: 'Report', stage, progress })
+    window.fetch = async () => Response.json({ ok: true, value: base })
+    window.eval(fixture)
+    try {
+      window.renderPipeline()
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Extracting / OCR pages' + detail))
+      expect(Boolean(doc.querySelector('progress[aria-label="Extracting / OCR pages"]:not([value])'))).toBe(busy)
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('localizes the scan, controls and repair actions without reporting active OCR', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page

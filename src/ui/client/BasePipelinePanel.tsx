@@ -36,7 +36,7 @@ interface PipelineSnapshot {
   import: JobSnapshot | null
   reindex: JobSnapshot | null
   embedding: { documents: number; chunks: number; vectors: number; embedded: boolean; dimensions?: number; chunkless: number; repairable: number; canRepair?: boolean }
-  active: Array<{ documentId: string; title: string; stage: string; progress: number }>
+  active: Array<{ documentId: string; title: string; stage: string; progress?: number }>
 }
 
 const bar = (value: number, color: string): JSX.Element => (
@@ -45,12 +45,12 @@ const bar = (value: number, color: string): JSX.Element => (
   </div>
 )
 
-const Line = ({ label, detail, value, color }: { label: string; detail: string; value: number | null; color: string }): JSX.Element => (
+const Line = ({ label, detail, value, color }: { label: string; detail: string; value?: number | null; color: string }): JSX.Element => (
   <div style={{ marginBottom: 8 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#4b5563', marginBottom: 3 }}>
       <span>{label}</span><span>{detail}</span>
     </div>
-    {value === null ? <progress aria-label={label} style={{ width: '100%', height: 7 }} /> : bar(value, color)}
+    {value === null ? <progress aria-label={label} style={{ width: '100%', height: 7 }} /> : value !== undefined && bar(value, color)}
   </div>
 )
 
@@ -194,7 +194,15 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
     formatEta(entry.etaSeconds),
     entry.queuePosition !== null && entry.queuePosition > 1 && count('pipelineQueue', entry.queuePosition),
   ].filter(Boolean).join(' · ')
-  const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
+  // Extraction is stage-based. A directory job says nothing about an
+  // individual upload, and readers need not receive that job at all.
+  const parseDetail = paused ? t('pipelinePausedDetail')
+    : parsingActive.length ? count('pipelineProcessing', parsingActive.length)
+    : snapshot.active.some(item => item.stage === 'queued') ? t('pipelineWaiting')
+    : t('pipelineIdle')
+  const parsePct = paused || !parsingActive.length ? undefined
+    : parsingActive.some(item => item.progress === undefined || item.progress <= 0) ? null
+    : parsingActive.reduce((sum, item) => sum + item.progress!, 0) / parsingActive.length
   const current = snapshot.active.find(item => item.stage !== 'scanning') ?? snapshot.active[0]
   const stages: Partial<Record<string, KnowledgeKey>> = { ...stageKeys, scanning: 'directoryScanRunning', embedding: 'statusProcessing' }
   const diagnostics = job?.errors.filter(item => item.file === '.') ?? []
@@ -346,11 +354,11 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
           color="#8b5cf6"
         />
       )}
-      <Line label={t('pipelineParsing')} detail={snapshot.processing?.paused ? t('pipelinePausedDetail') : parsingActive.length > 0 ? count('pipelineProcessing', parsingActive.length) : (job?.done ? t('pipelineIdle') : t('pipelineWaiting'))} value={parsePct} color="#f59e0b" />
+      <Line label={t('pipelineParsing')} detail={parseDetail} value={parsePct} color="#f59e0b" />
       <Line label={t('pipelineEmbedding')} detail={t('pipelineVectors').replace('{vectors}', String(vectors)).replace('{chunks}', String(chunks))} value={embedPct} color="#10b981" />
       {current !== undefined && !snapshot.processing?.paused && (
         <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
-          {t('pipelineNow')} · <strong>{current.title}</strong> — {t(stages[current.stage] ?? 'stageIndexing')}{current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
+          {t('pipelineNow')} · <strong>{current.title}</strong> — {t(stages[current.stage] ?? 'stageIndexing')}{current.progress !== undefined && current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
         </div>
       )}
       {diagnostics.map((item, index) => (
