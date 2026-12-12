@@ -47,6 +47,7 @@ const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里
 const recognizedUnit = new RegExp('^(?:' + unitName + ')', 'u')
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
+const magnitude = /^(?:(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB)\s+(?:thousand|million|billion|trillion)|mn|bn)(?![\p{L}\p{M}])/iu
 const spacedUnit = /^(?:°|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:' + unitName + '|' + wordUnit + ')' + unitPower
@@ -88,7 +89,7 @@ function splitsUnit(source, left, right, before, suffix) {
   if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
   // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
-  if (/\p{N}$/u.test(before) && (recognizedUnit.test(next) || spacedUnit.test(next)
+  if (/\p{N}$/u.test(before) && (recognizedUnit.test(next) || spacedUnit.test(next) || magnitude.test(next)
     || (left === right && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next)))) return true
   if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))

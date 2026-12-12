@@ -273,7 +273,7 @@ export class CitationCatalog {
           const note = rest.replace(/^[—–]\s+/, '').replace(/\s*\(\[source:[^\]]+\]\)$/, '')
           const only = matches.length === 1 ? matches[0] : undefined
           if (only && (!note || note === only.href || /^https?:\/\/(?:\.{3}|…)\/\S+(?: \(p\. \d+\))?$/iu.test(note))) {
-            if (!this.hasBody) this.used.set(only.href, only)
+            this.used.set(only.href, only)
             return ''
           }
           if (only && this.citedClaims.has(only.href + '\n' + note.replace(/[.]$/, ''))) return ''
@@ -435,7 +435,7 @@ export class CitationCatalog {
     const cited = new Map<string, Source>()
     const other = new Map<string, Source>()
     for (const source of this.sources) {
-      if (this.used.has(source.href)) cited.set(source.doc, source)
+      if (this.used.has(source.href) && !cited.has(source.doc)) cited.set(source.doc, source)
       if (!other.has(source.doc) || source.research) other.set(source.doc, source)
     }
     // Prefer the precise link even when an earlier summary cited the page.

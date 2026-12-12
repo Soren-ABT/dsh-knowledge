@@ -235,6 +235,12 @@ describe('shared chat citations', () => {
     expect(plain.streamed).toBe('Signed.')
   })
 
+  it('keeps the cited page from a bibliography after standalone prose', async () => {
+    const pages = [1, 7].map(p => '[Notice.pdf, p. ' + p + '](' + originalSourceUrl(origin, 'doc-0', p - 1, 'passage-' + p, 'rev') + ')')
+    const turns = [question, ...read(0, 'knowledge_search', pages.join('\n'))]
+    expect((await run(turns, 'Approved.\nSources:\n- [K2]')).streamed).toBe('Approved.\n\n**Sources**\n\n- ' + pages[1])
+  })
+
   it('confines a quote to the following native citation on a multi-link line', async () => {
     const fact = 'A unique passage on page one.'
     const pages = [fact, 'A different passage on page two.']
