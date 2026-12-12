@@ -1534,6 +1534,7 @@ async function dispatchRoute(
         const chunkId = query.get('chunkId') ?? undefined
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
         const result = await service.getCitationText(documentId, {
+          page: strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX),
           chunkId, before, after, revision: query.get('revision') ?? undefined,
           quote: exactCitationQuery(query), quoteHint: query.get('quoteHint')?.slice(0, 1_000),
         })

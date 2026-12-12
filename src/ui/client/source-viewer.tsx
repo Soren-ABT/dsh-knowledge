@@ -249,6 +249,7 @@ function TextDocument({ target, title, revision, reload }: {
     active.current = request
     const query = new URLSearchParams()
     if (target.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
+    if (target.page !== undefined) query.set('page', String(target.page))
     if (target.chunkId) query.set('chunkId', target.chunkId)
     if (target.quote) query.set('quote', target.quote)
     else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
@@ -323,6 +324,7 @@ function TextDocument({ target, title, revision, reload }: {
       const cited = panel.querySelector('.kb-cited')
       followCitation.current = !!cited
       cited?.scrollIntoView({ block: 'center' })
+      if (!cited && initial.current?.pageOffset !== undefined) panel.scrollTop = 0
     } else if (resized && saved && panel.contains(saved.range.startContainer)) {
       panel.scrollTop += saved.range.getBoundingClientRect().top - panel.getBoundingClientRect().top - saved.top
     } else if (anchor.current?.element.isConnected) {
@@ -375,13 +377,15 @@ function TextDocument({ target, title, revision, reload }: {
       <header className="kb-original-bar">
         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{first?.title ?? title ?? 'Source'}</strong>
         {first?.approximate && <span>Saved passages · original text positions unavailable</span>}
-        {focus && <button type="button" onClick={back}>Return to citation</button>}
+        {(focus || initial.current?.pageOffset !== undefined) && <button type="button" onClick={back}>Return to citation</button>}
         {loading && <span role="status">Loading text…</span>}
         {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>}
       </header>
       {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
       {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
       {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
+      {first && first.total > 0 && !target.chunkId && !target.quote && target.page !== undefined && initial.current?.pageOffset === undefined &&
+        <p className="kb-original-note">Page {target.page + 1} could not be located in the extracted text. Opened at the beginning.</p>}
       <div ref={scroller} onScroll={onTextScroll} role="region" aria-label="Extracted text" tabIndex={0}
         style={{ overflow: 'auto', overflowAnchor: 'none', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif' }}>
         {parts.map(part => <TextSegment key={part.start} part={part} focus={focus} />)}
@@ -663,7 +667,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   if (view.kind === 'unsupported' || view.imageUrl === undefined || !view.revision || showText) {
     const url = new URL(params.href!, window.location.origin)
     if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
-    if (view.kind !== 'unsupported') url.hash = 'page=' + (view.page + 1)
+    if (view.kind !== 'unsupported' && (showText || target?.page !== undefined)) url.hash = 'page=' + (view.page + 1)
     return (
       <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
         {view.kind === 'unsupported' && view.reason && <div className="kb-original-bar" role={view.retryable ? 'alert' : 'status'}>

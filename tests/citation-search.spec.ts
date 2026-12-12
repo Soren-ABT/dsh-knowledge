@@ -57,16 +57,19 @@ afterEach(async () => {
   })))
 })
 
-/** Minimal valid single-page PDF carrying searchable text. */
+/** Minimal valid two-page PDF carrying searchable text. */
 function makeTestPdf(text: string): Buffer {
   const objects: string[] = []
   const add = (body: string): number => { objects.push(body); return objects.length }
   add('<< /Type /Catalog /Pages 2 0 R >>')
-  add('<< /Type /Pages /Kids [3 0 R] /Count 1 >>')
+  add('<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>')
   const stream = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`
   add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>')
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  const second = 'BT /F1 24 Tf 72 720 Td (Appendix) Tj ET'
+  add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>')
+  add(`<< /Length ${second.length} >>\nstream\n${second}\nendstream`)
   const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n')]
   const offsets: number[] = []
   objects.forEach(body => {
@@ -126,6 +129,20 @@ describe('search citation -> original raw route', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toBe('application/pdf')
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+
+    const transcript = new URL(citation!.href)
+    transcript.pathname = transcript.pathname.replace('/raw', '/text-window')
+    const pageText = async (page: number) => {
+      transcript.searchParams.set('page', String(page))
+      return (await (await fetch(transcript)).json()).value
+    }
+    expect(await pageText(0)).toMatchObject({ pageOffset: 0 })
+    const appendix = await pageText(1)
+    expect(appendix.pageOffset).toBeGreaterThan(0)
+    expect(appendix.start).toBe(appendix.pageOffset)
+    expect(appendix.text).toMatch(/^Appendix/)
+    expect(appendix).not.toHaveProperty('focus')
+    expect(await pageText(42)).not.toHaveProperty('pageOffset')
 
     const companion = new URL(citation!.href)
     companion.searchParams.delete('chunk')

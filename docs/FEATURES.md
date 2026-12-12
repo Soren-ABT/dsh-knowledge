@@ -1405,7 +1405,11 @@ same resolved href, so a model that copied both links does not get a third.
 Both a PDF citation and its **↗ original** link open the continuous PDF
 reader at the cited passage. **Extracted text** shows the stored transcript. Built-in PDF and scan transcripts preserve literal signs and spacing. MinerU transcripts render as Markdown.
 Non-PDF citations open the same Original tab in text mode. The reader checks same-origin
-document links. `GET /knowledge/documents/:id/text-window` locates the
+document links. When switching a page link to extracted text, the viewer
+opens at the first mapped text block on that page. If the mapping is missing,
+it opens at the beginning with a notice. A page alone does not highlight a quote.
+
+`GET /knowledge/documents/:id/text-window` locates the
 requested chunk and optional quote. Repeated passages use the stored chunk
 order to disambiguate occurrences, including overlaps. If the location is
 unknown, the reader shows a notice without highlighting an unrelated block.
@@ -1973,7 +1977,7 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `publication?`, `processingRevision?`, `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `processingRevision?`, `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
-| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `processingRevision?`, `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `page?` (zero-based), `processingRevision?`, `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
 
 For `citation-view`, `hint` is a zero-based starting page (0–100,000).
 Invalid hints are ignored. An invalid explicit `page` returns an error.

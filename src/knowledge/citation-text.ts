@@ -6,6 +6,8 @@ import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 export interface TextRange { start: number; end: number }
 export interface CitationTextWindow extends TextRange {
   publication?: string
+  /** First mapped character on a requested page, without claiming a passage match. */
+  pageOffset?: number
   /** Offsets are relative to a legacy passage view when the original is missing. */
   approximate?: true
   format?: 'text' | 'markdown'

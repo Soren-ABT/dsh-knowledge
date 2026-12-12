@@ -8530,7 +8530,7 @@ export class KnowledgeService extends Service {
   }
 
   async getCitationText(documentId: string, options: {
-    chunkId?: string; quote?: string; quoteHint?: string; before?: number; after?: number; revision?: string
+    page?: number; chunkId?: string; quote?: string; quoteHint?: string; before?: number; after?: number; revision?: string
   }): Promise<CitationTextWindow> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
@@ -8549,14 +8549,20 @@ export class KnowledgeService extends Service {
       throw new ConflictError('This text window is no longer available. Reload the citation.')
     }
     const chunk = !adjacent && chunkId ? store.getChunk(chunkId, false) : undefined
+    const loadProjection = async () => {
+      if (!doc.processing) return undefined
+      const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
+      const current = documentHeaderById(store, documentId)
+      if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
+      return parsed
+    }
+    let pageOffset: number | undefined
     let focus: CitationTextWindow['focus']
     if (chunk?.docId === doc.id) {
       const quote = citationQuote(chunk.text, options.quote, options.quoteHint)
       if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
-          const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
-          const current = documentHeaderById(store, documentId)
-          if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
+          const parsed = await loadProjection()
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
       } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
@@ -8567,6 +8573,13 @@ export class KnowledgeService extends Service {
       if (start >= 0 && exactCitationOffset(source, options.quote, start + 1) === -1) {
         focus = { start, end: start + options.quote.length }
       }
+    } else if (!adjacent && chunkId === undefined && options.page !== undefined) {
+      const parsed = await loadProjection()
+      if (parsed?.text === source) {
+        const block = parsed.blocks.find(item => item.pageIndex === options.page && item.text.trim())
+        if (block && block.textStart >= 0 && source.slice(block.textStart, block.textEnd) === block.text
+          && citationSliceEnd(source, block.textStart) === block.textStart) pageOffset = block.textStart
+      }
     }
     const key = documentId + ':' + revision
     const index = this.citationLines.get(key) ?? new CitationLineIndex()
@@ -8575,7 +8588,8 @@ export class KnowledgeService extends Service {
     if (this.citationLines.size > 64) this.citationLines.delete(this.citationLines.keys().next().value!)
     const title = doc.fileName ?? doc.title
     return {
-      ...citationTextWindow(source, revision, title, { before, after, focus }, index),
+      ...citationTextWindow(source, revision, title, { before, after: after ?? pageOffset, focus }, index),
+      ...(pageOffset !== undefined && { pageOffset }),
       publication: documentRevision(doc),
       format: doc.sourceType === 'url' ? 'markdown' : citationFormat(title, doc.processing?.provider, doc.mimeType),
       ...(approximate && { approximate }),

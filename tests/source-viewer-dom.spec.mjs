@@ -82,6 +82,8 @@ describe('continuous source viewer', () => {
     try {
       window.show(true, '/knowledge/documents/doc/raw?inline=1&processingRevision=rev-one#page=5')
       await vi.waitFor(() => expect(doc.body.textContent).toContain('evidence'))
+      expect(requests.at(-1).searchParams.get('page')).toBe('4')
+      expect(doc.body.textContent).toContain('Page 5 could not be located')
       expect(requests.map(url => url.searchParams.get('processingRevision'))).toEqual(['rev-one', 'rev-one'])
     } finally { close() }
   })
