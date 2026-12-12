@@ -125,11 +125,15 @@ HTTP surface:
 
 Before ingesting a new or changed item, sync reads
 `/drives/{driveId}/items/{itemId}/permissions`. Without SID resolution, the
-document stores Entra object IDs.
+document stores Entra object IDs. When Graph provides a user's principal
+name (UPN), the snapshot includes it as a separate user entry. Group display
+names do not grant access. The Samba configuration uses verified directory
+SIDs as described below.
 
 ```json
 [
   { "kind": "user",  "principal": "<entra user object id>",  "permission": "read" },
+  { "kind": "user",  "principal": "alice@corp.example",     "permission": "read" },
   { "kind": "group", "principal": "<entra group object id>", "permission": "write" }
 ]
 ```

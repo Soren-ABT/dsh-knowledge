@@ -548,6 +548,11 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     }
     if (!Array.isArray(page.value)) throw new Error('Graph returned no delta items')
     const items = page.value
+    // Validate before applying any event or trusting a saved page offset.
+    // A deletion without an identity cannot be attributed to a mirrored row.
+    if (items.some(item => typeof item?.id !== 'string' || !item.id.trim())) {
+      throw new GraphDeltaExpired('Graph returned a change without a drive item ID')
+    }
     // The already-processed prefix may have lost items. Replaying this page
     // alone would bless their old reconciliation marks and stale grants.
     if (offset > 0 && (offset > items.length || digest(items.slice(0, offset)) !== prefixHash)) {
@@ -567,7 +572,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
       if (item.folder !== undefined && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
       // Stop serving the previous revision as soon as the pass observes a changed item.
-      if (item.id && (item.file || item.deleted)) await host.restrict?.(source.driveId, item.id)
+      if (item.file || item.deleted) await host.restrict?.(source.driveId, item.id)
       let itemPath = relPath ?? item.name ?? item.id
       const withdraw = async (reason?: string) => {
         try {
@@ -587,7 +592,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       }
       if (item.deleted !== undefined) {
         const knownFile = !!item.file || unresolved.get(item.id) === true
-        if (item.id && !await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
+        if (!await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
         continue
       }
       if (item.folder !== undefined || !item.file) continue

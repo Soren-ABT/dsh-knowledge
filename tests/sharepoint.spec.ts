@@ -908,6 +908,17 @@ describe('SharePoint Graph vocabulary', () => {
     expect(receipt.items[0]?.documentId).toBe(receipt.items[1]?.documentId)
   })
 
+  it.each([undefined, '', '   ', 42])('rejects a delta containing an unidentifiable deletion (%s)', async id => {
+    const client = { validateCursor, get: async () => ({
+      value: [{ id: 'before', deleted: {} }, { id, deleted: {} }],
+      '@odata.deltaLink': 'https://graph.test/v1.0/next',
+    }) } as unknown as GraphClient
+    const host = { findDocument: vi.fn() } as unknown as SharePointSyncHost
+    await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'prior' },
+      client, host })).rejects.toThrow(/without a drive item ID/)
+    expect(host.findDocument).not.toHaveBeenCalled()
+  })
+
   it('requests a fresh enumeration after a folder-only incremental event', async () => {
     const client = { validateCursor, get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)
