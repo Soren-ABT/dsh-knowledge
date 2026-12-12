@@ -244,7 +244,7 @@ The default-base API receives imports with no explicit `baseId`:
 
 ### 2.2 Supported formats and size limits
 
-`SUPPORTED_DOCUMENT_EXTENSIONS` (`src/knowledge/parse.ts:19`):
+`SUPPORTED_DOCUMENT_EXTENSIONS` (`src/knowledge/parse.ts`):
 
 `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`,
 `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub`.
@@ -281,7 +281,7 @@ Path import avoids base64 when the host has read access.
 
 ### 2.3 Upload path and placeholder lifecycle
 
-`addFileDocument` (`src/knowledge/index.ts:1718`):
+`addFileDocument` (`src/knowledge/index.ts`):
 
 1. Rejects an unsupported extension and derives a MIME type from the name.
 2. Decodes base64 and computes the SHA-256 of the original bytes
@@ -804,7 +804,7 @@ the normal durable import recovery rules.
 
 ### 3.1 Domain unit
 
-`knowledgeDomainSpec` version 0 (`src/knowledge/domain.ts:319`):
+`knowledgeDomainSpec` version 0 (`src/knowledge/domain.ts`):
 
 | Table | Key | Value |
 |---|---|---|
@@ -832,6 +832,9 @@ The chunk database is opened with WAL, `synchronous=NORMAL`,
 | `document_generation_chunk` | `doc_id`, `chunk_id`, `chunk_json`, `embedding_text_hash`, `embedding_model`, `embedding`; primary key `(doc_id, chunk_id)`. Staged chunks, invisible to retrieval. |
 | `document_generation_commit` | `doc_id` PK, `base_id`, `previous_created_at`, `next_document` JSON. Recovery journal for a published generation. |
 | `chunk_meta` | `key` PK, `value`. Migration markers. |
+| `passage_count_base` | `base_id` primary key and `n` published passages. |
+| `passage_count_doc` | `base_id` and `doc_id` form the primary key. `n` counts published passages for that document. |
+| `auth_event` | Auto-incrementing `id`, `user_id`, `kind`, `ok`, `detail` and `at`. The descending time index supports recent sign-in history. |
 | `usage_event` | `user_id`, `kind`, `at`, `tokens`, `ms`; index on `(user_id, at)`. |
 | `notification` | `id` PK, `user_id`, `kind`, `title`, `body`, `at`, `read`; index on `(user_id, at)`. |
 | `managed_user` | `user_id` PK, `disabled`, `storage_limit_bytes`, `updated_at`. |
@@ -844,6 +847,9 @@ The chunk database is opened with WAL, `synchronous=NORMAL`,
 |---|---|---|
 | Chunk bundles to per-chunk rows | `chunk_bundles` table exists | Table dropped after copy |
 | Embedding text hash column | Column missing | Column added; hashes backfilled from `search_text` |
+| Published passage counts | `passage_counts` missing or different from `1` | Build both count tables from published chunks, install insert, delete and move triggers and set the marker in one transaction. |
+| Sign-in history | Table or time index absent | Create the missing object on open. No migration marker is required. |
+| FTS update guard | `fts_update_guard` missing or different from `1` | Update the search index only when `search_text` changes, then record the migration. |
 | FTS stable surrogate key | `fts_rowid_migrated` not `1` | Marker written in the same transaction as the FTS rebuild |
 | Evidence columns | `source_spans` or `processing_revision` missing | Columns added; generation tables created |
 | Domain documents to SQLite | `documents-migrated` not `1` | Marker set after a batched, idempotent upsert; legacy rows cleared |
@@ -860,16 +866,23 @@ inserts the rest. A crash resumes the documents it never reached.
 
 ### 3.4 Generation journal and recovery
 
-On open, before any import resumes:
+Startup first checks the database identity and catalog. If the catalog
+omits a base with saved content, startup preserves its published and staged
+generations and stops library operations. Restore the matching catalog and
+database. A recorded base deletion in the paired store is the exception.
+An empty document inventory for a base with saved passages or recovery
+records also stops recovery.
+
+Within a verified live base, before any import resumes:
 
 1. `recoverDocumentGenerations` scans `document_generation_commit`.
-   - If the live document or base is gone: delete that document's chunks and
-     discard its generation records.
+   - If an individual document is missing, delete its chunks and discard
+     its generation records.
    - If the live document's `baseId` or `createdAt` no longer matches the
      journal: discard the published generation (delete chunks with that
      revision) and clear the journal.
    - Otherwise: write the journal's candidate document row and acknowledge.
-2. Staged generation headers whose target row, base, `baseId`, or
+2. Staged generation headers whose target row, `baseId` or
    `createdAt` no longer match are discarded.
 
 This is what makes "document marked ready" and "chunks published" the same
@@ -2426,7 +2439,7 @@ implying on; they are stale.
 
 Highest precedence last:
 
-1. Schema defaults (`src/knowledge/config.ts:169`).
+1. Schema defaults in `Config` (`src/knowledge/config.ts`).
 2. The bundle row `config:` in `cordis.patch.yml`.
 3. Runtime overrides saved from the panel, stored in the domain global slot.
 4. Per-base `config`, for fields the base schema accepts.
