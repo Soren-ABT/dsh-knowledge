@@ -487,7 +487,9 @@ SharePoint/OneDrive:
   There is no SharePoint sync scheduler.
 - Each run handles up to 100 pages and 2,000 items. Zero-byte files and files
   above 50 MiB are skipped. The sync removes any previous indexed copy and
-  retries if removal fails.
+  retries if removal fails. Only the current item metadata can confirm an
+  empty or oversized file. A conflicting download keeps the old copy hidden
+  and leaves the change pending for the next sync.
 - An identical item refreshes permissions and path metadata. If its saved original is missing or corrupt, sync restores the downloaded bytes without repeating OCR. Changes to the filename or media type trigger reprocessing.
 - A sync can add storage even when the owner's upload limit is full. The updated total counts toward future quota checks.
 - Changed bytes reuse the existing document id, parse through the normal

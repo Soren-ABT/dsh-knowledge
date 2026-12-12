@@ -159,7 +159,6 @@ export interface SharePointSyncOutcome extends SharePointSyncResult {
 
 /** A discarded cursor is only actionable when it came from a delta page. */
 export class GraphDeltaExpired extends Error {}
-class GraphFileTooLarge extends Error {}
 class GraphHttpError extends Error {
   constructor(readonly status: number) { super(`Graph request failed (${status})`) }
 }
@@ -294,7 +293,7 @@ export class GraphClient {
     }
     return readResponseBytes(response, Math.min(maximum, SHAREPOINT_MAX_FILE_BYTES), combined, () =>
       maximum < SHAREPOINT_MAX_FILE_BYTES ? new Error('SharePoint response exceeds its reserved size or changed during download') :
-      new GraphFileTooLarge(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`), reserved)
+      new Error(`SharePoint file exceeds the ${Math.round(SHAREPOINT_MAX_FILE_BYTES / 1024 / 1024)} MB limit`), reserved)
   }
 
   /** Resolve a stable identity once per sync. Do not infer membership from
@@ -505,7 +504,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const { baseId, source, client, host, signal } = options
   const maxPages = options.maxPages ?? SHAREPOINT_MAX_PAGES
   const maxItems = options.maxItems ?? SHAREPOINT_MAX_ITEMS
-  const maxFileBytes = options.maxFileBytes ?? SHAREPOINT_MAX_FILE_BYTES
+  const maxFileBytes = Math.min(options.maxFileBytes ?? Infinity, SHAREPOINT_MAX_FILE_BYTES)
   const startedAt = Date.now()
   const report: SharePointSyncItem[] = options.report ?? []
   const counts = options.counts ?? { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
@@ -667,8 +666,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         }
         relPath = sharePointRelPath(current) ?? current.name
         itemPath = relPath
-        // Only the authoritative current size can establish an empty file.
-        // Missing metadata or an unexpectedly short download is retryable.
+        // Only current item metadata can establish an empty or oversized
+        // source. A contradictory download must keep the cursor replayable.
         if (current.size !== undefined && (!Number.isSafeInteger(current.size) || current.size < 0)) {
           throw new Error('SharePoint returned an invalid file size')
         }
@@ -701,7 +700,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         const budget = options.sourceBudget ?? sourceBufferBudget
         const known = current.size
         if (known !== undefined && known > budget.limit) throw new Error('SharePoint source exceeds DSH_KNOWLEDGE_SOURCE_BUFFER_MIB')
-        const maximum = Math.min(maxFileBytes, budget.limit, SHAREPOINT_MAX_FILE_BYTES, known ?? Infinity)
+        const maximum = Math.min(maxFileBytes, budget.limit, known ?? Infinity)
         const release = await budget.acquire(Math.max(1, maximum), signal)
         let body: Uint8Array | undefined
         const releaseBytes = () => { body = undefined; release() }
@@ -733,7 +732,6 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         report.push({ path: itemPath, action: result.action, documentId: result.documentId, ...(result.reason && { reason: result.reason }) })
       } catch (error) {
         if (error instanceof GraphDeltaExpired) throw error
-        if (error instanceof GraphFileTooLarge) { await withdraw(error.message); continue }
         await host.restrict?.(source.driveId, item.id)
         failItem(item, itemPath, error)
       }

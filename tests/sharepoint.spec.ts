@@ -22,6 +22,7 @@ import type { SessionUser } from '../src/knowledge/auth/session.js'
 import {
   aclEntriesFromPermissions,
   GraphClient,
+  SHAREPOINT_MAX_FILE_BYTES,
   syncSharePoint,
   oneDriveUpn,
   type GraphPermission,
@@ -1198,6 +1199,28 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.remove).not.toHaveBeenCalled()
     expect(host.ingest).toHaveBeenCalledTimes(check - 2)
     expect(reads).toBe(check)
+  })
+
+  it.each([SHAREPOINT_MAX_FILE_BYTES, undefined])('retains the previous copy when a download exceeds the cap with size %s', async size => {
+    const file = { id: 'item', name: 'sample.md', eTag: 'same', file: {}, size }
+    const client = new GraphClient(
+      { tenantId: 'test', clientId: 'client', clientSecret: 'fixture', baseUrl: 'https://graph.test/v1.0' },
+      async input => {
+        const url = String(input)
+        if (url.includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+        if (url.endsWith('/content')) return new Response(null, { headers: { 'content-length': String(SHAREPOINT_MAX_FILE_BYTES + 1) } })
+        if (url.includes('/items/')) return Response.json(file)
+        return Response.json({ value: [file], deltaLink: 'https://graph.test/v1.0/delta?token=new' })
+      },
+    )
+    const download = vi.spyOn(client, 'downloadItem')
+    const host: SharePointSyncHost = { findDocument: async () => ({ id: 'old' }), remove: vi.fn(), restrict: vi.fn(), ingest: vi.fn() }
+    const result = await syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd' }, client, host })
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ deleted: 0, failed: 1, deltaCommitted: false })
+    expect(host.restrict).toHaveBeenCalledWith('d', 'item')
+    expect(host.remove).not.toHaveBeenCalled()
+    expect(host.ingest).not.toHaveBeenCalled()
   })
 
   it('withholds a truncated download and leaves its delta replayable', async () => {

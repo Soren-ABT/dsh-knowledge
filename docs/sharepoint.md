@@ -95,6 +95,9 @@ HTTP surface:
   2,000 delta items). A cursor reset within a sync uses the remaining budget.
   If more data remains at either limit, the sync returns `status: "partial"` and
   `truncated: true` without committing the cursor.
+- If a download exceeds the reported size or the 50 MiB ceiling, sync hides
+  the previous copy and retries the change on the next run. It removes the
+  old copy for an oversized file only when current metadata confirms its size.
 - Files are matched case-insensitively by extension against the knowledge
   parser set: `txt, md, markdown, mdx, csv, html, htm, json, log, pdf, docx,
   doc, pptx, ppt, xlsx, xls, epub`.
