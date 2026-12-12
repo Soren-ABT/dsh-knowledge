@@ -73,7 +73,8 @@ when the NPU has no more eligible inputs. Keeping CPU inference out of this
 phase reduces contention while the OCR process loads its model. Search
 queries can use CPU workers. When interactive generation or search has reserved CPU capacity, a single CPU lane may initialize to serve a waiting query. The bulk restriction ends as soon as
 OCR is resident or finishes, or after 90 seconds, whichever comes first.
-A missing or failed Intel accelerator restores normal bulk scheduling.
+The panel shows the CPU and iGPU as reserved for queries while each hold
+applies. A missing or failed Intel accelerator restores normal bulk scheduling.
 When the OCR model is already resident, one native worker may share the
 NVIDIA card after a free-memory check. During sharing it takes at most eight
 passages. A zero reserve disables probing and concurrent OCR sharing. A warm

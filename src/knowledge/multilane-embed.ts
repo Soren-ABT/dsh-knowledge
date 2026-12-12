@@ -823,6 +823,7 @@ export class MultiLaneEmbedder {
 
   /** Snapshot for diagnostics; never spawns a worker. */
   status(): MultiLaneStatus {
+    const npu = this.qualifiedNpu()
     return {
       configured: this.options.lanes ?? 'auto',
       modelDir: this.options.modelDir,
@@ -832,9 +833,7 @@ export class MultiLaneEmbedder {
         const paused = lane.kind === 'main' && (this.mainPaused || this.interactiveMainPaused || this.ocrPaused)
         const blockedReason = paused ? (this.ocrPaused ? 'main GPU paused for OCR'
           : this.mainPaused ? 'main GPU paused by operator' : 'main GPU paused for interactive work')
-          : lane.kind === 'cpu' && lane.enabled && (this.searchPaused || this.cpuPaused)
-            ? this.searchPaused ? 'CPU query only during search' : 'CPU query only during interactive work'
-            : lane.blockedReason
+          : this.queryOnlyReason(lane, npu) ?? lane.blockedReason
         return {
           device: lane.device,
           backend: lane.cuda ? 'cuda' : 'openvino',
@@ -1393,6 +1392,26 @@ export class MultiLaneEmbedder {
     }
   }
 
+  private qualifiedNpu(): Lane | undefined {
+    return this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && this.current(candidate))
+  }
+
+  /** Both scheduling and the panel describe the same bulk reservation.
+   * Queries keep their workers. Long inputs can drain on the iGPU once
+   * the short queue empties. A missing Intel companion releases both. */
+  private queryOnlyReason(lane: Lane, npu: Lane | undefined): string | undefined {
+    if (!lane.enabled || (lane.kind !== 'cpu' && lane.kind !== 'igpu')) return undefined
+    if (lane.kind === 'cpu') {
+      if (this.searchPaused) return 'CPU query only during search'
+      if (this.cpuPaused) return 'CPU query only during interactive work'
+    }
+    if (!npu || !this.coldOcrUntil || performance.now() >= this.coldOcrUntil
+      || !this.lanes.some(other => other.kind === 'igpu' && other.enabled && this.current(other))) return undefined
+    if (lane.kind === 'cpu') return 'CPU query only during OCR startup'
+    return this.bulkQueue.some(job => !job.call.settled && !job.fullLength)
+      ? 'iGPU query only while NPU drains short inputs during OCR startup' : undefined
+  }
+
   /**
    * Take the next batch for a lane. Non-NPU lanes leave pending queries to an
    * idle NPU; the NPU takes queries first and can still drain bulk work when
@@ -1402,22 +1421,11 @@ export class MultiLaneEmbedder {
     // A parked or freshly preempted GPU must qualify before claiming work.
     if (!this.current(lane) || (this.cpuReference && !lane.calibrated)) return []
     if (lane.kind === 'main' && this.mainParked()) return []
-    if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) return []
-    // While a search holds the CPU lanes, they still serve the query embedding
-    // that search is waiting on; only bulk work waits for local search.
-    if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) return []
-    const npu = this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && candidate.qualified)
+    const npu = this.qualifiedNpu()
     const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy
       && this.queryQueue.some(job => !job.call.settled && !(npu.shortNpu && job.fullLength))
-    // During the initial OCR load, use a qualified NPU for background
-    // work. A missing or failed NPU must never hold up other workers.
-    // Let a full-length worker drain inputs that cannot fit the NPU once
-    // the short queue runs dry. Queries always retain all their workers.
-    const coldCompanion = (lane.kind === 'cpu' || lane.kind === 'igpu') && npu !== undefined
-      && this.coldOcrUntil > performance.now()
-      && this.lanes.some(other => other.kind === 'igpu' && other.enabled && other.qualified)
-      && (lane.kind !== 'igpu' || this.bulkQueue.some(job => !job.call.settled && !job.fullLength))
-    const queryOnly = coldCompanion || (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused))
+    const queryOnly = this.queryOnlyReason(lane, npu) !== undefined
+    if (queryOnly && !this.hasPending(this.queryQueue)) return []
     // A CPU waiting before a newly idle NPU wakes first. A search hold
     // removes its bulk work but must not give it the NPU's short query.
     if (queryOnly && preferNpu) return []

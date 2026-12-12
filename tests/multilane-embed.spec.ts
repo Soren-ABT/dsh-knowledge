@@ -589,15 +589,33 @@ describe('MultiLaneEmbedder', () => {
     pool.setOcrActive(true, false)
     const first = await pool.embed(requests)
     expect(first.map(v => v[0])).toEqual(requests.map((_, i) => i + 1))
+    expect(cpus().every(lane => lane.blockedReason === 'CPU query only during OCR startup')).toBe(true)
+    expect(pool.status().lanes.find(lane => lane.device === 'GPU.0')?.blockedReason).toBeUndefined()
     expect(cpus().filter(lane => lane.completed > 0)).toHaveLength(0)
     expect(pool.status().lanes.find(l => l.device === 'NPU')?.completed).toBe(192)
     const overflow = await pool.embed(['text-2__long__', 'text-3__long__', 'text-4__long__'])
     expect(overflow.map(v => v[0])).toEqual([3, 4, 5])
     expect(pool.status().lanes.find(l => l.device === 'GPU.0')?.completed).toBe(3)
     pool.setOcrActive(true, true)
+    expect(cpus().every(lane => !lane.blockedReason)).toBe(true)
     await pool.embed(requests)
     expect(cpus().filter(lane => lane.completed > 0)).toHaveLength(3)
   })
+
+  it('shows the cold iGPU reservation only while short inputs wait for the NPU', async () => {
+    const { pool } = await poolFor('main,igpu,npu,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      env: { FAKE_EMBED_HOLD_DEVICE: 'npu' }, timeoutMs: 10_000,
+    })
+    const igpu = () => pool.status().lanes.find(lane => lane.device === 'GPU.0')
+    pool.setOcrActive(true)
+    // The short NPU claims the shortest input first.
+    const pending = pool.embed(['__hold__', 'text-2 waiting', 'text-3 waiting'])
+    try {
+      await vi.waitFor(() => expect(igpu()?.blockedReason).toContain('NPU drains short inputs'), { timeout: 5000 })
+    } finally { await pending }
+    expect(igpu()?.blockedReason).toBeUndefined()
+  }, 15_000)
 
   it('restores all CPU workers after the cold-start window even if a long scan is still active', async () => {
     const { pool } = await poolFor('main,igpu,npu,cpu:3', {
@@ -613,6 +631,7 @@ describe('MultiLaneEmbedder', () => {
       const status = pool.status()
       expect(status.ocrActive).toBe(true)
       expect(status.mainGpuAllowed).toBe(false)
+      expect(status.lanes.filter(lane => lane.device === 'CPU').every(lane => !lane.blockedReason)).toBe(true)
       expect(status.lanes.filter(lane => lane.device === 'CPU' && lane.completed > 0)).toHaveLength(3)
     } finally {
       now.mockRestore()
