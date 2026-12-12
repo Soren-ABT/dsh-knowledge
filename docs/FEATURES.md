@@ -2639,13 +2639,14 @@ A cold OCR engine preempts GPU.1. The service counts concurrent OCR requests
 and reports `ocrActive`. Once the engine is resident, a single native CUDA
 worker may share the card after a fresh memory check. Batches are limited to
 eight during sharing. Other discrete worker configurations remain parked.
-The local reranker temporarily reserves the CPU lanes while it runs.
-`searchActive` reports that reservation. A query without local reranking
-leaves CPU lanes available. In an initialized pool the iGPU, NPU and
-discrete GPU can continue embedding during local reranking.
+Encoding an uncached query locally and running a local reranker each
+reserve the CPU lanes temporarily. `searchActive` reports this reservation.
+Reusing a cached query vector skips the encoding reservation. In a warm
+pool the iGPU, NPU and discrete GPU can continue embedding during local
+search, subject to other reservations.
 
 A cold pool needs a shared startup and calibration step. During a local
-model turn or local rerank, bulk-only startup waits or is interrupted
+model turn, local query encoding or local reranking, bulk-only startup waits or is interrupted
 across all lanes, including iGPU-only configurations. It restarts when
 the reservations clear. A pending query embedding can still start the
 pool. The manual

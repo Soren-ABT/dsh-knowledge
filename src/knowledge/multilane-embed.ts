@@ -142,7 +142,7 @@ export interface MultiLaneStatus {
   readonly mainGpuAllowed: boolean
   /** True while CPU and discrete-GPU bulk lanes are parked for a model request. */
   readonly interactivePaused: boolean
-  /** True while CPU bulk lanes are parked for a search rerank. */
+  /** True while CPU bulk lanes are reserved for local query encoding or reranking. */
   readonly searchActive: boolean
   /** True while the discrete-GPU lane is parked for OCR. */
   readonly ocrActive: boolean
@@ -757,7 +757,7 @@ export class MultiLaneEmbedder {
     }
   }
 
-  /** Free CPU lanes for reranking. Other lanes can continue in a warm pool.
+  /** Free CPU lanes for local query encoding or reranking. Other lanes can continue in a warm pool.
    * Bulk-only startup waits for the reservation to clear. */
   setSearchActive(active: boolean): void {
     // Searches can overlap; only the last one finishing may resume bulk work.
@@ -769,12 +769,12 @@ export class MultiLaneEmbedder {
       if (!this.startingQueries) this.stopStartup()
       for (const lane of this.lanes) {
         // Never discard a query embedding: the search that owns it is waiting
-        // on the result. Only bulk batches yield to the rerank.
+        // on the result. Only bulk batches yield to the search.
         if (lane.kind !== 'cpu' || !lane.busy || lane.preempted === true) continue
         if (lane.currentPriority === 'query') continue
         lane.preempted = true
         this.invalidate(lane)
-        lane.worker.interrupt('embedding lane preempted for a search rerank')
+        lane.worker.interrupt('embedding lane preempted for local search')
       }
     }
     this.notify()
@@ -1371,7 +1371,7 @@ export class MultiLaneEmbedder {
     if (lane.kind === 'main' && this.mainParked()) return []
     if (lane.kind === 'cpu' && this.cpuPaused && !this.hasPending(this.queryQueue)) return []
     // While a search holds the CPU lanes, they still serve the query embedding
-    // that search is waiting on; only bulk work waits for the rerank.
+    // that search is waiting on; only bulk work waits for local search.
     if (lane.kind === 'cpu' && this.searchPaused && !this.hasPending(this.queryQueue)) return []
     const npu = this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && candidate.qualified)
     const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy

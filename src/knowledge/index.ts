@@ -939,13 +939,13 @@ export class KnowledgeService extends Service {
     if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active, resident)
   }
 
-  // A rerank can outlive the acceleration pool it started with. Hold one
+  // Local query encoding and reranking can outlive a pool. Hold one
   // CPU reservation on the current pool until the last search leaves.
-  private activeReranks = 0
+  private activeLocalSearches = 0
   private setEmbeddingSearchActive(active: boolean): void {
-    const wasActive = this.activeReranks > 0
-    this.activeReranks = Math.max(0, this.activeReranks + (active ? 1 : -1))
-    if (wasActive !== (this.activeReranks > 0) && this.localEmbedder instanceof MultiLaneEmbedder) {
+    const wasActive = this.activeLocalSearches > 0
+    this.activeLocalSearches = Math.max(0, this.activeLocalSearches + (active ? 1 : -1))
+    if (wasActive !== (this.activeLocalSearches > 0) && this.localEmbedder instanceof MultiLaneEmbedder) {
       this.localEmbedder.setSearchActive(active)
     }
   }
@@ -1058,7 +1058,7 @@ export class KnowledgeService extends Service {
     this.localEmbedder = embedder
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
-      if (previous !== embedder && this.activeReranks > 0) embedder.setSearchActive(true)
+      if (previous !== embedder && this.activeLocalSearches > 0) embedder.setSearchActive(true)
       embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrResident)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }
