@@ -2052,6 +2052,56 @@ describe('local-path import source tracking', () => {
     }
   })
 
+  it('does not queue a failed reindex rollback behind deletion of the same row', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    let resumeCleanup!: () => void
+    const holdCleanup = new Promise<void>(resolve => { resumeCleanup = resolve })
+    let resumeDelete!: () => void
+    const holdDelete = new Promise<void>(resolve => { resumeDelete = resolve })
+    try {
+      const { id: baseId } = await service.createBase({ name: 'delete while rolling back' })
+      const { id } = await service.addTextDocument({ baseId, title: 'old', content: 'old evidence' })
+      await service.waitForIdle()
+      const store = storeOf(service)
+      const discard = store.discardStagedDocumentGeneration.bind(store)
+      const remove = store.deleteDocument.bind(store)
+      const put = store.putDocument.bind(store)
+      vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('commit failed'))
+      let cleaning = false
+      vi.spyOn(store, 'discardStagedDocumentGeneration').mockImplementationOnce(async target => {
+        await discard(target)
+        cleaning = true
+        await holdCleanup
+      })
+      const failed = service.reindexDocument(id).catch(error => error)
+      await vi.waitFor(() => expect(cleaning).toBe(true))
+      const deletion = vi.spyOn(store, 'deleteDocument').mockImplementationOnce(async target => {
+        await holdDelete
+        return remove(target)
+      })
+      const deleting = service.deleteDocument(id)
+      await vi.waitFor(() => expect(deletion).toHaveBeenCalledWith(id))
+      // A store write submitted now would follow the delete in the FIFO.
+      const late = vi.spyOn(store, 'putDocument').mockImplementation(async row => {
+        await deleting
+        return put(row)
+      })
+      resumeCleanup()
+      await new Promise(resolve => setImmediate(resolve))
+      resumeDelete()
+      await deleting
+      expect(await failed).toMatchObject({ message: 'commit failed' })
+      expect(late).not.toHaveBeenCalled()
+      expect(store.getDocument(id)).toBeUndefined()
+    } finally {
+      resumeCleanup()
+      resumeDelete()
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps the previous raw copy when reindex fails before the new document commits', async () => {
     const dir = await tempDir()
     try {

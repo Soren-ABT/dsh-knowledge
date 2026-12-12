@@ -5964,18 +5964,20 @@ export class KnowledgeService extends Service {
       } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {
         await store.discardStagedDocumentGeneration(id)
         await discardCandidate()
-        // Clear only the recovery marker this reindex wrote. Re-reading the
-        // current row preserves a concurrent rename, ACL refresh, or any other
-        // metadata edit instead of restoring the stale pre-reindex snapshot.
-        const current = store.getDocument(id)
-        if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
-          const { incomplete: _marker, reindexPrior: _prior, processingAccountId: _actor, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, ...prior } = current
-          const restored = { ...prior, incomplete: document.incomplete, processingAccountId: document.processingAccountId, processingAsAdmin: document.processingAsAdmin,
-            processingRechunk: document.processingRechunk, processingQuotaEnforced: document.processingQuotaEnforced, reindexPrior: document.reindexPrior, errorCode: prior.errorCode ?? document.errorCode }
-          // Restore the pre-marker revision when no concurrent edit landed;
-          // otherwise leave the newer updatedAt untouched.
-          await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored)
-        }
+        await this.withBaseWriteLock(document.baseId, async () => {
+          // Clear only the recovery marker this reindex wrote. Re-reading the
+          // current row preserves a concurrent rename, ACL refresh, or any other
+          // metadata edit instead of restoring the stale pre-reindex snapshot.
+          const current = store.getDocument(id)
+          if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
+            const { incomplete: _marker, reindexPrior: _prior, processingAccountId: _actor, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, ...prior } = current
+            const restored = { ...prior, incomplete: document.incomplete, processingAccountId: document.processingAccountId, processingAsAdmin: document.processingAsAdmin,
+              processingRechunk: document.processingRechunk, processingQuotaEnforced: document.processingQuotaEnforced, reindexPrior: document.reindexPrior, errorCode: prior.errorCode ?? document.errorCode }
+            // Restore the pre-marker revision when no concurrent edit landed;
+            // otherwise leave the newer updatedAt untouched.
+            await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored)
+          }
+        })
       }
       throw error
     }
