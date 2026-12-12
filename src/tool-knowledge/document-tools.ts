@@ -27,6 +27,7 @@ const directorySyncSchema = {
     status: { type: 'string', enum: ['synced', 'unchanged', 'partial'], required: true },
     created: { type: 'number', required: true }, updated: { type: 'number', required: true },
     unchanged: { type: 'number', required: true }, deleted: { type: 'number', required: true }, failed: { type: 'number', required: true },
+    unprocessed: { type: 'number' },
     items: { type: 'array', items: directorySyncItemSchema, required: true },
   },
 } as const
@@ -237,7 +238,7 @@ export function registerDocumentTools(ctx: Context): void {
     description: 'Re-index one document (or a whole directory subtree): re-read its source '
       + '(raw file when present), re-chunk, and re-embed only what changed. '
       + 'After publishing or editing a local Wiki, call this on its directory id with mode omitted: '
-      + 'a path-bound directory scans disk for added, changed and deleted files. Check sync.failed and sync.items. '
+      + 'a path-bound directory scans disk for added, changed and deleted files. Check sync.failed, sync.items and the optional lower bound sync.unprocessed. '
       + 'Uploaded folders without sourcePath only rebuild their stored files; bind a server path in the management panel first. '
       + 'Use after a parser upgrade, a chunk-size change, or to repair a failed embedding.',
     parameters: {
@@ -262,6 +263,9 @@ export function registerDocumentTools(ctx: Context): void {
         : value.sync === undefined
         ? `reindexed "${value.title}" (${value.chunkCount} chunks)`
         : `directory "${value.title}": ${value.sync.status}; created=${value.sync.created}, updated=${value.sync.updated}, deleted=${value.sync.deleted}, unchanged=${value.sync.unchanged}, failed=${value.sync.failed}`
+          + (value.sync.unprocessed === undefined ? '' : value.sync.unprocessed === 0
+            ? '. Storage quota reached. All discovered files started, but other folders may remain unscanned.'
+            : `. Storage quota reached. At least ${value.sync.unprocessed} discovered files were not started.`)
           + value.sync.items.filter(item => item.action === 'failed').map(item => `\n${item.relativePath}: ${item.error?.message ?? 'sync failed'}`).join('')),
     },
     async execute(args) {

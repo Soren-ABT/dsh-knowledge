@@ -210,6 +210,19 @@ describe('model-facing knowledge tool contracts', () => {
     expect(baseResult.items.length).toBeGreaterThan(0)
   })
 
+  it('returns a schema-valid lower bound when quota stops a directory rescan', async () => {
+    const path = await mkdtemp(join(tmpdir(), 'kb-tool-quota-'))
+    const { knowledge, ctx } = harness
+    const base = await knowledge.createBase({ name: 'quota tree' })
+    onTestFinished(async () => { await knowledge.deleteBase(base.id); await rm(path, { recursive: true, force: true }) })
+    const source = await knowledge.importDirectoryTree(base.id, path, undefined, 'tool-payer')
+    knowledge.setUserControls('tool-payer', { storageLimitBytes: 1 })
+    await writeFile(join(path, 'new.md'), 'New evidence')
+    const result = await execute(ctx, 'knowledge_reindex_document', { baseId: base.id, documentId: source.sourceId })
+    expect(valueOf<{ sync: DirectorySyncResult }>(result).sync).toMatchObject({ status: 'partial', failed: 1, unprocessed: 0 })
+    expect(resultText(result)).toContain('other folders may remain unscanned')
+  })
+
   it('lists base names once and leaves behavioral guidance in the search tool (#36)', async () => {
     const assembly = await harness.ctx.systemPrompt.assemble()
     const usage = assembly.sections.find(section => section.name === 'knowledge:usage')

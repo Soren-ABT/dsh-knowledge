@@ -2160,7 +2160,9 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 `knowledge_reindex_document`:
 
 - A directory container with a `sourcePath` and no mode performs a full disk
-  rescan and returns the sync summary.
+  rescan and returns the sync summary. When quota stops a scan,
+  `sync.unprocessed` is a lower bound on discovered files that never started.
+  Zero can still mean the scan stopped before visiting other folders.
 - A directory with a mode, or without a source path, recursively reindexes its
   children.
 - `rechunk` uses stored evidence without rerunning the parser. If the
