@@ -525,6 +525,32 @@ describe('SharePoint Graph ingestion', () => {
     expect(service.listDocuments(id)).toEqual([])
   })
 
+  it('reconciles unchanged drive items after single and bulk manual removals', async () => {
+    const { server, seen } = startFakeGraph()
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'HR', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    await service.syncSharePointBase(id)
+    const active = service.syncSharePointBase(id)
+    await expect(service.deleteDocument(service.listDocuments(id)[0]!.id)).rejects.toThrow(/drive sync/)
+    await active
+    for (const count of [1, 2]) {
+      const ids = service.listDocuments(id).slice(0, count).map(doc => doc.id)
+      if (count === 1) await service.deleteDocument(ids[0]!)
+      else await service.deleteDocuments(ids)
+      expect(service.listDocuments(id)).toHaveLength(3 - count)
+      seen.deltaTokens.length = 0
+      expect(await service.syncSharePointBase(id)).toMatchObject({ created: count, failed: 0, deltaCommitted: true })
+      expect(seen.deltaTokens[0]).toBeNull()
+      expect(service.listDocuments(id)).toHaveLength(3)
+    }
+  })
+
   it('resolves a site, syncs delta pages, persists ACLs and removes deleted items', async () => {
     const { server, seen } = startFakeGraph()
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))

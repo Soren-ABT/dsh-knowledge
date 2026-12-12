@@ -139,7 +139,11 @@ filtering. A model tool without a ticket cannot search a restricted drive.
 Every managed item keeps the drive ID it was imported from. If the active
 binding is missing or names a different drive, the item stays hidden. To
 switch drives, create another base or remove the old drive’s documents after
-its sync finishes. A sync from the previous drive cannot publish a cursor or
+its sync finishes. Deleting a local copy leaves the remote item intact.
+The next sync starts a full listing and restores items still on the drive.
+For a permanent removal, delete the item in the drive and sync the base.
+During a drive sync, wait for completion before deleting local copies.
+A sync from the previous drive cannot publish a cursor or
 content into the new binding. A private owner sees a completion
 acknowledgment when requesting sync. Only a settings administrator can see
 the drive-wide report and paths.

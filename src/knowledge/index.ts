@@ -6110,7 +6110,21 @@ export class KnowledgeService extends Service {
   }
 
   private withDirectoryDeleteLock<T>(baseId: string, task: () => Promise<T>): Promise<T> {
-    return this.processingGate.deletingDocument(baseId, () => this.withDirectorySyncLock(baseId, task))
+    const remove = () => this.processingGate.deletingDocument(baseId, () => this.withDirectorySyncLock(baseId, task))
+    const store = this.requireStore()
+    if (!store.getBase(baseId)?.config?.sharepoint) return remove()
+    if (this.sharePointSyncChains.has(baseId)) throw new ConflictError('Wait for the drive sync to finish before removing a mirrored item.')
+    return this.withSharePointSyncLock(baseId, async () => {
+      // Forget the cursor before removing a row. A crash between the two
+      // writes can cost a full listing but cannot leave a permanent gap.
+      await store.patchBase(baseId, base => {
+        const source = base.config?.sharepoint
+        if (!source) throw new ConflictError('The drive binding changed before deletion.')
+        const sharepoint = { ...source, deltaLink: undefined, deltaToken: undefined, continuation: undefined }
+        return { ...base, config: { ...base.config, sharepoint } }
+      })
+      return remove()
+    })
   }
 
   /** Separate from the short metadata write lock: a scan itself performs writes. */
