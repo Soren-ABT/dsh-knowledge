@@ -156,6 +156,18 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ injectUsagePrompt: true, acknowledgeFirst: true })
   })
 
+  it('returns JSON evidence immediately after file import with optional processor fields absent', async () => {
+    const { ctx, knowledge, foreignBase } = harness
+    const doc = await knowledge.addFileDocument({
+      baseId: foreignBase.id, fileName: 'new.txt', contentBase64: Buffer.from('Fresh file evidence').toString('base64'),
+    })
+    try {
+      await knowledge.waitForIdle()
+      const result = await execute(ctx, 'knowledge_read_evidence', { documentId: doc.id })
+      expect(valueOf(result)).toMatchObject({ blocks: [{ text: 'Fresh file evidence' }] })
+    } finally { await knowledge.deleteDocument(doc.id) }
+  })
+
   it('lets the active model plan, read context, pursue a lead and correct an unsupported quote', async () => {
     const { ctx, primaryBase, grepDoc } = harness
     const calls: Array<{ turn: ResearchTurn; tools: string[]; provider: string; model: string }> = []
