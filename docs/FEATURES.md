@@ -2205,7 +2205,9 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 `knowledge_search`:
 
-- `userMessage` is used verbatim as the query when `query` is empty.
+- All retrieval modes use the trimmed `query` when nonblank. Otherwise
+  the tool uses the trimmed `userMessage`. For another phrasing, use
+  `extraQueries`. Read the document title from `hits[].documentTitle`.
 - `keywords` and `extraQueries` are combined, filtered for non-empty strings,
   and the first three are passed as `queries`.
 - The enabled scope is resolved with `resolveInvocationScope(args.baseIds)`.

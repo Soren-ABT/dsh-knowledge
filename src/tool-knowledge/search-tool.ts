@@ -26,8 +26,8 @@ export function registerSearchTool(ctx: Context): void {
       + 'If the user asked for deep research upfront, set depth to "deep" on the first call instead of asking again.',
     parameters: {
       depth: { type: 'string', enum: ['light', 'deep'], description: 'Use "deep" for a multi-round research pass across more sources; "light" for the normal single-pass search.' },
-      query: { type: 'string', description: 'A model-written search query. Either query or userMessage is required.' },
-      userMessage: { type: 'string', description: 'Use the user\'s latest message verbatim as the vector-search query (no rewriting).' },
+      query: { type: 'string', description: 'Primary search text for all requested retrieval modes. Supply query or userMessage.' },
+      userMessage: { type: 'string', description: 'Fallback search text when query is absent or blank. Both inputs are trimmed.' },
       keywords: { type: 'array', items: { type: 'string' }, description: 'A few extra keywords/phrases added as query variants.' },
       baseId: { type: 'string', description: 'Optional knowledge base id to restrict the search to.' },
       baseIds: { type: 'array', items: { type: 'string' }, description: 'Search a subset of enabled bases. Use either baseId or baseIds. An empty list matches nothing.' },

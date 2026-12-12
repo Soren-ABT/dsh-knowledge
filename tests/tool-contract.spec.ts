@@ -597,6 +597,16 @@ describe('model-facing knowledge tool contracts', () => {
     expect(value.hits.every(hit => hit.baseId === harness.primaryBase.id)).toBe(true)
   })
 
+  it.each([
+    { query: '  needle  ', userMessage: 'unrelated fallback' },
+    { query: '  ', userMessage: '  needle ' },
+  ])('uses the first nonblank search input and returns documentTitle for $query', async args => {
+    const result = await execute(harness.ctx, 'knowledge_search', args)
+    const value = valueOf<{ query: string; hits: Array<{ documentTitle: string }> }>(result)
+    expect(value.query).toBe('needle')
+    expect(value.hits[0]?.documentTitle).toEqual(expect.any(String))
+  })
+
   it('rejects stale single-base searches with either saved scope and depth', async () => {
     const { ctx, knowledge, primaryBase } = harness
     const stale = await knowledge.createBase({ name: 'temporary' })

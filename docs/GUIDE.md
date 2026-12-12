@@ -740,8 +740,8 @@ Parameters:
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `depth` | `light` or `deep` | no | Light runs one search by default. Deep tries several phrasings and can follow up inside two promising documents. It defaults to 20 results, with up to four passages per document. |
-| `query` | string | one of query/userMessage | Model-written search string, max 2,000 chars. |
-| `userMessage` | string | one of query/userMessage | The user's latest message verbatim; used as the vector query. |
+| `query` | string | one of query/userMessage | Primary text for all search modes. Takes precedence when nonblank. |
+| `userMessage` | string | one of query/userMessage | Fallback when `query` is absent or blank. The chosen text is trimmed and limited to 2,000 characters. |
 | `keywords` | string[] | no | Extra terms/phrases added as query variants. |
 | `extraQueries` | string[] | no | Up to three extra phrasings/translations; variants are RRF-fused and reranked once. |
 | `baseId` | string | no | Restrict to one base; must be in the enabled scope. |
@@ -793,10 +793,10 @@ Behaviour and limitations:
   hits are clipped around the query. Use `knowledge_get_document` with the
   returned `docId`/`chunkId` to continue.
 
-Output: `query`, `mode`, `scoreKind`, `retrieval` lanes, `total`, `reranked`,
-optional `rerank`, `elapsedMs`, `hits[]` (chunkId, docId, baseId, title,
-heading, index, text, sourceSpans, contextWindow, siblingContext, scores), and
-`citations[]` (Markdown quote + source line + links).
+The result includes `query`, `mode`, `scoreKind`, `retrieval`, `total`,
+`reranked`, optional `rerank`, `elapsedMs`, `hits[]` and `citations[]`.
+Each hit includes `chunkId`, `docId`, `baseId`, `documentTitle`, passage text
+and scores. A citation combines a Markdown quote with the source and links.
 
 A deep pass also returns `research.queries` (initial phrasings), `research.rounds`
 (number of searches) and `research.notes` (follow-up details or a no-match
