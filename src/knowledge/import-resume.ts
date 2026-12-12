@@ -337,6 +337,16 @@ export class DirectoryImportResumeStore {
         await this.quarantine(file, 'record filename does not match its job id')
         continue
       }
+      // The old filename is the migration commit marker. Consuming the
+      // new record while it remains would reauthorize a completed import.
+      if (/^legacy-[0-9a-f]{64}$/.test(record.jobId)) {
+        try {
+          await lstat(join(this.identity.home, 'storages', LEGACY_RESUME_FILE))
+          continue
+        } catch (error) {
+          if (!isErrno(error, 'ENOENT')) continue
+        }
+      }
       records.push(record)
     }
     return records.sort((left, right) => left.startedAt - right.startedAt || left.jobId.localeCompare(right.jobId))
@@ -725,22 +735,22 @@ export class DirectoryImportResumeStore {
       this.log(`Could not verify legacy import ownership. Saved for manual recovery: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    const jobId = randomUUID()
+    // A hard stop after the new intent lands must not create a second
+    // attempt budget. Reuse the original record, including a terminal one.
+    const startedAt = isFiniteNumber(old.startedAt) ? old.startedAt : undefined
+    const key = JSON.stringify([this.identity, old.baseId, old.path, startedAt])
+    const jobId = 'legacy-' + createHash('sha256').update(key).digest('hex')
     try {
-      await this.remember({
-        jobId,
-        kind: 'flat',
-        baseId: old.baseId,
-        path: old.path,
-        attempts: 0,
-        ...(isFiniteNumber(old.startedAt) ? { startedAt: old.startedAt } : {}),
-      })
+      const existing = await this.readOne(jobId)
+      if (!existing) {
+        await this.remember({ jobId, kind: 'flat', baseId: old.baseId, path: old.path, startedAt })
+      } else if (!this.matchesIdentity(existing) || existing.kind !== 'flat' || existing.baseId !== old.baseId
+        || existing.path !== old.path || (startedAt !== undefined && existing.startedAt !== startedAt)) {
+        throw new Error('Conflicting migration record')
+      }
       await rm(legacy, { force: true })
       this.log('migrated the 0.9.21 import resume record to a per-job record')
     } catch (error) {
-      // Do not accumulate a new UUID record on every boot when the legacy file
-      // itself cannot be removed.
-      await this.forget(jobId).catch(() => undefined)
       this.log(`could not migrate the 0.9.21 import resume record; leaving it in place: ${error instanceof Error ? error.message : String(error)}`)
     }
   }

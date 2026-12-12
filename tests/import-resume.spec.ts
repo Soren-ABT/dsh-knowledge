@@ -232,6 +232,26 @@ describe('directory import resume', () => {
     expect(existsSync(path)).toBe(false)
   })
 
+  it('adopts the same legacy checkpoint after a crash between saving and unlinking', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'legacy migration' })
+    const material = (service as unknown as { store: { materialDirectory: string } }).store.materialDirectory
+    const legacy = join(home, 'storages', 'knowledge-resume.json')
+    const bytes = JSON.stringify({ baseId, path: join(home, 'saved') })
+    await writeFile(legacy, bytes)
+    const first = records()
+    await first.migrateLegacy(material, () => true)
+    const original = (await first.list())[0]!
+    const charged = await first.incrementAttempt(original)
+    await writeFile(legacy, bytes)
+    const reopened = records()
+    expect(await reopened.list()).toEqual([])
+    await reopened.migrateLegacy(material, () => true)
+    expect(existsSync(legacy)).toBe(false)
+    expect(await reopened.list()).toEqual([charged])
+  })
+
   it('suspends an AD reindex outside AD without consuming a retry or publishing a revision', async () => {
     const first = await mountService()
     await waitForBootResumePass()
