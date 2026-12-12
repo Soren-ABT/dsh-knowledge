@@ -3,7 +3,7 @@
  *
  * H1 — quota credits follow the exact `quotaUserId`/`quotaChargedBytes`
  * marker written by a successful charge. A failed import, an uncharged
- * admin/URL row or an incomplete placeholder credits nothing, and replace
+ * row outside the usage baseline or an unpaid placeholder credits nothing. Replace
  * credits the old marker exactly once.
  * F3 — the tree-sync file cap counts only created/updated rows, not unchanged
  * files.
@@ -179,7 +179,7 @@ describe('H1 exact quota markers', () => {
     expect(service.listDocuments(base.id)).toHaveLength(1)
   }, 30_000)
 
-  it('does not credit an uncharged admin-created row on delete', async () => {
+  it('releases only the counted baseline of an exempt admin-created row on delete', async () => {
     const service = await mount()
     service.setUserControls('dave', { storageLimitBytes: 100_000 })
     const base = await service.createBase({ name: 'uncharged-delete', config: { ownerId: 'dave' } })
@@ -188,18 +188,25 @@ describe('H1 exact quota markers', () => {
       title: 'charged.md',
       content: 'charged evidence '.repeat(1200),
     }, await service.beginStorageQuota('dave'))
-    const uncharged = await service.addTextDocument({
-      baseId: base.id,
-      title: 'uncharged.md',
-      content: 'uncharged evidence '.repeat(1200),
+    const charged = await usedOf(service, 'dave')
+    expect(charged).toBeGreaterThan(0)
+    const exempt = await service.addTextDocument({
+      baseId: base.id, title: 'exempt.md', content: 'uncharged evidence '.repeat(1200),
     })
-    const before = await usedOf(service, 'dave')
-    expect(before).toBeGreaterThan(0)
+    expect(exempt.quotaUserId).toBeUndefined()
+    const used = await usedOf(service, 'dave')
+    expect(used).toBeGreaterThan(charged)
+    expect(used).toBe((await service.usageOverview()).users.find(user => user.userId === 'dave')!.storageBytes)
+    await service.deleteDocument(exempt.id)
+    expect(await usedOf(service, 'dave')).toBe(charged)
 
-    await service.deleteDocument(uncharged.id)
-
-    // No marker means no ledger credit even though usageOverview drops.
-    expect(await usedOf(service, 'dave')).toBe(before)
+    // Even if an external writer adds an unmarked row outside the baseline,
+    // deleting it must never grant a credit against the paid document.
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const outside = { ...exempt, id: 'outside', rawFilePath: undefined, chunkCount: 0 }
+    await store.putDocument(outside)
+    await service.deleteDocument(outside.id)
+    expect(await usedOf(service, 'dave')).toBe(charged)
     expect(service.listDocuments(base.id)).toHaveLength(1)
   }, 30_000)
 
