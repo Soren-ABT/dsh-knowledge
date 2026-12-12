@@ -970,6 +970,25 @@ export class KnowledgeService extends Service {
   // several model requests. The HTTP active flag has the same level semantics.
   private readonly activeInteractiveAgents = new Set<string>()
 
+  // Provider selection can resolve after idle, disposal or reuse of an
+  // agent ID. Only callbacks from the current turn may park new workers.
+  private readonly providerTurns = new Map<string, { pending: number }>()
+
+  private async selectInteractiveProvider<T extends { provider?: string } | undefined>(id: string, next: () => Promise<T>): Promise<T> {
+    const turn = this.providerTurns.get(id) ?? { pending: 0 }
+    this.providerTurns.set(id, turn)
+    turn.pending++
+    try {
+      const selected = await next()
+      if (this.providerTurns.get(id) === turn && !this.shutdown.signal.aborted && shouldPreemptForProvider(selected?.provider)) {
+        this.beginInteractiveEmbedding(id)
+      }
+      return selected
+    } finally {
+      if (--turn.pending === 0 && this.providerTurns.get(id) === turn) this.providerTurns.delete(id)
+    }
+  }
+
   beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
     // Remember turns already in progress when a pool binds or is replaced.
     if (!this.activeInteractiveAgents.size && this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.preemptForInteractive()
@@ -978,6 +997,7 @@ export class KnowledgeService extends Service {
   }
 
   endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
+    this.providerTurns.delete(agentId)
     if (!this.activeInteractiveAgents.delete(agentId)) return { resumed: false }
     if (this.activeInteractiveAgents.size > 0 || !(this.localEmbedder instanceof MultiLaneEmbedder)) return { resumed: false }
     this.localEmbedder.resumeAfterInteractive()
@@ -1282,13 +1302,7 @@ export class KnowledgeService extends Service {
     // bulk lanes for the request and resume when the turn goes idle.
     const events = this.ctx as unknown as { on(name: string, listener: (...args: never[]) => unknown): unknown }
     events.on('agent/request', (async (payload: { agent?: { id?: string } }, next: () => Promise<{ provider?: string } | undefined>) => {
-      const selected = await next()
-      // Only a local model actually needs this machine's GPU and cores. Remote
-      // providers (DeepSeek's API, for example) must not interrupt indexing.
-      if (shouldPreemptForProvider(selected?.provider)) {
-        this.beginInteractiveEmbedding(payload.agent?.id ?? 'service')
-      }
-      return selected
+      return this.selectInteractiveProvider(payload.agent?.id ?? 'service', next)
     }) as never)
     events.on('agent/status', ((payload: { agent?: { id?: string }; status?: string }) => {
       if (payload.status === 'idle') this.endInteractiveEmbedding(payload.agent?.id ?? 'service')

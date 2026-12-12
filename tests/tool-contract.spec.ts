@@ -358,6 +358,28 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ acknowledgeFirst: true })
   })
 
+  it.each(['idle', 'disposed'])('ignores late provider selections after %s and permits agent ID reuse', async state => {
+    const { knowledge, ctx } = harness
+    const service = knowledge as unknown as {
+      selectInteractiveProvider(id: string, next: () => Promise<{ provider: string }>): Promise<{ provider: string }>
+    }
+    const begin = vi.spyOn(knowledge, 'beginInteractiveEmbedding')
+    const agent = { id: 'delayed-selection' }
+    try {
+      let resolve!: (value: { provider: string }) => void
+      const old = service.selectInteractiveProvider(agent.id, () => new Promise(done => { resolve = done }))
+      if (state === 'disposed') ctx.emit('agent/disposed', { agent } as never)
+      else ctx.emit('agent/status', { agent, status: 'idle' } as never)
+      const fresh = service.selectInteractiveProvider(agent.id, async () => ({ provider: 'local' }))
+      resolve({ provider: 'local' })
+      await Promise.all([old, fresh])
+      expect(begin).toHaveBeenCalledExactlyOnceWith(agent.id)
+    } finally {
+      begin.mockRestore()
+      knowledge.endInteractiveEmbedding(agent.id)
+    }
+  })
+
   it('forgets omissions and releases interactive work when an agent is disposed', () => {
     const { knowledge, ctx } = harness
     expect(() => knowledge.omitChunks(undefined, ['passage'])).toThrow('active conversation')
