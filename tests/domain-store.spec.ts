@@ -2180,30 +2180,29 @@ describe('local-path import source tracking', () => {
       const { id } = await service.addTextDocument({ baseId, title: 'old', content: 'old evidence' })
       await service.waitForIdle()
       const store = storeOf(service)
-      const discard = store.discardStagedDocumentGeneration.bind(store)
       const remove = store.deleteDocument.bind(store)
       const put = store.putDocument.bind(store)
-      vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('commit failed'))
-      let cleaning = false
-      vi.spyOn(store, 'discardStagedDocumentGeneration').mockImplementationOnce(async target => {
-        await discard(target)
-        cleaning = true
+      const committing = vi.spyOn(store, 'commitDocumentGeneration').mockImplementationOnce(async () => {
         await holdCleanup
+        throw new Error('commit failed')
       })
       const failed = service.reindexDocument(id).catch(error => error)
-      await vi.waitFor(() => expect(cleaning).toBe(true))
+      await vi.waitFor(() => expect(committing).toHaveBeenCalledOnce())
+      // Queue deletion before rollback can acquire the same publication lock.
+      const lock = vi.spyOn(service as unknown as { withBaseWriteLock(id: string, work: () => Promise<unknown>): Promise<unknown> }, 'withBaseWriteLock')
       const deletion = vi.spyOn(store, 'deleteDocument').mockImplementationOnce(async target => {
         await holdDelete
         return remove(target)
       })
       const deleting = service.deleteDocument(id)
+      await vi.waitFor(() => expect(lock).toHaveBeenCalled())
+      resumeCleanup()
       await vi.waitFor(() => expect(deletion).toHaveBeenCalledWith(id))
       // A store write submitted now would follow the delete in the FIFO.
       const late = vi.spyOn(store, 'putDocument').mockImplementation(async row => {
         await deleting
         return put(row)
       })
-      resumeCleanup()
       await new Promise(resolve => setImmediate(resolve))
       resumeDelete()
       await deleting
