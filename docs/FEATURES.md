@@ -1239,8 +1239,9 @@ The policy is prompt text, not enforcement:
   file or dataset, the prompt directs the model to the matching skill or tool
   and to ask for a missing path instead of scanning unrelated workspace
   folders.
-- In `manual` mode, the `knowledge_search` description gains a sentence
-  telling the model to search internal bases before any web search.
+- The `knowledge_search` tool recommends checking relevant internal sources
+  first. In `manual` mode the usage prompt reminds the model that automatic
+  retrieval is off. The prompt uses the current profile at assembly time.
 
 `injectUsagePrompt: false` removes a base from the list; if no visible bases
 remain, the whole section is empty. `acknowledgeFirst: true` prepends a request

@@ -6,13 +6,9 @@ import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schem
 
 export function registerSearchTool(ctx: Context): void {
   const knowledge = ctx.knowledge
-  const manual = (knowledge.getConfig().autoRetrieveMode ?? 'every') === 'manual'
   ctx.tools.register(defineTool({
     name: 'knowledge_search',
-    description: (manual
-      ? 'Automatic knowledge retrieval is OFF: search the internal knowledge bases BEFORE any web search when the answer may live there. '
-      : '')
-      + 'Search an extensive, multi-base knowledge library for chunks relevant to a query. '
+    description: 'Search the internal knowledge bases before using the web when the answer may be in them. '
       + 'Call knowledge_list_bases for current IDs. Pass baseIds to search a subset or omit to search all enabled, visible bases. '
       + 'The library can hold many bases, groups, documents and passages covering company policies, manuals, '
       + 'contracts and notes; assume the answer may be in it and search before answering. '

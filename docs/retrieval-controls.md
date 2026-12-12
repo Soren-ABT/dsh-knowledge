@@ -27,8 +27,9 @@ Use `knowledge_list_bases` to discover visible base IDs. The
 - `keywords[]` — a few extra terms added as variants (max 3),
 - `baseIds[]` — search a subset of the enabled, visible bases.
 
-In `manual` mode the description tells the model to search the internal bases
-before any web search.
+The tool recommends checking relevant internal sources first. The optional
+usage prompt reads the current profile each time it is assembled. In `manual`
+mode it reminds the model to call `knowledge_search` for internal evidence.
 
 ## Adaptive passage count
 

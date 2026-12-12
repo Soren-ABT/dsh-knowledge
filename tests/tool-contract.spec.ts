@@ -377,6 +377,19 @@ describe('model-facing knowledge tool contracts', () => {
     }
   })
 
+  it('updates manual guidance on a live profile without registering the tool again', async () => {
+    const { ctx, knowledge } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const usage = async () => (await ctx.systemPrompt.assemble()).sections
+      .find(section => section.name === 'knowledge:usage')?.text ?? ''
+    for (const autoRetrieveMode of ['manual', 'every', 'manual'] as const) {
+      await knowledge.setConfig({ autoRetrieveMode, autoRetrieve: true, injectUsagePrompt: true })
+      expect((await usage()).includes('Automatic retrieval is off')).toBe(autoRetrieveMode === 'manual')
+    }
+    await knowledge.setConfig({ injectUsagePrompt: false })
+    expect(await usage()).toBe('')
+  })
+
   it('honors acknowledgement overrides only for bases in the prompt', async () => {
     const { ctx, knowledge, primaryBase, foreignBase } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())

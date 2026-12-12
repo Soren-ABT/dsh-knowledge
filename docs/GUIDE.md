@@ -927,7 +927,7 @@ the library. Authorized users make those changes in the signed-in panel.
 |---|---|
 | `every` (default) | Runs on each user message, but a per-agent throttle limits injections to one per 5 minutes. A new topic inside the window injects a fresh block; a same-topic follow-up injects at most one new delta. |
 | `first` | Only the first retrieval-triggering message of the agent session; later turns rely on explicit `knowledge_search`. The flag is in memory and resets when the agent/service is disposed. |
-| `manual` | No automatic retrieval; the model must call `knowledge_search`. The search tool description is chosen at registration and may not immediately reflect a runtime switch. |
+| `manual` | No automatic retrieval; the model must call `knowledge_search`. The optional usage prompt reflects a change of mode the next time it is assembled. |
 
 `autoRetrieve: false` disables the feature entirely. `autoRetrieveWeight`
 (0–5, default 3) is a per-base seat cap: 0 excludes that base from injections;

@@ -54,8 +54,7 @@ export function requireDocumentEnabled(knowledge: KnowledgeService, documentId: 
 
 export function registerToolAccess(ctx: Context): void {
   const knowledge = ctx.knowledge
-  // Search guidance lives in the tool description. This optional section only
-  // supplies base names, which the tool schema cannot know at registration.
+  // Rebuild mode and scope guidance from the same live profile used by retrieval.
   ctx.systemPrompt.section({
     name: 'knowledge:usage',
     order: 110,
@@ -81,8 +80,11 @@ export function registerToolAccess(ctx: Context): void {
         : acknowledgeIds.size > 0
           ? 'Before searching or answering, briefly tell the user what you understood and that you are going to look into it. Then continue working. '
           : ''
+      const profile = knowledge.getConfig()
+      const manual = !profile.autoRetrieve || profile.autoRetrieveMode === 'manual'
       return ensureWellFormed(
         acknowledge
+        + (manual ? 'Automatic retrieval is off for this profile. Call knowledge_search for internal evidence. ' : '')
         + 'Selected internal knowledge bases: ' + names + '. '
         + 'For factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
         + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
