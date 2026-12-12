@@ -5430,30 +5430,29 @@ export class KnowledgeService extends Service {
 
   private async setBaseSourcePathUnlocked(baseId: string, sourceId: string, path: string): Promise<{ set: number }> {
     const store = this.requireStore()
-    if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
+    if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     const source = store.getDocument(sourceId)
-    if (source === undefined) throw new Error(`source document not found: ${sourceId}`)
-    if (source.baseId !== baseId) throw new Error(`source ${sourceId} does not belong to knowledge base ${baseId}`)
-    if (source.parentDirectoryId !== undefined) throw new Error('source path can only be changed for a top-level source')
+    if (source?.baseId !== baseId) throw new NotFoundError(`source document not found: ${sourceId}`)
+    if (source.parentDirectoryId !== undefined) throw new InvalidRequestError('source path can only be changed for a top-level source')
     if (source.sourceType !== 'file' && source.sourceType !== 'directory') {
-      throw new Error('source path can only be changed for a file or directory source')
+      throw new InvalidRequestError('source path can only be changed for a file or directory source')
     }
-    if (source.sharePointItemId || store.getBase(baseId)?.config?.sharepoint) throw new Error('Graph sources must be updated by Graph sync')
+    if (source.sharePointItemId || store.getBase(baseId)?.config?.sharepoint) throw new InvalidRequestError('Graph sources must be updated by Graph sync')
     const trimmed = path.trim()
-    if (trimmed.length === 0) throw new Error('path is required')
-    if (!isAbsolute(trimmed)) throw new Error(`path must be absolute: ${trimmed}`)
+    if (trimmed.length === 0) throw new InvalidRequestError('path is required')
+    if (!isAbsolute(trimmed)) throw new InvalidRequestError(`path must be absolute: ${trimmed}`)
     let st
     try {
       st = await stat(trimmed)
     } catch {
-      throw new Error(`path not found: ${trimmed}`)
+      throw new InvalidRequestError(`path not found: ${trimmed}`)
     }
     const canonical = await this.canonicalSourcePath(trimmed)
     this.checkSourceMount(baseId, canonical)
     await this.processingGate.wait(baseId)
     this.access.clear()
     if (source.sourceType === 'directory') {
-      if (!st.isDirectory()) throw new Error('a directory source must be repointed to a directory')
+      if (!st.isDirectory()) throw new InvalidRequestError('a directory source must be repointed to a directory')
       // Repointing must respect the same one-source-one-path invariant that
       // prepareDirectoryImport enforces. Without this check a repoint onto a path
       // another root already owns left TWO trees bound to one directory: the next
@@ -5484,14 +5483,14 @@ export class KnowledgeService extends Service {
         }
       }
     } else {
-      if (!st.isFile()) throw new Error('a file source must be repointed to a file')
+      if (!st.isFile()) throw new InvalidRequestError('a file source must be repointed to a file')
       const nextFileName = basename(trimmed)
       if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(nextFileName))) {
-        throw new Error(`Unsupported knowledge file type: ${nextFileName}`)
+        throw new InvalidRequestError(`Unsupported knowledge file type: ${nextFileName}`)
       }
-      if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(canonical))) throw new Error('Unsupported source extension')
+      if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(canonical))) throw new InvalidRequestError('Unsupported source extension')
       if (documentHeaders(store, baseId).some(doc => doc.id !== sourceId && doc.sourcePath && this.sameSourcePath(doc.sourcePath, canonical))) {
-        throw new Error('Another document is already bound to that path')
+        throw new ConflictError('Another document is already bound to that path')
       }
       // Publication changes the bytes, source ACL identity and chunks together.
       await this.syncDirectoryFile(source, canonical)

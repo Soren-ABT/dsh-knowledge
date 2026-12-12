@@ -1390,6 +1390,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const writes = vi.spyOn(internal.store, 'putDocument')
     const bob = await login(root, 'bob', 'bob-pw')
     const editor = await login(root, 'editor', 'editor-pw')
+    for (const [id, target, status] of [[sourceId, 'relative', 400], [sourceId, dir, 400], ['missing', path, 404]] as const) {
+      const invalid = await call(root, 'POST', `/bases/${baseId}/source-path`, { cookie: bob, body: { sourceId: id, path: target } })
+      expect(invalid.status, JSON.stringify(invalid.body)).toBe(status)
+    }
     expect((await change(editor)).status).toBe(403)
     expect(writes).not.toHaveBeenCalled()
     const allowed = await change(bob)

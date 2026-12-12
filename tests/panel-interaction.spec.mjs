@@ -205,6 +205,35 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toContain('sharePointSyncFailed')
   })
 
+  it.each(['bound', 'upload', 'graph'])('offers file source editing beyond the header list (%s)', async kind => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const files = Array.from({ length: 5 }, (_, i) => ({
+      id: 'f' + i, baseId: 'b', title: 'File' + i, sourceType: 'file', status: 'completed',
+      sourcePath: i === 4 && kind === 'upload' ? undefined : '/docs/' + i,
+    }))
+    const sourceInfo = files.slice(0, 4).map(file => ({ sourceId: file.id, kind: 'file', text: file.title, sourcePath: file.sourcePath }))
+    Object.assign(page.window.panelApi, {
+      listBases: async () => [{ id: 'b', name: 'Docs', documentCount: 5, charCount: 0, sourceInfo,
+        config: kind === 'graph' ? { sharepoint: { target: 'drive' } } : {} }],
+      listDocuments: async () => files, stats: async () => ({}), getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    const row = () => doc.querySelector('[aria-label="File4"]')?.closest('.kb-row')
+    await vi.waitFor(() => expect(row()).toBeTruthy())
+    row().dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true }))
+    const menu = () => [...doc.querySelectorAll('button.kb-menuitem')]
+    await vi.waitFor(() => expect(menu().length).toBeGreaterThan(0))
+    const entry = menu().find(el => ['fileBind', 'sourcePathEdit'].includes(el.textContent))
+    if (kind === 'graph') { expect(entry).toBeUndefined(); return }
+    expect(entry?.textContent).toBe(kind === 'bound' ? 'sourcePathEdit' : 'fileBind')
+    entry.click()
+    await vi.waitFor(() => expect(doc.querySelector('[role="dialog"][aria-label="sourcePathEdit"] input')?.value)
+      .toBe(kind === 'bound' ? '/docs/4' : ''))
+  })
+
   it('explains the missing read grant without opening the workspace for a sync-only user', async () => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())

@@ -2286,7 +2286,8 @@ shows a back button.
 
 The row menu offers view source, view chunks, cancel while processing,
 reindex, reparse, rechunk when structured processing exists, refresh for URL
-documents, bind or edit source path for top-level items, sync interval choices
+documents, bind or edit the source path for top-level files and folders outside Graph,
+sync interval choices
 for path-bound directories, and delete. Deleting a non-empty directory opens a
 cascade confirmation that shows the impact counts.
 

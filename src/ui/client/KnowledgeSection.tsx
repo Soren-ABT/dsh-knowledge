@@ -1448,7 +1448,7 @@ function KnowledgeWorkspace(props: {
   const ownsBase = (base: BaseSummary): boolean => !!auth.user && !base.config?.shared && base.config?.ownerId === auth.user.id
   const canUpload = !processingPaused && selectedBase?.canUploadFiles === true
   const canImportPath = !processingPaused && selectedBase?.canImportPath === true
-  const canBindPath = canManage && (auth.mode !== 'ad' || canSync)
+  const canBindPath = canManage && !selectedBase?.config?.sharepoint && (auth.mode !== 'ad' || canSync)
   const canRescan = !processingPaused && canSync && (selectedBase?.canImportPath ?? canManage)
   const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
   useEffect(() => {
@@ -1603,6 +1603,15 @@ function KnowledgeWorkspace(props: {
   ].filter(item => item.key === 'dir' && folder ? false : item.key === 'path' ? canImportPath : canUpload && (item.key === 'file' || canManage))
 
   const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
+    const bindSource: MenuEntry[] = []
+    if (canBindPath && !processingPaused && !doc.parentDirectoryId && (doc.sourceType === 'directory' || doc.sourceType === 'file')) {
+      const kind = doc.sourceType
+      bindSource.push({
+        key: 'bind-source',
+        label: t(doc.sourcePath || doc.sourceBound ? 'sourcePathEdit' : kind === 'directory' ? 'directoryBind' : 'fileBind'),
+        onSelect: () => promptForSourcePath({ sourceId: doc.id, kind, text: doc.title, sourcePath: doc.sourcePath }),
+      })
+    }
     if (doc.sourceType === 'directory') {
       // Cherry's directory row menu: drill into it, reindex its subtree,
       // delete it (Cherry also shows view-chunks on a completed directory;
@@ -1610,8 +1619,7 @@ function KnowledgeWorkspace(props: {
       const entries: MenuEntry[] = [
         { key: 'open', label: t('openFolder'), icon: <IconFolderOpen size={14} />, onSelect: () => drillIntoDirectory(doc.id) },
         { key: 'reindex', label: t(doc.sourcePath === undefined && !doc.sourceBound ? 'reindexButton' : 'directoryRescan'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
-        ...(doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(doc.sourcePath === undefined ? 'directoryBind' : 'sourcePathEdit'),
-          onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath }) }] : []),
+        ...bindSource,
         ...(doc.parentDirectoryId === undefined && (doc.sourcePath !== undefined || doc.sourceBound) ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
           key: `sync-${minutes}`, label: `${minutes === 0 ? t('directorySyncManual') : `${minutes} ${t('directorySyncMinutes')}`}${(doc.syncIntervalMinutes ?? 0) === minutes ? ' ✓' : ''}`,
           onSelect: () => setSyncInterval(doc.id, minutes),
@@ -1622,12 +1630,12 @@ function KnowledgeWorkspace(props: {
       const bound = doc.sourcePath !== undefined || doc.sourceBound === true
       return entries.filter(entry => {
         if (entry.key === 'open') return true
-        if (entry.key === 'bind-source') return canBindPath && !processingPaused
         if (entry.key === 'reindex') return bound ? canRescan : !processingPaused && canManage
         return canManage
       })
     }
     const entries: MenuEntry[] = [
+      ...bindSource,
       { key: 'preview', label: t('viewSource'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'preview') },
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
       ...(doc.status === 'processing' || doc.status === 'pending' || optimisticProcessing.has(doc.id)
