@@ -104,6 +104,21 @@ async function mountService(): Promise<KnowledgeServiceType> {
 }
 
 describe('embedding hash reuse (Cherry decision A4)', () => {
+  it('explains a parked main-only query without diagnosing the CPU model cache', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'parked' })
+    await service.addTextDocument({ baseId: base.id, title: 'sample', content: 'matched' })
+    const warnings: string[] = []
+    const engine = new KnowledgeSearch(() => (service as unknown as { store: Store }).store,
+      id => ({ ...service.getConfigFor(id), embeddingProvider: 'local' }), message => warnings.push(message),
+      () => ({ identity: 'accelerator', settings: '', unchanged: () => true, embed: async () => [] }))
+    vi.mocked(embedTexts).mockRejectedValueOnce(Object.assign(new Error('parked'), { code: 'main_gpu_parked' }))
+    const result = await engine.search({ baseId: base.id, query: 'matched', mode: 'hybrid' })
+    expect(result.hits).toHaveLength(1)
+    expect(warnings.join(' ')).toContain('main GPU to resume')
+    expect(warnings.join(' ')).not.toMatch(/download|restart/i)
+  })
+
   it.each([false, true])('rejects a replacement encoder after grouping, including cached queries (%s)', async cached => {
     const service = await mountService()
     const bases = await Promise.all(['one', 'two'].map(name => service.createBase({ name })))

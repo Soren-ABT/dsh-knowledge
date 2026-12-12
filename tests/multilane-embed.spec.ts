@@ -979,7 +979,7 @@ echo "${id}, 8192"
       env: { FAKE_EMBED_HOLD_DEVICE: 'main' }, mainGpuMinFreeMiB: 0, timeoutMs: 10_000,
     })
     pool.preemptForInteractive()
-    await expect(pool.embed(['cold'], 'query')).rejects.toThrow(/parked/)
+    await expect(pool.embed(['cold'], 'query')).rejects.toMatchObject({ code: 'main_gpu_parked' })
     pool.resumeAfterInteractive()
     const query = pool.embed(['__hold__ query'], 'query')
     const failed = expect(query).rejects.toThrow(/parked/)

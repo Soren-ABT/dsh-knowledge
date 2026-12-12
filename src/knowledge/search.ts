@@ -525,9 +525,11 @@ export class KnowledgeSearch {
     } catch (error) {
       throwIfAborted(signal)
       if (config.embeddingProvider === 'local') {
-        const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
-        const onDisk = await isLocalModelDownloaded(model).catch(() => false)
-        this.warn(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))
+        // Preparation already selected an encoder. Its worker may use
+        // OpenVINO or CUDA, independent of the CPU model cache.
+        this.warn(retrievalErrorCode(error) === 'main_gpu_parked'
+          ? 'Query embedding is paused. Wait for the main GPU to resume or enable another embedding lane.'
+          : `Local query embedding failed (${safeErrorMessage(error)}). Check the selected runtime and worker status.`)
         return undefined
       }
       this.warn(`embedding failed: ${safeErrorMessage(error)}`)

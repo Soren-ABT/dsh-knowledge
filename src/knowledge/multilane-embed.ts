@@ -153,6 +153,10 @@ export interface MultiLaneStatus {
   readonly throughput: number
 }
 
+function parkedQueryError() {
+  return Object.assign(new Error('Query embedding unavailable while the main GPU is parked'), { code: 'main_gpu_parked' })
+}
+
 const CUDA_BATCH_DEFAULT = 32
 
 /** CUDA is enabled only by a trusted deployment environment at startup.
@@ -867,7 +871,7 @@ export class MultiLaneEmbedder {
     signal?.throwIfAborted()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (texts.length === 0) return []
-    if (priority === 'query' && this.queryBlockedByMainHold()) throw new Error('Query embedding unavailable while the main GPU is parked')
+    if (priority === 'query' && this.queryBlockedByMainHold()) throw parkedQueryError()
     // A query budget starts before initial model load and calibration.
     if (priority === 'query') signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(300_000)])
     if (!this.initialized) await this.awaitStartup(priority, signal)
@@ -1538,7 +1542,7 @@ export class MultiLaneEmbedder {
    */
   private notify(): void {
     if (this.queryQueue.length && this.queryBlockedByMainHold()) {
-      const error = new Error('Query embedding unavailable while the main GPU is parked')
+      const error = parkedQueryError()
       for (const job of this.queryQueue.splice(0)) this.fail(job.call, error)
     }
     const waiters = this.waiters.splice(0)

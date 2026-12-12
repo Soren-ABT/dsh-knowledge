@@ -759,6 +759,11 @@ page comments in source files remain ordinary content.
 | `GET /knowledge/import-directory/:jobId` | One import job record. |
 | `GET /knowledge/reindex/:jobId` | One reindex job record. |
 
+`cancelCleanupPending: true` means the job has been told to stop and the
+checkpoint removal is unconfirmed. A failed cleanup sets `partial: true`.
+Retry cancellation before restarting, even if `done` and `cancelled` are true.
+The service tries to disable replay if it cannot remove the checkpoint.
+
 ETA uses completed outcomes per second, excluding time spent paused.
 `doneCount` includes imported, skipped and failed items, capped at the job
 total. The ETA is absent for a paused, finished or cancelled job and before
@@ -814,9 +819,15 @@ acknowledged state.
 
 | Route | Result |
 |---|---|
-| `GET /knowledge/processing` | Pause state and time, active job counts and per-worker backend, completion, pending and availability data. |
+| `GET /knowledge/processing` | Pause state and time, active job counts and embedding configuration. Multi-lane pools include per-worker backend, completion, pending and availability data. |
 | `POST /knowledge/processing/pause` | Returns `{paused: true, disposedEmbedder}` after local worker shutdown. |
 | `POST /knowledge/processing/resume` | Returns `{paused: false, embedderRestored}`. Workers load lazily. |
+
+`embedding.workers` reports whether the service holds an accelerator wrapper.
+It does not count live processes. A single iGPU or NPU wrapper has no lane
+breakdown. Standalone CPU ONNX can be active with `workers: false`. On pause,
+`disposedEmbedder` refers to the accelerator wrapper only. Pause also drains
+the standalone CPU worker and other managed local workers.
 
 All three routes require `settings`. Both POST requests require
 `x-dsh-knowledge-management: 1` in every authentication mode. While paused, new processing requests receive
