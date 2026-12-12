@@ -8,9 +8,12 @@ export function escapeHtml(value: string): string {
 }
 
 function emphasis(text: string): string {
+  // Require paired, inward-facing delimiters. Keep intraword asterisks
+  // and multiplication signs literal in both prose and table cells.
   return escapeHtml(text)
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
+    .replace(/(?<![\\*A-Za-z0-9])(\*{1,2})(?![\s*])([^*]+)(?<![\s\\])\1(?![*A-Za-z0-9])/gu,
+      (_, marks: string, body: string) => marks.length === 2 ? `<strong>${body}</strong>` : `<em>${body}</em>`)
+    .replace(/\\\*/g, '*')
 }
 
 /** Read a destination separately so markup never changes the target URL. */
@@ -116,7 +119,7 @@ export function renderMarkdown(text: string, inFence = false,
     if (/^>\s?/.test(line)) {
       const quoted: string[] = []
       while (index < lines.length && /^>\s?/.test(lines[index]!)) { quoted.push(lines[index]!.replace(/^>\s?/, '')); index += 1 }
-      push(`<blockquote style="margin:12px 0;padding:8px 14px;border-left:3px solid #ce9b13;background:#ce9b1310;color:#333">${quoted.map(q => `<p style="margin:4px 0">${inlineMarkdown(q)}</p>`).join('')}</blockquote>`, start, index)
+      push(`<blockquote style="margin:12px 0;padding:8px 14px;border-left:3px solid #ce9b13;background:#ce9b1310;color:inherit">${quoted.map(q => `<p style="margin:4px 0">${inlineMarkdown(q)}</p>`).join('')}</blockquote>`, start, index)
       continue
     }
     const header = line.includes('|') && index + 1 < lines.length ? cells(line) : undefined

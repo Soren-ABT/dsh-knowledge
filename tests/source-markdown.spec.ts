@@ -63,6 +63,7 @@ describe('source markdown rendering', () => {
   it('renders blockquotes and tables', () => {
     const quote = renderMarkdown('> quoted **text**')
     expect(quote[0]!.html).toContain('<blockquote')
+    expect(quote[0]!.html).toContain('color:inherit')
     expect(quote[0]!.html).toContain('<strong>text</strong>')
 
     const table = renderMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |')
@@ -75,6 +76,16 @@ describe('source markdown rendering', () => {
     expect(escapeHtml('<script>alert(1)</script>')).toBe('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(inlineMarkdown('[ok](https://example.com/a)')).toContain('href="https://example.com/a"')
     expect(inlineMarkdown('[bad](javascript:alert(1))')).not.toContain('href="javascript')
+  })
+
+  it('preserves arithmetic and escaped asterisks in paragraphs and table cells', () => {
+    const expression = 'Cost = 2 * 3 * 4 and 2*3*4'
+    expect(inlineMarkdown(expression)).toBe(expression)
+    expect(inlineMarkdown('\\*literal\\* and *emphasis*')).toBe('*literal* and <em>emphasis</em>')
+    expect(inlineMarkdown('** spaced **')).toBe('** spaced **')
+    const html = renderMarkdown('| Cost | Notes |\n| --- | --- |\n| ' + expression + ' | **total** |')[0]!.html
+    expect(html).toContain(expression)
+    expect(html).toContain('<strong>total</strong>')
   })
 
   it('keeps balanced parentheses and literal asterisks in link destinations', () => {
