@@ -355,6 +355,10 @@ interface PendingQuotaCredit {
   baselineIds?: string[]
 }
 
+// Preserve the distinction between an operator cancellation and the aborts
+// used for shutdown, deletion and temporary worker preemption.
+const userCancellation = new DOMException('Processing aborted by user', 'AbortError')
+
 interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
@@ -1861,6 +1865,10 @@ export class KnowledgeService extends Service {
         throw error
       }
     } catch (error) {
+      if (reserved && claimed && this.indexing.get(id)?.controller?.signal.reason === userCancellation) {
+        await this.settleCancellation(claimed)
+        return
+      }
       // A shutdown or delete can interrupt the wait itself. Never stamp a
       // terminal provider error over a recoverable generation in that case.
       if (this.deferredDocuments.has(id) || this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
@@ -3444,6 +3452,10 @@ export class KnowledgeService extends Service {
           ...(quota !== undefined ? { quota } : {}),
         }, taskController.signal)
       } catch (error) {
+        if (taskController.signal.reason === userCancellation) {
+          try { await this.settleCancellation(stored) } finally { this.indexing.delete(docId) }
+          return
+        }
         this.indexing.delete(docId)
         taskController.abort()
         if (this.shutdown.signal.aborted) return
@@ -5272,6 +5284,9 @@ export class KnowledgeService extends Service {
         if (path !== undefined) rebuilt.replacementPath = path
       }
       return await this.commitRebuiltDocument(document, rebuilt, signal, options.quota)
+    } catch (error) {
+      if (signal.reason === userCancellation) await this.settleCancellation(document)
+      throw error
     } finally {
       this.indexing.delete(id)
       this.processingProgress.delete(id)
@@ -6980,12 +6995,31 @@ export class KnowledgeService extends Service {
     return probeMineruLocal({ apiUrl: config.mineruLocalUrl ?? 'http://127.0.0.1:8000', apiKey: config.mineruLocalApiKey, tier: config.mineruTier, timeoutMs: 10_000 }, this.processingSignal)
   }
 
+  private async settleCancellation(doc: KnowledgeDocument): Promise<void> {
+    const store = this.requireStore()
+    await this.withBaseWriteLock(doc.baseId, async () => {
+      const live = store.getDocument(doc.id)
+      if (!live || live.createdAt !== doc.createdAt || live.baseId !== doc.baseId || !this.needsRecovery(store, live)) return
+      const staged = store.getStagedHeader(doc.id)
+      // Make the terminal decision durable before dropping any checkpoints.
+      // The saved original stays available for an explicit manual retry.
+      const { processingAccountId: _actor, reindexPrior: _prior, ...rest } = live
+      await store.putDocument({ ...rest, incomplete: false, errorCode: 'interrupted',
+        embeddingError: 'Processing cancelled. Reindex to resume.', updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) })
+      this.deferredDocuments.delete(doc.id)
+      if (staged) {
+        await store.discardStagedDocumentGeneration(doc.id)
+        if (staged.rawFilePath && staged.rawFilePath !== live.rawFilePath) await store.raw?.delete(staged.rawFilePath)
+      }
+    })
+  }
+
   cancelProcessing(id: string): { cancelled: boolean } {
     if (this.requireStore().getDocument(id) === undefined) throw new NotFoundError('document not found')
     const parsing = this.processingControllers.get(id)
     const indexing = this.indexing.get(id)?.controller
-    parsing?.abort()
-    indexing?.abort()
+    parsing?.abort(userCancellation)
+    indexing?.abort(userCancellation)
     return { cancelled: parsing !== undefined || indexing !== undefined }
   }
 
@@ -9126,6 +9160,9 @@ export class KnowledgeService extends Service {
       }
       await this.touchBase(input.baseId)
       return document
+    } catch (error) {
+      if (signal.reason === userCancellation) await this.settleCancellation(half)
+      throw error
     } finally {
       this.indexing.delete(half.id)
     }

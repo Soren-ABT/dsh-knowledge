@@ -421,6 +421,37 @@ describe('directory import resume', () => {
     expect(second.service.directoryImportStatus(jobId)?.errors).toEqual([])
   })
 
+  it.each(['file', 'text'])('keeps an explicitly cancelled staged %s import stopped on restart', async kind => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'cancel' })
+    const { store } = first.service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const content = 'Entry about the national park. '.repeat(500)
+    let id = ''
+    const commit = store.commitDocumentGeneration.bind(store)
+    vi.spyOn(store, 'commitDocumentGeneration').mockImplementationOnce(async (doc, chunks, options) => {
+      id = doc.id
+      expect(chunks.length).toBeGreaterThan(1)
+      await store.stageDocumentGeneration(doc, chunks.slice(0, 1))
+      expect(first.service.cancelProcessing(id)).toEqual({ cancelled: true })
+      await commit(doc, chunks, options)
+    })
+    if (kind === 'file') {
+      await first.service.addFileDocument({ baseId: base.id, fileName: 'park.md', contentBase64: Buffer.from(content).toString('base64') })
+    } else {
+      await expect(first.service.addTextDocument({ baseId: base.id, title: 'Park', content })).rejects.toThrow(/aborted/)
+    }
+    await first.service.waitForIdle()
+    expect(store.getDocument(id)).toMatchObject({ incomplete: false, errorCode: 'interrupted', chunkCount: 0 })
+    expect(store.getStagedHeader(id)).toBeUndefined()
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitForBootResumePass()
+    const reopened = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    expect(reopened.getDocument(id)).toMatchObject({ incomplete: false, errorCode: 'interrupted', chunkCount: 0 })
+    expect((await second.service.reindexDocument(id)).chunkCount).toBeGreaterThan(1)
+  })
+
   it.each(['grow', 'shrink'])('settles a %s reindex after an acknowledgement-only fault', async direction => {
     const first = await mountService()
     await waitForBootResumePass()
