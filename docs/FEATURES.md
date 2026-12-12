@@ -201,11 +201,11 @@ implements working-details collapse.
 
 | Process | Module | Started | Ended | Purpose |
 |---|---|---|---|---|
-| Local embed worker | `embed-process.mjs`, forked by `embed.ts` | First local embedding or download | Idle timeout release unloads models but keeps the process; teardown disposes | Local transformers.js embeddings and downloads. |
+| Local embed worker | `embed-process.mjs`, forked by `embed.ts` | First local embedding or download | Idle timeout unloads all resident models and keeps the process. Teardown stops it. | Local transformers.js embeddings and downloads. |
 | Query embed worker | `embed-process.mjs`, second child | First query embedding | Teardown; killed on a 180 s request timeout | Keeps interactive query embeddings out of the indexing queue. |
 | Local rerank worker | `rerank-process` child | First local rerank request | Idle timeout, crash, or teardown | ONNX cross-encoder scoring on CPU. |
 | PDF parse worker | `pdf-parse-worker.mjs` Worker thread | First PDF parse | Lazy disposal on teardown | off-main-thread `pdf-parse`. |
-| Ovis OCR worker | Managed Python `ovisocr3_pipeline` | First OCR request | Worker failure, timeout, pause, teardown or 30 seconds idle | Scanned-PDF OCR. A document error alone leaves the worker available. If a later memory check fails before OCR confirms a loaded model, the worker unloads. |
+| Ovis OCR worker | Managed Python `ovisocr3_pipeline` | First OCR request | Worker failure, timeout, pause, teardown or 30 seconds idle | Scanned-PDF OCR. Each managed scan holds a shared lock against removal across instances. A document error alone leaves the worker available. If a later memory check fails before OCR confirms a loaded model, the worker unloads. |
 | OCR3 installer commands | `ocr3-process.ts` | OCR install request | Command exit, cancel, or teardown | Runs uv, venv creation, dependency installation, the model installer, and the setup check in a detached process group. |
 | AD worker | `src/runtime/ad/check_access.py` | Each login group lookup and ACL probe batch | Per-call exit | LDAP group membership and SMB access checks. |
 | iGPU embed worker | `src/runtime/embed/ov_embed.py` | First nonempty embedding request when `localEmbeddingDevice: igpu` | Pause, failure or teardown | OpenVINO embeddings on `GPU.0`. |

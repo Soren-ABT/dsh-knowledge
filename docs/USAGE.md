@@ -703,6 +703,8 @@ The installer never overwrites or removes a legacy install. When a legacy instal
 
 The pinned download is about 1.7 GB. The installed footprint is larger because it includes a private Python environment and unpacked model files. The installer refuses unsafe roots: the filesystem root, a path too close to it, DSH home, the `storages` root, or any path overlapping the legacy install. Those failures use the code `invalid_root`.
 
+If removal returns `install_locked`, let active scans and installer tasks finish in all profiles sharing that installation, then retry. If the error persists, check the service account’s write access to the parent directory. Keep the adjacent `.ocr3.ocr3-lock.sqlite` file in place for the default managed root. SQLite releases the lock when the process exits.
+
 A managed install that is replaced by a different installation is refused with `foreign_root`. Removing a directory the plugin does not own is refused with `not_managed`. These are deliberate protections against deleting the library or another install.
 
 ### 4.6 Usage dashboard

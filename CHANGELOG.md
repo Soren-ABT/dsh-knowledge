@@ -10,8 +10,8 @@
 ### Reading and search
 
 - Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
-- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, comparisons and units. Leave ambiguous evidence unhighlighted.
-- Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking.
+- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, comparisons, mixed fractions and units. Leave ambiguous evidence unhighlighted.
+- Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking. Skip model startup for bases with no eligible passages.
 - Respect source permissions, omitted passages and document revisions across automatic retrieval, follow-up searches and neighboring passages. See the [search guide](docs/search-guide.md) for examples and limits.
 
 ### Import, OCR and acceleration
@@ -19,7 +19,7 @@
 - **Pause all** blocks new work across bases, lets admitted writes settle and releases local workers. The panel distinguishes stopping, failed shutdown and completed pause. **Retry stop** keeps admission closed. **Resume all** continues retained work.
 - Share embedding work across CPU, Intel GPU, Intel NPU and a qualified Blackwell GPU. The CUDA lane claims work after waking, yields to interactive work and coordinates memory use with OCR. See [performance measurements](docs/performance.md).
 - Bound concurrent parsing, source bytes and document work across imports and rebuilds. Publish complete document revisions in SQLite, checkpoint in the background and reuse compatible vectors during repair.
-- Preserve native PDF page numbers, recognize scanned pages in mixed PDFs and cache OCR by source and language. Retain accepted remote task IDs to avoid duplicate submissions.
+- Preserve native PDF page numbers, recognize scanned pages in mixed PDFs and cache OCR by source and language. Retain accepted remote task IDs to avoid duplicate submissions. Block removal of a managed OCR installation while another instance is scanning.
 - Keep folder structure during interrupted browser uploads. Show accepted, skipped and unsubmitted files separately. After a lost response, check the original [operation receipt](docs/it-runbook.md#operation-receipts).
 
 ### Recovery and administration
