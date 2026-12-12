@@ -42,6 +42,16 @@ export function normalizeCitationGlyphs(text: string): string {
   return separated.replace(/[^¹²³⁰-₟]+/gu, run => run.normalize('NFKC'))
 }
 
+// Boundary tests care whether a sign is present. The quote comparison
+// still distinguishes the actual glyphs in the source.
+function boundarySigns(value: string): string {
+  return value.replace(/[\p{Pd}−]/gu, '-').replace(/∓/gu, '±')
+}
+
+function boundaryText(value: string): string {
+  return boundarySigns(value.normalize('NFKC'))
+}
+
 // Look for a numeric operator first. A compound unit can occupy many OCR
 // boxes, so a quote may stop well before the sign (5 mg/kg/day ± 1 mg/kg/day).
 // Keep the scan bounded and preserve original offsets for the viewer.
@@ -49,10 +59,10 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
   const tail = source.slice(right, right + 96)
   if (!/[±∓+/⁄∕−\p{Pd}~∼.to\p{Sc}]$/iu.test(source.slice(Math.max(0, left - 2), left).normalize('NFKC'))
     && !/[±∓+−\p{Pd}~∼.～…]|to/iu.test(tail)) return false
-  const compact = (s: string) => normalizeCitationGlyphs(s).replace(/\s/g, '')
+  const compact = (s: string) => boundarySigns(normalizeCitationGlyphs(s)).replace(/\s/g, '')
   const prefix = compact(source.slice(Math.max(0, left - 96), left))
   const value = prefix + compact(tail)
-  const operators = /(?:±|∓|\+[/⁄∕][−-]|[−-][/⁄∕]\+|[\p{Pd}−~∼]|\.{2,3}|to)[+−-]?\p{Sc}?(?=[.,]?\p{N})/giu
+  const operators = /(?:±|\+[/⁄∕]-|-[/⁄∕]\+|[~∼-]|\.{2,3}|to)[+±-]?\p{Sc}?(?=[.,]?\p{N})/giu
   for (const sign of value.matchAll(operators)) {
     if (sign.index! + sign[0].length < prefix.length) continue
     // Keep unit products, divisions and powers together. Allow handwritten
@@ -70,7 +80,7 @@ function splitsUnit(source: string, left: number, right: number, before: string,
   if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
   if (!/[\p{L}\p{M}°/⁄∕·⋅×*^]$/u.test(before)) return false
   const insideToken = left === right && /^[\p{L}\p{M}\p{N}]/u.test(suffix)
-  const continuation = /^(?:[/⁄∕·⋅×*]\s*[\p{L}°(]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N}|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹])/u.test(suffix)
+  const continuation = /^(?:[/⁄∕·⋅×*]\s*[\p{L}°(]|(?:\^|\*\*)\s*[({]?\s*[+±\p{Pd}−]?\s*\p{N}|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹])/u.test(suffix)
   if (!insideToken && !continuation) return false
   return /\p{N}\s*[°\p{L}][\p{L}\p{M}°/⁄∕·⋅×*^]*$/u.test(source.slice(Math.max(0, left - 96), left))
 }
@@ -82,17 +92,17 @@ export function splitsNumber(source: string, at: number): boolean {
   let left = at, right = at
   while (left && /\s/u.test(source[left - 1]!)) left--
   while (right < source.length && /\s/u.test(source[right]!)) right++
-  const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
+  const before = boundaryText(source.slice(Math.max(0, left - 4), left))
   const suffix = source.slice(right, right + 24)
   // Inspect raised and lowered signs before NFKC makes them ordinary signs.
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true
-  const after = suffix.normalize('NFKC')
+  const after = boundaryText(suffix)
   // Parentheses can mark negative amounts. Comparisons and unit signs
   // change the meaning even when a PDF puts them in separate text runs.
   // Unicode has several families of comparison, equality and approximation
   // operators. NFKC leaves both single-bar and double-bar variants intact.
-  if (/[!<>=~(∼-≿⩦-⪯]$/u.test(before) && /^(?:[+±∓−-]|\p{Sc}|(?:[.,]\s*)?\p{N}|[=<>∼-≿⩦-⪯])/u.test(after)) return true
+  if (/[!<>=~(∼-≿⩦-⪯]$/u.test(before) && /^(?:[+±-]|\p{Sc}|(?:[.,]\s*)?\p{N}|[=<>∼-≿⩦-⪯])/u.test(after)) return true
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^\)/u.test(after)) return true
   // A mixed fraction can span distinct words, lines or PDF runs.
   if (/\p{N}$/u.test(before) && /^\p{N}+\s*[/⁄∕]\s*\p{N}/u.test(after)) return true
@@ -106,44 +116,44 @@ export function splitsNumber(source: string, at: number): boolean {
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
   // Some ledgers put the debit sign after the amount. A multiplication
   // by a power of ten is also part of the value, even in separate runs.
-  if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[-−](?=$|[\s.,;:)\]])/u.test(after)) return true
-  const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u
+  if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[+±-](?=$|[\s.,;:)\]])/u.test(after)) return true
+  const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+±-]?\s*\p{N})/u
   // Check both boundaries, including a quote that starts at the sign.
   if (splitsQuantity(source, left, right)) return true
-  if (/\p{N}$/u.test(before) && /^[×·⋅•xX*]/u.test(suffix) && scale.test(suffix.slice(1).trimStart())) return true
-  if (/[×·⋅•xX*]$/u.test(before) && scale.test(suffix)
+  if (/\p{N}$/u.test(before) && /^[×·⋅•xX*]/u.test(suffix) && scale.test(boundarySigns(suffix.slice(1).trimStart()))) return true
+  if (/[×·⋅•xX*]$/u.test(before) && scale.test(boundarySigns(suffix))
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
   // Keep a scientific or caret exponent attached even across PDF runs.
-  if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)) return true
-  if (/(?:[Ee^]|\*\*)$/u.test(before) && /^(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)
+  if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+±-]\s*)?\p{N}/u.test(after)) return true
+  if (/(?:[Ee^]|\*\*)$/u.test(before) && /^(?:[({]\s*)?(?:[+±-]\s*)?\p{N}/u.test(after)
     && /\p{N}$/u.test(source.slice(0, left - (before.endsWith('**') ? 2 : 1)).trimEnd())) return true
   // TeX can wrap the exponent in braces. A quote must include the
   // base and closing delimiter even when individual runs are spaced apart.
-  if (before.endsWith('{') && /^(?:[+−-]\s*)?\p{N}/u.test(after)
+  if (before.endsWith('{') && /^(?:[+±-]\s*)?\p{N}/u.test(after)
     && /(?:\^|\*\*)$/u.test(source.slice(0, left - 1).trimEnd())) return true
   if (/\p{N}$/u.test(before) && after.startsWith('}')
-    && /(?:\^|\*\*)\s*\{\s*(?:[+−-]\s*)?[\p{N}.,]+$/u.test(source.slice(Math.max(0, left - 64), left))) return true
+    && /(?:\^|\*\*)\s*\{\s*(?:[+±-]\s*)?[\p{N}.,]+$/u.test(boundaryText(source.slice(Math.max(0, left - 64), left)))) return true
   // The separator and the following digits can occupy separate boxes.
   if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)) {
-    const prefix = source.slice(Math.max(0, left - 32), left - 1).normalize('NFKC')
-    if (left === right || !prefix || /\s$/u.test(prefix) || /[\p{N}+±−\p{Sc}-]$/u.test(prefix.trimEnd())) return true
+    const prefix = boundaryText(source.slice(Math.max(0, left - 32), left - 1))
+    if (left === right || !prefix || /\s$/u.test(prefix) || /[\p{N}+±\p{Sc}-]$/u.test(prefix.trimEnd())) return true
   }
-  if (/^[.,]/u.test(after) && /[+±−\p{Sc}-]$/u.test(before)
+  if (/^[.,]/u.test(after) && /[+±\p{Sc}-]$/u.test(before)
     && /^\p{N}/u.test(source.slice(right + 1, right + 32).trimStart().normalize('NFKC'))) return true
   if (/\p{N}$/u.test(before) && /^[.,]/.test(after)
     && /^\p{N}/u.test(source.slice(right + 1, right + 32).trimStart().normalize('NFKC'))) return true
   if (/^\p{N}/u.test(after)) {
-    if (/[+±−\p{Sc}-]$/u.test(before) || /\p{N}[.,]$/u.test(before)) return true
+    if (/[+±\p{Sc}-]$/u.test(before) || /\p{N}[.,]$/u.test(before)) return true
     if (left === right && /\p{N}$/u.test(before)) return true
   }
   if (/^[.,]\p{N}|^[%‰‱٪]/u.test(after) && /\p{N}$/u.test(before)) return true
   // A trailing currency belongs to this amount unless it prefixes the
   // next number. Match the OCR tokenizer's currency suffix rule.
-  if (/\p{N}$/u.test(before) && /^\p{Sc}(?![ \t]*(?:[+±−-][ \t]*)?(?:[.,][ \t]*)?\p{N})/u.test(after)) return true
+  if (/\p{N}$/u.test(before) && /^\p{Sc}(?![ \t]*(?:[+±-][ \t]*)?(?:[.,][ \t]*)?\p{N})/u.test(after)) return true
   // The minus, currency, decimal separator and digits may each be their
   // own run. Never detach a leading sign from a currency symbol.
-  return (/^\p{Sc}/u.test(after) && /[+±−-]$/u.test(before))
-    || (/^[+±−-]/u.test(after) && /\p{Sc}$/u.test(before))
+  return (/^\p{Sc}/u.test(after) && /[+±-]$/u.test(before))
+    || (/^[+±-]/u.test(after) && /\p{Sc}$/u.test(before))
 }
 
 export function completeCitationRange(source: string, start: number, end: number): boolean {

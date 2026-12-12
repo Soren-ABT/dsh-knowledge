@@ -164,6 +164,10 @@ describe('citation OCR boxes', () => {
     ['5 mg / kg ± 1 mg / kg', '± 1 mg / kg'], ['5 m/s² ± 1 m/s²', '5 m/s²'],
     ['5 W·m⁻² ± 1 W·m⁻²', '1 W·m⁻²'], ['5 kg·m/s^2 +/- 1 kg·m/s^2', '5 kg·m/s^2'],
     ['5 kg·m/s^2 +/- 1 kg·m/s^2', '1 kg·m/s^2'], ['5 mg/kg/day – 10 mg/kg/day', '5 mg/kg/day'],
+    ...['∓', '±', '–', '—', '‒', '‑', '−', '﹣', '－', '+', '-'].flatMap(sign => [
+      ['Tolerance ' + sign + '5%', '5%'], [sign + '500', '500'], [sign + ' . 50', '. 50'],
+      [sign + ' € 5', '€ 5'], ['€ ' + sign + ' 5', sign + ' 5'], ['500' + sign, '500'],
+    ]),
     ['5 mWh', '5 mW'], ['5mWh', '5'], ['5 mg/kg', '5 mg'], ['5 mg / kg', '5 mg'],
     ['5 m²', '5 m'], ['5 m^2', '5 m'], ['5 °C', '5 °'],
     ['Power 5 MW', 'Power 5 mW'], ['Power 5 mW', 'Power 5 MW'],
