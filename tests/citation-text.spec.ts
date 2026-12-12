@@ -3,6 +3,20 @@ import { renderMarkdown } from '../src/ui/client/source-markdown.js'
 import { citationFormat, CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
+  it('keeps source offsets and line numbers through CR, LF and split CRLF', () => {
+    const source = 'first\rsecond\r\nthird\nfourth'
+    const index = new CitationLineIndex()
+    for (const [after, line] of [[6, 2], [14, 3], [20, 4]]) {
+      const part = citationTextWindow(source, 'r', 'mixed.txt', { after }, index)
+      expect(part).toMatchObject({ line, text: source.slice(after) })
+      expect(part.partialFirst).toBeUndefined()
+    }
+    const seam = 'x'.repeat(65535) + '\r\nsecond\rthird'
+    expect(index.at(seam, seam.length).line).toBe(3)
+    expect(index.at(seam, 65537).line).toBe(2)
+    expect(renderMarkdown('# First\r# Second').map(block => block.start)).toEqual([1, 2])
+  })
+
   it('distinguishes literal extraction from provider or file Markdown', () => {
     expect(citationFormat('a.pdf', 'builtin')).toBe('text')
     expect(citationFormat('a.md', 'builtin', 'application/pdf')).toBe('text')

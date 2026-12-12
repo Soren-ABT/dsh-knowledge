@@ -1,3 +1,4 @@
+import { lineBreaks } from './line-breaks.mjs'
 import { nextFence, type MarkdownFence } from './markdown-fence.js'
 import type { DocumentSourceSpan, ParsedDocument } from './processing-types.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
@@ -286,6 +287,27 @@ export function locateMappedText(source: string, chunk: string, quote: string | 
   return run && { start: run.from, end: run.to }
 }
 
+function isLineStart(source: string, at: number): boolean {
+  return !at || source[at - 1] === '\n' || (source[at - 1] === '\r' && source[at] !== '\n')
+}
+
+// Prefer a paragraph break, then a complete line, near the requested edge.
+function windowEdge(source: string, from: number, to: number, first: boolean): number | undefined {
+  let line: number | undefined
+  let paragraph: number | undefined
+  for (const match of source.slice(from, to).matchAll(lineBreaks)) {
+    const at = from + match.index!
+    const end = at + match[0].length
+    if (!isLineStart(source, end)) continue
+    if (line === undefined || !first) line = end
+    if (at > from && isLineStart(source, at)) {
+      if (first) return end
+      paragraph = end
+    }
+  }
+  return paragraph ?? line
+}
+
 interface LineState { line: number; fence?: MarkdownFence }
 
 /** Sparse prefix summaries keep both forward and backward scrolling linear.
@@ -298,11 +320,12 @@ export class CitationLineIndex {
       let { line, fence } = state
       // Each checkpoint covers [from, end). A delimiter starting exactly
       // at end belongs to the next window and is consumed there only once.
-      if (from < end && (!from || source[from - 1] === '\n')) fence = nextFence(source, from, fence)
-      const slice = source.slice(from, end)
-      for (let at = slice.indexOf('\n'); at !== -1; at = slice.indexOf('\n', at + 1)) {
+      if (from < end && isLineStart(source, from)) fence = nextFence(source, from, fence)
+      for (const match of source.slice(from, end).matchAll(lineBreaks)) {
+        const next = from + match.index! + match[0].length
+        if (!isLineStart(source, next)) continue // CRLF straddles the checkpoint
         line++
-        if (from + at + 1 < end) fence = nextFence(source, from + at + 1, fence)
+        if (next < end) fence = nextFence(source, next, fence)
       }
       return { line, fence }
     }
@@ -331,20 +354,14 @@ export function citationTextWindow(
   // Prefer paragraph/line boundaries. A request for the adjacent window
   // must still meet the previous one exactly, including CRLF and surrogate pairs.
   if (start > 0 && anchor.after === undefined) {
-    const prefix = source.slice(start, Math.min(end, start + WIDTH / 4))
-    const gap = prefix.indexOf('\n\n')
-    const line = gap < 0 ? prefix.indexOf('\n') : gap + 1
-    start = line < 0 ? snapSliceStart(source, start) : start + line + 1
+    start = windowEdge(source, start, Math.min(end, start + WIDTH / 4), true) ?? snapSliceStart(source, start)
   }
   if (end < total && anchor.before === undefined) {
-    const suffix = source.slice(end - WIDTH / 4, end)
-    const gap = suffix.lastIndexOf('\n\n')
-    const line = gap < 0 ? suffix.lastIndexOf('\n') : gap + 1
-    end = line < 0 ? citationSliceEnd(source, end) : end - suffix.length + line + 1
+    end = windowEdge(source, Math.max(start, end - WIDTH / 4), end, false) ?? citationSliceEnd(source, end)
   }
   const { line, fence } = index.at(source, start)
   return { text: source.slice(start, end), revision, title, total, start, end, line, ...(fence ? { inFence: true, fence } : {}),
-    ...(start > 0 && source[start - 1] !== '\n' ? { partialFirst: true } : {}),
-    ...(end < total && source[end - 1] !== '\n' && source[end] !== '\n' ? { partialLast: true } : {}),
+    ...(!isLineStart(source, start) ? { partialFirst: true } : {}),
+    ...(end < total && !isLineStart(source, end) && !isLineStart(source, end + 1) ? { partialLast: true } : {}),
     ...(anchor.focus ? { focus: anchor.focus } : {}) }
 }

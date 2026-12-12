@@ -1,13 +1,19 @@
-import { Capacity } from '../../knowledge/shared-work.js'
-import { citationFragmentIndex } from '../../knowledge/citations.js'
-import { checkSession, sessionChanged, watchSession } from './session-events.js'
 /**
  * Right-sidebar source viewer: a citation click opens the cited document,
  * scrolls to the passage and keeps the highlight attached to its source.
  * @module dsh-knowledge/client/source-viewer
  */
+
+import { Capacity } from '../../knowledge/shared-work.js'
+import { citationFragmentIndex } from '../../knowledge/citations.js'
+import { checkSession, sessionChanged, watchSession } from './session-events.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { renderMarkdown } from './source-markdown.js'
+import { quoteBefore } from './citation-quote.js'
+import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
+import { citationFormat, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
+import { lineBreaks } from '../../knowledge/line-breaks.mjs'
 
 const TAB_ID = 'dsh-knowledge-source'
 const ORIGINAL_TAB_ID = 'dsh-knowledge-original'
@@ -93,17 +99,11 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return body.value as T
 }
 
-import { renderMarkdown } from './source-markdown.js'
-import { quoteBefore } from './citation-quote.js'
-
 function applyCitationHint(url: URL, anchor: HTMLAnchorElement): void {
   if (url.searchParams.get('quote')?.trim() || url.searchParams.get('quoteHint')?.trim()) return
   const hint = quoteBefore(anchor)
   if (hint) url.searchParams.set('quoteHint', hint)
 }
-import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
-
-import { citationFormat, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
 
 /** Retain a small strip of rendered Markdown regardless of the source size. */
 const MAX_TEXT_WINDOWS = 5
@@ -112,7 +112,7 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
 }): React.ReactElement {
   const offsets = useMemo(() => {
     const offsets = [0]
-    for (let i = part.text.indexOf('\n'); i !== -1; i = part.text.indexOf('\n', i + 1)) offsets.push(i + 1)
+    for (const match of part.text.matchAll(lineBreaks)) offsets.push(match.index! + match[0].length)
     return offsets
   }, [part])
   const blocks = useMemo(() => {

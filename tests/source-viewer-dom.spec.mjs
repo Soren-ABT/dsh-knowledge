@@ -680,6 +680,17 @@ describe('continuous source viewer', () => {
     } finally { finish(); close() }
   })
 
+  it('shows both lines of a CR-only source and marks the second', async () => {
+    const text = 'first\rsecond'
+    const { window, doc, close } = browser(() => ({ start: 0, end: text.length, total: text.length, text,
+      revision: 'r', title: 'Report.txt', line: 1, focus: { start: 6, end: 12 } }))
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelector('mark')?.textContent).toBe('second'))
+      expect(doc.querySelector('[data-line-start="1"]').dataset.lineEnd).toBe('2')
+    } finally { close() }
+  })
+
   it('shows a source range next to the pointer on a long rendered code block', async () => {
     const text = ['```', ...Array(500).fill('example'), '```'].join('\n')
     const { window, doc, close } = browser(() => ({ start: 0, end: text.length, total: text.length, text,

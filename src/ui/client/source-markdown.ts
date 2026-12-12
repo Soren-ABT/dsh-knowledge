@@ -1,3 +1,4 @@
+import { lineBreaks } from '../../knowledge/line-breaks.mjs'
 import { nextFence, type MarkdownFence } from '../../knowledge/markdown-fence.js'
 
 /** Markdown rendering for the source viewer. Pure, no DOM or React imports. */
@@ -71,7 +72,7 @@ function cells(row: string): string[] {
 export function renderMarkdown(text: string, inFence = false,
   edges: { partialFirst?: boolean; partialLast?: boolean; fence?: MarkdownFence } = {}): MarkdownBlock[] {
   let fence = edges.fence ?? (inFence ? { marker: '`' as const, width: 3 } : undefined)
-  const lines = text.split(/\r?\n/)
+  const lines = text.split(lineBreaks)
   // A split physical line is literal source. Formatting an arbitrary suffix
   // could consume it as a fence delimiter and hide the cited passage.
   if (edges.partialFirst || edges.partialLast) {

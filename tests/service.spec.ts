@@ -1555,6 +1555,11 @@ describe('KnowledgeService', () => {
     expect(slice.truncated).toBe(true)
     expect(slice.totalChars).toBeGreaterThan(9)
 
+    const mixed = await service.addTextDocument({ baseId: base.id, title: 'mixed',
+      content: 'first\rsecond\r\nthird\nfourth' })
+    const lines = await service.grepDocument(mixed.id, '^(second|third|fourth)$')
+    expect(lines.matches.map(({ line, charStart, charEnd }) => [line, charStart, charEnd]))
+      .toEqual([[2, 6, 12], [3, 14, 19], [4, 20, 26]])
     const grep = await service.grepDocument(doc.id, 'the')
     expect(grep.totalMatches).toBe(2) // "the quick" + "the lazy"
     expect(grep.matches[0].line).toBe(1)
