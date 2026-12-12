@@ -282,10 +282,16 @@ class OvisWorker {
       new Set(rows.map(row => row.page)).size !== rows.length) {
       throw new Error('OCR returned incomplete or invalid page results')
     }
+    const native = rows.filter(row => row.method === 'native_pdf').length
+    const recognized = rows.filter(row => row.method === 'ovisocr3').length
+    const count = message.native_pages
+    if (count !== undefined && (!Number.isInteger(count) || count < native || count > rows.length - recognized)) {
+      throw new Error('OCR returned inconsistent native page counts')
+    }
     this.pending.delete(message.id)
-    if (message.native_pages !== undefined && message.native_pages < rows.length) this.allocation = 'resident'
-    else if (this.allocation === 'cold' && (message.native_pages !== rows.length ||
-      rows.some(row => row.method !== 'native_pdf'))) this.allocation = 'unknown'
+    // An incomplete legacy report cannot establish a resident GPU allocation.
+    if (recognized && count === native && native + recognized === rows.length) this.allocation = 'resident'
+    else if (this.allocation === 'cold' && (count !== rows.length || native !== rows.length)) this.allocation = 'unknown'
     pending.resolve({ pages: rows.map(row => ({ page: row.page!, text: row.text! })), reviewPages: [] })
   }
 

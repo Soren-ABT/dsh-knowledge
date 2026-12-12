@@ -215,6 +215,22 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     await expect(ocrPdfText(Buffer.from('mixed'), undefined, [{ text: 'watermark', scan: true }])).rejects.toMatchObject({ code: 'ocr_incomplete' })
   })
 
+  it.each([0, -1, 0.5, 2])('rejects inconsistent native counts (%s) and checks memory again', async native_pages => {
+    if (process.platform === 'win32') return
+    await fakeOvisInstall()
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '4096')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({
+      status: 'complete', pages: 1, native_pages,
+      page_results: [{ page: 1, text: 'native', method: 'native_pdf', finish_reason: 'stop' }],
+    }))
+    const probe = vi.spyOn(CudaDevice.prototype, 'freeMiB').mockResolvedValue(8192)
+    try {
+      await expect(ovisOcrPdfPages(Buffer.from('first'))).rejects.toMatchObject({ code: 'ocr_incomplete' })
+      probe.mockResolvedValue(3000)
+      await expect(ovisOcrPdfPages(Buffer.from('second'))).rejects.toMatchObject({ code: 'ocr_gpu_busy' })
+    } finally { probe.mockRestore() }
+  })
+
   it.each(['native', 'error', 'resident'])('checks the CUDA reserve after a %s response from a live child', async kind => {
     if (process.platform === 'win32') return
     await fakeOvisInstall()
