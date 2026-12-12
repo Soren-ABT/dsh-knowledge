@@ -66,7 +66,7 @@ function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunk
     }, doc, origin)
     if (!source) continue
     const range = 'readRange' in chunk ? chunk.readRange : undefined
-    const span = range && source.page !== undefined
+    const span = range
       ? '; span=' + range.start + '-' + range.end + (range.offset ? '; offset=' + range.offset : '') : ''
     citations.push(`[chunk ${chunk.index}${span}] [${source.label}](${source.href})`)
   }

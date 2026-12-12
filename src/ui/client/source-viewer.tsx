@@ -465,7 +465,9 @@ function TextDocument({ target, title, revision, reload }: {
       </header>
       {error && <p role="alert" className="kb-original-note">{error instanceof SupersededCitation ? t('viewerSuperseded') : error.message} {!(error instanceof SupersededCitation) && <button type="button" onClick={reload}>{t('viewerReload')}</button>}</p>}
       {first && first.total === 0 && <p>{t('viewerEmpty')}</p>}
-      {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">{t('viewerMissing')}</p>}
+      {first && first.total > 0 && (target.chunkId || target.quote) && !focus &&
+        (initial.current?.pageOffset === undefined || target.quote || target.excerpt) &&
+        <p className="kb-original-note">{t('viewerMissing')}</p>}
       {first && first.total > 0 && !target.chunkId && !target.quote && target.page !== undefined && initial.current?.pageOffset === undefined &&
         <p className="kb-original-note">{t('viewerMissingPage').replace('{page}', String(target.page + 1))}</p>}
       <div ref={scroller} onScroll={onTextScroll} role="region" aria-label={t('viewerText')} tabIndex={0}

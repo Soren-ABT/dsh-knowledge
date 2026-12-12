@@ -122,6 +122,16 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each([true, false])('only warns about missing text when an unquoted chunk failed to resolve (found %s)', async found => {
+    const { window, doc, close } = browser(() => ({ start: 0, end: 8, total: 8, text: 'evidence',
+      line: 1, title: 'Report', revision: 'projection', ...(found && { pageOffset: 0 }) }))
+    try {
+      window.show(false, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=rev-one')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('evidence'))
+      expect(doc.body.textContent.includes('The cited passage could not be located')).toBe(!found)
+    } finally { close() }
+  })
+
   it('forwards a Recall page identity to both the preview and the transcript', async () => {
     const requests = []
     const { window, doc, close } = browser(url => {

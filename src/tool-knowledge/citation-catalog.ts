@@ -59,10 +59,10 @@ export class CitationCatalog {
           this.crops.push({ ...this.sources[index]!, passage: content.slice(start, offset - 1), offset: Number(span[1]) })
         }
       }
-      if (this.read && (kind === 'knowledge_search' || kind === 'context') && target.processingRevision && target.pageIndex !== undefined) {
+      if (this.read && (kind === 'knowledge_search' || kind === 'context') && target.processingRevision) {
         noteEvidence(this.sources[index]!, content, offset, target.processingRevision, this.read)
       }
-      if (kind === 'knowledge_get_document' && bodyEnd >= 0 && this.read && target.processingRevision && target.pageIndex !== undefined) {
+      if (kind === 'knowledge_get_document' && bodyEnd >= 0 && this.read && target.processingRevision) {
         const source = this.sources[index]!
         const passage = source.passage ?? this.read(source.doc, source.chunk, target.processingRevision)
         if (passage) {
@@ -71,7 +71,7 @@ export class CitationCatalog {
           source.visible?.push(content.slice(0, bodyEnd).replace(/\s+/gu, ' '))
         }
       }
-      if (bodyStart && offset > bodyEnd && target.pageIndex !== undefined) {
+      if (bodyStart && offset > bodyEnd) {
         const span = /\[chunk \d+; span=(\d+)-(\d+)(?:; offset=(\d+))?\] $/.exec(content.slice(Math.max(0, offset - 70), offset))
         if (span) {
           const start = bodyStart + Number(span[1]), end = bodyStart + Number(span[2])

@@ -80,6 +80,19 @@ describe('shared chat citations', () => {
     expect(footer.split('**Also retrieved**')[1]).toContain('Travel.pdf')
   })
 
+  it('anchors quotes from a page-free document in both search results and bounded reads', async () => {
+    const phrase = 'The clerk signed the receiving slip on Tuesday.'
+    const url = originalSourceUrl(origin, 'doc-0', undefined, 'passage-0', 'rev')!
+    expect(url).not.toContain('#page=')
+    const link = '[Manual.docx](' + url + ')'
+    const hit = '[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Manual.docx] ' + phrase + ' ' + link
+    const slice = '"Manual.docx" (4-60 of 80):\n' + phrase + '\n\nCite each passage with its supplied link.\n[chunk 0; span=0-' + phrase.length + '; offset=4] ' + link
+    for (const [kind, result] of [['knowledge_search', hit], ['knowledge_read_document', slice]] as const) {
+      const { streamed } = await run([question, ...read(4, kind, result)], '"' + phrase + '" (Manual.docx)', ['One ' + phrase])
+      expect(streamed.split('\n\n')[0]).toContain(url + '&excerpt=4-' + (4 + phrase.length))
+    }
+  })
+
   it('keeps existing links and code intact, and never invents a citation for unsupported text', async () => {
     const fact = 'Cedar clearance takes effect on May 16, 2026.'
     const row = '[source: demo; docId=doc-2; chunkId=passage-2; chunkIndex=0; title=Clearance.txt] ' + fact + ' ' + link(2)
