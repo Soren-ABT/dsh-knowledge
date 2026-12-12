@@ -172,6 +172,7 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
   await writeFile(users, JSON.stringify({
     users: {
       alice: { password: 'alice-pw', groups: ['KB-Readers', 'Engineering'], paths: ['Engineering', 'Engineering/pub.md'] },
+      editor: { password: 'editor-pw', groups: ['KB-Readers', 'KB-Settings'], paths: ['**'] },
       bob: { password: 'bob-pw', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
       carol: { password: 'carol-pw', groups: ['KB-Readers'], paths: ['**'] },
       operator: { password: 'operator-pw', groups: ['KB-Readers', 'KB-Sync'], paths: ['Engineering', 'Engineering/**'] },
@@ -181,7 +182,7 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
     },
   }))
   await writeFile(policy, JSON.stringify({
-    read: ['KB-Readers'], settings: ['KB-Admins'], sync: ['KB-Admins', 'KB-Sync'], models: ['KB-Admins', 'KB-Models'], policy: ['KB-Admins'],
+    read: ['KB-Readers'], settings: ['KB-Admins', 'KB-Settings'], sync: ['KB-Admins', 'KB-Sync'], models: ['KB-Admins', 'KB-Models'], policy: ['KB-Admins'],
   }))
   const service = await mountService({
     authMode: 'ad',
@@ -1149,6 +1150,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(load).toHaveBeenCalledWith(doc.baseId, id)
     expect(await internal.artifacts.getJob(doc.baseId, id)).toMatchObject({ updatedAt: 42, errorCode: 'submission_unknown' })
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
+  })
+
+  it.each(['startup', 'manual'])('resumes stored rechunk without granting the settings operator sync on %s', async mode => {
+    const { root, service, pubId } = await adFixture()
+    const cookie = await login(root, 'editor', 'editor-pw')
+    const internal = service as unknown as { store: Store; recoverStartupDocuments(ids: string[]): Promise<void>; importSnapshot(): Promise<unknown> }
+    const live = vi.spyOn(internal, 'importSnapshot')
+    const writes = vi.spyOn(internal.store, 'putDocument')
+    const retry = (body: object) => call(root, 'POST', `/documents/${pubId}/reindex`, { cookie, body })
+    expect((await retry({ mode: 'reparse' })).status).toBe(403)
+    expect((await retry({ mode: 'rechunk' })).status).toBe(200)
+    const marker = writes.mock.calls.map(([doc]) => doc).find(doc => doc.id === pubId && doc.incomplete)!
+    expect(marker).toMatchObject({ processingAccountId: 'editor', processingAsAdmin: true, processingRechunk: true })
+    await internal.store.putDocument(marker)
+    if (mode === 'manual') expect((await retry({})).status).toBe(200)
+    else await internal.recoverStartupDocuments([pubId])
+    expect(internal.store.getDocument(pubId)?.incomplete).toBeFalsy()
+    expect(internal.store.getDocument(pubId)?.processingRechunk).toBeUndefined()
+    expect(live).not.toHaveBeenCalled()
   })
 
   it.each(['startup', 'manual', 'bulk', 'damaged', 'base'])('recovers an administrator path import without a delegated localRoot on %s', async mode => {

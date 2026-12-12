@@ -55,7 +55,7 @@ For AD, start with the [configuration and policy examples](authentication.md). U
 | Permission | What it is for |
 | --- | --- |
 | `read` | Open permitted bases, run searches and read citations. A reader can create their own private base and upload to it. |
-| `sync` | Run authorized source imports and rescans. A delegated operator needs a mapped SMB source and access to its files. |
+| `sync` | Run authorized source imports and rescans. A delegated operator needs a mapped SMB source and access to its files. AD administrators also need `sync` to reindex live paths. A `settings` administrator with document access can use `mode: "rechunk"` to rebuild from saved text without rereading the source. |
 | `settings` | Manage service and base settings, sharing, limits, usage, and processing controls. Private-base ownership and source rules still apply. |
 | `models` | Use permitted model and processor operations. Some installation and infrastructure actions also require administrative or loopback access. |
 | `policy` | Inspect the configured role policy. IT changes mappings in the protected policy file. |

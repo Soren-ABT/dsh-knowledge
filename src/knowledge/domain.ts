@@ -210,6 +210,7 @@ const documentSchema = z.object({
   reindexPrior: z.enum(['empty', 'failed', 'indexed']).optional(),
   processingAccountId: z.string().optional(),
   processingAsAdmin: z.boolean().optional(),
+  processingRechunk: z.boolean().optional(),
   processingQuotaEnforced: z.boolean().optional(),
   embeddingError: z.string().optional(),
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),

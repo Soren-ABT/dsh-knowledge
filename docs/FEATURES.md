@@ -129,8 +129,10 @@ The path is shared by files, directories, URLs, and SharePoint items:
 1. Source bytes are obtained and hashed. Uploaded files are written to the raw
    store before parsing; URL documents keep a Markdown snapshot as their raw
    copy.
-2. A placeholder document row is persisted with `incomplete: true` (or the
-   existing row is reused for a reindex).
+2. An upload first persists a zero-chunk row pointing to its raw copy with
+   `incomplete` unset. Recovery recognizes this state before parsing. Once
+   extracted text is saved, `incomplete: true` identifies pending indexing.
+   A reindex marks the existing row while retaining its published generation.
 3. `extractDocumentText` runs the configured processor chain inside a
    processing-queue slot: MinerU local or cloud for PDFs when selected, then
    the built-in parser; artifacts are written. Every provider-supplied URL
@@ -188,8 +190,8 @@ The client bundle registers:
 | `sidebar.footer.action` | id `knowledge`, order 10 | `SidebarKnowledgeAction` button that opens the overlay. |
 | `shell.overlay` | id `knowledge`, order 10 | `KnowledgePanel` modal. |
 | `settings.section` | id `local-models`, order 60 | `LocalModelsSection`. |
-| `sidebarRightTabs` registration | tab id and kind `dsh-knowledge-source` | Declares the Source tab to the right sidebar. |
-| `sidebar.right.pane.tab` | key `dsh-knowledge-source` | `KnowledgeSource` citation viewer. |
+| `sidebarRightTabs` registration | `dsh-knowledge-original` and `dsh-knowledge-source` | Declares the Original and Source tabs. |
+| `sidebar.right.pane.tab` | `dsh-knowledge-original` and `dsh-knowledge-source` | `KnowledgeOriginal` handles citation clicks and `KnowledgeSource` renders extracted text. |
 
 A document-level click handler intercepts citation links. A `MutationObserver`
 adds a missing "original" link beside chunk links. A separate observer
@@ -1279,11 +1281,11 @@ A document-level `MutationObserver` scans for
 `↗ original` sibling when one is missing. It skips an existing sibling with the
 same resolved href, so a model that copied both links does not get a third.
 
-### 5.5 Sidebar Source viewer
+### 5.5 Sidebar citation viewer
 
 Both a PDF citation and its **↗ original** link open the continuous PDF
 reader at the cited passage. **Extracted text** opens the Markdown view.
-Non-PDF citations use that view directly. The reader checks same-origin
+Non-PDF citations open the same Original tab in text mode. The reader checks same-origin
 document links. `GET /knowledge/documents/:id/text-window` locates the
 requested chunk and optional quote. Repeated passages use the stored chunk
 order to disambiguate occurrences, including overlaps. If the location is
@@ -1327,7 +1329,8 @@ path and the same embeddings. Recognition can differ from the OvisOCR3 text that
 formed the chunk, so the note states that OCR word boxes are approximate. Without
 the `tesseract` binary, or when OCR cannot locate the quote, the viewer keeps the
 page image and explains that the quoted passage was not located, with a pointer to
-the Markdown Source tab.
+the Extracted text view.
+
 ### 5.7 Sidebar Original viewer
 
 The `↗ original` link opens `dsh-knowledge-original`. For a PDF, the tab renders
@@ -1371,7 +1374,7 @@ The citation experience is partly DOM-driven and depends on host contracts:
 | Dependency | Used for | If it changes |
 |---|---|---|
 | Anchor href contains `/knowledge/documents/` and `chunk=` | Citation chip styling, click interception, original-link injection | Links render as ordinary Markdown links; the sidebar viewer does not open, but the destination still works. |
-| `sidebarRight`, `sidebarRightTabs`, and `slots` services | Source tab registration | The viewer falls back to `window.open` on click if `openTab` throws; with no tab service the pane is absent. |
+| `sidebarRight`, `sidebarRightTabs`, and `slots` services | Original and Source tab registration | The viewer falls back to `window.open` on click if `openTab` throws; with no tab service the pane is absent. |
 | `tab.navigation.params.href` | Target document and chunk | The viewer reports "This citation is not a document source." |
 | `data-chat-flow-kind`, `data-variant="think"`, `data-tool`, `data-disclosure-header`, `data-chat-turn`, `data-conversation-session` | Working-details collapse and per-conversation override | Unknown DOM produces no matches; the feature degrades to doing nothing. |
 | `data-kb-popup` | Popover outside-click handling | Outside-click dismissal for menus and history popovers stops working. |
@@ -1788,7 +1791,7 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
 | `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` returns `conflicts`, `clean` or `added`. If a later file fails, `partial` includes the accepted prefix, `uncertainFile` and the count `unattempted`. Check the list before retrying. The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | Requires access to every source document. Copies files, folder structure and citation artifacts. The new base retains ownership, sharing and SMB/Graph policy. Incomplete restores fail. |
-| `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?}` | `{jobId, total, documentTotal}`. Background reindex job. |
+| `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?}` | `{jobId, total, documentTotal}`. An AD administrator also needs `sync` when the job reads live paths. |
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
 | `POST /knowledge/bases/:id/import-directory-tree` | `sync` | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
 | `POST /knowledge/bases/:id/import-path` | `sync` | `{path}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
@@ -1805,8 +1808,8 @@ never as filesystem paths.
 | `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. Updates indexed context and enabled embeddings while retaining chunk IDs. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | query `recursive=true` or body `{recursive}` | `{deleted: true}`. Non-empty directory requires the flag. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. |
-| `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. |
-| `POST /knowledge/documents/:id/reindex` | `settings` | `{mode?: 'reparse' or 'rechunk'}` | `ReindexDocumentResult`, with `sync` for a directory rescan. |
+| `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. Reading a live path in AD also requires `sync`. |
+| `POST /knowledge/documents/:id/reindex` | `settings` | `{mode?: 'reparse' or 'rechunk'}` | `ReindexDocumentResult`, with `sync` for a directory rescan. Reading a live path in AD also requires `sync`. A stored-text rechunk preserves that mode across recovery. |
 | `POST /knowledge/documents/:id/cancel` | `settings` | none | `{cancelled: boolean}`. |
 | `GET /knowledge/documents/:id/chunks` | `read` + document access | query `limit` (1–500, default 500), `offset` (0–10,000,000), `includeEmbeddings` (default false, reduces maximum and default to 128 when true) | `KnowledgeChunk[]`. Invalid values answer 400. |
 | `GET /knowledge/documents/:id/evidence` | `read` + document access | query `revision?`, `pageIndex?`, `blockId?`, `blockOffset?`, `maxTokens?` (128 to 4096) | `DocumentEvidence`: blocks, assets, estimatedTokens, truncated, optional next cursor. `blockOffset` requires `blockId`. |
@@ -2064,7 +2067,7 @@ the user-text extraction, so an injection cannot trigger another retrieval.
   top-level knowledge page.
 - A Settings section "Local Models" hosts model downloads, OCR installation,
   Ollama, cache directory management, and custom rerankers.
-- A right-sidebar Source tab opens from citation links.
+- Citation links open the Original tab in the right sidebar, including text-only documents.
 - A document-level observer implements working-details collapse.
 
 ### 9.2 Panel layout
