@@ -69,7 +69,7 @@ export interface HttpFetchOptions {
 
 const sourceChecks = new AsyncLocalStorage<((signal?: AbortSignal) => Promise<void>) | undefined>()
 
-/** Only parser requests descended from a delegated source use this guard.
+/** Guard each parser request against pauses and delegated access changes.
  * Verification itself may need transport and must not recursively verify. */
 export function withSourceRequestGuard<T>(authorize: ((signal?: AbortSignal) => Promise<void>) | undefined, work: () => T): T {
   return authorize ? sourceChecks.run(authorize, work) : work()

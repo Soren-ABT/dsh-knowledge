@@ -5614,7 +5614,7 @@ export class KnowledgeService extends Service {
     this.processingProgress.set(input.documentId, { stage: 'queued' })
     try {
       const { grant, ...file } = input
-      const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(grant?.authorize, async () => {
+      const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(attempt => this.beforeProviderSend(input.baseId, attempt ?? budget.signal, grant?.authorize), async () => {
         await grant?.authorize(budget.signal)
         return processDocumentFile({ ...file, config, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
           retryFallback: parse => this.withProcessorRetry(parse, budget.signal, input.documentId),
@@ -9658,7 +9658,17 @@ export class KnowledgeService extends Service {
       : embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
   }
 
-  /** Embed one batch through the configured provider (empty input → empty output). */
+  /** One logical call can involve several HTTP attempts, including legacy
+   * single-prompt fallback. Check admission at each send, including when an
+   * authorization check itself straddles a pause. */
+  private async beforeProviderSend(baseId: string | undefined, signal: AbortSignal, authorize?: SourceGrant['authorize']): Promise<void> {
+    do {
+      await this.processingGate.wait(baseId, signal)
+      if (authorize) await authorize(signal)
+      signal.throwIfAborted()
+    } while (this.processingGate.paused)
+  }
+
   private async embedTextsOnce(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal, beforeSend?: () => Promise<void>): Promise<number[][]> {
     if (texts.length === 0) return []
     const embed = (batch: readonly string[]): Promise<number[][]> => embedTexts(
@@ -9694,7 +9704,7 @@ export class KnowledgeService extends Service {
           if (authorize && config.embeddingProvider === 'local') await authorize(owner)
           owner.throwIfAborted()
           assertEncoder()
-          const result = await this.embedTextsOnce(config, texts, owner, authorize ? () => authorize(owner) : undefined)
+          const result = await this.embedTextsOnce(config, texts, owner, config.embeddingProvider === 'local' ? undefined : () => this.beforeProviderSend(undefined, owner, authorize))
           assertEncoder()
           return result
         }

@@ -448,6 +448,34 @@ describe('processing pause (service)', () => {
     expect(service.listDocuments(left.id)).toHaveLength(count)
   })
 
+  it.each(['legacy', 'retry'])('parks each Ollama %s attempt until resume', async mode => {
+    const service = await mountService()
+    const base = await service.createBase({ name: mode, config: { embeddingProvider: 'ollama', embeddingModel: 'fixture', embeddingBaseUrl: 'http://127.0.0.1:11434' } })
+    const started = latch(), reply = latch()
+    const calls: string[] = []
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      calls.push(new URL(String(url)).pathname)
+      if (calls.length === 1) {
+        started.resolve()
+        await reply.promise
+        if (mode === 'retry') throw new TypeError('connection closed')
+        return new Response('', { status: 404 })
+      }
+      return Response.json(mode === 'retry' ? { embeddings: [[0.6, 0.8]] } : { embedding: [0.6, 0.8] })
+    })
+    try {
+      const upload = service.addTextDocument({ baseId: base.id, title: 'remote', content: 'one request' })
+      await started.promise
+      await service.pauseAllProcessing()
+      reply.resolve()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(calls).toEqual(['/api/embed'])
+      await service.resumeAllProcessing()
+      expect((await upload).chunkCount).toBe(1)
+      expect(calls).toEqual(['/api/embed', mode === 'retry' ? '/api/embed' : '/api/embeddings'])
+    } finally { post.mockRestore() }
+  })
+
   it('holds an accepted remote embedding response without paying for a replay', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'remote', config: { embeddingProvider: 'openai', embeddingModel: 'fixture', embeddingBaseUrl: 'https://example.invalid' } })
