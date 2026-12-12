@@ -396,11 +396,17 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     [pageCount, pageWidth, ratios, fallbackRatio],
   )
   const layoutRef = useRef(layout)
+  // A narrower page strip can clamp scrollTop as soon as React replaces
+  // its spacers. Retain the last position observed with the old geometry.
+  const position = useRef({ top: 0, height: 0, width: 0 })
   const onScroll = useCallback((): void => {
     const container = scroller.current
     if (container === null) return
+    const width = container.clientWidth - 24
+    if (position.current.width && width !== position.current.width) return
     const top = container.scrollTop - 12 // strip padding
     const height = container.clientHeight
+    position.current = { top: top + 12, height, width }
     const current = layoutRef.current
     const range = visiblePages(current, top, height)
     setMounted(old => old.start === range.start && old.end === range.end ? old : range)
@@ -414,8 +420,9 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const container = scroller.current
     if (container === null || view === undefined) return
     const measure = (): void => {
-      setPageWidth(Math.max(0, container.clientWidth - 24))
-      if (pageWidth > 0) onScroll()
+      const measured = Math.max(0, container.clientWidth - 24)
+      setPageWidth(measured)
+      if (measured === pageWidth && pageWidth > 0) onScroll()
     }
     measure()
     if (typeof ResizeObserver === 'undefined') {
@@ -439,13 +446,15 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (container === null || view === undefined || pageWidth <= 0) return
     const previous = layoutRef.current
     layoutRef.current = layout
+    const saved = position.current
+    position.current = { ...saved, width: pageWidth }
     if (pendingScrollPage.current !== undefined) {
       pendingScrollPage.current = undefined
       toCitation()
     } else if (previous !== layout) {
-      const marker = container.clientHeight * 0.35 - 12
-      if (container.scrollTop > 0) {
-        container.scrollTop = restorePageMarker(previous, layout, container.scrollTop + marker) - marker
+      if (saved.top > 0) {
+        const marker = saved.top + saved.height * 0.35 - 12
+        container.scrollTop = restorePageMarker(previous, layout, marker) - container.clientHeight * 0.35 + 12
       }
       onScroll()
     }

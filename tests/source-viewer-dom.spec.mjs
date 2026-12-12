@@ -61,6 +61,29 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('preserves a late reading position when shrinking spacers clamps scrollTop', async () => {
+    const { window, doc, close } = browser(() => ({
+      kind: 'pdf', page: 81, pageCount: 90, width: 500, height: 690, revision: 'r1',
+      imageUrl: 'page-image', boxes: [{ x: .1, y: .42, w: .3, h: .03 }],
+    }))
+    try {
+      window.show()
+      await vi.waitFor(() => expect(doc.querySelector('[data-kb-page="81"]')).not.toBeNull())
+      const panel = doc.querySelector('.kb-original-scroll')
+      let top = panel.scrollTop
+      expect(top).toBeGreaterThan(50000)
+      Object.defineProperty(panel, 'scrollTop', {
+        get: () => Math.min(top, parseFloat(panel.firstElementChild.style.height) < 40000 ? 32000 : 64000),
+        set: value => { top = value },
+      })
+      Object.defineProperty(panel, 'clientWidth', { value: 274 })
+      window.dispatchEvent(new window.Event('resize'))
+      await vi.waitFor(() => expect(top).toBeLessThan(32000))
+      expect(doc.querySelector('.kb-original-bar').textContent).toContain('Page 82 of 90')
+      expect(doc.querySelector('[data-kb-page="81"]')).not.toBeNull()
+    } finally { close() }
+  })
+
   it('binds every visible page to the same revision and shows boxes only on a loaded cited image', async () => {
     let revision = 1
     const { window, doc, close } = browser(() => ({
