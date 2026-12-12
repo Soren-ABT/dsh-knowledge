@@ -123,6 +123,7 @@ async function main() {
     PATH: process.env.PATH ?? process.env.Path ?? '',
   }
   let child
+  let cleanupPending = false
   let output = ''
   try {
     // Let the official CLI create the built-in profile manifest and bundle
@@ -173,14 +174,20 @@ async function main() {
     child.stderr?.on('data', chunk => { output += chunk.toString() })
     child.once('error', error => { output += `\nspawn error: ${error.message}` })
     await waitForKnowledge(port, child, () => output)
+    cleanupPending = true
     await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
     await availableSmokePort(port)
+    cleanupPending = false
     console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
     const uninstall = await runSupervised(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'remove', 'dsh-knowledge'], {
       env,
       stdio: 'inherit',
       timeoutMs: Number(process.env.DSH_SMOKE_UNINSTALL_TIMEOUT_MS ?? UNINSTALL_TIMEOUT_MS),
     })
+    if (uninstall.cleanupFailed) {
+      cleanupPending = true
+      throw uninstall.error
+    }
     const profilePackagePath = join(profiles, 'web', 'package.json')
     const profilePackage = JSON.parse(await readFile(profilePackagePath, 'utf8'))
     const uninstallWarning = verifyUninstallOutcome(uninstall, profilePackage, {
@@ -196,10 +203,16 @@ async function main() {
     if (output !== '') console.error(`\n--- captured DSH output ---\n${output}`)
     throw error
   } finally {
-    if (child !== undefined && child.exitCode === null && child.signalCode == null) {
-      try { await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS) } catch (error) { console.error(error instanceof Error ? error.message : String(error)) }
+    try {
+      if (!cleanupPending && child !== undefined && child.exitCode === null && child.signalCode == null) {
+        cleanupPending = true
+        await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
+        cleanupPending = false
+      }
+    } finally {
+      if (cleanupPending) console.error(`Process cleanup unconfirmed. Preserved temporary profile at ${root}`)
+      else await rm(root, { recursive: true, force: true })
     }
-    await rm(root, { recursive: true, force: true })
   }
 }
 

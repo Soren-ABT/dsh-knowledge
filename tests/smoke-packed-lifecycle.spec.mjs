@@ -137,6 +137,26 @@ describe('packed smoke process lifecycle', () => {
     expect(() => verifyUninstallOutcome(outcome, removedManifest)).toThrow(failure)
   })
 
+  it('propagates a late group cleanup failure even when the launcher already exited', async () => {
+    vi.useFakeTimers()
+    try {
+      const child = new FakeChild()
+      const error = new Error('group still running')
+      const pending = runSupervised('dsh', [], {
+        timeoutMs: 25, spawnImpl: () => child,
+        terminateTree: async () => {
+          child.emit('exit', null, 'SIGTERM')
+          await new Promise(resolve => setTimeout(resolve, 10))
+          throw error
+        },
+      })
+      await vi.advanceTimersByTimeAsync(35)
+      const awaited = await pending
+      expect(awaited).toEqual({ kind: 'spawn_error', error, cleanupFailed: true })
+      expect(() => verifyUninstallOutcome(awaited, removedManifest)).toThrow(error)
+    } finally { vi.useRealTimers() }
+  })
+
   it('accepts a reclaimed timeout only when the manifest is clean', async () => {
     vi.useFakeTimers()
     try {
