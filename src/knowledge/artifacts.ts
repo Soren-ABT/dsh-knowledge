@@ -27,6 +27,8 @@ export interface ProcessingJobRecord {
   readonly documentId: string
   readonly sourceHash: string
   readonly fingerprint: string
+  /** Extraction identity, independent of local caption settings. */
+  readonly submissionFingerprint?: string
   readonly state: 'running' | 'completed' | 'failed' | 'canceled'
   readonly progress: ProcessingProgress
   readonly updatedAt: number

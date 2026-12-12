@@ -1523,6 +1523,9 @@ describe('local-path import source tracking', () => {
       await expect(sync()).rejects.toThrow()
       expect(remote).toHaveBeenCalledTimes(2)
       expect(remote.mock.calls[1]![3]?.resumeJobId).toBe('job-1')
+      expect(storeOf(service).listDocuments(baseId)).toMatchObject([{ sharePointWithheld: true }])
+      await expect(sync()).rejects.toMatchObject({ code: 'job_lost' })
+      expect(remote).toHaveBeenCalledTimes(2)
     } finally { remote.mockRestore(); await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 

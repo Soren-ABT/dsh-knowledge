@@ -14,15 +14,21 @@ export interface ProcessedFile {
   readonly processing: DocumentProcessingInfo
 }
 
+function extractionOptions(config: KnowledgeConfig) {
+  return {
+    version: 2, provider: config.documentProcessorProvider,
+    host: config.documentProcessorProvider === 'mineru-local' ? config.mineruLocalUrl : config.mineruApiHost,
+    tier: config.mineruTier ?? 'basic',
+  }
+}
+
 export function processorFingerprint(config: KnowledgeConfig): string {
   const configured = config.imageCaptionBaseUrl?.trim()
   const captionHost = config.imageCaptionProvider === 'off' ? config.imageCaptionBaseUrl
     : (configured || (config.imageCaptionProvider === 'ollama' ? 'http://127.0.0.1:11434' : config.embeddingBaseUrl))?.replace(/^([^?#]*?)\/+(?=[?#]|$)/, '$1')
   // Credentials are neither persisted nor used as an artifact identity.
   return hash(JSON.stringify({
-    version: 2, provider: config.documentProcessorProvider,
-    host: config.documentProcessorProvider === 'mineru-local' ? config.mineruLocalUrl : config.mineruApiHost,
-    tier: config.mineruTier ?? 'basic',
+    ...extractionOptions(config),
     caption: { provider: config.imageCaptionProvider, model: config.imageCaptionModel, host: captionHost },
   }))
 }
@@ -47,6 +53,7 @@ export function processorErrorMessage(error: unknown): string {
   const code = processorErrorCode(error)
   if (code === 'ocr_incomplete') return 'OCR did not process every required page; no partial text was indexed. Split the PDF or switch to MinerU, then rebuild.'
   if (['ocr_process_crash', 'ocr_timeout', 'ocr_failed'].includes(code)) return `Local OCR failed (${code}); the DSH host remains running. Check the OCR model installation or switch to MinerU, then rebuild.`
+  if (code === 'job_lost') return 'MinerU lost the accepted job. Check the processor before explicitly reparsing.'
   if (code === 'result_not_saved') return 'MinerU returned a result that could not be saved. Check artifact storage and result size before retrying.'
   if (code === 'submission_unknown') return 'MinerU may already have accepted this job. Check the processor before explicitly reparsing.'
   if (code === 'ocr_busy') return 'Local OCR queue is full; retry the document later.'
@@ -93,12 +100,17 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const pdf = extensionOf(input.fileName) === 'pdf'
   const remote = pdf && ['mineru', 'mineru-local'].includes(config.documentProcessorProvider ?? '')
   const saved = input.resume || remote ? await artifacts.getJob(baseId, documentId) : undefined
-  const pendingResult = !input.retrySubmission && saved?.sourceHash === sourceHash && saved.errorCode === 'result_not_saved'
-  if (pendingResult && (!saved.progress.jobId || saved.fingerprint !== fingerprint)) {
-    throw Object.assign(new Error('Check the existing MinerU result before explicitly reparsing.'), { code: 'result_not_saved' })
+  const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
+  const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
+  const accepted = remote && prior?.progress.jobId && (prior.state === 'running' || prior.errorCode === 'result_not_saved') ? prior : undefined
+  if (remote && prior && (prior.errorCode === 'job_lost' || prior.errorCode === 'submission_unknown')) {
+    throw Object.assign(new Error(processorErrorMessage({ code: prior.errorCode })), { code: prior.errorCode })
   }
-  const previous = input.resume || pendingResult || (!input.retrySubmission && saved?.state === 'running' && saved.progress.jobId) ? saved : undefined
-  const matching = previous?.sourceHash === sourceHash && previous.fingerprint === fingerprint ? previous : undefined
+  if (remote && ((prior?.errorCode === 'result_not_saved' && !accepted)
+    || (accepted && accepted.fingerprint !== fingerprint && accepted.submissionFingerprint !== submissionFingerprint))) {
+    throw Object.assign(new Error('Check the existing MinerU job or restore its original settings before explicitly reparsing.'), { code: 'result_not_saved' })
+  }
+  const matching = accepted ?? (input.resume && prior?.fingerprint === fingerprint ? prior : undefined)
   if (matching?.state === 'completed' && matching.artifact !== undefined) {
     const parsed = await artifacts.load(baseId, documentId, matching.artifact).catch(() => undefined)
     if (parsed?.sourceHash === sourceHash && parsed.optionsFingerprint === fingerprint &&
@@ -106,19 +118,21 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       return { text: parsed.text, parsed, processing: { ...matching.artifact, reused: true } }
     }
   }
-  if (!input.retrySubmission && saved?.sourceHash === sourceHash && saved.errorCode === 'submission_unknown') throw Object.assign(new Error('previous submission outcome is unknown; explicitly reparse to retry'), { code: 'submission_unknown' })
   if (matching !== undefined && (matching.startupAttempts ?? 0) >= 3) {
     await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
   }
   const resumeJobId = matching?.state !== 'completed' ? matching?.progress.jobId : undefined
   let job: ProcessingJobRecord = {
-    version: 1, baseId, documentId, sourceHash, fingerprint, state: 'running',
+    version: 1, baseId, documentId, sourceHash, fingerprint, submissionFingerprint, state: 'running',
     progress: { stage: 'checking', ...(resumeJobId === undefined ? {} : { jobId: resumeJobId }) }, updatedAt: Date.now(),
     startupAttempts: input.resume ? (matching?.startupAttempts ?? 0) + 1 : 0,
   }
   await artifacts.saveJob(job)
-  let receipt: (() => Promise<void>) | undefined
+  // Keep the source receipt through polling. A lost provider job must
+  // stay blocked even if the local document is later recreated with a new ID.
+  let receipt = resumeJobId && input.sourceIdentity
+    ? await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, true) : undefined
   const settleSubmission = async (): Promise<void> => {
     if (!receipt) return
     await receipt()
@@ -130,10 +144,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     job = { ...job, ...(retainedId ? { errorCode: undefined } : {}), progress: { ...value, ...(retainedId !== undefined ? { jobId: retainedId } : {}) }, updatedAt: Date.now() }
     // Keep the external id even after download/normalization stage events.
     const snapshot = job
-    progressWrite = progressWrite.then(async () => {
-      await artifacts.saveJob(snapshot)
-      if (snapshot.progress.jobId) await settleSubmission()
-    })
+    progressWrite = progressWrite.then(() => artifacts.saveJob(snapshot))
     void progressWrite.catch(() => {})
     input.onProgress?.(value)
   }

@@ -134,7 +134,7 @@ even if a later import creates a new document ID. Keep these receipts with
 the rest of the artifacts during backup and restore. A failed path upload
 remains visible with its original bytes and storage charge. Check the
 provider, then explicitly reparse that file if a retry is appropriate.
-MinerU may lose job IDs on restart; explicitly reparse after a `job_lost` error.
+MinerU may lose job IDs on restart. After `job_lost`, check the processor and explicitly reparse to authorize another submission. Routine sync keeps the same source on hold. A caption settings change can reuse an accepted extraction job. When changing the extraction service or tier, restore the previous settings to finish polling, or explicitly reparse after checking the prior job. To avoid another remote call, select built-in parsing.
 
 Artifacts live beside the chunk database in `knowledge-artifacts`. Live, staged,
 and recoverable job revisions are protected. Startup removes unreferenced

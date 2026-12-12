@@ -10623,7 +10623,7 @@ function autoBaseName(fileName?: string): string {
 }
 
 function requiresProcessorRecovery(error: unknown): boolean {
-  return ['submission_unknown', 'result_not_saved'].includes(processorErrorCode(error))
+  return ['submission_unknown', 'result_not_saved', 'job_lost'].includes(processorErrorCode(error))
 }
 
 function isTransientProcessingError(error: unknown): boolean {

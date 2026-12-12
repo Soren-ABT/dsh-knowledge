@@ -123,6 +123,37 @@ describe('bounded automatic startup recovery (#37)', () => {
     expect(parse).not.toHaveBeenCalled()
   })
 
+  it('polls an accepted local job after caption edits and keeps lost jobs on hold across document IDs', async () => {
+    const input = await interrupted(0)
+    const config = { ...input.config, documentProcessorProvider: 'mineru-local' as const, mineruLocalUrl: 'http://127.0.0.1' }
+    const args = { ...input, config, sourceIdentity: 'test-source' }
+    const shutdown = new AbortController()
+    const remote = vi.spyOn(await import('../src/knowledge/mineru-local.js'), 'extractWithMineruLocal')
+      .mockImplementationOnce(async (_bytes, _name, _settings, options) => {
+        await options?.beforeSubmit?.()
+        options?.onProgress?.({ stage: 'queued', jobId: 'pending' })
+        shutdown.abort()
+        throw new DOMException('stopped', 'AbortError')
+      })
+      .mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'job_lost' }))
+      .mockImplementationOnce(async (_bytes, _name, _settings, options) => {
+        await options?.beforeSubmit?.()
+        throw new Error('unexpected new submission')
+      })
+    try {
+      await expect(processDocumentFile({ ...args, signal: shutdown.signal, shutdown: shutdown.signal })).rejects.toThrow()
+      await expect(processDocumentFile({ ...args, config: { ...config, mineruLocalUrl: 'http://localhost:9000' } }))
+        .rejects.toMatchObject({ code: 'result_not_saved' })
+      expect(remote).toHaveBeenCalledOnce()
+      await expect(processDocumentFile({ ...args, config: { ...config, imageCaptionModel: 'new' } }))
+        .rejects.toMatchObject({ code: 'job_lost' })
+      expect(remote.mock.calls[1]![3]?.resumeJobId).toBe('pending')
+      await expect(processDocumentFile(args)).rejects.toMatchObject({ code: 'job_lost' })
+      expect(remote).toHaveBeenCalledTimes(2)
+      await expect(processDocumentFile({ ...args, documentId: 'new' })).rejects.toMatchObject({ code: 'submission_unknown' })
+    } finally { remote.mockRestore() }
+  })
+
   it('preserves a running remote job ID if recovery stops immediately after its first checkpoint', async () => {
     const input = await interrupted(0)
     const config = { ...input.config, documentProcessorProvider: 'mineru-local' } as KnowledgeConfig
