@@ -17,6 +17,8 @@
 
 ### Import, OCR and acceleration
 
+- Recheck available GPU memory after loading OpenVINO, and calibrate an INT8 fallback even after a delayed start. Skip the duplicate ONNX download on accelerator installations.
+- Allow a managed OCR installation beside an incomplete legacy installation. Display the final publishing step after cancellation closes.
 - **Pause all** blocks new work across bases, lets admitted writes settle and releases local workers. The panel distinguishes stopping, failed shutdown and completed pause. **Retry stop** keeps admission closed. **Resume all** continues retained work.
 - Share embedding work across CPU, Intel GPU, Intel NPU and a qualified Blackwell GPU. The CUDA lane claims work after waking, yields to interactive work and coordinates memory use with OCR. See [performance measurements](docs/performance.md).
 - Bound concurrent parsing, source bytes and document work across imports and rebuilds. Publish complete document revisions in SQLite, checkpoint in the background and reuse compatible vectors during repair.

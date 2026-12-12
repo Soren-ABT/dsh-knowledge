@@ -243,7 +243,7 @@ The banner disappears when every required step is ready. While steps are pending
 
 | Step | Emitted when | Ready state |
 | --- | --- | --- |
-| `embedding` | `embeddingProvider` is `local`. A blank model ID selects `onnx-community/Qwen3-Embedding-0.6B-ONNX`. | Local model files are downloaded and validated |
+| `embedding` | `embeddingProvider` is `local`. A blank model ID selects `onnx-community/Qwen3-Embedding-0.6B-ONNX`. | The selected accelerator files are verified, or the CPU model is downloaded and validated. An active OpenVINO configuration does not require a duplicate ONNX download. |
 | `rerank` | `rerankModel` starts with `local:` | The local reranker is ready |
 | `ocr` | Always | Managed or legacy OvisOCR3 is detected |
 

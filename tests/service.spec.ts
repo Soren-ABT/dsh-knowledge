@@ -1,5 +1,5 @@
 import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
-import { embeddingKey } from '../src/knowledge/embedding-runtime.js'
+import { embeddingKey, runtimeSettings } from '../src/knowledge/embedding-runtime.js'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -2661,6 +2661,22 @@ describe('KnowledgeService', () => {
     expect(install).not.toHaveBeenCalled()
     await expect(service.downloadOcr()).rejects.toMatchObject({ status: 409, code: 'ocr_managed' })
     await expect(service.deleteOcr()).rejects.toMatchObject({ status: 409, code: 'ocr_managed' })
+  })
+
+  it('uses the configured accelerator offline without requiring a second ONNX download', async () => {
+    const service = await mountService()
+    const config = { ...service.getConfig(), embeddingProvider: 'local' as const, embeddingModel: '', rerankModel: '' }
+    vi.spyOn(service, 'getConfig').mockReturnValue(config)
+    vi.spyOn(service, 'getOcrStatus').mockReturnValue({ status: 'ready', progress: 100, message: 'ready' })
+    const list = vi.spyOn(service, 'listLocalModels').mockRejectedValue(new Error('offline'))
+    const download = vi.spyOn(service, 'downloadLocalModel')
+    const unchanged = vi.fn(() => true)
+    Object.assign(service, { binding: { identity: 'fixture', settings: runtimeSettings(config), unchanged } })
+    expect(await service.ensureSetup()).toEqual({ started: [], ready: true })
+    expect(list).not.toHaveBeenCalled()
+    expect(download).not.toHaveBeenCalled()
+    unchanged.mockReturnValue(false)
+    expect((await service.setupStatus()).steps[0]).toMatchObject({ id: 'embedding', state: 'error' })
   })
 
   it('provisions the implicit embedding default and flags missing rerankers', async () => {

@@ -490,9 +490,9 @@ export interface SetupStep {
   readonly unregistered?: boolean
 }
 
-function setupModels(config: Pick<KnowledgeConfig, 'embeddingProvider' | 'embeddingModel' | 'rerankModel'>) {
+function setupModels(config: KnowledgeConfig, accelerator?: EmbeddingRuntime) {
   const wanted: { id: 'embedding' | 'rerank'; label: string; modelId: string; kind: LocalModelSummary['kind'] }[] = []
-  if (config.embeddingProvider === 'local') {
+  if (config.embeddingProvider === 'local' && !accelerator) {
     wanted.push({ id: 'embedding', label: 'Embedding model', modelId: config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL, kind: 'embedding' })
   }
   if (config.rerankModel.startsWith('local:')) {
@@ -1244,12 +1244,20 @@ export class KnowledgeService extends Service {
     }
   }
 
+  // Keep onboarding available even when the durable store failed to open.
+  private setupRequirements() {
+    const config = this.getConfig()
+    const accelerator = this.acceleratorFor(config)
+    return { accelerator, wanted: setupModels(config, accelerator) }
+  }
+
   /** Fresh installs should vectorize without a trip to Local Models. */
   private async autoProvisionLocalModels(): Promise<void> {
     try {
-      const config = this.getConfig()
+      const { wanted } = this.setupRequirements()
+      if (!wanted.length) return
       const models = await listLocalModels()
-      for (const { modelId: id, kind } of setupModels(config)) {
+      for (const { modelId: id, kind } of wanted) {
         const entry = models.find(model => model.id === id && model.kind === kind)
         if (entry === undefined || !needsDownload(entry)) continue
         this.ctx.logger.info(`knowledge: provisioning local model ${id}`)
@@ -7885,10 +7893,15 @@ export class KnowledgeService extends Service {
     // in the panel is reported, but keep onboarding usable when the durable
     // store itself failed to open — the HTTP route is how the panel explains
     // that failure.
-    const config = this.store === undefined ? this.baseConfig : this.getConfig()
-    const models = await this.listLocalModels()
+    const { accelerator, wanted } = this.setupRequirements()
+    const models = wanted.length ? await this.listLocalModels() : []
     const steps: SetupStep[] = []
-    for (const { id, label, modelId, kind } of setupModels(config)) {
+    if (accelerator) {
+      const ready = accelerator.unchanged()
+      steps.push({ id: 'embedding', label: 'Embedding model', state: ready ? 'ready' : 'error',
+        progress: ready ? 100 : 0, detail: ready ? 'Accelerator model files verified' : 'Accelerator files changed. Reopen the runtime.' })
+    }
+    for (const { id, label, modelId, kind } of wanted) {
       const model = models.find(entry => entry.id === modelId && entry.kind === kind)
       if (!model) {
         steps.push({ id, label, state: 'error', progress: 0, unregistered: true,
@@ -7926,11 +7939,11 @@ export class KnowledgeService extends Service {
    */
   async ensureSetup(): Promise<{ started: string[]; ready: boolean }> {
     this.assertProcessingActive()
-    const config = this.store === undefined ? this.baseConfig : this.getConfig()
-    const models = await this.listLocalModels()
+    const { wanted } = this.setupRequirements()
+    const models = wanted.length ? await this.listLocalModels() : []
     this.assertProcessingActive()
     const started: string[] = []
-    for (const { id: kind, modelId: id, kind: type } of setupModels(config)) {
+    for (const { id: kind, modelId: id, kind: type } of wanted) {
       const model = models.find(entry => entry.id === id && entry.kind === type)
       if (!model || !needsDownload(model)) continue
       started.push(kind)
