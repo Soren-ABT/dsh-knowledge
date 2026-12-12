@@ -88,6 +88,7 @@ export function ovisInstallPath(): string | undefined {
 
 interface Pending {
   required: ReadonlySet<number>
+  force: boolean
   resolve: (value: OvisResult) => void
   reject: (error: Error) => void
 }
@@ -221,7 +222,7 @@ class OvisWorker {
       signal?.throwIfAborted()
       if (this.failed) throw new OvisWorkerGoneError(this.failed)
       return await new Promise<OvisResult>((resolve, reject) => {
-        this.pending.set(id, { resolve, reject, required })
+        this.pending.set(id, { resolve, reject, required, force })
         signal?.addEventListener('abort', cancel, { once: true })
         timer = setTimeout(() => {
           const timeout = new OvisTimeoutError()
@@ -276,7 +277,7 @@ class OvisWorker {
       (message.review_pages !== undefined && (!Array.isArray(message.review_pages) || message.review_pages.length)) ||
       (message.complete_pages !== undefined && message.complete_pages !== rows.length) ||
       rows.some(row => !row || !Number.isInteger(row.page) || row.page! < 1 || row.page! > rows.length ||
-        (pending.required.has(row.page!) && (row.method !== 'ovisocr3' || row.finish_reason !== 'stop')) ||
+        ((pending.force || pending.required.has(row.page!)) && (row.method !== 'ovisocr3' || row.finish_reason !== 'stop')) ||
         typeof row.text !== 'string' || (row.finish_reason !== undefined && row.finish_reason !== 'stop') ||
         (!row.text.trim() && !(row.method === 'native_pdf' && row.finish_reason === 'stop'))) ||
       new Set(rows.map(row => row.page)).size !== rows.length) {

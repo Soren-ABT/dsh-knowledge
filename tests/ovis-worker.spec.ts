@@ -53,6 +53,7 @@ lines.on('line', async line => {
     while (!existsSync(gate + '.release')) await delay(10)
   }
   if (process.env.OVIS_TEST_RPC) writeFileSync(process.env.OVIS_TEST_RPC, process.env.VLLM_RPC_BASE_PATH || '')
+  if (process.env.OVIS_TEST_FORCE && !message.ocr_only) throw new Error('expected OCR-only request')
   if (process.env.OVIS_TEST_REPLY === 'hang') return
   if (process.env.OVIS_TEST_REPLY === 'null') { process.stdout.write('null\\n'); return }
   if (process.env.OVIS_TEST_REPLY) {
@@ -213,6 +214,21 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     ] }))
     await fakeOvisInstall()
     await expect(ocrPdfText(Buffer.from('mixed'), undefined, [{ text: 'watermark', scan: true }])).rejects.toMatchObject({ code: 'ocr_incomplete' })
+  })
+
+  it.each(['native_pdf', 'unknown', 'short', 'complete'])('requires complete OCR after both page readers fail (%s)', async kind => {
+    if (process.platform === 'win32') return
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_FORCE', '1')
+    const verified = { method: 'ovisocr3', finish_reason: 'stop' }
+    const second = kind === 'unknown' ? {} : kind === 'native_pdf' ? { ...verified, method: kind } : verified
+    const rows = [{ page: 1, text: 'first scan', ...verified }, { page: 2, text: 'second scan', ...second }]
+    if (kind === 'short') rows.pop()
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: rows.length, page_results: rows }))
+    await fakeOvisInstall()
+    const result = ocrPdfText(Buffer.from('failed readers'), undefined, undefined, undefined, { repair: true, pageCount: 2 })
+    if (kind === 'complete') await expect(result).resolves.toMatch(/first scan[\s\S]+second scan/)
+    else await expect(result).rejects.toMatchObject({ code: 'ocr_incomplete' })
   })
 
   it.each([0, -1, 0.5, 2])('rejects inconsistent native counts (%s) and checks memory again', async native_pages => {

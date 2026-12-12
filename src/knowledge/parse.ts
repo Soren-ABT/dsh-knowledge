@@ -288,11 +288,11 @@ function markNativePages(pages: readonly string[]): string {
 }
 
 /** OCR fallback shared by the empty-text and corrupt-text-layer paths. */
-async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal, fragmented?: PdfParseResult['pages']): Promise<string> {
+async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal, fragmented?: PdfParseResult['pages'], pageCount?: number): Promise<string> {
   const { isOcrReady, ocrPdfText } = await import('./ocr.js')
   if (!isOcrReady()) return ''
   signal?.throwIfAborted()
-  return ocrPdfText(bytes, signal, fragmented, undefined, 'repair')
+  return ocrPdfText(bytes, signal, fragmented, undefined, { repair: true, pageCount })
 }
 
 async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
@@ -323,7 +323,7 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
     })
     if (!count) throw new Error(`PDF parsing failed: ${primaryError.message}`)
     if (count > 1) {
-      const recovered = await ocrFallback(buffer, signal)
+      const recovered = await ocrFallback(buffer, signal, undefined, count)
       if (!recovered) throw ocrError('ocr_incomplete', 'Cannot verify all PDF pages')
       return recovered
     }

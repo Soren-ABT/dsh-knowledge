@@ -444,14 +444,16 @@ function crc32(buffer: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0
 }
 
-/** Run OvisOCR3 on the full PDF or on a prepared subset of scanned pages.\n * Merge recognized text in source order and reject incomplete page coverage. */
+/** Run OvisOCR3 on the full PDF or on a prepared subset of scanned pages.
+ * Merge recognized text in source order and reject incomplete page coverage. */
 export async function ocrPdfText(
   bytes: Uint8Array, signal?: AbortSignal, native?: readonly { text: string; scan: boolean }[],
-  scannedSubset?: Uint8Array, nativePolicy: 'preserve' | 'repair' = 'preserve',
+  scannedSubset?: Uint8Array, options: { repair?: boolean; pageCount?: number } = {},
 ): Promise<string> {
   const indices = native?.flatMap((page, i) => page.scan ? [i] : []) ?? []
   const required = new Set(indices.map((page, i) => (scannedSubset ? i : page) + 1))
-  const force = !!scannedSubset || (indices.length > 0 && indices.length === native?.length)
+  // Without a trusted native page map every page needs OCR evidence.
+  const force = !!scannedSubset || !native?.length || indices.length === native.length
   let pages = await ovisOcrPdfPages(scannedSubset ?? bytes, signal, required, force)
   if (scannedSubset && native) {
     if (pages.length !== indices.length) throw ocrError('ocr_incomplete', 'OCR response does not cover every scanned page')
@@ -459,7 +461,7 @@ export async function ocrPdfText(
     pages = native.map((original, i) => ({ page: i + 1, text: original.scan ? pages[scan++]!.text : original.text }))
   }
   signal?.throwIfAborted()
-  const expected = native?.length ?? await (await import('./citation-pdf.js')).pdfPageCount(bytes, signal)
+  const expected = options.pageCount ?? native?.length ?? await (await import('./citation-pdf.js')).pdfPageCount(bytes, signal)
   if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {
     throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
   }
@@ -473,7 +475,7 @@ export async function ocrPdfText(
       if (!original.scan) {
         // Fragmented native text can be improved by OCR, but an empty
         // recognition can never erase evidence from the original page.
-        if (nativePolicy === 'preserve' || !text.trim()) text = original.text
+        if (!options.repair || !text.trim()) text = original.text
       } else if (!text.replace(/\s/g, '').includes(original.text.replace(/\s/g, ''))) text += '\n' + original.text
     }
     return text.trim() ? `${pageMarker(page, token)}\n${text}` : ''
