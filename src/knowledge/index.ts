@@ -2842,8 +2842,9 @@ export class KnowledgeService extends Service {
       }
       const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
       const checkpoint = () => this.processingGate.wait(baseId, this.shutdown.signal)
+      const enumeration = { pages: 0, items: 0 }
       const run = (current: SharePointSource) => syncSharePoint({
-        baseId, source: current, counts, client: new GraphClient(this.graphConfig(), fetch, checkpoint), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
+        baseId, source: current, counts, enumeration, client: new GraphClient(this.graphConfig(), fetch, checkpoint), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
         directorySids: this.authService.usesDirectorySids, checkpoint,
         signal: this.shutdown.signal,
       })
@@ -3278,6 +3279,7 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    this.requireLocalUpload(request.baseId, request.parentDirectoryId)
     if (request.content.trim().length === 0) throw new Error('document content is empty')
     return this.ingestDocument({
       baseId: request.baseId,
@@ -4952,6 +4954,7 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    this.requireLocalUpload(request.baseId, request.parentDirectoryId)
     const docId = crypto.randomUUID()
     const result = await this.runUrlTask(docId, request.baseId, request.title ?? request.url, async taskSignal => {
       const active = signal ? AbortSignal.any([taskSignal, signal]) : taskSignal
@@ -9092,7 +9095,8 @@ export class KnowledgeService extends Service {
       if (store.getBase(input.baseId) === undefined) {
         throw new Error('knowledge base no longer exists (deleted while indexing)')
       }
-      this.requireUploadParent(input.baseId, input.parentDirectoryId)
+      if (input.restoring || input.sharePointItemId) this.requireUploadParent(input.baseId, input.parentDirectoryId)
+      else this.requireLocalUpload(input.baseId, input.parentDirectoryId)
       if (input.placeholderId !== undefined && store.getDocument(input.placeholderId) === undefined) {
         throw new Error('document no longer exists (deleted while indexing)')
       }

@@ -1310,9 +1310,10 @@ describe('KnowledgeService', () => {
 
   it('denies a restore of withheld Graph content before creating a base or contacting a provider in trusted mode', async () => {
     const service = await mountService()
-    const source = await service.createBase({ name: 'pending', config: { sharepoint: { target: 'drive', driveId: 'd' } } })
+    const source = await service.createBase({ name: 'pending' })
     const doc = await service.addTextDocument({ baseId: source.id, title: 'source', content: 'pending revision' })
     const store = (service as unknown as { store: Store }).store
+    await store.putBase({ ...source, config: { sharepoint: { target: 'drive', driveId: 'd' } } })
     await store.putDocument({ ...store.getDocument(doc.id)!, sharePointDriveId: 'd', sharePointItemId: 'item', sharePointWithheld: true })
     const sender = vi.fn()
     vi.stubGlobal('fetch', sender)
@@ -1330,10 +1331,13 @@ describe('KnowledgeService', () => {
       name: 'src-acl',
       config: {
         smb: { server: 'fs01', share: 'Dept', prefix: 'Eng', localRoot: '/srv/dept', verifyFiles: true },
-        sharepoint: { target: 'https://contoso.sharepoint.com/sites/dept', driveId: 'drive-1', deltaToken: 'delta-1' },
       },
     })
-    await service.addTextDocument({ baseId: source.id, title: 'a', content: 'alpha text' })
+    const doc = await service.addTextDocument({ baseId: source.id, title: 'a', content: 'alpha text' })
+    const store = (service as unknown as { store: Store }).store
+    await store.putBase({ ...source, config: { ...source.config,
+      sharepoint: { target: 'https://contoso.sharepoint.com/sites/dept', driveId: 'drive-1', deltaToken: 'delta-1' } } })
+    await store.putDocument({ ...store.getDocument(doc.id)!, sharePointDriveId: 'drive-1', sharePointItemId: 'item' })
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
     onTestFinished(() => { vi.unstubAllGlobals() })
     const restored = await service.restoreBase(source.id, 'restored-acl', {

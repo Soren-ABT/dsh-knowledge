@@ -26,7 +26,7 @@ import {
   type GraphPermission,
   type SharePointSyncHost,
 } from '../src/knowledge/sharepoint.js'
-import type { KnowledgeBase, KnowledgeDocument } from '../src/knowledge/types.js'
+import type { KnowledgeBase, KnowledgeDocument, SharePointSource } from '../src/knowledge/types.js'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -290,6 +290,17 @@ describe('SharePoint Graph ingestion', () => {
     expect(impl.store.getBase(base.id).config?.sharepoint?.deltaToken).toBe('next')
   })
 
+  it('honors the remaining delta budget on a forced fresh enumeration', async () => {
+    const get = vi.fn(async () => ({ value: [{ id: 'folder', name: 'folder', folder: {} }] }))
+    const options = { baseId: 'base', client: { get } as unknown as GraphClient, host: {} as never,
+      maxItems: 1, enumeration: { pages: 0, items: 0 } }
+    const source = { target: 'drive', driveId: 'drive', deltaToken: 'old' } satisfies SharePointSource
+    await expect(syncSharePoint({ ...options, source })).rejects.toThrow(/folder changed/)
+    const fresh = await syncSharePoint({ ...options, source: { ...source, deltaToken: undefined, reconciliation: 'new' } })
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(fresh).toMatchObject({ status: 'partial', truncated: true, continuation: { offset: 0, path: '/drives/drive/root/delta' } })
+  })
+
   it('reports committed Graph work even when the second page fails', async () => {
     const { server } = startFakeGraph((url, res) => {
       if (url.searchParams.has('page')) { res.writeHead(503); res.end(); return true }
@@ -531,6 +542,8 @@ describe('SharePoint Graph ingestion', () => {
     const documents = service.listDocuments(base.id)
     expect(documents.map(doc => doc.title).sort()).toEqual(['handbook.md', 'policy.md', 'secret.md'])
     await expect(service.createDirectory(base.id, 'folder')).rejects.toThrow(/Graph sync/)
+    await expect(service.addTextDocument({ baseId: base.id, title: 'manual', content: 'entry' })).rejects.toThrow(/Graph sync/)
+    await expect(service.addUrlDocument({ baseId: base.id, url: 'https://example.invalid' })).rejects.toThrow(/Graph sync/)
     const upload = { fileName: 'policy.md', contentBase64: Buffer.from('Local replacement').toString('base64') }
     await expect(service.addFileDocument({ baseId: base.id, ...upload, conflict: 'replace' })).rejects.toThrow(/Graph sync/)
     await expect(service.addFiles({ baseId: base.id, files: [upload], conflict: 'replace' })).rejects.toThrow(/Graph sync/)

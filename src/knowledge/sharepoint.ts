@@ -442,6 +442,8 @@ export interface SharePointSyncOptions {
   readonly directorySids?: boolean
   /** Retain counts even when a later page or cursor validation fails. */
   readonly counts?: Record<'created' | 'updated' | 'unchanged' | 'deleted' | 'failed', number>
+  /** A 410 or folder change can restart enumeration inside this same run. */
+  readonly enumeration?: { pages: number; items: number }
   readonly maxPages?: number
   readonly maxItems?: number
   readonly sourceBudget?: Capacity
@@ -465,8 +467,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const startedAt = Date.now()
   const report: SharePointSyncItem[] = []
   const counts = options.counts ?? { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
-  let pages = 0
-  let itemsSeen = 0
+  const enumeration = options.enumeration ?? { pages: 0, items: 0 }
   let truncated = false
   let deltaLink: string | undefined
   let path: string | undefined = source.deltaLink ?? (source.deltaToken !== undefined && source.deltaToken !== ''
@@ -507,17 +508,17 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const digest = (items: readonly GraphDriveItem[]) => createHash('sha256').update(JSON.stringify(items)).digest('hex')
 
   while (path !== undefined && path !== '') {
-    if (pages >= maxPages || itemsSeen >= maxItems) {
+    if (enumeration.pages >= maxPages || enumeration.items >= maxItems) {
       truncated = true
       break
     }
     await options.checkpoint?.()
     let page: GraphDeltaPage
+    enumeration.pages++
     try { page = await client.get<GraphDeltaPage>(path, signal) } catch (error) {
       if (error instanceof GraphHttpError && error.status === 410) throw new GraphDeltaExpired('Graph requires a fresh drive enumeration')
       throw error
     }
-    pages += 1
     if (!Array.isArray(page.value)) throw new Error('Graph returned no delta items')
     const items = page.value
     // The already-processed prefix may have lost items. Replaying this page
@@ -527,14 +528,14 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     }
     for (let i = offset; i < items.length; i++) {
       const item = items[i]!
-      if (itemsSeen >= maxItems) {
+      if (enumeration.items >= maxItems) {
         truncated = true
         offset = i
         prefixHash = digest(items.slice(0, i))
         break
       }
       await options.checkpoint?.()
-      itemsSeen += 1
+      enumeration.items += 1
       const relPath = sharePointRelPath(item)
       const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
       if (item.folder !== undefined && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
