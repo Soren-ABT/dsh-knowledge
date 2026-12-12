@@ -1536,7 +1536,7 @@ async function dispatchRoute(
         const result = await service.getCitationText(documentId, {
           page: strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX),
           chunkId, before, after, revision: query.get('revision') ?? undefined,
-          quote: exactCitationQuery(query), excerpt: query.get('excerpt') ?? undefined, quoteHint: query.get('quoteHint')?.slice(0, 1_000),
+          quoteOnly: query.get('quoteOnly') === '1', quote: exactCitationQuery(query), excerpt: query.get('excerpt') ?? undefined, quoteHint: query.get('quoteHint')?.slice(0, 1_000),
         })
         return { ...result, title: safeSourceText(result.title) }
       }
@@ -1547,7 +1547,7 @@ async function dispatchRoute(
         }
         const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX)
         const quote = exactCitationQuery(query)
-        return service.getCitationView(documentId, chunkId, page, quote, disconnect, citationHint(query.get('hint')), query.get('quoteHint')?.slice(0, 1_000), query.get('excerpt') ?? undefined)
+        return service.getCitationView(documentId, chunkId, page, quote, disconnect, citationHint(query.get('hint')), query.get('quoteHint')?.slice(0, 1_000), query.get('excerpt') ?? undefined, query.get('quoteOnly') === '1')
       }
       if (segments[2] === 'page-image' && method === 'GET') {
         const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX) ?? 0

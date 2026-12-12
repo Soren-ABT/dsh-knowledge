@@ -333,7 +333,10 @@ function TextDocument({ target, title, revision, reload }: {
     const query = new URLSearchParams()
     if (target.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
     if (target.page !== undefined) query.set('page', String(target.page))
-    if (target.chunkId) query.set('chunkId', target.chunkId)
+    if (target.chunkId) {
+      query.set('chunkId', target.chunkId)
+      query.set('quoteOnly', '1')
+    }
     if (target.excerpt) query.set('excerpt', target.excerpt)
     if (target.quote) query.set('quote', target.quote)
     else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
@@ -622,6 +625,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const request = new AbortController()
     const query = new URLSearchParams()
     if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
+    // A page-sized search result is a navigation target, not a quotation.
+    if (chunkId !== undefined) query.set('quoteOnly', '1')
     if (requestedPage !== undefined) query.set(chunkId || target?.quote || target?.quoteHint ? 'hint' : 'page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.excerpt) query.set('excerpt', target.excerpt)

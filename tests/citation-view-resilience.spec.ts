@@ -220,6 +220,15 @@ describe('citation view resilience', () => {
     await expect(knowledge.getCitationText(docId, { revision: original.revision })).rejects.toThrow(/changed/)
   })
 
+  it('opens an unquoted chat citation without marking the entire page or running OCR', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const chunk = knowledge.listChunks(docId)[0]!
+    const calls = ocrState.calls.length
+    const view = await knowledge.getCitationView(docId, chunk.id, undefined, undefined, undefined, 0, undefined, undefined, true)
+    expect(view).toMatchObject({ kind: 'no-match', page: 0, boxes: [] })
+    expect(ocrState.calls).toHaveLength(calls)
+  })
+
   it('requires an explicit quote to belong to the selected chunk', async () => {
     const { knowledge, docId } = await serviceFixture()
     const chunk = knowledge.listChunks(docId)[0]!

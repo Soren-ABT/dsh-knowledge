@@ -8836,7 +8836,7 @@ export class KnowledgeService extends Service {
   }
 
   async getCitationText(documentId: string, options: {
-    page?: number; chunkId?: string; quote?: string; quoteHint?: string; excerpt?: string; before?: number; after?: number; revision?: string
+    page?: number; chunkId?: string; quote?: string; quoteHint?: string; excerpt?: string; quoteOnly?: boolean; before?: number; after?: number; revision?: string
   }): Promise<CitationTextWindow> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
@@ -8869,12 +8869,14 @@ export class KnowledgeService extends Service {
     const currentPassage = chunk?.docId === doc.id && matchesCitationRevision(doc, chunk)
     if (currentPassage) {
       const quote = citationQuote(chunk.text, options.quote, options.quoteHint, options.excerpt)
-      if (chunk.sourceSpans?.length) {
+      if (chunk.sourceSpans?.length && (!options.quoteOnly || quote)) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
           const parsed = await getProjection()
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
-      } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
+      } else if (!options.quoteOnly || quote) {
+        focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
+      }
     } else if (!adjacent && chunkId === undefined && options.quote?.trim()) {
       // No passage ID to disambiguate repeated text. Preserve literal offsets
       // and never use this fallback for a stale or foreign passage ID.
@@ -8952,7 +8954,7 @@ export class KnowledgeService extends Service {
    * for the client overlay, or an honest scan/no-match state. Text extraction
    * and matching happen only when a citation is opened.
    */
-  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, exactQuote?: string, signal?: AbortSignal, pageHint?: number, quoteHint?: string, excerpt?: string): Promise<{
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, exactQuote?: string, signal?: AbortSignal, pageHint?: number, quoteHint?: string, excerpt?: string, quoteOnly = false): Promise<{
     kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
     page: number
     pageCount: number
@@ -9061,7 +9063,8 @@ export class KnowledgeService extends Service {
           imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
       }
       if (staleMapping) return show(page, first, [], citationReasons.citationEarlier)
-      if (chunkId !== undefined && (!chunkText || (explicit && !range))) {
+      if (quoteOnly && chunkText && !explicit && !excerpt && !quoteHint) return show(page, first, [])
+      if (chunkId !== undefined && (!chunkText || (quoteOnly && !explicit) || (explicit && !range))) {
         return show(page, first, [], citationReasons.citationVerify)
       }
       if (spanPage !== undefined && !validPageIndex(spanPage, raw.pageCount) && pageIndex === undefined) {
