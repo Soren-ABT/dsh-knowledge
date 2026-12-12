@@ -253,6 +253,13 @@ describe('citation OCR boxes', () => {
     expect(boxes[0]!.y).toBeCloseTo(0.75)
   })
 
+  it.each(['Balance is 500', 'Balance is ٥٠٠'])('prioritizes an exact short numeric line over a longer heading for %s', balance => {
+    const lines = ['Consolidated Statement of Accounts', balance]
+    const words = lines.flatMap((line, i) => line.split(' ').map((text, j) => word(text, 100 * j, (i + 1) * 50, 85, 20, i + 1)))
+    const page = parseOcrTsv(['header', ...words].join('\n'), 500, 200)
+    expect(matchOcrCitation(page, lines.join('\n')).map(box => box.y)).toEqual([.5])
+  })
+
   it('prefers table rows over repeated court captions and expands to the full line', () => {
     const tsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',

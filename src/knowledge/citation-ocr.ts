@@ -150,9 +150,6 @@ interface TokenBox {
   readonly rect: CitationRect
 }
 
-/** Han/Kana text has no word spaces, so token equality never matches a whole
- *  CJK quote. A no-space quote (a single Latin word, a URL fragment) has the
- *  same failure mode; both use the character-level path. */
 function characterMatching(text: string): boolean {
   // Only ideographic scripts need character matching. A short no-space Latin
   // chunk must stay on the token path; its glyph boxes all share the enclosing
@@ -419,7 +416,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     const wanted = characterMode ? normalizedCharacters(segment) : tokenize(segment)
     if (wanted.length === 0) continue
     const { start, length, ambiguous } = longestRun(wanted, boxes, select)
-    const minimum = wanted.length <= 2 ? wanted.length : Math.max(4, Math.ceil(wanted.length * 0.75))
+    const minimum = wanted.length <= 4 ? wanted.length : Math.ceil(wanted.length * 0.75)
     if (ambiguous && length >= minimum) uncertain = true
     if (start < 0 || length < minimum) continue
     // A table row or list item that starts exactly where the quote starts is a
@@ -427,7 +424,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     const anchored = boxes[start]?.token === wanted[0]
     scored.push({
       score: length + (anchored ? 4 : 0),
-      numeric: /\d/.test(segment),
+      numeric: /\p{N}/u.test(segment),
       rects: boxForRun(boxes, start, length, true),
     })
   }
@@ -441,8 +438,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     chosen.sort((first, second) => second.score - first.score)
     // Keep the strongest matches only. A page-sized chunk often contains many
     // table rows with the same charge text; highlighting all of them buries the
-    // cited row. Retain rows close to the best score so the overlay stays on
-    // the passage the quote actually came from.
+    // cited row. Take up to twelve rows in score order.
     const rects: CitationRect[] = []
     for (const match of chosen.slice(0, 12)) rects.push(...match.rects)
     const unique = dedupeRects(rects)
