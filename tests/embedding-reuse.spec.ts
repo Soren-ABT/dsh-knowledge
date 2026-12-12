@@ -253,7 +253,11 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const first = await service.importDirectoryTree(baseId, path)
     const leaf = service.listDocuments(baseId).find(doc => doc.fileName === 'note.md')!
     await service.renameBase(baseId, { config: { chunkSize: 100 } })
-    expect((await service.reindexDocument(first.sourceId)).sync?.unchanged).toBe(1)
+    const sync = (await service.reindexDocument(first.sourceId)).sync!
+    expect(sync.items).toEqual([
+      expect.objectContaining({ documentId: first.sourceId, action: 'unchanged' }),
+      expect.objectContaining({ documentId: leaf.id, action: 'unchanged' }),
+    ])
     const { jobId } = await service.startReindexBase(baseId)
     await vi.waitFor(() => expect(service.reindexJobStatus(jobId)?.done).toBe(true))
     expect(service.reindexJobStatus(jobId)?.errors).toEqual([])
