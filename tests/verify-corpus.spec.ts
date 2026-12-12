@@ -116,10 +116,14 @@ it('checks complete guide actions across parameter syntaxes', () => {
   copyFileSync('scripts/check-guides.mjs', join(dir, 'scripts/check-guides.mjs'))
   for (const file of ['architecture', 'search-guide']) writeFileSync(join(dir, 'docs', file + '.md'), '')
   writeFileSync(join(dir, 'docs/FEATURES.md'), '`POST /knowledge/bases/:id/source-path`')
-  function run(action: string) {
-    writeFileSync(join(dir, 'docs/it-runbook.md'), '`POST /knowledge/bases/{baseId}/' + action + '`')
+  function run(action: string, extra = '') {
+    writeFileSync(join(dir, 'docs/it-runbook.md'), '`POST /knowledge/bases/{baseId}/' + action + '`\n' + extra)
     return spawnSync(process.execPath, ['scripts/check-guides.mjs'], { cwd: dir, encoding: 'utf8' })
   }
   expect(run('source-path').status).toBe(0)
   expect(run('source').stderr).toContain('Undocumented API')
+  expect(run('source-path', '`scripts/check-guides.mjs`').status).toBe(0)
+  for (const example of ['`scripts/missing.json`', '```sh\nbash scripts/missing.sh\n```', '`node ./scripts/missing.mjs`']) {
+    expect(run('source-path', example).stderr).toContain('references a missing script scripts/missing')
+  }
 })
