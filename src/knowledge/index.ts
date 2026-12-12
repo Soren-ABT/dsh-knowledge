@@ -1896,6 +1896,15 @@ export class KnowledgeService extends Service {
     }
   }
 
+  // A sign-out can interrupt enumeration before a worker exists to
+  // suspend itself. Refund only the exact claim made for this attempt.
+  private async suspendExpiredRecovery(claim: ResumeRecord): Promise<boolean> {
+    const actor = this.sourceActor.getStore() ?? this.sourceAdmin.getStore()
+    if (!actor || this.authService.sessionActive(actor)) return false
+    await this.deferSourceJob(claim.jobId, actor, claim.baseId, claim.attempts)
+    return true
+  }
+
   private async recoverDirectoryJob(record: ResumeRecord, recovered?: ReadonlyMap<string, string>): Promise<void> {
     if (this.jobs.get(record.jobId)?.explicitCancel) return
     const store = this.requireStore()
@@ -1990,11 +1999,9 @@ export class KnowledgeService extends Service {
           await this.forgetResumeJob(record.jobId)
           return
         }
+        if (await this.suspendExpiredRecovery(next)) return
         await this.markResumeFailure(record.jobId, error)
-        // Enumeration and quota checks precede live job registration.
-        // The attempt is already charged, even if no worker was launched.
-        const actor = this.sourceActor.getStore() ?? this.sourceAdmin.getStore()
-        if (!this.shutdown.signal.aborted && (!actor || this.authService.sessionActive(actor))) {
+        if (!this.shutdown.signal.aborted) {
           this.showRecoveryFailure(next, next.attempts >= MAX_RESUME_ATTEMPTS)
         }
         this.ctx.logger.warn(`knowledge: could not start the resumed flat import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
@@ -2024,7 +2031,7 @@ export class KnowledgeService extends Service {
         treeJob.retainResumeRecord = true
       }
     } catch (error) {
-      if (treeJob.explicitCancel || this.waitingForSignIn.has(record.jobId)) return
+      if (treeJob.explicitCancel || this.waitingForSignIn.has(record.jobId) || await this.suspendExpiredRecovery(next)) return
       treeJob.retainResumeRecord = true
       treeJob.partial = true
       treeJob.errors.push({ file: '.', error: 'Directory recovery stopped before completion.' })

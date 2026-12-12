@@ -1296,6 +1296,20 @@ describe('directory import resume', () => {
     await service.login('ben', 'user-pw')
     await service.waitForIdle()
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(0)
+    // The recovery claim is durable before enumeration or tree preparation.
+    // Interrupt that gap before any file worker can handle the suspension.
+    const stage = kind === 'flat' ? 'sourceEntries' : 'prepareDirectoryImport'
+    const preparation = service as unknown as Record<typeof stage, () => Promise<unknown>>
+    let preparing!: { token: string }
+    const interrupted = vi.spyOn(preparation, stage).mockImplementationOnce(async () => {
+      await service.logout(preparing.token)
+      throw new DOMException('Session ended', 'AbortError')
+    })
+    preparing = await service.login('anna', 'user-pw')
+    await waitFor(() => interrupted.mock.calls.length > 0 && service.processingStatus().waitingForSignIn.jobs === 1)
+    interrupted.mockRestore()
+    expect(await records().owned(saved.jobId)).toMatchObject({ attempts: 0 })
+    expect(service.directoryImportStatus(saved.jobId)?.suspended).toBe(true)
     for (let i = 0; i < MAX_RESUME_ATTEMPTS; ++i) {
       notify.mockClear()
       let signedIn!: { token: string }
