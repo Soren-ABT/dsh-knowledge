@@ -29,6 +29,11 @@ const readerBaseKeys = [
   'autoRetrieveWeight', 'resumeInterruptedOnStartup', 'autoRepairMaxDocuments', 'shared', 'ownerId',
 ] as const satisfies readonly (keyof BaseConfig)[]
 
+export function visibleDrive(drive: NonNullable<BaseConfig['sharepoint']>) {
+  const { deltaToken: _cursor, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = drive
+  return rest
+}
+
 export function redactBaseConfig(config: BaseConfig, reader = true): BaseConfig {
   if (reader) return {
     ...Object.fromEntries(readerBaseKeys.filter(key => config[key] !== undefined).map(key => [key, config[key]])),
@@ -40,11 +45,7 @@ export function redactBaseConfig(config: BaseConfig, reader = true): BaseConfig 
     const { localRoot: _localRoot, ...rest } = mount
     smb = rest
   }
-  let sharepoint: BaseConfig['sharepoint']
-  if (drive) {
-    const { deltaToken: _deltaToken, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = drive
-    sharepoint = rest
-  }
+  const sharepoint = drive && visibleDrive(drive)
   return {
     ...settings,
     embeddingApiKey: '',

@@ -75,7 +75,7 @@ import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
 import { ConflictError, DirectorySourceError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
-import { summarizeBase } from './base-summary.js'
+import { summarizeBase, visibleDrive } from './base-summary.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
@@ -3147,15 +3147,10 @@ export class KnowledgeService extends Service {
     const base = store.getBase(baseId)
     if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     const source = base.config?.sharepoint
-    let sanitized: SharePointSource | undefined
-    if (source != null) {
-      const { deltaToken: _cursor, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = source
-      sanitized = rest
-    }
     return {
       configured: this.sharePointConfigured(),
       documentCount: documentHeaders(store, baseId).length,
-      ...(sanitized !== undefined ? { source: sanitized } : {}),
+      ...(source ? { source: visibleDrive(source) } : {}),
       ...(source?.lastSync !== undefined ? { lastSync: source.lastSync } : {}),
     }
   }

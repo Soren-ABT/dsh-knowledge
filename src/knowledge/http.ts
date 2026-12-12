@@ -16,7 +16,7 @@ import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError
 import { PdfViewBusyError } from './pdf-view-workers.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { StorageUnavailableError } from './store.js'
-import { displayUrl, redactBaseConfig } from './base-summary.js'
+import { displayUrl, redactBaseConfig, visibleDrive } from './base-summary.js'
 export { InvalidRequestError } from './service-errors.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { originalContentType } from './text-encoding.js'
@@ -46,6 +46,7 @@ import type {
   AddFilesRequest,
   BaseConfig,
   BaseSummary,
+  KnowledgeBase,
   CreateBaseRequest,
   DefaultImportRequest,
   DirectoryScanSnapshot,
@@ -1179,7 +1180,7 @@ async function dispatchRoute(
           : { ...raw, config: { shared: false, ownerId: user.id } }
         requireExistingGroup(service, user, request.group)
         if (body.forUpload === true) service.assertProcessingActive()
-        return service.createBaseFor(user, request)
+        return baseResponse(await service.createBaseFor(user, request), user)
       }
       return undefined
     }
@@ -1211,16 +1212,7 @@ async function dispatchRoute(
         }
         requireExistingGroup(service, user, body.group)
         const updated = await service.renameBase(baseId, body as unknown as UpdateBaseRequest)
-        // Rename is available to a base owner without `settings`, but the raw
-        // base record carries server credentials and source coordinates. Return
-        // the same redacted shape readers get everywhere else so a rename never
-        // hands an owner the embedding key, webhook secret, Graph delta token or
-        // SMB local root.
-        if (user?.permissions.includes('settings') === true) return updated
-        return {
-          ...updated,
-          ...(updated.config !== undefined ? { config: redactBaseConfig(updated.config) } : {}),
-        }
+        return baseResponse(updated, user)
       }
       if (method === 'DELETE') return service.deleteBase(baseId).then(() => ({ deleted: true }))
       return undefined
@@ -1326,7 +1318,7 @@ async function dispatchRoute(
         const config = typeof body.config === 'object' && body.config !== null
           ? body.config as BaseConfig
           : undefined
-        return service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config, user, disconnect)
+        return baseResponse(await service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config, user, disconnect), user)
       }
       if (['import-directory', 'import-directory-tree', 'import-path'].includes(segments[2] ?? '') && method === 'POST') {
         // `sync` is deployment-wide; the base still has to be visible to this
@@ -1907,6 +1899,16 @@ function redactDocumentForReader(document: DocumentDetail | DocumentSummary, use
       warnings: processing.warnings.map(warning => ({ code: warning.code, message: warning.code })),
     } } : {}),
   }
+}
+
+// Settings administrators retain editable fields on write responses.
+// Graph checkpoints belong only to the synchronization service.
+function baseResponse(base: KnowledgeBase, user: SessionUser): KnowledgeBase {
+  const config = base.config
+  if (!config) return base
+  if (!user.permissions.includes('settings')) return { ...base, config: redactBaseConfig(config) }
+  if (!config.sharepoint) return base
+  return { ...base, config: { ...config, sharepoint: visibleDrive(config.sharepoint) } }
 }
 
 /** Strip absolute paths, URL query strings and raw sync errors from a summary

@@ -2435,6 +2435,14 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(adminRename.status, JSON.stringify(adminRename.body)).toBe(200)
     expect((adminRename.body.value as { config?: { embeddingApiKey?: string } }).config?.embeddingApiKey)
       .toBe('sk-embed-secret')
+    expect(JSON.stringify(adminRename.body)).not.toContain('delta-secret')
+    const source = await service.createBase({ name: 'bob-drive', config: {
+      ownerId: 'bob', shared: false, sharepoint: owned.config!.sharepoint,
+    } })
+    const restored = await call(root, 'POST', `/bases/${source.id}/restore`, { cookie: bob, body: { name: 'restored drive' } })
+    expect(restored.status, JSON.stringify(restored.body)).toBe(200)
+    expect(restored.body.value).toMatchObject({ config: { sharepoint: { driveId: 'drive-secret' } } })
+    expect(JSON.stringify(restored.body)).not.toContain('delta-secret')
   }, 30_000)
 
   it('distinguishes the reduced reader settings from administrator configuration', async () => {
