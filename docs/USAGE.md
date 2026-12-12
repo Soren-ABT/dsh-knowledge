@@ -562,17 +562,14 @@ A PDF preview uses a blob URL and a `#page=N` fragment, so page navigation stays
 
 ### 3.5 When a citation looks wrong
 
-Check these in order:
+1. Check the base, document title and chunk number on the source line. Confirm that your current account can open the document. A private or AD-protected document can look missing if your access changed.
+2. Click the citation and compare the surrounding text with the original file. For a PDF, check the page number and nearby paragraphs. If a quote occurs more than once, the viewer may leave it unhighlighted.
+3. Open **Chunks** and compare the passage with the quotation. If they differ, the model may have paraphrased the text, or the document may have changed. Ask for a verbatim quote from the current passage and verify it.
+4. If the text matches but the highlight is misplaced, compare **Extracted text** with the original page. OCR, columns and tables can affect positioning. Record the chunk ID, page and expected location when reporting a viewer issue.
+5. If the passage is hard to find, use **Recall Test** in the correct base. Try a distinctive phrase in lexical mode. Check the result limit, filters and score threshold. Ranking can put a relevant passage outside the returned results.
+6. If the stored text is out of date, refresh the source or reimport the edited file. Use **Reindex** for incomplete indexing. If the embedding model changed, rebuild the base and verify the result before switching over. An older citation can still refer to a superseded chunk.
 
-1. Read the source line. It names the base, document, chunk index, and heading. A wrong document title means the model cited the wrong hit, not that the viewer failed.
-2. Click the chunk link. If the text viewer says “The cited passage could not be located.”, it could not verify a matching range. A repeated quote, an edited document or an older citation can cause this. Check the surrounding text before relying on the quotation.
-3. Compare with Open original. For PDFs, check the page fragment and the surrounding page.
-4. Run Recall Test with an exact phrase from the quoted text. If the correct chunk is not returned, the index is stale or the document was replaced.
-5. Open the Chunks tab and find the chunk by text. If its text differs from the quote, ask the model to quote the supplied excerpt again; if it matches, the model paraphrased inside a blockquote, which the prompt forbids.
-6. If a document was edited and reimported, use Reindex. If the embedding model changed, rebuild the base. A stale vector index returns old chunks.
-7. If the source line points at a private base or an AD-protected base, confirm the current account can read it. A hidden document is indistinguishable from a missing one in most read routes.
-
-For a deeper check, call `knowledge_get_document` with the hit's `docId` and `anchorChunkId`. That returns the chunk with its context window rather than a single excerpt.
+For more context, call `knowledge_get_document` with `documentId` set to the hit’s `docId` and `anchorChunkId` set to its `chunkId`. The response includes the surrounding passage.
 
 ## 4. Administrator tasks
 
