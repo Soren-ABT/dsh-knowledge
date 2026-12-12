@@ -87,11 +87,13 @@ export function renderMarkdown(text: string, inFence = false,
       const marker = ordinal ? /^\d+\.\s/ : /^[-*+]\s/
       const items: string[] = []
       while (index < lines.length && marker.test(lines[index]!)) {
-        items.push(lines[index]!.replace(marker, ''))
+        const source = lines[index]!
+        const value = ordinal ? ` value="${/^\d+/.exec(source)![0]}"` : ''
+        items.push(`<li${value} style="margin:4px 0">${inlineMarkdown(source.replace(marker, ''))}</li>`)
         index += 1
       }
       const numbering = ordinal ? ` start="${ordinal}"` : ''
-      push(`<${tag}${numbering} style="margin:8px 0 8px 22px;padding:0">${items.map(item => `<li style="margin:4px 0">${inlineMarkdown(item)}</li>`).join('')}</${tag}>`, start, index)
+      push(`<${tag}${numbering} style="margin:8px 0 8px 22px;padding:0">${items.join('')}</${tag}>`, start, index)
       continue
     }
     const paragraph: string[] = [line]

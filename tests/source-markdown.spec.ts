@@ -21,6 +21,12 @@ describe('source markdown rendering', () => {
     expect(blocks[2]!.html).toContain('<ol start="81"')
   })
 
+  it('keeps nonconsecutive clause numbers inside one list', () => {
+    const html = renderMarkdown('75. Scope\n81. Exceptions')[0]!.html
+    expect(html).toContain('<li value="75"')
+    expect(html).toContain('<li value="81"')
+  })
+
   it('renders fenced code without interpreting markup', () => {
     const blocks = renderMarkdown('```ts\nconst x = 1 < 2\n```')
     expect(blocks).toHaveLength(1)

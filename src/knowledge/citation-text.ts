@@ -28,7 +28,13 @@ function splitsNumber(source: string, at: number): boolean {
   while (left && /\s/u.test(source[left - 1]!)) left--
   while (right < source.length && /\s/u.test(source[right]!)) right++
   const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
-  const after = source.slice(right, right + 4).normalize('NFKC')
+  const after = source.slice(right, right + 24).normalize('NFKC')
+  // PDF and OCR normalization can turn thin digit-group separators into
+  // ordinary spaces. A three-digit group is ambiguous, so decline the box.
+  if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)) return true
+  // Do not split either side of a scientific exponent (including its sign).
+  if (/\p{N}$/u.test(before) && /^[Ee]\s*[+−-]?\s*\p{N}/u.test(after)) return true
+  if (/\p{N}\s*[Ee]$/u.test(before) && /^[+−-]?\s*\p{N}/u.test(after)) return true
   // The separator and the following digits can occupy separate boxes.
   if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)) {
     const prefix = source.slice(Math.max(0, left - 32), left - 1).normalize('NFKC')
