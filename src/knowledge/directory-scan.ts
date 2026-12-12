@@ -1,5 +1,7 @@
 import { join } from 'node:path'
 import { AuthError } from './auth/service.js'
+import { documentHeaders, type DocumentHeader } from './document-header.js'
+import type { Store } from './store.js'
 import { supportsDocument } from './parse.js'
 import type { DirectorySyncAction, DirectorySyncItem, DirectorySyncResult } from './types.js'
 import type { sourceDirectory } from './source-files.js'
@@ -26,6 +28,42 @@ export function treeJobCounts(sync: DirectorySyncResult) {
   return {
     total: sync.items.length + (sync.unprocessed ?? 0), unprocessed: sync.unprocessed,
     imported: sync.created + sync.updated, skipped: sync.unchanged + sync.deleted, failed: sync.failed,
+  }
+}
+
+/**
+ * Synchronous selections fold children under a selected manual folder.
+ * Snapshot membership before a disk scan can bind the folder. Binding a
+ * directory covers its path, while only a successful file update covers a leaf.
+ */
+export class ManualRebuildPlan {
+  private readonly bases = new Set<string>()
+  private readonly folders = new Map<string, Map<string, DocumentHeader>>()
+  private readonly uploads = new Map<string, Map<string, DocumentHeader>>()
+
+  include(store: Store, baseId: string): void {
+    if (this.bases.has(baseId)) return
+    this.bases.add(baseId)
+    const rows = documentHeaders(store, baseId)
+    for (const row of rows) {
+      if (row.sourceType === 'directory' && !row.sourcePath) this.folders.set(row.id, new Map())
+    }
+    for (const row of rows) {
+      const folder = row.parentDirectoryId && this.folders.get(row.parentDirectoryId)
+      if (!folder) continue
+      folder.set(row.id, row)
+      if (row.sourceType === 'file' && !row.sourcePath) this.uploads.set(row.id, folder)
+    }
+  }
+
+  children(id: string): Iterable<DocumentHeader> | undefined {
+    return this.folders.get(id)?.values()
+  }
+
+  recordUpdate(id: string): boolean {
+    if (this.folders.has(id)) return false
+    this.uploads.get(id)?.delete(id)
+    return true
   }
 }
 

@@ -100,7 +100,7 @@ import {
   type PdfPageImage,
   type PdfPageText,
 } from './citation-pdf.js'
-import { DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, DirectoryFileLimitError, directoryCounts, scanDirectory, treeJobCounts } from './directory-scan.js'
+import { DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, DirectoryFileLimitError, ManualRebuildPlan, directoryCounts, scanDirectory, treeJobCounts } from './directory-scan.js'
 import { decodeBase64, encodeUtf8, safeRawExtension, validateUploadBatch } from './upload.js'
 import { disposePdfParseWorker, extensionOf, mimeTypeForFileName, supportsDocument } from './parse.js'
 import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
@@ -323,7 +323,7 @@ interface DocumentReindexOptions {
   quota?: ImportQuota
   replacementPath?: string
   rebuildTree?: boolean
-  onRebuildScan?: (items: readonly DirectorySyncItem[]) => void
+  selection?: { manual: ManualRebuildPlan; adopted(items: readonly DirectorySyncItem[]): string[] }
   scheduleCurrent?: () => boolean
 }
 
@@ -6027,9 +6027,10 @@ export class KnowledgeService extends Service {
       // ingested, files removed from disk are deleted from the base, and
       // everything else is re-chunked/re-embedded. Legacy containers without
       // a source path fall back to re-indexing the existing children only.
-      if (document.sourcePath !== undefined && options.mode === undefined) {
+      const children = options.selection?.manual.children(id)
+      if (!children && document.sourcePath !== undefined && options.mode === undefined) {
         const result = await this.rescanDirectory(document, undefined, options.rebuildTree, options.scheduleCurrent).result
-        if (result.sync) options.onRebuildScan?.(result.sync.items)
+        if (result.sync) options.selection?.adopted(result.sync.items)
         return result
       }
       // One bad leaf must not abort the rest of the subtree (Cherry's
@@ -6038,9 +6039,10 @@ export class KnowledgeService extends Service {
       // sweep, so the user sees "N failed" instead of a silent partial run.
       let failed = 0
       let firstError = ''
-      for (const child of documentHeaders(store, document.baseId)) {
+      for (const child of children ?? documentHeaders(store, document.baseId)) {
         if (child.parentDirectoryId !== document.id) continue
         await this.processingGate.wait(document.baseId)
+        if (children && documentHeaderById(store, child.id)?.parentDirectoryId !== document.id) continue
         if (this.indexing.has(child.id)) continue
         try {
           const payer = this.storagePayer(child)
@@ -7723,13 +7725,14 @@ export class KnowledgeService extends Service {
 
   // A scan can bind a previously independent upload. Run possible adoptees
   // after the selected tree, but never drop them on a name match alone.
-  private rebuildOrder(roots: readonly string[]) {
+  private rebuildOrder(roots: readonly string[], manual?: ManualRebuildPlan) {
     const store = this.requireStore()
     const selected = new Set(roots)
     const first: string[] = []
     const deferred = new Set<string>()
     for (const id of roots) {
       const row = documentHeaderById(store, id)
+      if (row?.sourceType === 'directory' && !row.sourcePath) manual?.include(store, row.baseId)
       let parent = row?.sourcePath === undefined && (row?.sourceType === 'file' || row?.sourceType === 'directory')
         ? row.parentDirectoryId : undefined
       const seen = new Set<string>()
@@ -7753,8 +7756,9 @@ export class KnowledgeService extends Service {
     function adopted(items: readonly DirectorySyncItem[]): string[] {
       const covered: string[] = []
       for (const item of items) {
-        if (!deferred.size) break
-        if (item.action === 'updated' && item.documentId && deferred.delete(item.documentId)) covered.push(item.documentId)
+        if (!manual && !deferred.size) break
+        if (item.action !== 'updated' || !item.documentId || manual?.recordUpdate(item.documentId) === false) continue
+        if (deferred.delete(item.documentId)) covered.push(item.documentId)
       }
       return covered
     }
@@ -7763,7 +7767,9 @@ export class KnowledgeService extends Service {
 
   private async reindexSelection(roots: readonly string[], signal?: AbortSignal) {
     const store = this.requireStore()
-    const order = this.rebuildOrder(roots)
+    const manual = new ManualRebuildPlan()
+    const order = this.rebuildOrder(roots, manual)
+    const selection = { manual, adopted: order.adopted }
     let reindexed = 0
     let skipped = 0
     let failed = 0
@@ -7779,7 +7785,7 @@ export class KnowledgeService extends Service {
       try {
         // The parent absorbed explicitly selected leaves. Even byte-identical
         // descendants need the current chunking and embedding settings.
-        const result = await this.continueReindex(id, { rebuildTree: true, onRebuildScan: order.adopted })
+        const result = await this.continueReindex(id, { rebuildTree: true, selection })
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {

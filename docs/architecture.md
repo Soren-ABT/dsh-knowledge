@@ -54,6 +54,11 @@ publishes the document, its passages and the charge recorded on the row. If
 only the journal acknowledgement fails, the service still settles the change
 in storage usage. Startup can finish the acknowledgement.
 
+A synchronous rebuild records the children of selected manual folders before
+a scan can link those folders to the disk. A successful file update satisfies
+that file's pending work. A matched folder still has to rebuild its notes and
+unmatched uploads. Background jobs already track those items independently.
+
 Local scans check the identity of a bound directory before interpreting missing
 files as deletions. Graph uses the drive and item IDs. During a full listing,
 a saved continuation is consumed before the next slice can publish. A failed

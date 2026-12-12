@@ -627,6 +627,31 @@ describe('processing pause (service)', () => {
     for (const leaf of [disk, manual, note]) expect(calls.mock.calls.filter(([id]) => id === leaf.id)).toHaveLength(1)
   })
 
+  it.each(['base', 'parent first', 'leaves first'])('keeps manual leaves when a scan adopts their folder (%s)', async mode => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'partial adoption' })
+    const path = await makeFiles(0)
+    const { sourceId } = await service.importDirectoryTree(base.id, path)
+    const folder = await service.createDirectory(base.id, 'Notes', sourceId)
+    const parent = { baseId: base.id, parentDirectoryId: folder.id }
+    const note = await service.addTextDocument({ ...parent, title: 'note', content: 'Manual note.' })
+    const upload = (fileName: string) => service.addFileDocument({
+      ...parent, fileName, contentBase64: Buffer.from(fileName + ' body').toString('base64'),
+    })
+    const matched = await upload('match.md')
+    const local = await upload('local.md')
+    await service.waitForIdle()
+    await mkdir(join(path, 'Notes'))
+    await writeFile(join(path, 'Notes', 'match.md'), 'match.md body')
+    const calls = vi.spyOn(service, 'reindexDocument')
+    const ids = [sourceId, folder.id, note.id, matched.id, local.id]
+    const result = mode === 'base' ? await service.reindexBase(base.id)
+      : await service.reindexDocuments(mode === 'parent first' ? ids : ids.reverse())
+    expect(result.failed).toBe(0)
+    expect(service.getDocumentHeader(folder.id).sourcePath).toBe(join(path, 'Notes'))
+    for (const doc of [note, matched, local]) expect(calls.mock.calls.filter(([id]) => id === doc.id)).toHaveLength(1)
+  })
+
   it.each(['root first', 'upload first', 'base', 'background'].flatMap(mode => [true, false].map(nested => ({ mode, nested }))))(
     'rebuilds an adopted upload exactly once ($mode, nested=$nested)', async ({ mode, nested }) => {
     const service = await mountService({ importConcurrency: 4 })
