@@ -863,6 +863,25 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().mainGpuAllowed).toBe(true)
   })
 
+  it('settles cold and in-flight queries on a main-only interactive hold and resumes bulk', async () => {
+    const { pool, log } = await poolFor('main', {
+      env: { FAKE_EMBED_HOLD_DEVICE: 'main' }, mainGpuMinFreeMiB: 0, timeoutMs: 10_000,
+    })
+    pool.preemptForInteractive()
+    await expect(pool.embed(['cold'], 'query')).rejects.toThrow(/parked/)
+    pool.resumeAfterInteractive()
+    const query = pool.embed(['__hold__ query'], 'query')
+    const failed = expect(query).rejects.toThrow(/parked/)
+    await vi.waitFor(() => expect(batches(log).some(item => item.texts.includes('__hold__ query'))).toBe(true))
+    pool.preemptForInteractive()
+    await failed
+    const bulk = pool.embed(['text-6'])
+    await expect(pool.embed(['warm'], 'query')).rejects.toThrow(/parked/)
+    pool.resumeAfterInteractive()
+    expect((await bulk)[0]?.[0]).toBe(7)
+    await expect(pool.embed(['resumed'], 'query')).resolves.toHaveLength(1)
+  })
+
   it('serves a query from a parked CPU lane instead of bulk work', async () => {
     const { pool, log } = await poolFor('npu,cpu:1', {
       env: { FAKE_EMBED_HOLD_DEVICE: 'npu' },

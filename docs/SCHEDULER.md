@@ -56,6 +56,11 @@ passages may be reassigned once. Preemption does not consume that retry.
 
 ## GPU ownership
 
+If the main GPU is the only available worker and a local model, OCR or an
+operator has reserved it, new and requeued query embeddings fail promptly.
+Auto and hybrid search can still return word matches. Vector-only search
+may return no hits. Bulk work waits for the GPU to become available again.
+
 A cold OvisOCR3 engine takes priority while it builds its model and cache.
 On a system with native CUDA, a qualified iGPU and a qualified NPU, the
 NPU handles bulk work during startup. The iGPU drains full-length overflow

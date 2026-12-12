@@ -686,6 +686,12 @@ export class MultiLaneEmbedder {
     return this.mainPaused || this.interactiveMainPaused || this.ocrPaused
   }
 
+  // The interactive turn holding the GPU may itself be awaiting search.
+  // Bulk work can wait for release, but those queries must settle now.
+  private queryBlockedByMainHold(): boolean {
+    return this.mainParked() && !this.lanes.some(lane => lane.enabled && lane.kind !== 'main')
+  }
+
   /** Park (false) or resume (true) the GPU.1 lane; its unfinished jobs return to the queue. */
   setMainGpuAllowed(allowed: boolean): void {
     const paused = !allowed
@@ -857,6 +863,7 @@ export class MultiLaneEmbedder {
     signal?.throwIfAborted()
     if (this.disposed) throw new Error('multi-lane embedder disposed')
     if (texts.length === 0) return []
+    if (priority === 'query' && this.queryBlockedByMainHold()) throw new Error('Query embedding unavailable while the main GPU is parked')
     // A query budget starts before initial model load and calibration.
     if (priority === 'query') signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(300_000)])
     if (!this.initialized) await this.awaitStartup(priority, signal)
@@ -1215,6 +1222,7 @@ export class MultiLaneEmbedder {
     lane.qualified = false
     lane.calibrated = false
     lane.lastError = reason
+    this.notify()
     this.options.logger?.warn(`knowledge: embedding lane ${lane.device} disabled: ${reason}`)
     void lane.worker.dispose().catch(error => {
       lane.lastError = errorMessage(error)
@@ -1484,6 +1492,10 @@ export class MultiLaneEmbedder {
    * main lane is a separate fast worker and must win some wakes.
    */
   private notify(): void {
+    if (this.queryQueue.length && this.queryBlockedByMainHold()) {
+      const error = new Error('Query embedding unavailable while the main GPU is parked')
+      for (const job of this.queryQueue.splice(0)) this.fail(job.call, error)
+    }
     const waiters = this.waiters.splice(0)
     for (const entry of waiters) {
       if (entry.main) entry.wake()
