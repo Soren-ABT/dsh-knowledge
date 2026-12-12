@@ -215,7 +215,10 @@ export class LocalChatAdapter extends LlmAdapter {
       yield* emitCall(index++, call.name, call.args || '{}', call.id)
     }
     if (usage) yield { type: 'usage', usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens } }
-    if (!answer && (!calls.size || finish === 'length')) throw new Error('The local model produced no usable response')
+    // A truncated decision is never executed. Report the finish reason so
+    // research can spend one of its remaining steps on a bounded retry.
+    const truncatedDecision = finish === 'length' && options.tools?.some(t => t.name === 'search_library' || t.name === 'finish_research')
+    if (!truncatedDecision && !answer && (!calls.size || finish === 'length')) throw new Error('The local model produced no usable response')
     yield { type: 'finish', reason: { kind: finish === 'length' ? 'max-tokens' : calls.size ? 'tool-calls' : 'stop' } }
   }
 }

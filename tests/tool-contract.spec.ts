@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fakeDomain } from './helpers/memory-kv-table.js'
 import { parseOriginalSourceUrl } from '../src/knowledge/citations.js'
+import { LocalChatAdapter } from '../src/tool-knowledge/local-chat-adapter.js'
 import { modelDecisions } from '../src/tool-knowledge/research-tool.js'
 import { runResearch, type ResearchReport, type ResearchTurn } from '../src/tool-knowledge/research.js'
 import { ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
@@ -307,6 +308,26 @@ describe('model-facing knowledge tool contracts', () => {
       timeout.abort()
       expect(await task).toMatchObject({ status: 'unavailable', findings: [], gaps: ['Research time limit reached.'] })
     } finally { spy.mockRestore() }
+  })
+
+  it('bounds local research recovery after a truncated tool call and keeps another model unchanged', async () => {
+    const { knowledge, primaryBase } = harness
+    const attempts: Array<[number, boolean]> = []
+    const adapter = new LocalChatAdapter({ async request(payload, _, emit) {
+      const data = payload as { max_tokens: number; chat_template_kwargs: { enable_thinking: boolean } }
+      attempts.push([data.max_tokens, data.chat_template_kwargs.enable_thinking])
+      emit({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'search_library', arguments: '{"query":' } }] }, finish_reason: 'length' }] })
+    } })
+    const report = await runResearch(knowledge, { question: 'find the invoice', baseIds: [primaryBase.id], signal },
+      modelDecisions(adapter, { provider: 'knowledge-local', model: 'lfm3-1.7b' }))
+    expect(attempts).toEqual([[8192, true], [8192, false]])
+    expect(report).toMatchObject({ status: 'unavailable', steps: [], findings: [] })
+    const decide = modelDecisions({ async *stream(options) {
+      expect(options.maxTokens).toBe(3072)
+      expect(options.reasoningEffort).toBeUndefined()
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    } }, { provider: 'other', model: 'large' })
+    await expect(decide({ question: 'test', plan: [], history: [], evidence: [], remaining: 4 }, signal)).rejects.toThrow('Incomplete')
   })
 
   it('ignores incomplete responses and never executes multiple model decisions together', async () => {

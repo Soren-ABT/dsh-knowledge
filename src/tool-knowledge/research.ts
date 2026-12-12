@@ -49,6 +49,8 @@ export interface ResearchTurn {
   feedback?: string
 }
 
+export class ResearchOutputLimit extends Error {}
+
 export type Decide = (turn: ResearchTurn, signal: AbortSignal) => Promise<{ name: string; args: unknown } | undefined>
 
 function text(value: unknown, limit: number): string | undefined {
@@ -139,6 +141,7 @@ export async function runResearch(service: KnowledgeService, input: {
   let feedback: string | undefined
   let retrievalGap = false
   let invalidDecisions = 0
+  let retriedLimit = false
   for (let step = 0; step < limit; step++) {
     check()
     const turn: ResearchTurn = {
@@ -154,8 +157,13 @@ export async function runResearch(service: KnowledgeService, input: {
     try {
       signal.throwIfAborted()
       action = await untilAbort(decide(turn, signal), signal)
-    } catch {
+    } catch (error) {
       check()
+      if (error instanceof ResearchOutputLimit && !retriedLimit && !signal.aborted && turn.remaining > 1) {
+        retriedLimit = true
+        feedback = 'The previous step reached its output limit. Retry with one concise tool call.'
+        continue
+      }
       return stopped(signal.aborted ? 'Research time limit reached.' : 'The selected model could not complete the research step.')
     }
     check()

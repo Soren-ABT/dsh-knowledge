@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { LlmRuntime, ToolSchema } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type LlmRuntime, type ToolSchema } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { SEARCH_RENDER_MAX_TOKENS } from './render.js'
 import { Capacity } from '../knowledge/shared-work.js'
 import { assertSearchScope } from '../knowledge/search-scope.js'
-import { runResearch, type Decide, type ResearchReport } from './research.js'
+import { LOCAL_CHAT_PROVIDER } from '../knowledge/local-chat.js'
+import { ResearchOutputLimit, runResearch, type Decide, type ResearchReport } from './research.js'
 import { activityFor } from './research-activity.js'
 import { toolOutput } from './tool-schemas.js'
 
@@ -45,6 +46,10 @@ interface Route { provider: string; model: string }
 
 /** Each decision gets the bounded public state, never a transcript of reasoning or another tool's privileges. */
 export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): Decide {
+  // One closure per investigation. After a local reasoning overrun, keep
+  // subsequent tool decisions short without changing the final chat model.
+  const local = route.provider === LOCAL_CHAT_PROVIDER
+  let compact = false
   return async (turn, signal) => {
     const first = !turn.plan.length
     const search = action('search_library', 'Search selected bases using a new query of up to 500 characters. On the first call include one to five research questions.',
@@ -57,12 +62,18 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
     const assembled = new BlockAssembler()
     let finished = false
     for await (const chunk of llm.stream({
-      provider: route.provider, model: route.model, signal, system: instructions, tools, maxTokens: 3072,
+      provider: route.provider, model: route.model, signal, system: instructions, tools,
+      maxTokens: local ? 8192 : 3072,
+      ...(compact ? { reasoningEffort: ReasoningEffortId('off') } : {}),
       messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(turn) }] }],
     })) {
       signal.throwIfAborted()
       assembled.push(chunk)
       if (chunk.type === 'finish') { finished = true; break }
+    }
+    if (finished && assembled.finish.kind === 'max-tokens' && local) {
+      compact = true
+      throw new ResearchOutputLimit('Local research step reached its output limit')
     }
     if (!finished || !['tool-calls', 'stop'].includes(assembled.finish.kind)) throw new Error('Incomplete model response')
     const calls = assembled.blocks().filter(b => b.type === 'tool-call')
