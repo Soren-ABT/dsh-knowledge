@@ -120,10 +120,11 @@ export class ProcessorTransport {
         })
         response = await (approved ? withValidatedHost(url.href, approved, send) : send())
       } catch (error) {
+        // The deadline can expire after acceptance but before we get headers.
+        if (options.ambiguousSubmission) throw new ProcessorError('submission_unknown', 'MinerU submission outcome is unknown; it was not retried automatically.')
         if (error instanceof ProcessorError) throw error
         checkProcessingAbort(this.signal)
-        throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'network_error',
-          options.ambiguousSubmission ? 'MinerU submission outcome is unknown; it was not retried automatically.' : 'The MinerU service could not be reached.')
+        throw new ProcessorError('network_error', 'The MinerU service could not be reached.')
       }
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
@@ -154,9 +155,10 @@ export class ProcessorTransport {
       }
       try { return await readProcessorBytes(response, options.maxBytes ?? 2 * 1024 * 1024, this.signal) }
       catch (error) {
+        if (options.ambiguousSubmission) throw new ProcessorError('submission_unknown', 'The MinerU acknowledgement was incomplete.')
         checkProcessingAbort(this.signal)
-        if (error instanceof ProcessorError && !options.ambiguousSubmission) throw error
-        throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'network_error', 'The MinerU response body could not be read completely.')
+        if (error instanceof ProcessorError) throw error
+        throw new ProcessorError('network_error', 'The MinerU response body could not be read completely.')
       }
     }
     throw new ProcessorError('invalid_response', 'Too many artifact redirects.')

@@ -30,7 +30,7 @@ async function archive(extra?: (zip: JSZip) => void) {
   return zip.generateAsync({ type: 'uint8array' })
 }
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
-async function mockService(options: { running?: boolean; invalidId?: boolean; version?: string } = {}) {
+async function mockService(options: { running?: boolean; invalidId?: boolean; stallPost?: boolean; version?: string } = {}) {
   setAddressResolver(async () => [{ address: '93.184.216.34', family: 4 }])
   const zip = await archive()
   const calls: Array<{ url: string; method: string; headers: Headers; body: unknown }> = []
@@ -43,6 +43,9 @@ async function mockService(options: { running?: boolean; invalidId?: boolean; ve
     if (url.endsWith('/v1/uploads')) return json({ id: 'upload-1', status: 'pending', upload_method: 'PUT', upload_url: 'http://storage.test/object', upload_headers: {} })
     if (url === 'http://storage.test/object') return new Response(null, { status: 200 })
     if (url.endsWith('/complete')) return json({ id: 'upload-1', status: 'completed', file: { id: 'file-1', bytes: source.length, purpose: 'parse' } })
+    if (options.stallPost && url.endsWith('/v1/parse/jobs')) {
+      return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true }))
+    }
     if (method === 'DELETE') return new Response(null, { status: 204 })
     if (url.includes('/v1/parse/jobs')) return json({ job_id: options.invalidId && method === 'GET' ? 'wrong' : 'job-1',
       status: options.running ? 'running' : 'completed', files: [{ status: 'completed', output_files: { zip: { file_id: 'result-1', bytes: zip.length } } }] })
@@ -55,6 +58,26 @@ async function mockService(options: { running?: boolean; invalidId?: boolean; ve
 afterEach(() => { setAddressResolver(undefined); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe('self-hosted MinerU V1', () => {
+  it('disposes pause subscriptions even when transport setup fails', async () => {
+    const gate = new ProcessingGate(new AbortController().signal, new Set())
+    const unsubscribe = vi.fn()
+    vi.spyOn(gate, 'onChange').mockReturnValue(unsubscribe)
+    await expect(extractWithMineruLocal(source, 'scan.pdf', { apiUrl: 'localhost:8000' }, { gate })).rejects.toMatchObject({ code: 'invalid_config' })
+    expect(unsubscribe).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the submission guard if the deadline expires before job headers', async () => {
+    const { calls } = await mockService({ stallPost: true })
+    vi.useFakeTimers()
+    try {
+      const pending = expect(extractWithMineruLocal(source, 'scan.pdf', { apiUrl: 'http://mineru.test', tier: 'basic', timeoutMs: 10000 }))
+        .rejects.toMatchObject({ code: 'submission_unknown' })
+      await vi.advanceTimersByTimeAsync(10001)
+      await pending
+      expect(calls.filter(call => call.url.endsWith('/v1/parse/jobs'))).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
+
   it('preserves SQLite search citations, reuses artifacts for rechunk, and shares upload/path processing', async () => {
     const { calls } = await mockService()
     const dir = await mkdtemp(join(tmpdir(), 'dsh-mineru-integration-'))

@@ -90,10 +90,11 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
   const tier = settings.tier ?? 'standard'
   if (!tiers.has(tier)) throw new ProcessorError('invalid_config', 'Unsupported MinerU tier.')
   const budget = processingBudget(timeout(settings, 30 * 60 * 1000), options.signal, options.gate)
-  const transport = new ProcessorTransport(settings.apiUrl, settings.apiKey, budget.signal, options.gate)
+
   let jobId: string | undefined
   const progress = (stage: ProcessingProgress['stage']) => options.onProgress?.({ stage, ...(jobId ? { jobId } : {}) })
   try {
+    const transport = new ProcessorTransport(settings.apiUrl, settings.apiKey, budget.signal, options.gate)
     checkProcessingAbort(budget.signal)
     progress('checking')
     const supported = await capabilities(transport)
@@ -161,12 +162,16 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
       // Independent bounded signal: the original cancellation must not prevent the
       // best-effort remote DELETE. A service may still finish in-flight inference.
       const cleanup = processingBudget(1500)
-      try { await new ProcessorTransport(settings.apiUrl, settings.apiKey, cleanup.signal).bytes(transport.endpoint(`/v1/parse/jobs/${jobId}`), { method: 'DELETE' }) }
+      try {
+        const client = new ProcessorTransport(settings.apiUrl, settings.apiKey, cleanup.signal)
+        await client.bytes(client.endpoint(`/v1/parse/jobs/${jobId}`), { method: 'DELETE' })
+      }
       catch { /* Cancellation remains local even if the service cannot acknowledge. */ }
       finally { cleanup.dispose() }
     }
     if (!options.shutdown?.aborted) progress(canceled ? 'canceled' : 'failed')
     if (canceled) throw new DOMException('Processing canceled.', 'AbortError')
+    if (error instanceof ProcessorError && error.code === 'submission_unknown') throw error
     if (budget.signal.aborted) throw budget.signal.reason
     throw error
   } finally { budget.dispose() }
