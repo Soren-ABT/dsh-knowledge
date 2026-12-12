@@ -54,7 +54,7 @@ export type KnowledgeKey =
   | 'sharePointClientSecret' | 'sharePointSecretSaved' | 'sharePointBaseUrl' | 'sharePointTokenUrl'
   | 'sharePointSettingsSaved' | 'syncNow' | 'syncRunning' | 'sharePointNeverSynced'
   | 'sharePointLastSync' | 'sharePointSyncSummary' | 'sharePointSyncFailed' | 'sharePointSyncPartial' | 'sharePointSyncReturned' | 'sharePointSource'
-  | 'sharePointAdminOnly' | 'sharePointStatus'
+  | 'sharePointStatus'
   | 'newBase'
   | 'baseName'
   | 'baseDescription'
@@ -646,7 +646,6 @@ export const zh: Record<KnowledgeKey, string> = {
   sharePointSyncPartial: '同步未完成，请再次同步',
   sharePointSyncReturned: '本轮同步已结束，请联系管理员查看详情。',
   sharePointSource: 'Graph 驱动器',
-  sharePointAdminOnly: '只有管理员可以修改 Graph 连接设置。',
   sharePointStatus: '同步状态',
   newBase: '新建知识库',
   baseName: '名称',
@@ -1242,7 +1241,6 @@ export const en: Record<KnowledgeKey, string> = {
   sharePointSyncPartial: 'Sync incomplete. Run sync again',
   sharePointSyncReturned: 'Sync pass ended. Ask an administrator for details.',
   sharePointSource: 'Graph drive',
-  sharePointAdminOnly: 'Only an administrator can change the Graph connection settings.',
   sharePointStatus: 'Sync status',
   newBase: 'New base',
   baseName: 'Name',

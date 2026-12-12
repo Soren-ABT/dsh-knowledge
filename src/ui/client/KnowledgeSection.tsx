@@ -2359,7 +2359,7 @@ function KnowledgeWorkspace(props: {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'sharepointSettings' && settingsConfig !== null && (
+      {dialog?.kind === 'sharepointSettings' && auth.canConfigure && settingsConfig !== null && (
         <SharePointSettingsDialog
           t={t}
           settings={settingsConfig}

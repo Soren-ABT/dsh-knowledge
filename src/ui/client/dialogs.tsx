@@ -340,8 +340,14 @@ export function CreateBaseDialog(props: {
   const [tokenUrl, setTokenUrl] = useState(initial?.sharepointTokenUrl ?? '')
   const secretSaved = props.sharepointSettings?.sharepointClientSecret !== undefined
     && props.sharepointSettings.sharepointClientSecret !== ''
+  const canConnect = props.canConfigureSharePoint === true
   const graph = source === 'sharepoint'
+  const lostPermission = graph && !canConnect
+  useEffect(() => {
+    if (lostPermission) props.onClose()
+  }, [lostPermission, props.onClose])
   const submit = (): void => {
+    if (lostPermission) return
     const settings: Partial<KnowledgeConfig> = {}
     if (tenantId !== (initial?.sharepointTenantId ?? '')) settings.sharepointTenantId = tenantId.trim()
     if (clientId !== (initial?.sharepointClientId ?? '')) settings.sharepointClientId = clientId.trim()
@@ -367,14 +373,16 @@ export function CreateBaseDialog(props: {
         <label style={style.label}>{props.t('baseName')}</label>
         <input autoFocus style={style.input} value={name} onChange={(e) => setName(e.target.value)} />
       </div>
-      <div style={style.field}>
-        <label style={style.label}>{props.t('sourceKind')}</label>
-        <select style={style.input} value={source} onChange={(e) => setSource(e.target.value === 'sharepoint' ? 'sharepoint' : 'internal')}>
-          <option value="internal">{props.t('sourceInternal')}</option>
-          <option value="sharepoint">{props.t('sourceSharePoint')}</option>
-        </select>
-      </div>
-      {graph && (
+      {canConnect && (
+        <div style={style.field}>
+          <label style={style.label}>{props.t('sourceKind')}</label>
+          <select style={style.input} value={source} onChange={(e) => setSource(e.target.value === 'sharepoint' ? 'sharepoint' : 'internal')}>
+            <option value="internal">{props.t('sourceInternal')}</option>
+            <option value="sharepoint">{props.t('sourceSharePoint')}</option>
+          </select>
+        </div>
+      )}
+      {graph && canConnect && (
         <>
           <div style={style.field}>
             <label style={style.label}>{props.t('sharePointTarget')}</label>
@@ -393,19 +401,13 @@ export function CreateBaseDialog(props: {
             </button>
             {connectionOpen && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                {props.canConfigureSharePoint === true ? (
-                  <>
-                    <input style={style.input} value={tenantId} placeholder={props.t('sharePointTenantId')} onChange={(e) => setTenantId(e.target.value)} />
-                    <input style={style.input} value={clientId} placeholder={props.t('sharePointClientId')} onChange={(e) => setClientId(e.target.value)} />
-                    <input style={style.input} type="password" value={clientSecret} placeholder={props.t('sharePointClientSecret')} onChange={(e) => setClientSecret(e.target.value)} />
-                    {secretSaved && <div style={style.hint}>{props.t('sharePointSecretSaved')}</div>}
-                    <input style={style.input} value={baseUrl} placeholder={props.t('sharePointBaseUrl')} onChange={(e) => setBaseUrl(e.target.value)} />
-                    <input style={style.input} value={tokenUrl} placeholder={props.t('sharePointTokenUrl')} onChange={(e) => setTokenUrl(e.target.value)} />
-                    <div style={style.hint}>{props.t('sharePointConnectionHint')}</div>
-                  </>
-                ) : (
-                  <div style={style.hint}>{props.t('sharePointAdminOnly')}</div>
-                )}
+                <input style={style.input} value={tenantId} placeholder={props.t('sharePointTenantId')} onChange={(e) => setTenantId(e.target.value)} />
+                <input style={style.input} value={clientId} placeholder={props.t('sharePointClientId')} onChange={(e) => setClientId(e.target.value)} />
+                <input style={style.input} type="password" value={clientSecret} placeholder={props.t('sharePointClientSecret')} onChange={(e) => setClientSecret(e.target.value)} />
+                {secretSaved && <div style={style.hint}>{props.t('sharePointSecretSaved')}</div>}
+                <input style={style.input} value={baseUrl} placeholder={props.t('sharePointBaseUrl')} onChange={(e) => setBaseUrl(e.target.value)} />
+                <input style={style.input} value={tokenUrl} placeholder={props.t('sharePointTokenUrl')} onChange={(e) => setTokenUrl(e.target.value)} />
+                <div style={style.hint}>{props.t('sharePointConnectionHint')}</div>
               </div>
             )}
           </div>
@@ -426,7 +428,7 @@ export function CreateBaseDialog(props: {
         <button style={style.button} onClick={props.onClose}>{props.t('cancel')}</button>
         <button
           className="kb-primary" style={style.primary}
-          disabled={props.busy === true || name.trim().length === 0 || (graph && target.trim().length === 0)}
+          disabled={props.busy === true || name.trim().length === 0 || lostPermission || (graph && target.trim().length === 0)}
           onClick={submit}
         >
           {props.t('create')}

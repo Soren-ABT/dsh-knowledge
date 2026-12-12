@@ -18,6 +18,7 @@ beforeAll(async () => {
         import { flushSync } from 'react-dom'
         import { en } from './src/ui/client/locales'
         import { KnowledgePanel, SidebarKnowledgeAction } from './src/ui/client/KnowledgeSection'
+        import { CreateBaseDialog } from './src/ui/client/dialogs'
         import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         import { installWorkingCollapse } from './src/ui/client/working-collapse'
@@ -45,6 +46,11 @@ beforeAll(async () => {
           <div data-shell-overlay=""><KnowledgePanel store={store} api={api} t={t} /></div>
         </>))
         let models
+        window.showCreate = (allowed, onCreate, onClose) => {
+          models ??= createRoot(document.body.appendChild(document.createElement('div')))
+          flushSync(() => models.render(<CreateBaseDialog groups={[]} canConfigureSharePoint={allowed}
+            onCreate={onCreate} onClose={onClose} t={t} />))
+        }
         window.showModels = api => {
           models = createRoot(document.body.appendChild(document.createElement('div')))
           flushSync(() => models.render(<LocalModelsSection api={api} t={t} close={() => {}} />))
@@ -87,6 +93,25 @@ it('keeps working details until enabled and ignores a late config read after a n
   } finally { page.window.removeWorking() }
   expect(rows[1].hasAttribute(start)).toBe(false)
   expect(rows[1].hasAttribute(hidden)).toBe(false)
+})
+
+it('limits Graph creation to settings users and closes stale Graph forms', async () => {
+  const create = vi.fn(), close = vi.fn()
+  const show = allowed => page.window.showCreate(allowed, create, close)
+  const option = () => doc.querySelector('option[value="sharepoint"]')
+  show(false)
+  expect(option()).toBeNull()
+  expect(doc.body.textContent).toContain('baseName')
+  show(true)
+  const select = option().closest('select')
+  select.value = 'sharepoint'
+  select.dispatchEvent(new page.window.Event('change', { bubbles: true }))
+  await vi.waitFor(() => expect(doc.body.textContent).toContain('sharePointTarget'))
+  show(false)
+  expect(option()).toBeNull()
+  expect(doc.body.textContent).not.toContain('sharePointTarget')
+  await vi.waitFor(() => expect(close).toHaveBeenCalled())
+  expect(create).not.toHaveBeenCalled()
 })
 
 describe('model settings permissions', () => {
