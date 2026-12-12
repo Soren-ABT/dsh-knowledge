@@ -531,6 +531,12 @@ function validateLaneSelection(config: KnowledgeConfig): void {
   if (!enabled && config.localEmbeddingDevice === 'auto') throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
 }
 
+function sameEncoder(before: KnowledgeConfig, after: KnowledgeConfig): boolean {
+  if (!hasEncoder(before) && !hasEncoder(after)) return true
+  return before.embeddingProvider === after.embeddingProvider && effectiveEmbeddingModel(before) === effectiveEmbeddingModel(after)
+    && (before.embeddingProvider === 'local' || encoderEndpoint(before) === encoderEndpoint(after))
+}
+
 function hasEncoder(config: KnowledgeConfig): boolean {
   return config.embeddingProvider === 'local' || (config.embeddingProvider !== 'none' && config.embeddingModel.trim() !== '')
 }
@@ -594,6 +600,7 @@ export class KnowledgeService extends Service {
   /** Startup recovery may still be listing records when the first HTTP
    * import starts. Never adopt a live job as a crashed one on this boot. */
   private newJobsDuringRecovery: Set<string> | undefined = new Set()
+  private readonly rebuildingBases = new Set<KnowledgeBase>()
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: IndexingPhase; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
@@ -2480,6 +2487,14 @@ export class KnowledgeService extends Service {
     const changing = runtimeSettings(previous) !== runtimeSettings(proposed)
     const checking = changing || previous.localModelCacheDir !== proposed.localModelCacheDir
     if (proposed.ovPython && proposed.ovPython !== this.baseConfig.ovPython) throw new Error('Configure ovPython in the host profile')
+    for (const draft of this.rebuildingBases) {
+      const before = resolveConfigFor(this.baseConfig, current, draft.config)
+      const after = resolveConfigFor(this.baseConfig, next, draft.config)
+      checkLayout(after, overrides)
+      if (!sameEncoder(before, after) || (checking && before.embeddingProvider === 'local')) {
+        throw new ConflictError('Wait for the base rebuild to finish before changing its embedding model or workers')
+      }
+    }
     if (checking && this.indexing.size) throw new ConflictError('Wait until active indexing finishes before changing embedding workers')
     const prepared = changing ? await this.prepareAcceleration(proposed) : undefined
     if (checking) {
@@ -2520,9 +2535,7 @@ export class KnowledgeService extends Service {
 
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
-    if (!hasEncoder(before) && !hasEncoder(after)) return false
-    if (before.embeddingProvider === after.embeddingProvider && effectiveEmbeddingModel(before) === effectiveEmbeddingModel(after)
-      && (before.embeddingProvider === 'local' || encoderEndpoint(before) === encoderEndpoint(after))) return false
+    if (sameEncoder(before, after)) return false
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
     if (hasEncoder(before)) {
@@ -2699,6 +2712,18 @@ export class KnowledgeService extends Service {
     })
   }
 
+  // Drafts are deliberately absent from listBases(). Register under the
+  // settings lock so a save cannot cross the first document or slip between
+  // documents. Never hold that lock while processing or waiting for resume.
+  private async withRebuildDraft(store: Store, base: KnowledgeBase, work: () => Promise<void>): Promise<void> {
+    await this.processingGate.change(async () => { this.rebuildingBases.add(base) })
+    try {
+      await store.withDraftBase(base, work)
+    } finally {
+      this.rebuildingBases.delete(base)
+    }
+  }
+
   /** Cherry-style restore: re-embed every source document into a fresh base
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
@@ -2762,7 +2787,7 @@ export class KnowledgeService extends Service {
     await this.beginStorageQuota(restoredOwner || 'public')
     // No other request can discover or import into this destination until
     // all rows, ACLs and vectors are ready. Its UUID is private to this task.
-    await store.withDraftBase(base, async () => {
+    await this.withRebuildDraft(store, base, async () => {
       // Assign every container ID before writing any row. Pathless folders
       // have no meaningful filesystem depth to sort by.
       const directories = sourceHeaders.filter(doc => doc.sourceType === 'directory')

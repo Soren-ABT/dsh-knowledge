@@ -412,6 +412,33 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(service.listDocuments(base.id).find(doc => doc.fileName === 'note.md')).toMatchObject({ embedded: true })
   })
 
+  it('keeps the inherited encoder stable between documents of an unpublished rebuild', async () => {
+    const service = await mountService()
+    const source = await service.createBase({ name: 'lexical', config: { embeddingProvider: 'none' } })
+    for (const title of ['first', 'second']) {
+      await service.addTextDocument({ baseId: source.id, title, content: `${title} source text` })
+    }
+    await service.waitForIdle()
+    await service.setConfig({ embeddingModel: 'm1', embeddingBaseUrl: 'http://x', embeddingApiKey: 'k' })
+    const internal = service as unknown as { rebuildText(doc: unknown): Promise<string> }
+    const read = internal.rebuildText.bind(service)
+    let copies = 0
+    const spy = vi.spyOn(internal, 'rebuildText').mockImplementation(async doc => {
+      if (++copies === 2) {
+        await expect(service.setConfig({ embeddingModel: 'm2' })).rejects.toThrow(/rebuild/)
+      }
+      return read(doc)
+    })
+    const copy = await service.restoreBase(source.id, 'copy', { embeddingProvider: 'openai' })
+    spy.mockRestore()
+    expect(copies).toBe(2)
+    const chunks = service.listDocuments(copy.id).flatMap(doc => service.listChunks(doc.id))
+    expect(chunks).toHaveLength(2)
+    for (const chunk of chunks) expect(chunk.embeddingModel).toMatch(/^openai:m1@/)
+    await service.deleteBase(copy.id)
+    await service.setConfig({ embeddingModel: 'm2' })
+  })
+
   it('reindexes without re-embedding unchanged chunk text', async () => {
     embedTextsMock.mockClear()
     const service = await mountService()
