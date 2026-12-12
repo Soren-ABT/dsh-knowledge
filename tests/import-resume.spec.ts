@@ -680,6 +680,27 @@ describe('directory import resume', () => {
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
   })
 
+  it('retains a resumed flat job after a transient failure on a never-imported file', async () => {
+    const source = join(home, 'flat-source')
+    await writeSourceFile(source, 'new.md', 'Previously untracked content')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'flat' })
+    const jobId = randomUUID()
+    await records().remember({ jobId, kind: 'flat', baseId: base.id, path: await realpath(source) })
+    const internal = first.service as unknown as { queueResumePass(): Promise<void>; ingestPathFile(): Promise<unknown> }
+    vi.spyOn(internal, 'ingestPathFile').mockRejectedValueOnce(new Error('temporary storage error'))
+    await internal.queueResumePass()
+    await first.service.waitForIdle()
+    expect(first.service.directoryImportStatus(jobId)).toMatchObject({ partial: true, done: true })
+    expect(await records().list()).toMatchObject([{ jobId, attempts: 1 }])
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitFor(() => second.service.directoryImportStatus(jobId)?.done === true)
+    expect(second.service.listDocuments(base.id).map(doc => doc.fileName)).toEqual(['new.md'])
+    expect(await records().list()).toEqual([])
+  })
+
   it('resumes a flat import through a fresh service mount and removes its record', async () => {
     const source = join(home, 'flat-source')
     await writeSourceFile(source, 'a.md', '# A\n\nfirst article')

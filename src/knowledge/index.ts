@@ -4131,7 +4131,12 @@ export class KnowledgeService extends Service {
                 failedByIndex[index] = undefined
               } else {
                 failedByIndex[index] = message
-                if (options.resumed && trackedId !== undefined) job.retainResumeRecord = true
+                if (options.resumed) {
+                  // A failed first read has no document for startup repair.
+                  // Retain the bounded job journal for tracked and new paths.
+                  job.retainResumeRecord = true
+                  job.partial = true
+                }
                 if (error instanceof AuthError && error.code === 'storage_quota_exceeded') job.quotaExhausted = true
               }
             }
