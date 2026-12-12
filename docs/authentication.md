@@ -95,10 +95,12 @@ worker checks the authenticated identity and intersects the ticket’s groups
 with the current directory membership, including nested groups, over sealed
 LDAP. The verified user and group SIDs can match [synchronized Graph
 grants](sharepoint.md#identity-matching). New sign-ins pick up directory group membership changes. After editing the role mapping file, reload the plugin or restart the profile during a maintenance window so the service reads the new mapping and drops old sessions. Verify access with a fresh sign-in. A user with no
-matching group cannot sign in. `read` is required for retrieval, document
-lists, citation/raw downloads; `settings` gates base/content administration;
-`sync` gates directory imports/rescans; `models` gates local model/processor
-management; `policy` gates the read-only policy endpoint.
+matching group cannot sign in. Use `read` for search, document lists, citations
+and downloads. Use `sync` for directory imports, rescans and SharePoint sync.
+Use `models` for model discovery, downloads, tests and processor checks.
+Base and content administration, managed MinerU, OCR installation and
+model cache selection or relocation require `settings`. Use `policy` to read
+the group policy.
 
 Server path imports require `sync`. Binding or changing a source path in AD requires both `sync` and `settings`. Administrators with `settings` may
 select any path the host can read. Other operators can import only from
