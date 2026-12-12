@@ -45,7 +45,7 @@
 
 ## 安装并试用
 
-使用 Node.js 24.9.0 或更高版本启动 DSH `0.2.2-rc.5`，选好一个 profile。将下面的条目合并到该 profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 中。
+使用 Node.js 24.9.0 或更高版本启动 DSH `0.2.2-rc.5`，选择内置的 `web` 配置。自定义配置需要同时加载 Web 应用和插件包，侧边栏才会显示「知识库」。请先[检查加载的组件](docs/USAGE.md#14-enable-the-web-half)。将下面的条目合并到该 profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 中。
 
 ```yaml
 allowBuilds:

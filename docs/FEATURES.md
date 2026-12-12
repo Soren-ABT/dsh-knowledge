@@ -135,16 +135,15 @@ The path is shared by files, directories, URLs, and SharePoint items:
 1. Source bytes are obtained and hashed. Uploaded files are written to the raw
    store before parsing; URL documents keep a Markdown snapshot as their raw
    copy.
-2. An upload first persists a zero-chunk row pointing to its raw copy with
+2. A new file upload first persists a zero-chunk row pointing to its raw copy with
    `incomplete` unset. Recovery recognizes this state before parsing. Once
    extracted text is saved, `incomplete: true` identifies pending indexing.
    A reindex marks the existing row while retaining its published generation.
 3. `extractDocumentText` runs the configured processor chain inside a
    processing-queue slot: MinerU local or cloud for PDFs when selected, then
-   the built-in parser; artifacts are written. Every provider-supplied URL
-   (upload and result archive) is restricted to http(s), rejected for
-   credentials and blocked hosts/addresses, fetched without redirects, and
-   capped at 64 MiB for the result archive. Office and EPUB containers are
+   the built-in parser when applicable. The legacy cloud result archive
+   limit is 64 MiB. Self-hosted MinerU allows 128 MiB compressed and
+   256 MiB expanded. Office and EPUB containers are
    read through a streaming inflater that counts actual bytes against one
    shared budget per archive (64 MiB, 10,000 entries), so a forged central
    directory cannot bypass the declared-size check. If the loader exposes no
@@ -157,15 +156,17 @@ The path is shared by files, directories, URLs, and SharePoint items:
 5. Vector reuse requires the same `sha256(searchText)` and encoder identity.
    Remote encoders include the normalized endpoint hash. Moving the same
    model name to another server prevents reuse. Local encoders include their
-   artifact fingerprint. Missing vectors are embedded in batches. Each finished batch is staged into the
-   generation tables, invisible to retrieval.
+   artifact fingerprint. Missing vectors are embedded in batches. For queued
+   uploads and ordinary reindexing the service stages each finished batch
+   in generation tables, invisible to retrieval.
 6. `commitDocumentGeneration` publishes chunks and the document row in one
    SQLite transaction, then acknowledges the journal.
 7. The base's `updatedAt` moves and the document becomes visible to search.
 
-Uploads return after step 2. Parse and embed run on a per-base queue with
-concurrency 5 (`INGEST_CONCURRENCY`), so the HTTP request does not wait for
-indexing.
+New file uploads return after step 2. Parsing and embedding run on a
+per-base queue with concurrency 5 (`INGEST_CONCURRENCY`). Replacing a
+same-name file waits for parsing, embedding and publication. The old
+document remains available until the replacement commits.
 
 ### 1.5 Retrieval pipeline
 
@@ -614,8 +615,10 @@ and to survive a crash mid-import.
   and chunk rows into `document_generation_stage` and
   `document_generation_chunk`. Staged rows are invisible to both retrieval
   lanes.
-- Each embedded batch is staged as it lands. A crash therefore keeps every
-  completed batch.
+- Queued uploads and ordinary reindexes stage completed embedding batches.
+  Upload replacements and Graph ingestion keep private batches in memory
+  until publication. After a crash those batches need recomputing. Retry
+  the replacement with the same file. Graph sync replays the pending delta.
 - `commitDocumentGeneration` calls `publishDocumentGeneration`, which in one
   SQLite transaction deletes the old live chunks, inserts the final chunks,
   writes the candidate document row, writes the recovery journal row
@@ -637,7 +640,10 @@ does not count as another startup attempt.
 
 If a self-hosted MinerU job was accepted but polling or downloading fails,
 `poll_interrupted` keeps the job ID and the original file. Retrying the same
-source checks that job again without a new submission.
+source checks that job again without a new submission. For an upload
+replacement, the published original stays in place. Supply the same new
+bytes and select **Replace** again to resume polling the replacement job.
+See [MinerU recovery](mineru-self-hosted.md).
 
 After MinerU returns a result, transient storage errors retry only the
 local write. If it still fails, `result_not_saved` means the result was
@@ -1954,19 +1960,19 @@ never as filesystem paths.
 | `DELETE /knowledge/bases/:id` | `read` and either ownership or `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
-| `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title?, content, parentDirectoryId?}` | Document or placeholder. Supply exactly one nonempty string for `url`, `contentBase64` or `content`. File uploads require a supported filename. |
-| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` returns `conflicts`, `clean` or `added`. If a later file fails, `partial` includes the accepted prefix, `uncertainFile` and the count `unattempted`. Check the list before retrying. The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
+| `POST /knowledge/bases/:id/documents` | `settings` | Each form accepts optional `operationId`. `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title?, content, parentDirectoryId?}` | Document or placeholder. Supply exactly one nonempty string for `url`, `contentBase64` or `content`. File uploads require a supported filename. |
+| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?, operationId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` returns `conflicts`, `clean` or `added`. If a later file fails, `partial` includes the accepted prefix, `uncertainFile` and the count `unattempted`. Check the list before retrying. The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?, operationId?}` | Requires access to every source document. Copies files, folder structure and citation artifacts. The new base retains ownership, sharing and SMB/Graph policy. Incomplete restores fail. |
 | `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?: boolean}` | `{jobId, total, documentTotal}`. Omit the flag or send `false` for a full rebuild. Invalid values return HTTP 400. An AD administrator also needs `sync` when the job reads live paths. |
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
 | `POST /knowledge/bases/:id/import-directory-tree` | `sync` | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
 | `POST /knowledge/bases/:id/import-path` | `sync` | `{path, operationId?}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
-| `GET /knowledge/operations/:operationId` | Same signed-in account and grants | Result of a tracked upload, default import, path import, drive sync, bulk reindex or restore. See [operation receipts](it-runbook.md#operation-receipts). |
+| `GET /knowledge/operations/:operationId` | Same signed-in account and grants | none | Result of a tracked upload, default import, path import, drive sync, bulk reindex or restore. See [operation receipts](it-runbook.md#operation-receipts). |
 | `GET /knowledge/maintenance/:operationId` | `settings` | Initiating account only | `running`, `completed` with `result`, `failed` with `message`, or `unknown`. See [move receipts](it-runbook.md#move-receipts). |
 | `POST /knowledge/bases/:id/source-path` | `settings` plus `sync` in AD | `{sourceId, path, operationId?}` | `{set: 1}`. Repoints one top-level source. |
-| `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?}` | Created directory container. |
+| `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?, operationId?}` | Created directory container. |
 | `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | Readers see configuration availability and the authorized document count. Full diagnostics require `settings`. |
-| `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | Settings operators receive `SharePointSyncResult` with status, counts, `deltaCommitted`, `truncated`, times and items. Other authorized owners receive `{completed: true}`. |
+| `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | `{operationId?}` | Settings operators receive `SharePointSyncResult` with status, counts, `deltaCommitted`, `truncated`, times and items. Other authorized owners receive `{completed: true}`. |
 
 ### 7.5 Document routes
 
@@ -2127,10 +2133,13 @@ Search ACL telemetry reports a boolean hidden signal rather than an exact
 denied count. SharePoint status and delete-impact responses drop drive
 coordinates and aggregate hidden-descendant counts for readers.
 
-Archive inflation uses one actual-byte budget per archive. Provider-supplied
-MinerU URLs and processor redirects must use http(s), resolve to public
-addresses, carry no credentials, and are fetched without redirects; result
-archives are capped at 64 MiB.
+Archive inflation uses one actual-byte budget per archive. Legacy cloud
+MinerU upload and result URLs require HTTP(S), public addresses and no
+embedded credentials. Redirects are refused and the result ZIP limit is
+64 MiB. For self-hosted MinerU the result download can follow up to four
+permitted GET redirects. A local endpoint must keep results on its own
+origin. HTTPS cannot downgrade to HTTP. The limits are 128 MiB compressed,
+256 MiB expanded and 32 MiB per member.
 
 ### 7.11 Unknown routes
 
@@ -2738,7 +2747,7 @@ supplies independent workers.
 The service dispatches up to four batches per document, with up to 128
 outstanding passages. Repeated model inputs within a document reuse the same
 vector. Publication retains the original chunk identities and order.
-Completed batches checkpoint independently. SQLite batches simultaneous
+Queued uploads and ordinary reindexes checkpoint completed batches independently. SQLite batches simultaneous
 checkpoints using per-item savepoints and stores vectors once as FP32 blobs.
 
 Idle lanes pull the next batch from the shared queue, so the fastest device

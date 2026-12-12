@@ -47,7 +47,7 @@ Bring project manuals, papers, and team wikis into DSH. In chat, you can search 
 
 ## Install and try it
 
-Start DSH `0.2.2-rc.5` with Node.js 24.9.0 or newer and choose a profile. Merge these entries into `allowBuilds` in the profile’s `pnpm-workspace.yaml`.
+Start DSH `0.2.2-rc.5` with Node.js 24.9.0 or newer and choose the built-in `web` profile. A custom profile needs both the web app and plugin bundles to show the sidebar. [Verify the bundle list](docs/USAGE.md#14-enable-the-web-half). Merge these entries into `allowBuilds` in the profile’s `pnpm-workspace.yaml`.
 
 ```yaml
 allowBuilds:
