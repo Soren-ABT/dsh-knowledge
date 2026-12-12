@@ -5,13 +5,19 @@
 // It speaks the same line-delimited JSON protocol and never loads a model.
 // Vectors encode the first integer in the text, so tests can assert that
 // results come back in caller order.
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, writeFileSync } from 'node:fs'
 
 const device = process.argv[3] ?? 'cpu'
 const logFile = process.env.FAKE_EMBED_LOG
 const pidFile = process.env.FAKE_EMBED_PID_FILE
 if (pidFile !== undefined) appendFileSync(pidFile, `${process.pid}\n`)
 if (process.env.FAKE_EMBED_STDERR !== undefined) process.stderr.write(process.env.FAKE_EMBED_STDERR + '\n')
+if (device === 'cpu' && process.env.FAKE_EMBED_FAIL_FIRST_CPU && pidFile) {
+  try {
+    writeFileSync(pidFile + '.failed-once', '1', { flag: 'wx' })
+    process.exit(2)
+  } catch (error) { if (error.code !== 'EEXIST') throw error }
+}
 if (process.env.FAKE_EMBED_DISABLE_DEVICE === device) process.exit(2)
 if (device === 'main' && process.env.FAKE_EMBED_FAIL_MODEL_BASENAME !== undefined
   && process.argv[2]?.split('/').at(-1) === process.env.FAKE_EMBED_FAIL_MODEL_BASENAME) process.exit(2)

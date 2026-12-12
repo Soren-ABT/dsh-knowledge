@@ -1133,7 +1133,7 @@ export class MultiLaneEmbedder {
    * never receives document text or takes a place in the scheduler.
    */
   private async calibrate(): Promise<void> {
-    const cpus = this.lanes.filter(lane => lane.kind === 'cpu' && lane.enabled && lane.qualified)
+    const cpus = this.lanes.filter(lane => lane.kind === 'cpu' && lane.enabled)
     if (cpus.length === 0) {
       const needsReference = !this.lanes.some(lane => lane.kind === 'cpu')
         && this.lanes.some(lane => lane.enabled && this.requiresReference(lane))
@@ -1158,6 +1158,11 @@ export class MultiLaneEmbedder {
     let referenceLane: Lane | undefined
     for (const lane of cpus) {
       if (this.interruptedStartup || this.disposed) return
+      // Interactive startup warms only the first CPU. If it failed, try
+      // the next worker serially before giving up on CUDA calibration.
+      if (!this.current(lane)) await this.qualify(lane)
+      if (this.interruptedStartup || this.disposed) return
+      if (!lane.enabled || !this.current(lane)) continue
       try {
         const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
         if (!this.current(lane) || lane.worker.status().lastDevice !== lane.device) throw new Error('CPU worker changed during calibration')

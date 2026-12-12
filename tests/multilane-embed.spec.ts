@@ -682,6 +682,23 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes[1]?.blockedReason).toContain('reserve')
   })
 
+  it('uses the next CPU for CUDA calibration after the first fails during a cold query', async () => {
+    const { pool } = await poolFor('main,cpu:2', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      env: { FAKE_EMBED_FAIL_FIRST_CPU: '1' },
+      freeMainGpuMemory: async () => 16000,
+    })
+    pool.setSearchActive(true)
+    try {
+      await pool.embed(['text-1'], 'query')
+      const { lanes } = pool.status()
+      expect(lanes.find(lane => lane.device === 'GPU.1')).toMatchObject({ enabled: true, calibrated: true, backend: 'cuda' })
+      expect(lanes.filter(lane => lane.device === 'CPU').map(lane => lane.enabled)).toEqual([false, true])
+    } finally { pool.setSearchActive(false) }
+    await pool.embed(['text-2', 'text-3'])
+    expect(pool.status().lanes.find(lane => lane.device === 'GPU.1')?.completed).toBeGreaterThan(0)
+  })
+
   it('calibrates a CUDA-only layout with a disposable reference worker', async () => {
     const { pool } = await poolFor('main', {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
