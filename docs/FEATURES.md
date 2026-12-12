@@ -1938,7 +1938,7 @@ administrators. Readers without settings permission receive no file details.
 
 Additional permission checks apply to the following operations.
 
-- The settings panel only shows notifications to `canConfigure` users.
+- Readers can open their personal notifications in the library header.
 - `POST /reindex/:jobId/cancel` requires `settings`, matching the start route.
 - `POST /import` (base-less) requires `settings`, while `files-batch` on an
   owned base is allowed to a reader.
@@ -2258,7 +2258,7 @@ Base scope shows an effective-config summary and, for users with
 | Embedding | Provider (`none`, `openai`, `ollama`, `local`), provider-specific model and endpoint fields, API key, batch size with 1/4/8 presets, local model readiness, rebuild warning. |
 | Rerank | Model id with suggestions, base URL, API key, local rerank timeout when the model starts with `local:`. |
 | Retrieval tuning | Search mode, Top K slider 1 to 50, threshold slider when a reranker is configured or mode is vector, sibling context slider 0 to 3. |
-| Usage (admin) | Dashboard and notifications described below. |
+| Usage (admin) | Dashboard and recent sign-ins described below. |
 | Advanced | Smart chunk, semantic chunk and threshold, chunk token limit, conflict strategy, URL refresh hours, resume interrupted imports, auto-retrieve and mode, acknowledge-first, auto-retrieve citation (global only), auto-retrieve weight, inject usage prompt, collapse working details (global only), chunk separator, chunk size, chunk overlap, RRF vector weight. |
 
 Saving:
@@ -2309,8 +2309,11 @@ Contents:
 - A per-user activity bar chart with independent scales for searches and
   tokens.
 - A 30-day search sparkline.
-- Up to 10 notifications with title, body, time, and read styling. Clicking a
-  notification marks it read.
+- Up to 10 recent sign-in events.
+
+The library header has a separate **Notifications** button for readers and
+administrators. Open a notice to mark it read. Only the current account's
+notices are listed.
 
 The dashboard loads `GET /usage` and `GET /usage/timeseries?days=30` once when
 the panel mounts. It does not poll.

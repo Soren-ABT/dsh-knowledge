@@ -575,7 +575,7 @@ Open the sliders icon in the base header. The side panel has two scopes:
 - This base: per-base overrides;
 - Global defaults: settings for bases that do not override them and for searches without a base id.
 
-The panel sections are document processing, embedding, reranking, retrieval tuning, usage (administrators), and Advanced Settings. A reader without the `settings` permission can open the panel but cannot save changes; the request returns 403.
+The panel sections are document processing, embedding, reranking, retrieval tuning, usage (administrators), and Advanced Settings. Only accounts with `settings` can open this panel. Readers can open their own notices from the library header.
 
 Deployment-only settings are not editable in the panel:
 
@@ -733,7 +733,7 @@ preflight or synchronous rejection returns HTTP 413 `storage_quota_exceeded`.
 For a queued upload, acceptance means the file is waiting for processing.
 A compressed DOCX or PDF can exceed the limit once text and vectors are added.
 In that case the service removes the staged copy, chunks and placeholder and
-sends the uploader a private in-app notice. Check notifications for the file
+sends the uploader a private in-app notice. Open **Notifications** in the library header for the file
 name, then free space or request a higher limit before trying again. The storage figure is still not an exact
 SQLite file size; FTS indexes, WAL, raw files, and artifacts are separate.
 

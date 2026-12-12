@@ -402,6 +402,8 @@ export type KnowledgeKey =
   | 'kbInvocation'
   | 'kbOn'
   | 'kbOff'
+  | 'personalNotices'
+  | 'emptyNotices'
   | 'kbNoVisibleSelection'
   | 'kbAll'
   | 'kbScopeHint'
@@ -918,6 +920,7 @@ export const zh: Record<KnowledgeKey, string> = {
   kbInvocation: '知识库调用',
   kbOn: '开',
   kbOff: '关',
+  personalNotices: '通知', emptyNotices: '暂无通知',
   kbNoVisibleSelection: '已选知识库不可用',
   kbAll: '全部',
   kbScopeHint: '留空 = 全部库可用',
@@ -1415,6 +1418,7 @@ export const en: Record<KnowledgeKey, string> = {
   kbInvocation: 'Knowledge base',
   kbOn: 'on',
   kbOff: 'off',
+  personalNotices: 'Notifications', emptyNotices: 'No notifications',
   kbNoVisibleSelection: 'Selected bases unavailable',
   kbAll: 'All',
   kbScopeHint: 'Empty = all bases',

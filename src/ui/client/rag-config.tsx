@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { KnowledgeApi } from './api.js'
-import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, KnowledgeNotification, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
+import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
 import { accentSoft, C, style } from './theme.js'
 import { IconRefresh } from './icons.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
@@ -37,6 +37,7 @@ interface PanelProps {
   t: Translate
   busy: boolean
   /** True when the signed-in user may mark a base available to everyone. */
+  currentUserId?: string
   canManageShared?: boolean
   canModels?: boolean
   onSaved: () => void
@@ -93,7 +94,6 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [usageOverview, setUsageOverview] = useState<UsageOverview | null>(null)
   const [usageSeries, setUsageSeries] = useState<UsageTimeseriesPoint[]>([])
   const [usageState, setUsageState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [notifications, setNotifications] = useState<KnowledgeNotification[]>([])
   const [authEvents, setAuthEvents] = useState<KnowledgeAuthEvent[]>([])
 
   useEffect(() => {
@@ -193,21 +193,23 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     return () => { cancelled = true }
   }, [api, canManageShared])
 
-  const toggleUser = (userId: string, disabled: boolean): void => {
-    if (typeof api.setUserControls !== 'function') return
-    void api.setUserControls(userId, { disabled })
-      .then(() => api.usage())
-      .then(overview => {
-        setUsageOverview(overview)
-        setUsageState('ready')
-      })
-      .catch(() => undefined)
+  const [accountError, setAccountError] = useState('')
+  const [updatingUser, setUpdatingUser] = useState(false)
+  const toggleUser = async (userId: string, disabled: boolean): Promise<void> => {
+    setAccountError('')
+    setUpdatingUser(true)
+    try {
+      await api.setUserControls(userId, { disabled })
+      try { setUsageOverview(await api.usage()) }
+      catch { setUsageState('error') }
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : String(error))
+    } finally { setUpdatingUser(false) }
   }
 
   useEffect(() => {
-    if (!canManageShared || typeof api.notifications !== 'function') return
+    if (!canManageShared || typeof api.authEvents !== 'function') return
     let cancelled = false
-    void api.notifications().then(list => { if (!cancelled) setNotifications(list) }).catch(() => {})
     void api.authEvents().then(list => { if (!cancelled) setAuthEvents(list) }).catch(() => {})
     return () => { cancelled = true }
   }, [api, canManageShared])
@@ -851,24 +853,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         {/* 用量（管理员） */}
         {canManageShared && (
           <Section title={t('usage')} hint={t('usageHint')}>
+            {accountError && <div role="alert" style={style.error}>{accountError}</div>}
             {usageState === 'loading' && <div style={style.empty}>{t('usageLoading')}</div>}
             {usageState === 'error' && <div style={style.error}>{t('usageLoadFailed')}</div>}
-            {usageState === 'ready' && usageOverview !== null && usageBody(usageOverview, usageSeries, t, toggleUser)}
-            {notifications.length > 0 && (
-              <div style={{ marginTop: 18 }}>
-                <h3 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 8px', color: C.text }}>Notifications</h3>
-                {notifications.slice(0, 10).map(note => (
-                  <div
-                    key={note.id}
-                    onClick={() => { void api.markNotificationRead(note.id).then(() => setNotifications(list => list.map(n => n.id === note.id ? { ...n, read: true } : n))).catch(() => {}) }}
-                    style={{ padding: '7px 9px', marginBottom: 5, borderRadius: 7, cursor: 'pointer', fontSize: 12, color: C.text, background: note.read ? 'transparent' : 'rgba(37,99,235,.08)', border: `1px solid ${C.border}` }}
-                  >
-                    <strong>{note.title}</strong>
-                    <div style={{ color: C.muted, fontSize: 11.5 }}>{note.body} · {new Date(note.at).toLocaleString()}</div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {usageState === 'ready' && usageOverview !== null && usageBody(usageOverview, usageSeries, t, toggleUser, updatingUser, props.currentUserId)}
             {authEvents.length > 0 && (
               <div style={{ marginTop: 18 }}>
                 <h3 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 8px', color: C.text }}>Recent sign-ins</h3>
@@ -1334,7 +1322,7 @@ function usageSparkline(series: UsageTimeseriesPoint[], t: Translate): JSX.Eleme
 
 /** Totals, per-user table and the three charts. A plain function (not a
  *  component) so it stays a pure projection of the two admin responses. */
-function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: Translate, onToggleUser: (userId: string, disabled: boolean) => void): JSX.Element {
+function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: Translate, onToggleUser: (userId: string, disabled: boolean) => void, busy: boolean, currentUserId?: string): JSX.Element {
   if (overview.users.length === 0) return <div style={style.empty}>{t('usageEmpty')}</div>
   const avgMs = overview.totals.searches === 0 ? 0 : Math.round(overview.totals.totalMs / overview.totals.searches)
   const stats: Array<{ label: string; value: string }> = [
@@ -1389,6 +1377,7 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
                   <button
                     type="button"
                     className="kb-ghost"
+                    disabled={busy || (!user.disabled && ['public', 'local-admin', currentUserId].includes(user.userId))}
                     onClick={() => onToggleUser(user.userId, user.disabled !== true)}
                     style={{ fontSize: 11, padding: '2px 8px' }}
                   >

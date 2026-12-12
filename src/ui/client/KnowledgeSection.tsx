@@ -16,6 +16,7 @@ import { serializeContextWindow } from '../../knowledge/context.js'
 import { KnowledgeApi, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
+import { NotificationInbox } from './NotificationInbox.js'
 import { BasePipelinePanel } from './BasePipelinePanel.js'
 import type {
   AuthStatus,
@@ -1753,6 +1754,7 @@ function KnowledgeWorkspace(props: {
           )}
         </div>
         <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          {typeof api.notifications === 'function' && <NotificationInbox key={auth.user?.id ?? 'public'} api={api} t={t} revision={stats} />}
           {auth.mode !== 'none' && auth.user !== undefined && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: C.muted, minWidth: 0 }} title={auth.user.name}>
               <span style={{ maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2367,6 +2369,7 @@ function KnowledgeWorkspace(props: {
               api={api}
               t={t}
               busy={busy}
+              currentUserId={auth.user?.id}
               canManageShared={auth.canConfigure}
               canModels={canModels}
               onSaved={() => void saveBaseConfig()}

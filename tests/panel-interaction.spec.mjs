@@ -533,6 +533,27 @@ describe('desktop knowledge panel (#83)', () => {
     ]))
   })
 
+  it('shows personal quota notices without loading the administrator dashboard for a reader', async () => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const markNotificationRead = vi.fn(async () => ({ read: true }))
+    const usage = vi.fn(), authEvents = vi.fn()
+    Object.assign(page.window.panelApi, {
+      authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: false, user: { id: 'reader', permissions: ['read'] } }),
+      notifications: async () => [{ id: '1', at: 1, title: 'Upload stopped', body: 'small.pdf exceeded the quota', read: false }],
+      markNotificationRead, usage, authEvents,
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    const button = text => [...doc.querySelectorAll('button')].find(node => node.textContent.includes(text))
+    await vi.waitFor(() => expect(button('personalNotices (1)')).toBeTruthy())
+    button('personalNotices').click()
+    await vi.waitFor(() => expect(button('small.pdf')?.disabled).toBe(false))
+    button('small.pdf').click()
+    await vi.waitFor(() => expect(markNotificationRead).toHaveBeenCalledWith('1'))
+    expect(usage).not.toHaveBeenCalled()
+    expect(authEvents).not.toHaveBeenCalled()
+  })
+
   it('keeps an unavailable selection when switching invocation off and back on', async () => {
     const save = vi.fn(async patch => ({ hasSelection: true, enabledBaseIds: [], ...patch }))
     page.window.panelApi.setKnowledgeToggle = save
