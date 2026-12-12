@@ -103,7 +103,7 @@ import {
 import { DIRECTORY_EXTENSIONS, DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, scanDirectory } from './directory-scan.js'
 import { decodeBase64, encodeUtf8, safeRawExtension, SUPPORTED_DOCUMENT_EXTENSION_SET, validateUploadBatch } from './upload.js'
 import { disposePdfParseWorker, extensionOf, mimeTypeForFileName } from './parse.js'
-import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener } from './ovis.js'
+import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
 import {
   GraphClient,
   sharePointItemDigest,
@@ -815,7 +815,7 @@ export class KnowledgeService extends Service {
   /** Route local embeddings through the Intel iGPU (or the multi-lane pool). */
   private localEmbedder: IgpuEmbedder | MultiLaneEmbedder | undefined
   private hardwareOcrActive = false
-  private hardwareOcrResident = false
+  private hardwareOcrAllocation: OcrAllocation = 'cold'
   private benchmarkProof?: string
 
   benchmarkIdentity() {
@@ -1018,8 +1018,8 @@ export class KnowledgeService extends Service {
   }
 
   /** A cold OCR engine has priority when allocating its weights and cache. */
-  setEmbeddingOcrActive(active: boolean, resident = false): void {
-    if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active, resident)
+  setEmbeddingOcrActive(active: boolean, allocation: OcrAllocation = 'cold'): void {
+    if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active, allocation)
   }
 
   // Local query encoding and reranking can outlive a pool. Hold one
@@ -1189,7 +1189,7 @@ export class KnowledgeService extends Service {
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
       if (previous !== embedder && this.activeLocalSearches > 0) embedder.setSearchActive(true)
-      embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrResident)
+      embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrAllocation)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }
     this.binding = {
@@ -1392,10 +1392,10 @@ export class KnowledgeService extends Service {
       }
       this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
     }
-    const stopOcrListener = setOcrActivityListener((active, resident) => {
+    const stopOcrListener = setOcrActivityListener((active, allocation) => {
       this.hardwareOcrActive = active
-      this.hardwareOcrResident = resident
-      this.setEmbeddingOcrActive(active, resident)
+      this.hardwareOcrAllocation = allocation
+      this.setEmbeddingOcrActive(active, allocation)
     })
     this.ctx.effect(() => stopOcrListener, 'knowledge: detach OCR activity listener')
     // A model request needs the discrete GPU and CPU cores immediately. Park

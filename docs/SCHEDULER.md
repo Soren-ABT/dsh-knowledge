@@ -75,6 +75,8 @@ queries can use CPU workers. When interactive generation or search has reserved 
 OCR is resident or finishes, or after 90 seconds, whichever comes first.
 The panel shows the CPU and iGPU as reserved for queries while each hold
 applies. A missing or failed Intel accelerator restores normal bulk scheduling.
+An incomplete worker report, a failed cold scan or an unconfirmed shutdown
+keeps CUDA embedding parked until the engine confirms residency or exits.
 When the OCR model is already resident, one native worker may share the
 NVIDIA card after a free-memory check. During sharing it takes at most eight
 passages. A zero reserve disables probing and concurrent OCR sharing. A warm

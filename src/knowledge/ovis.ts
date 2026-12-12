@@ -125,7 +125,7 @@ class OvisWorker {
   private failed: Error | undefined
   private stopping?: Promise<void>
   private readonly shutdown = new ChildShutdown('OvisOCR3')
-  private allocation: 'cold' | 'unknown' | 'resident' = 'cold'
+  private allocation: OcrAllocation = 'cold'
   private readonly rpcDirectory?: string
 
   constructor(install: OvisInstall, workerEnv: NodeJS.ProcessEnv, readonly device: CudaDevice) {
@@ -171,12 +171,8 @@ class OvisWorker {
     return this.failed !== undefined
   }
 
-  get resident(): boolean {
-    return this.allocation === 'resident' && !this.isDead
-  }
-
-  get mayHoldModel(): boolean {
-    return this.allocation !== 'cold'
+  get gpuAllocation(): OcrAllocation {
+    return this.isDead ? 'unknown' : this.allocation
   }
 
   recognize(bytes: Uint8Array, required: ReadonlySet<number>, force: boolean, signal?: AbortSignal): Promise<OvisResult> {
@@ -319,6 +315,7 @@ function retire(current: OvisWorker): Promise<void> {
   const ownerState = nativeState(OvisWorkers)
   if (ownerState.worker === current) ownerState.worker = undefined
   ownerState.retiringOcr.add(current)
+  if (gpuEngine?.owner === ownerState) publishActivity(gpuActive, 'unknown')
   return current.dispose().then(() => { ownerState.retiringOcr.delete(current) })
 }
 async function drainOcr(): Promise<void> {
@@ -337,7 +334,8 @@ function ocrMinFreeGpuMiB(): number {
   return Number.isFinite(configured) ? configured : OCR_MIN_FREE_GPU_MIB_DEFAULT
 }
 
-type ActivityListener = (active: boolean, resident: boolean) => void
+export type OcrAllocation = 'cold' | 'unknown' | 'resident'
+type ActivityListener = (active: boolean, allocation: OcrAllocation) => void
 // The process selects one CUDA device. Its resident OCR model can occupy most
 // of VRAM. Transfer that allocation only between documents and after exit of
 // the previous mount's child. Requests from a single mount keep a warm model.
@@ -345,15 +343,19 @@ const gpuSlot = new Capacity(1)
 let gpuEngine: { owner: OvisWorkers; identity: string; release(): Promise<void> } | undefined
 const ocrListeners = new Set<ActivityListener>()
 let gpuActive = false
-let gpuResident = false
-function publishActivity(active: boolean, resident: boolean): void {
+let gpuAllocation: OcrAllocation = 'cold'
+function currentAllocation(): OcrAllocation {
+  const owner = gpuEngine?.owner
+  return owner?.retiringOcr.size ? 'unknown' : owner?.worker?.gpuAllocation ?? 'cold'
+}
+function publishActivity(active: boolean, allocation: OcrAllocation): void {
   gpuActive = active
-  gpuResident = resident
-  for (const listener of ocrListeners) listener(active, resident)
+  gpuAllocation = allocation
+  for (const listener of ocrListeners) listener(active, allocation)
 }
 export function setOcrActivityListener(listener: ActivityListener): () => void {
   ocrListeners.add(listener)
-  listener(gpuActive, gpuResident)
+  listener(gpuActive, gpuAllocation)
   return () => { ocrListeners.delete(listener) }
 }
 
@@ -403,8 +405,8 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     if (gpuEngine && (gpuEngine.owner !== ownerState || gpuEngine.identity !== identity)) await gpuEngine.release()
     signal.throwIfAborted()
     gpuEngine ??= { owner: ownerState, identity, release: keepNativeOwner(releaseResidentEngine) }
-    publishActivity(true, ownerState.worker?.resident === true)
-    const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, () => publishActivity(true, false))
+    publishActivity(true, currentAllocation())
+    const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, () => publishActivity(true, currentAllocation()))
     // Keep certified blank pages until the parser checks the source page count.
     return result.pages.map(({ page, text }) => ({ page, text: text.trim() })).sort((a, b) => a.page - b.page)
   } catch (error) {
@@ -421,9 +423,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
       if (gpuEngine?.owner === ownerState && !ownerState.worker && !ownerState.retiringOcr.size) gpuEngine = undefined
       // A native-only child can stay alive without occupying the GPU. Failed
       // loads and unconfirmed exits still need conservative scheduling.
-      const owner = gpuEngine?.owner
-      const reserved = !!owner && (owner.retiringOcr.size > 0 || owner.worker?.mayHoldModel === true)
-      try { publishActivity(false, reserved) } finally { releaseSlot() }
+      try { publishActivity(false, currentAllocation()) } finally { releaseSlot() }
     }
     ownerState.activeRequests--
     if (ownerState.activeRequests === 0 && ownerState.worker) {
@@ -453,7 +453,7 @@ async function releaseResidentEngine(): Promise<void> {
   await drainOcr()
   if (lease?.owner === ownerState && gpuEngine === lease && !ownerState.worker) {
     gpuEngine = undefined
-    if (!gpuActive) publishActivity(false, false)
+    if (!gpuActive) publishActivity(false, 'cold')
   }
 }
 
@@ -476,7 +476,7 @@ async function recognizeOnSharedWorker(
     if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
     // A warm child may have died while this request was queued. Refresh
     // the same activity ticket before every replacement allocation.
-    const cold = !ownerState.worker?.resident
+    const cold = ownerState.worker?.gpuAllocation !== 'resident'
     if (cold) notifyCold()
     // The startup reserve applies to a cold engine. A warm engine already
     // owns its allocation and must not be denied by its own VRAM usage.

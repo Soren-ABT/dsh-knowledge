@@ -586,7 +586,7 @@ describe('MultiLaneEmbedder', () => {
     })
     const requests = Array.from({ length: 192 }, (_, i) => 'text-' + i)
     const cpus = () => pool.status().lanes.filter(lane => lane.device === 'CPU')
-    pool.setOcrActive(true, false)
+    pool.setOcrActive(true, 'cold')
     const first = await pool.embed(requests)
     expect(first.map(v => v[0])).toEqual(requests.map((_, i) => i + 1))
     expect(cpus().every(lane => lane.blockedReason === 'CPU query only during OCR startup')).toBe(true)
@@ -596,7 +596,7 @@ describe('MultiLaneEmbedder', () => {
     const overflow = await pool.embed(['text-2__long__', 'text-3__long__', 'text-4__long__'])
     expect(overflow.map(v => v[0])).toEqual([3, 4, 5])
     expect(pool.status().lanes.find(l => l.device === 'GPU.0')?.completed).toBe(3)
-    pool.setOcrActive(true, true)
+    pool.setOcrActive(true, 'resident')
     expect(cpus().every(lane => !lane.blockedReason)).toBe(true)
     await pool.embed(requests)
     expect(cpus().filter(lane => lane.completed > 0)).toHaveLength(3)
@@ -643,19 +643,19 @@ describe('MultiLaneEmbedder', () => {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },
       mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 4731,
     })
-    pool.setOcrActive(true, true)
+    pool.setOcrActive(true, 'resident')
     await pool.embed(Array.from({ length: 48 }, (_, i) => 'text-' + i))
     const work = recordedTexts(log).filter(row => row.device === 'main')
     expect(work.length).toBeGreaterThan(0)
     expect(work.every(row => row.texts.length <= 8)).toBe(true)
     expect(pool.status()).toMatchObject({ ocrActive: true, mainGpuAllowed: true })
-    pool.setOcrActive(false, true)
+    pool.setOcrActive(false, 'resident')
     await pool.embed(Array.from({ length: 48 }, (_, i) => 'text-' + (i + 48)))
     const idle = recordedTexts(log).filter(row => row.device === 'main').slice(work.length)
     expect(idle.length).toBeGreaterThan(0)
     expect(idle.every(row => row.texts.length <= 8)).toBe(true)
     expect(pool.status()).toMatchObject({ ocrActive: false, mainGpuAllowed: true })
-    pool.setOcrActive(true, false)
+    pool.setOcrActive(true, 'cold')
     expect(pool.status()).toMatchObject({ ocrActive: true, mainGpuAllowed: false })
     expect(pool.status().lanes[0]?.qualified).toBe(false)
   })
@@ -665,9 +665,9 @@ describe('MultiLaneEmbedder', () => {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native', workers },
       mainGpuMinFreeMiB: reserve, freeMainGpuMemory: async () => 15000,
     })
-    pool.setOcrActive(false, true)
+    pool.setOcrActive(false, 'resident')
     expect(pool.status()).toMatchObject({ ocrActive: false, mainGpuAllowed: false })
-    pool.setOcrActive(false, false)
+    pool.setOcrActive(false, 'cold')
     expect(pool.status().mainGpuAllowed).toBe(true)
   })
 
@@ -676,7 +676,7 @@ describe('MultiLaneEmbedder', () => {
       cuda: { python: join(tmpdir(), 'missing-cuda-python'), workerPath, modelDir: '/models/native' },
       mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 12000,
     })
-    pool.setOcrActive(false, true)
+    pool.setOcrActive(false, 'resident')
     await pool.embed(['text-1', 'text-2'])
     expect(batches(log).some(row => row.device === 'main')).toBe(false)
     expect(pool.status().lanes[0]).toMatchObject({ backend: 'openvino', qualified: false })
@@ -693,7 +693,7 @@ describe('MultiLaneEmbedder', () => {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
       mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 4590,
     })
-    pool.setOcrActive(true, true)
+    pool.setOcrActive(true, 'resident')
     await pool.embed(['text-1', 'text-2'])
     expect(batches(log).some(row => row.device === 'main')).toBe(false)
     expect(pool.status().lanes[0]?.blockedReason).toContain('4608')

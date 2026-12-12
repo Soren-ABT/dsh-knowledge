@@ -6,6 +6,7 @@
  */
 import { existsSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
+import { MultiLaneEmbedder } from '../src/knowledge/multilane-embed.js'
 import { CudaDevice } from '../src/knowledge/cuda-device.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import type { Config } from '../src/knowledge/config.js'
@@ -121,22 +122,24 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     let stopLate = () => {}
     try {
       await vi.waitFor(() => { expect(existsSync(gate + '.started')).toBe(true) }, { timeout: 4_000 })
-      expect(original).toHaveBeenLastCalledWith(true, false)
+      expect(original).toHaveBeenLastCalledWith(true, 'cold')
       stopLate = setOcrActivityListener(late)
-      expect(late).toHaveBeenLastCalledWith(true, false)
+      expect(late).toHaveBeenLastCalledWith(true, 'cold')
       const caches = await Promise.all([first.service.prepareLocalModelCacheDirectory(), second.service.prepareLocalModelCacheDirectory()])
       expect(caches.map(item => item.path)).toEqual([join(root, 'first'), join(root, 'second')])
       await first.service.pauseAllProcessing()
       await first.fiber.dispose()
       closedFirst = true
-      expect(original).toHaveBeenLastCalledWith(true, false)
+      expect(original).toHaveBeenLastCalledWith(true, 'cold')
       await writeFile(gate + '.release', '')
       await expect(recognition).resolves.toEqual([{ page: 1, text: 'kept running' }])
-      expect(original).toHaveBeenLastCalledWith(false, true)
-      expect(late).toHaveBeenLastCalledWith(false, true)
+      // The legacy reply omits the recognition method. Neither listener
+      // may treat the surviving child as a confirmed warm allocation.
+      expect(original).toHaveBeenLastCalledWith(false, 'unknown')
+      expect(late).toHaveBeenLastCalledWith(false, 'unknown')
       await second.service.pauseAllProcessing()
-      expect(original).toHaveBeenLastCalledWith(false, false)
-      expect(late).toHaveBeenLastCalledWith(false, false)
+      expect(original).toHaveBeenLastCalledWith(false, 'cold')
+      expect(late).toHaveBeenLastCalledWith(false, 'cold')
     } finally {
       controller.abort()
       stopOriginal()
@@ -256,13 +259,20 @@ describe('shared OvisOCR3 worker lifecycle', () => {
       page_results: [{ page: 1, text: 'result', method: kind === 'native' ? 'native_pdf' : 'ovisocr3', finish_reason: 'stop' }],
     }))
     const probe = vi.spyOn(CudaDevice.prototype, 'freeMiB').mockResolvedValueOnce(8192).mockRejectedValue(new Error('unavailable'))
-    const activity = vi.fn()
+    const pool = new MultiLaneEmbedder({
+      python: process.execPath, modelDir: '/fixture', workerPath: '/fixture/worker', lanes: 'main',
+      cuda: { python: process.execPath, workerPath: '/fixture/worker', modelDir: '/fixture' },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 15000,
+      logger: { warn: () => {}, info: () => {} },
+    })
+    const activity = vi.fn(pool.setOcrActive.bind(pool))
     const stop = setOcrActivityListener(activity)
     try {
       const first = ovisOcrPdfPages(Buffer.from('first'))
       if (kind === 'error') await expect(first).rejects.toThrow(/bad document/)
       else await first
-      expect(activity).toHaveBeenLastCalledWith(false, kind !== 'native')
+      expect(activity).toHaveBeenLastCalledWith(false, kind === 'error' ? 'unknown' : kind === 'native' ? 'cold' : 'resident')
+      expect(pool.status().mainGpuAllowed).toBe(kind !== 'error')
       const second = ovisOcrPdfPages(Buffer.from('second'))
       if (kind === 'resident') {
         await expect(second).resolves.toHaveLength(1)
@@ -271,7 +281,9 @@ describe('shared OvisOCR3 worker lifecycle', () => {
         await expect(second).rejects.toMatchObject({ code: 'ocr_gpu_busy' })
         expect(probe.mock.contexts[1]).toBe(probe.mock.contexts[0])
       }
-    } finally { stop(); probe.mockRestore() }
+      await disposeOvis()
+      expect(pool.status().mainGpuAllowed).toBe(true)
+    } finally { stop(); probe.mockRestore(); await pool.dispose() }
   })
 
   it.runIf(process.platform !== 'win32')('releases an unverified engine after a failed admission even with queued scans', async () => {

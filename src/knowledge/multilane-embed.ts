@@ -31,6 +31,7 @@
  */
 
 import { EmbeddingDimensionError } from './service-errors.js'
+import type { OcrAllocation } from './ovis.js'
 import { CudaDevice } from './cuda-device.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
@@ -599,7 +600,7 @@ export class MultiLaneEmbedder {
   private mainPaused = false
   private ocrPaused = false
   private ocrRunning = false
-  private ocrResident = false
+  private ocrAllocation: OcrAllocation = 'cold'
   private coldOcrUntil = 0
   private interactiveMainPaused = false
   private cpuPaused = false
@@ -721,21 +722,22 @@ export class MultiLaneEmbedder {
    * CUDA worker behind a real VRAM check. A cold OCR model must allocate
    * before CUDA can size its embedding batch against the remaining space.
    */
-  setOcrActive(active: boolean, resident = false): void {
+  setOcrActive(active: boolean, allocation: OcrAllocation = 'cold'): void {
+    const resident = allocation === 'resident'
     const main = this.lanes.filter(lane => lane.enabled && lane.kind === 'main')
     const share = resident && main.length === 1 && main[0]?.cuda === true
       && (this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT) > 0
-    const pause = (active || resident) && !share
+    const pause = (active || allocation !== 'cold') && !share
     // A cold Ovis process imports and initializes its engine on the host.
     // Saturating memory bandwidth with every CPU model at this point can
     // delay the return of the much faster CUDA worker by more than a minute.
     // Give it a bounded startup window. Never extend it on repeated signals.
     const cold = active && !resident && main.some(lane => lane.cuda)
       && this.lanes.some(lane => lane.kind === 'igpu' && lane.enabled)
-    if (this.ocrRunning === active && this.ocrResident === resident && this.ocrPaused === pause && cold === (this.coldOcrUntil !== 0)) return
+    if (this.ocrRunning === active && this.ocrAllocation === allocation && this.ocrPaused === pause && cold === (this.coldOcrUntil !== 0)) return
     this.coldOcrUntil = cold ? this.coldOcrUntil || performance.now() + 90_000 : 0
     this.ocrRunning = active
-    this.ocrResident = resident
+    this.ocrAllocation = allocation
     this.ocrPaused = pause
     if (pause) this.releaseMainGpu('embedding lane preempted for OCR')
     else this.mainAdmission.invalidate()
@@ -1085,8 +1087,8 @@ export class MultiLaneEmbedder {
       lane.modelDir = fallback
       // Only native CUDA qualifies for co-residency. A failed native load
       // must not start an OpenVINO compiler beside a running OCR engine.
-      if (this.ocrRunning || this.ocrResident) {
-        this.setOcrActive(this.ocrRunning, this.ocrResident)
+      if (this.ocrRunning || this.ocrAllocation !== 'cold') {
+        this.setOcrActive(this.ocrRunning, this.ocrAllocation)
         return
       }
       try {
@@ -1440,7 +1442,7 @@ export class MultiLaneEmbedder {
     // waiting behind a single CPU forward pass while the dGPU sits idle.
     const hasCuda = !this.mainParked() && this.lanes.some(other =>
       other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
-    const cudaCap = lane.reducedBatch || this.ocrRunning || this.ocrResident ? 8 : 64
+    const cudaCap = lane.reducedBatch || this.ocrRunning || this.ocrAllocation !== 'cold' ? 8 : 64
     const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, CUDA_BATCH_DEFAULT), 1, cudaCap)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
