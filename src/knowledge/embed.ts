@@ -8,11 +8,12 @@
  * @module dsh-knowledge/knowledge/embed
  */
 
+import { hasOnnxArtifacts } from './onnx-cache.js'
 import { EmbeddingDimensionError } from './service-errors.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { Capacity } from './shared-work.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { modelArtifactFingerprint } from './model-fingerprint.js'
 import { resolveModelCacheDir } from './model-cache.js'
 export { expandHomePath } from './model-cache.js'
@@ -204,7 +205,7 @@ export function markLocalModelError(modelId: string, message: string): void {
 
 /** Whether a model's cached weights are already on disk (a real `.onnx` weight file). */
 export async function isLocalModelDownloaded(modelId: string): Promise<boolean> {
-  return isDownloadedAt(join(localModelCacheDir(), modelId))
+  return hasOnnxArtifacts(join(localModelCacheDir(), modelId))
 }
 
 function embeddingReadinessPath(modelId: string): string {
@@ -701,7 +702,7 @@ export async function loadLocalModel(modelId: string, task: 'feature-extraction'
 async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: AbortSignal): Promise<void> {
   const ownerState = nativeState(EmbeddingWorkers)
   const finalPath = join(cacheDir, modelId)
-  const downloaded = await isDownloadedAt(finalPath)
+  const downloaded = await hasOnnxArtifacts(finalPath)
   signal.throwIfAborted()
   if (!downloaded) {
     const staging = join(cacheDir, '.staging')
@@ -709,7 +710,7 @@ async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: 
     ownerState.localModelStatus.set(modelId, { model: modelId, status: 'downloading', progress: 0, message: '' })
     await callWorker('download', { modelId, cacheDir: staging })
     signal.throwIfAborted()
-    if (!(await isDownloadedAt(stagingPath))) {
+    if (!(await hasOnnxArtifacts(stagingPath))) {
       throw new Error('local embedding process completed without a valid model cache')
     }
     signal.throwIfAborted()
@@ -725,28 +726,6 @@ async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: 
   const probe = await callWorker('embed', { modelId, cacheDir, texts: ['dsh local embedding readiness probe'], pooling: poolingFor(modelId) }) as number[][]
   signal.throwIfAborted()
   await writeLocalEmbeddingReadiness(modelId, probe[0]?.length ?? 0)
-}
-
-async function isDownloadedAt(modelRoot: string): Promise<boolean> {
-  try {
-    const [config, onnxEntries, tokenizer] = await Promise.all([
-      stat(join(modelRoot, 'config.json')),
-      readdir(join(modelRoot, 'onnx')),
-      Promise.any([
-        stat(join(modelRoot, 'tokenizer.json')),
-        stat(join(modelRoot, 'tokenizer_config.json')),
-        stat(join(modelRoot, 'vocab.txt')),
-        stat(join(modelRoot, 'spiece.model')),
-      ]),
-    ])
-    if (config.size <= 0 || tokenizer.size <= 0) return false
-    for (const name of onnxEntries) {
-      if (name.endsWith('.onnx') && (await stat(join(modelRoot, 'onnx', name))).size > 0) return true
-    }
-    return false
-  } catch {
-    return false
-  }
 }
 
 /** Promotion retry budget for a staged download. The delays sum to ~10s:
@@ -773,7 +752,7 @@ async function promoteDownload(stagingPath: string, finalPath: string, signal: A
     signal.throwIfAborted()
     try {
       if (!removedIncompleteCache) {
-        if (await isDownloadedAt(finalPath)) return
+        if (await hasOnnxArtifacts(finalPath)) return
         signal.throwIfAborted()
         await rm(finalPath, { recursive: true, force: true })
         removedIncompleteCache = true

@@ -1,3 +1,4 @@
+import { hasOnnxArtifacts } from './onnx-cache.js'
 import { createHash } from 'node:crypto'
 import { createReadStream, readdirSync, statSync } from 'node:fs'
 import { basename, join, relative, sep } from 'node:path'
@@ -64,8 +65,7 @@ export async function fingerprintRuntime(config: KnowledgeConfig, roots: readonl
   signal?.throwIfAborted()
   const settings = runtimeSettings(config)
   const files = inventory(roots, onnx, cudaRoot)
-  if (onnx && (!files.some(f => f.path.endsWith('.onnx')) || !files.some(f => basename(f.path) === 'config.json')
-    || !files.some(f => /^(tokenizer(?:_config)?\.json|vocab\.(?:json|txt)|spiece\.model)$/.test(basename(f.path))))) return undefined
+  if (onnx && (!roots[0] || !await hasOnnxArtifacts(roots[0]))) return undefined
   const revision = JSON.stringify(files)
   const unchanged = () => { try { return JSON.stringify(inventory(roots, onnx, cudaRoot)) === revision } catch { return false } }
   // Worker topology controls scheduling, not the meaning of an embedding.

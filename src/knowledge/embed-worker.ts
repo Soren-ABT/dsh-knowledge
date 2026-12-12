@@ -15,9 +15,9 @@
  * @module dsh-knowledge/knowledge/embed-process
  */
 
+import { hasOnnxArtifacts } from './onnx-cache.js'
 import { parentPort } from 'node:worker_threads'
 import { join } from 'node:path'
-import { readdir, stat } from 'node:fs/promises'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
@@ -104,29 +104,6 @@ function applyEndpoint(tf: TransformersModule, hfEndpoint: string | undefined): 
   }
 }
 
-async function isDownloaded(modelId: string, cacheDir: string): Promise<boolean> {
-  try {
-    const root = join(cacheDir, modelId)
-    const [config, entries, tokenizer] = await Promise.all([
-      stat(join(root, 'config.json')),
-      readdir(join(root, 'onnx')),
-      Promise.any([
-        stat(join(root, 'tokenizer.json')),
-        stat(join(root, 'tokenizer_config.json')),
-        stat(join(root, 'vocab.txt')),
-        stat(join(root, 'spiece.model')),
-      ]),
-    ])
-    if (config.size <= 0 || tokenizer.size <= 0) return false
-    for (const name of entries) {
-      if (name.endsWith('.onnx') && (await stat(join(root, 'onnx', name))).size > 0) return true
-    }
-    return false
-  } catch {
-    return false
-  }
-}
-
 async function createRunner(
   id: number,
   task: ModelTask,
@@ -137,6 +114,9 @@ async function createRunner(
 ): Promise<Runner> {
   let loadStartedAt = Date.now()
   post({ type: 'progress', id, modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
+  if (!forceDownload && !await hasOnnxArtifacts(join(cacheDir, modelId))) {
+    throw new Error('Local model cache is incomplete. Download the model from settings.')
+  }
   const tf = await loadTransformers()
   applyEndpoint(tf, hfEndpoint)
   tf.env.cacheDir = cacheDir
@@ -148,7 +128,7 @@ async function createRunner(
 
   // 1. Download through the repo id (progress reported); discard the pipeline
   //    so it does not pin ~600MB — inference reloads from disk below.
-  if (forceDownload || !(await isDownloaded(modelId, cacheDir))) {
+  if (forceDownload) {
     post({ type: 'progress', id, modelId, status: 'downloading', progress: 0, message: '' })
     const progressCallback = (info: { status?: string; progress?: number }): void => {
       // Cancellation is checked on EVERY callback (never throttled) so
@@ -191,7 +171,7 @@ async function createRunner(
       // Acknowledge a cancellation only once the download has actually
       // aborted (file handles released), so the main process can remove the
       // half-written weights without a Windows lock and without leaving a
-      // corrupt directory that `isDownloaded` would mistake for a real model.
+      // corrupt directory that `hasOnnxArtifacts` would mistake for a real model.
       if (cancelled) post({ type: 'cancelled', modelId })
       throw error
     }
@@ -203,8 +183,8 @@ async function createRunner(
   loadStartedAt = Date.now()
   post({ type: 'progress', id, modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   if (task === 'reranking') {
-    const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { dtype: 'q8' })
-    const tokenizer = await tf.AutoTokenizer.from_pretrained(join(cacheDir, modelId))
+    const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { dtype: 'q8', local_files_only: true })
+    const tokenizer = await tf.AutoTokenizer.from_pretrained(join(cacheDir, modelId), { local_files_only: true })
     post({ type: 'progress', id, modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
     return {
       // Cross-encoder relevance scoring, hand-rolled for transformers.js
@@ -243,7 +223,7 @@ async function createRunner(
       dispose: async (): Promise<void> => { await model.dispose?.() },
     }
   }
-  const pipeline = await tf.pipeline(task, join(cacheDir, modelId), { dtype: 'q8' }) as
+  const pipeline = await tf.pipeline(task, join(cacheDir, modelId), { dtype: 'q8', local_files_only: true }) as
     | (((text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>) & { dispose?(): Promise<void> })
     | (((query: string, texts: string[], options?: Record<string, unknown>) => Promise<Array<{ score: number }>>) & { dispose?(): Promise<void> })
   const embed = pipeline as (text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>

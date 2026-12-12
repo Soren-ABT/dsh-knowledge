@@ -373,6 +373,19 @@ describe('local embedding process lifecycle', () => {
     expect(child.killed).toBe(true)
   })
 
+  it('repairs empty weights only through a staged download', async () => {
+    const weights = join(root, 'test/model/onnx/model.onnx')
+    await writeFile(weights, '')
+    await loadLocalModel('test/model')
+    const messages = processState.instances[0].messages
+    expect(messages[0]).toMatchObject({ operation: 'download', cacheDir: join(root, '.staging') })
+    expect(messages.slice(-2)).toMatchObject([
+      { operation: 'load', cacheDir: root },
+      { operation: 'embed', cacheDir: root },
+    ])
+    expect((await stat(weights)).size).toBeGreaterThan(0)
+  })
+
   it('promotes a fully probed staging download without overwriting the final cache mid-download', async () => {
     await loadLocalModel('new/model')
     await expect(stat(join(root, 'new', 'model', 'onnx', 'model.onnx'))).resolves.toBeDefined()
