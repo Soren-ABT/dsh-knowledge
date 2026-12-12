@@ -327,7 +327,7 @@ export async function cancelLocalModelDownload(id: string): Promise<LocalModelSu
     // flight — use `deleteLocalModel` to remove a finished model.
     const live = ownerState.liveRerankStatus.get(id)
     if (live?.status !== 'downloading') {
-      return { ...descriptor, status: 'ready', health: live?.health ?? 'unchecked', progress: 100, message: '' }
+      return summarize(descriptor)
     }
     ownerState.cancelledRerankers.add(id)
     await cancelLocalReranker(id)
@@ -337,7 +337,7 @@ export async function cancelLocalModelDownload(id: string): Promise<LocalModelSu
     // reports `ready`, and the guard above returns early).
     await rm(join(localModelCacheDir(), id), { recursive: true, force: true }).catch(() => {})
   }
-  return { ...descriptor, status: 'not_downloaded', health: 'unchecked', progress: 0, message: '' }
+  return summarize(descriptor)
 }
 
 export async function deleteLocalModel(id: string): Promise<LocalModelSummary> {

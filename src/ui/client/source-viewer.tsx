@@ -661,7 +661,7 @@ export function installKnowledgeSource(ctx: Context): void {
       }
       let starting: AbortController | undefined
       let feedback = ''
-      const renderSetup = (value: { canStart?: boolean; ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean }> }): void => {
+      const renderSetup = (value: { canStart?: boolean; ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean; unregistered?: boolean }> }): void => {
         if (disposed) return
         const required = value.steps.filter(step => step.optional !== true)
         if (value.ready || required.length === 0) {
@@ -684,7 +684,10 @@ export function installKnowledgeSource(ctx: Context): void {
             `${step.state === 'ready' ? '✓' : step.state === 'downloading' ? `${step.progress}%` : step.state === 'error' ? '!' : '…'} ${step.label}`,
           ))
         }
-        if (!value.canStart) {
+        if (value.canStart && required.some(step => step.unregistered)) {
+          banner.append(document.createElement('br'), 'Select a registered model in Settings before retrying setup.')
+        }
+        if (!value.canStart || required.every(step => step.unregistered || step.state === 'ready')) {
           feedback = ''
           return
         }

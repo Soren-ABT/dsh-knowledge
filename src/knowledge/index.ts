@@ -435,6 +435,22 @@ export interface SetupStep {
   readonly detail: string
   /** Optional steps are reported but never keep `ready` false. */
   readonly optional?: boolean
+  readonly unregistered?: boolean
+}
+
+function setupModels(config: Pick<KnowledgeConfig, 'embeddingProvider' | 'embeddingModel' | 'rerankModel'>) {
+  const wanted: { id: 'embedding' | 'rerank'; label: string; modelId: string; kind: LocalModelSummary['kind'] }[] = []
+  if (config.embeddingProvider === 'local') {
+    wanted.push({ id: 'embedding', label: 'Embedding model', modelId: config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL, kind: 'embedding' })
+  }
+  if (config.rerankModel.startsWith('local:')) {
+    wanted.push({ id: 'rerank', label: 'Reranker', modelId: config.rerankModel.slice('local:'.length).trim(), kind: 'reranking' })
+  }
+  return wanted
+}
+
+function needsDownload(model: LocalModelSummary): boolean {
+  return model.status !== 'ready' && model.status !== 'downloading' && model.status !== 'validating'
 }
 
 /** Raised by same-name conflict detection (`conflict: 'detect'`); the HTTP
@@ -1173,13 +1189,10 @@ export class KnowledgeService extends Service {
   private async autoProvisionLocalModels(): Promise<void> {
     try {
       const config = this.getConfig()
-      const wanted: string[] = []
-      if (config.embeddingProvider === 'local' && config.embeddingModel.trim() !== '') wanted.push(config.embeddingModel.trim())
-      if (config.rerankModel.startsWith('local:')) wanted.push(config.rerankModel.slice('local:'.length))
       const models = await listLocalModels()
-      for (const id of wanted) {
-        const entry = models.find(model => model.id === id)
-        if (entry === undefined || entry.status === 'ready') continue
+      for (const { modelId: id, kind } of setupModels(config)) {
+        const entry = models.find(model => model.id === id && model.kind === kind)
+        if (entry === undefined || !needsDownload(entry)) continue
         this.ctx.logger.info(`knowledge: provisioning local model ${id}`)
         await this.processingGate.run(undefined, this.shutdown.signal, signal => { this.assertCacheAvailable(); return downloadLocalModel(id, signal) })
       }
@@ -7305,17 +7318,19 @@ export class KnowledgeService extends Service {
     const config = this.store === undefined ? this.baseConfig : this.getConfig()
     const models = await this.listLocalModels()
     const steps: SetupStep[] = []
-    const add = (id: string, label: string, modelId: string) => {
-      if (modelId === '') return
-      const model = models.find(entry => entry.id === modelId)
-      const state = model?.status === 'ready'
+    for (const { id, label, modelId, kind } of setupModels(config)) {
+      const model = models.find(entry => entry.id === modelId && entry.kind === kind)
+      if (!model) {
+        steps.push({ id, label, state: 'error', progress: 0, unregistered: true,
+          detail: `Select a registered model in Settings. Missing model ${modelId}` })
+        continue
+      }
+      const state = model.status === 'ready'
         ? 'ready'
-        : model?.status === 'downloading' ? 'downloading'
+        : model.status === 'downloading' || model.status === 'validating' ? 'downloading'
           : model?.status === 'error' || model?.status === 'unhealthy' ? 'error' : 'pending'
       steps.push({ id, label, state, progress: Math.round(model?.progress ?? 0), detail: model?.message ?? modelId })
     }
-    if (config.embeddingProvider === 'local') add('embedding', 'Embedding model', config.embeddingModel.trim())
-    if (config.rerankModel.startsWith('local:')) add('rerank', 'Reranker', config.rerankModel.slice('local:'.length).trim())
     // OCR is part of a complete install: without it scanned PDFs cannot be
     // indexed, so onboarding stays incomplete until the managed pipeline is
     // detected (or the operator intentionally accepts text-only behaviour).
@@ -7345,19 +7360,13 @@ export class KnowledgeService extends Service {
     const models = await this.listLocalModels()
     this.assertProcessingActive()
     const started: string[] = []
-    const provision = (kind: 'embedding' | 'rerank', id: string): void => {
-      const model = models.find(entry => entry.id === id)
-      if (model?.status === 'ready' || model?.status === 'downloading') return
+    for (const { id: kind, modelId: id, kind: type } of setupModels(config)) {
+      const model = models.find(entry => entry.id === id && entry.kind === type)
+      if (!model || !needsDownload(model)) continue
       started.push(kind)
       void this.downloadLocalModel(id).catch(error => {
         this.ctx.logger.warn(`knowledge: ${kind} model download failed: ${error instanceof Error ? error.message : String(error)}`)
       })
-    }
-    if (config.embeddingProvider === 'local' && config.embeddingModel.trim() !== '') {
-      provision('embedding', config.embeddingModel.trim())
-    }
-    if (config.rerankModel.startsWith('local:')) {
-      provision('rerank', config.rerankModel.slice('local:'.length).trim())
     }
     const install = this.ocr3Installer.status()
     const active = install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing' || install.state === 'ready'

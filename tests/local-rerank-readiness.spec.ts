@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
-import { assertLocalRerankerReady } from '../src/knowledge/localModels.js'
+import { assertLocalRerankerReady, cancelLocalModelDownload } from '../src/knowledge/localModels.js'
 
 describe('local rerank readiness gate', () => {
   let root = ''
@@ -19,6 +19,12 @@ describe('local rerank readiness gate', () => {
   afterEach(async () => {
     setLocalModelCacheDir(undefined)
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('keeps repeated cancellation of an absent reranker truthful', async () => {
+    for (let i = 0; i < 2; i++) {
+      await expect(cancelLocalModelDownload('Xenova/bge-reranker-base')).resolves.toMatchObject({ status: 'not_downloaded' })
+    }
   })
 
   it('fails fast without downloading when the official model is absent', async () => {

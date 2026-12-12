@@ -2484,6 +2484,22 @@ describe('KnowledgeService', () => {
     await expect(service.deleteOcr()).rejects.toMatchObject({ status: 409, code: 'ocr_managed' })
   })
 
+  it('provisions the implicit embedding default and flags missing rerankers', async () => {
+    const service = await mountService()
+    const id = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    vi.spyOn(service, 'getConfig').mockReturnValue({
+      ...service.getConfig(), embeddingProvider: 'local', embeddingModel: ' ', rerankModel: 'local:custom/deleted',
+    })
+    vi.spyOn(service, 'getOcrStatus').mockReturnValue({ status: 'ready', progress: 100, message: '' })
+    const list = vi.spyOn(service, 'listLocalModels').mockResolvedValue([{ id, kind: 'embedding', status: 'not_downloaded' }] as never)
+    const download = vi.spyOn(service, 'downloadLocalModel').mockResolvedValue({} as never)
+    expect((await service.setupStatus()).steps[1]).toMatchObject({ state: 'error', unregistered: true })
+    expect(await service.ensureSetup()).toEqual({ started: ['embedding'], ready: false })
+    list.mockResolvedValue([{ id, kind: 'embedding', status: 'validating' }] as never)
+    expect((await service.ensureSetup()).started).toEqual([])
+    expect(download.mock.calls).toEqual([[id]])
+  })
+
   it('keeps setup not-ready while a configured local embedding model is not downloaded', async () => {
     const service = await mountService()
     vi.spyOn(service, 'getConfig').mockReturnValue({
