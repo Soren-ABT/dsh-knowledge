@@ -76,22 +76,23 @@ export function registerActivity(ctx: Context) {
 // conversation. Only the final tool card needs a complete replay snapshot.
 export function activityFor(session: unknown, callId: string) {
   const append = recordWriter(session)
-  const started = Date.now()
+  let started: number | undefined
   const timeline: ResearchStep[] = []
-  const common = { callId, started, plan: [], steps: [], sources: [] }
+  const common = { callId, plan: [], steps: [], sources: [] }
   return {
     progress(preview: string, item?: ResearchStep) {
+      started ??= Date.now()
       if (item) timeline.push(item)
-      append?.(session, recordType, { ...common, status: 'running', preview, timeline: item ? [item] : [] })
+      append?.(session, recordType, { ...common, started, status: 'running', preview, timeline: item ? [item] : [] })
     },
     result(report: ResearchReport) {
       if (report.gaps.length && !timeline.some(item => item.kind === 'review')) {
         timeline.push({ kind: 'review', request: 'Check for missing evidence', response: report.gaps.join('\n'), passages: [] })
       }
-      return { ...report, timeline, elapsedMs: Math.max(0, Date.now() - started) }
+      return { ...report, timeline, elapsedMs: started === undefined ? 0 : Math.max(0, Date.now() - started) }
     },
     end(report?: ResearchReport) {
-      append?.(session, recordType, { ...common, ended: Date.now(), status: report?.status ?? 'stopped', timeline: [] })
+      append?.(session, recordType, { ...common, started: started ?? Date.now(), ended: Date.now(), status: report?.status ?? 'stopped', timeline: [] })
     },
   }
 }

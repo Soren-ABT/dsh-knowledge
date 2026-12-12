@@ -8,7 +8,7 @@ import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { SEARCH_RENDER_MAX_TOKENS } from './render.js'
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
 import { modelSearchScope } from '../knowledge/search-scope.js'
-import { ResearchOutputLimit, runResearch, type Decide, type ResearchReport } from './research.js'
+import { ResearchOutputLimit, researchRequest, runResearch, type Decide, type ResearchReport } from './research.js'
 import { activityFor } from './research-activity.js'
 import { toolOutput } from './tool-schemas.js'
 
@@ -265,6 +265,9 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
           return toolOutput(activity.result(report))
         } finally { activity.end(report) }
       }
+      const request = researchRequest(knowledge, { ...args, baseIds })
+      if (!request.bases.length) return { status: 'unavailable' as const, plan: [], steps: [], findings: [],
+        gaps: ['No selected knowledge base is available to this chat.'] }
       const presence = knowledge.chatPresence
       const config = knowledge.getConfig()
       const harness = config.researchPlacement === 'harness'
@@ -273,7 +276,7 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
       const llm = ctx.get('llm')
       if (route && llm) {
         const signal = AbortSignal.any([exec.signal, knowledge.serviceSignal])
-        const confirmed = (!exec.agent || presence.claim(exec.agent.id)) && await confirmResearch(ctx, exec.agent, args.question, signal)
+        const confirmed = (!exec.agent || presence.claim(exec.agent.id)) && await confirmResearch(ctx, exec.agent, request.question, signal)
         signal.throwIfAborted()
         if (!confirmed) {
           return { status: 'unavailable' as const, plan: [], steps: [], findings: [], gaps: [notConfirmed] }

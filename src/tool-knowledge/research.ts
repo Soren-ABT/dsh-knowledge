@@ -92,6 +92,19 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
       : citationOf({ ...hit, text: quote }) }
 }
 
+/** Validate the model's request before asking for approval. Recheck at
+ * execution as permissions and selected libraries can change while waiting. */
+export function researchRequest(service: KnowledgeService, input: { question: string; baseIds?: string[]; maxSteps?: number }) {
+  const question = text(input.question, 2000)
+  if (!question) throw new Error('Research requires a question of 1 to 2,000 characters.')
+  const limit = input.maxSteps ?? 16
+  if (!Number.isInteger(limit) || limit < 3 || limit > 16) throw new Error('maxSteps must be an integer from 3 to 16.')
+  const scope = () => !service.isEnabled() ? [] : service.resolveInvocationScope(input.baseIds).enabled.map(b => b.id)
+    .filter(id => service.baseVisibleToService(id)).sort()
+  const bases = scope()
+  return { question, limit, scope, bases }
+}
+
 /** Native adaptation of the RAGFlow DeepResearcher retrieval cycle (see docs/architecture.md).
  * Model decisions combine the sufficiency check and the next set of subqueries.
  * One bounded investigation. No profile-global scratchpad or durable copy of retrieved text.
@@ -101,16 +114,10 @@ export async function runResearch(service: KnowledgeService, input: {
   placement?: 'indexer' | 'harness'
   progress?: (preview: string, step?: ResearchStep) => void
 }, decide?: Decide): Promise<ResearchReport> {
-  const question = text(input.question, 2000)
-  if (!question) throw new Error('Research requires a question of 1 to 2,000 characters.')
-  const limit = input.maxSteps ?? 16
-  if (!Number.isInteger(limit) || limit < 3 || limit > 16) throw new Error('maxSteps must be an integer from 3 to 16.')
+  const { question, limit, scope, bases } = researchRequest(service, input)
   const lifetime = AbortSignal.any([input.signal, service.serviceSignal])
   lifetime.throwIfAborted()
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(300_000)])
-  const scope = () => service.resolveInvocationScope(input.baseIds).enabled.map(b => b.id)
-    .filter(id => service.baseVisibleToService(id)).sort()
-  const bases = scope()
   const steps: string[] = []
   const plan: string[] = []
   const sources = new Map<string, Source>()

@@ -1181,6 +1181,9 @@ A reranker is configured when `rerankModel` is non-empty:
 - Remote timeout is 60 s per explicit search, with one retry and a shared
   deadline. Local timeout is `localRerankTimeoutMs` (10 to 300 s, includes
   queue wait) plus 120 s of load allowance when the local child is cold.
+  Recall Test and split chat searches have a 60-second total deadline.
+  The reranker uses the remaining time less two seconds for returning
+  the original ranking and a warning if scoring times out.
 - Local rerank uses a single child, a queue of 16, a three-failure circuit
   breaker with a five-minute cooldown, and one half-open probe.
 - The local child releases its model after `localWorkerIdleTimeoutMs` (default

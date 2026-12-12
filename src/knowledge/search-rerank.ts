@@ -34,6 +34,7 @@ export class SearchReranker {
     accepts?: (docId: string) => boolean,
     observed?: string,
     omitted?: ReadonlySet<string>,
+    deadlineAt?: number,
   ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
     throwIfAborted(signal)
     const cap = config.rerankCandidates ?? 0
@@ -70,9 +71,17 @@ export class SearchReranker {
     // be killed mid-load, which used to latch the readiness gate and leave the
     // reranker unusable until a manual self-test (issue #18). The allowance is
     // granted only when the child has not scored anything yet.
-    const rerankTimeoutMs = rerankModel.startsWith('local:')
+    const modelBudget = rerankModel.startsWith('local:')
       ? config.localRerankTimeoutMs + (localRerankChildIsWarm() ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
       : 60_000
+    // A request deadline includes retrieval. Leave room to publish the
+    // already-ranked hits if the optional reranker runs out of time.
+    const rerankTimeoutMs = deadlineAt === undefined ? modelBudget : Math.min(modelBudget, deadlineAt - rerankStartedAt - 2_000)
+    if (rerankTimeoutMs <= 0) {
+      const rerank = this.degradedRerankStatus(rerankModel, candidateCount, 0,
+        { code: 'timeout', message: 'Insufficient time for reranking', retryable: true, action: 'retry_later' })
+      return { hits: original, reranked: false, rerank }
+    }
     const local = rerankModel.startsWith('local:')
     if (local) this.localInference?.(true)
     try {

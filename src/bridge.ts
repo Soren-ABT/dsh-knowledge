@@ -1,4 +1,5 @@
 /** Harness-only role. No knowledge store, file handling or model installer. */
+import { SEARCH_RESPONSE_MS } from './knowledge/search-timeout.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { exchange } from './tool-knowledge/index-channel.js'
@@ -84,7 +85,7 @@ export class IndexClient implements ResearchBridge {
 
   async request(session: string, signal: AbortSignal, payload: Record<string, unknown>) {
     const { run, lifetime } = await this.current(session)
-    return exchange(this.path, AbortSignal.any([lifetime, signal, AbortSignal.timeout(60000)]), async peer => {
+    return exchange(this.path, AbortSignal.any([lifetime, signal, AbortSignal.timeout(payload.kind === 'search' ? SEARCH_RESPONSE_MS : 60_000)]), async peer => {
       peer.send({ ...payload, session, run })
       const reply = await peer.read()
       if (reply.kind !== 'result') throw new Error('The indexer could not complete this request.')

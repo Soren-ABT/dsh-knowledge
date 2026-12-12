@@ -96,7 +96,11 @@ library. The chat assistant can use other available tools if your request
 allows that. Say “library only” when you want to exclude outside information.
 **Recall Test** shows matching passages and scores. Use chat for a written answer.
 
-### Fixed multi-round search
+### Fixed multi-round search in a combined installation
+
+The split chat bridge returns one to eight passages per ordinary search. It
+supports separate follow-up searches and the confirmed Deep research tool.
+The `depth` setting below applies only when both roles run together.
 
 When you want broader retrieval without extra planning calls, ask for a
 fixed multi-round search. The assistant can call `knowledge_search` with

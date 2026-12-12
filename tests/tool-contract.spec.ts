@@ -277,6 +277,13 @@ describe('model-facing knowledge tool contracts', () => {
     const research = () => execute(ctx, 'knowledge_research', { question: 'Which invoice?', baseId: primaryBase.id, maxSteps: 5 }, true)
     const ask = vi.fn()
     ctx.provide('userQuestions', { ask } as never)
+    for (const invalid of [{ question: ' ' }, { question: 'Invoice?', maxSteps: 17 }])
+      expectToolError(await execute(ctx, 'knowledge_research', invalid, true), /question|maxSteps/)
+    for (const baseIds of [[], ['stale-library']]) {
+      const result = await execute(ctx, 'knowledge_research', { question: 'Invoice?', baseIds }, true)
+      expect(result).toMatchObject({ value: { status: 'unavailable' } })
+    }
+    expect(ask).not.toHaveBeenCalled()
     for (const selected of [['Cancel'], [], ['Confirm', 'Cancel']]) {
       ask.mockResolvedValueOnce({ answers: [{ id: 'knowledge.research.credit', selected }] })
       const cancelled = await research()

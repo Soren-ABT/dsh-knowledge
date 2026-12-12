@@ -1,9 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { SEARCH_TIMEOUT_MS } from '../knowledge/search-timeout.js'
 import { z } from 'zod'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
 import { serveIndex, type Channel } from './index-channel.js'
-import { runResearch, ResearchOutputLimit, type Decide } from './research.js'
+import { researchRequest, runResearch, ResearchOutputLimit, type Decide } from './research.js'
 import { indexerRoute, modelDecisions } from './research-tool.js'
 import { clipRange, portableEvidence, searchNotices, sourceLabel, CITATION_GUIDANCE } from './render.js'
 import { requireDocumentEnabled, knowledgeUsage } from './tool-access.js'
@@ -44,7 +45,10 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   const omitted = service.omittedFor(req.session)
   const query = req.kind === 'search' ? req.query : ''
   const result = req.kind === 'search'
-    ? await service.search({ query, baseIds: bases, topK: req.topK ?? 4 }, { signal, accepts, omitted })
+    ? await service.search({ query, baseIds: bases, topK: req.topK ?? 4 }, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]),
+      deadlineAt: Date.now() + SEARCH_TIMEOUT_MS, accepts, omitted,
+    })
     : undefined
   const hits = req.kind === 'read' ? (() => {
       const doc = requireDocumentEnabled(service, req.documentId)
@@ -145,7 +149,7 @@ export function indexHandler(ctx: Context) {
       context.commit()
       return
     }
-    if (!scopeOf(service, req.baseIds).length) return connection.send({ kind: 'disabled' })
+    if (!researchRequest(service, req).bases.length) return connection.send({ kind: 'disabled' })
     const config = service.getConfig()
     const harness = config.researchPlacement === 'harness'
     const route = harness ? undefined : indexerRoute()

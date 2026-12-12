@@ -146,7 +146,7 @@ export class KnowledgeSearch {
       throwIfAborted(execution.signal)
     }
     const merged = await this.finishMultiQuerySearch(config, query, executionMode, results, variants.length, topK, request.threshold,
-      startedAt, allowRerank, execution.signal, accepts, observed, execution.omitted)
+      startedAt, allowRerank, execution.signal, accepts, observed, execution.omitted, execution.deadlineAt)
     let total = 0
     for (let i = 0; i < results.length; i += variants.length) {
       total += Math.max(...results.slice(i, i + variants.length).map(value => value.total))
@@ -308,7 +308,7 @@ export class KnowledgeSearch {
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, config, query, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted)
+      return this.finishSearch(store, config, query, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted, deadlineAt)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -356,7 +356,7 @@ export class KnowledgeSearch {
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
-    return this.finishSearch(store, config, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted)
+    return this.finishSearch(store, config, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted, deadlineAt)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
@@ -374,6 +374,7 @@ export class KnowledgeSearch {
     accepts?: SearchExecutionOptions['accepts'],
     observed?: string,
     omitted?: ReadonlySet<string>,
+    deadlineAt?: number,
   ): Promise<SearchResult> {
     const store = this.getStore()
     throwIfAborted(signal)
@@ -399,7 +400,7 @@ export class KnowledgeSearch {
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, Math.max(topK * 4, 20)))
-    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed, omitted)
+    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt)
     hits = applied.hits.filter(publishedHits(store, observed)).filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
@@ -446,6 +447,7 @@ export class KnowledgeSearch {
     accepts?: SearchExecutionOptions['accepts'],
     observed?: string,
     omitted?: ReadonlySet<string>,
+    deadlineAt?: number,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     const ranked = initial
@@ -459,7 +461,7 @@ export class KnowledgeSearch {
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
-    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed, omitted)
+    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt)
 
     // Cherry's applyRelevanceThreshold: only 'relevance' scores are
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked

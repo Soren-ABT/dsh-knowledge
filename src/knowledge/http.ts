@@ -1,4 +1,5 @@
 import { storageLimitBytes } from './bounds.js'
+import { SEARCH_TIMEOUT_MS } from './search-timeout.js'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 /**
@@ -1610,7 +1611,7 @@ async function dispatchRoute(
         if (filter[key] !== undefined && !Number.isSafeInteger(filter[key])) throw new InvalidRequestError('filter.' + key + ' must be an epoch millisecond')
       }
     }
-    const timeout = 60_000
+    const timeout = SEARCH_TIMEOUT_MS
     const execution = { signal: AbortSignal.any([disconnect, AbortSignal.timeout(timeout)]), deadlineAt: Date.now() + timeout }
     execution.signal.throwIfAborted()
     const result = await (typeof service.searchAuthorized === 'function'

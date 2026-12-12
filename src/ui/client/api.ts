@@ -6,6 +6,7 @@ import { checkSession, sessionChanged } from './session-events.js'
  * @module dsh-knowledge/client/api
  */
 
+import { SEARCH_RESPONSE_MS } from '../../knowledge/search-timeout.js'
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessingState, ProcessingStatus, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { ReaderKnowledgeConfig } from '../../knowledge/http.js'
@@ -1182,6 +1183,6 @@ export class KnowledgeApi {
       updatedBefore?: number
     }
   }): Promise<SearchResult> {
-    return this.call('POST', '/search', request)
+    return this.call('POST', '/search', request, SEARCH_RESPONSE_MS)
   }
 }

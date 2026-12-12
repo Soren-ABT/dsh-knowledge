@@ -159,6 +159,22 @@ describe('multi-query relevance thresholds (issue #59)', () => {
     expect(fallback.hits.map(hit => hit.documentTitle).sort()).toEqual(expected)
   })
 
+  it.each([false, true])('leaves time for the original ranking when reranking expires (multi %s)', async multi => {
+    const service = await mountWithEmbeddings()
+    const baseId = await seed(service)
+    await service.setConfig({ rerankModel: 'test-rerank', rerankBaseUrl: 'http://rerank.invalid', rerankApiKey: 'k' })
+    const request = { query: 'alpha', queries: multi ? ['beta'] : undefined, baseId, mode: 'vector' as const, topK: 5, threshold: 0 }
+    const deadlineAt = Date.now() + 20_000
+    rerankMock.mockRejectedValueOnce(new Error('Timeout'))
+    const result = await service.search(request, { deadlineAt })
+    expect(rerankMock.mock.calls[0]?.[5].deadlineAt).toBe(deadlineAt - 2_000)
+    expect(result.hits.length).toBeGreaterThan(0)
+    const short = await service.search(request, { deadlineAt: Date.now() + 1500 })
+    expect(short.rerank?.error?.code).toBe('timeout')
+    expect(short.hits.map(h => h.chunkId)).toEqual(result.hits.map(h => h.chunkId))
+    expect(rerankMock).toHaveBeenCalledTimes(1)
+  })
+
   it('still applies the threshold to rerank relevance scores', async () => {
     const service = await mountWithEmbeddings()
     const baseId = await seed(service)

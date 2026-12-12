@@ -47,8 +47,13 @@ export function ChatView({ useSession, useInput }: Props) {
       request?.abort()
       request = undefined
     }
-    const reopen = () => { if (!request) void watch() }
-    const stop = watchSession(close)
+    let connected = true
+    const reopen = () => { if (connected && !request) void watch() }
+    const stop = watchSession(change => {
+      close()
+      connected = change === 'refresh'
+      if (connected) reopen()
+    })
     window.addEventListener('pagehide', close)
     window.addEventListener('pageshow', reopen)
     void watch()

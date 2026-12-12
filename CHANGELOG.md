@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Late document reads link to the matching passage. Tracked PDFs stay available while indexing pauses. Research checks scope before asking for confirmation and excludes approval time from its timer.
+
 - Tracked originals survive interrupted imports, reparsing and rebuilds. The split chat bridge follows the indexer’s prompt settings and reports unavailable searches. The indexer can reclaim a stale local socket after a crash.
 
 - Separate Harness and indexing profiles can share one knowledge service. Administrators can switch planning between the indexing model and the active chat model. The research history shows which ran each step.
