@@ -27,6 +27,7 @@ function recordWriter(session: unknown): Records['appendPluginRecord'] | undefin
 }
 
 const step = z.object({
+  placement: z.enum(['indexer', 'harness']).optional(),
   kind: z.enum(['plan', 'search', 'read', 'verify', 'review', 'retry']),
   request: z.string(), response: z.string(),
   passages: z.array(z.object({ title: z.string(), text: z.string(), href: z.string().optional() })),

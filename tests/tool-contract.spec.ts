@@ -180,6 +180,7 @@ describe('model-facing knowledge tool contracts', () => {
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
       },
     } as never)
+    vi.stubEnv('DSH_KNOWLEDGE_PUBLIC_ORIGIN', 'https://kb.example')
     vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_PROVIDER', 'fixture')
     vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_MODEL', 'remote')
     try {
@@ -204,7 +205,7 @@ describe('model-facing knowledge tool contracts', () => {
         expect((await run()).status).toBe('unavailable')
         expect(confirm).toHaveBeenCalledTimes(1)
         expect(decide).toHaveBeenCalledTimes(placement === 'harness' ? 2 : 0)
-        expect(progress.mock.calls.some(([, row]) => row?.kind === 'verify')).toBe(true)
+        expect(progress.mock.calls.some(([, row]) => row?.kind === 'verify' && row.placement === placement)).toBe(true)
         client.end(name)
       }
       expect(routes).toEqual(['remote', 'remote'])
@@ -299,6 +300,9 @@ describe('model-facing knowledge tool contracts', () => {
     expectToolError(await execute(ctx, tool, { question, maxSteps: 17 }), /maxSteps|integer/)
     expectToolError(await execute(ctx, tool, { question, maxSteps: 3.5 }), /maxSteps|integer/)
     expectToolError(await execute(ctx, tool, { question, baseIds: [], baseId: primaryBase.id }), /either/)
+    expectToolError(await execute(ctx, tool, { question, baseIds: ['different'], baseId: primaryBase.id }), /either/)
+    const repeated = await execute(ctx, tool, { question, baseIds: [primaryBase.id], baseId: primaryBase.id })
+    expect(valueOf<ResearchReport>(repeated).status).toBe('unavailable')
     expectToolError(await execute(ctx, tool, { question: ' ' }), /question/)
     expect(valueOf<ResearchReport>(await execute(ctx, tool, { question })).gaps[0]).toMatch(/chat model/)
     expect(valueOf<ResearchReport>(await execute(ctx, tool, { question, baseIds: [] })).gaps[0]).toMatch(/No selected/)
@@ -438,6 +442,18 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report).toMatchObject({ status: 'unavailable', steps: [], findings: [] })
   })
 
+  it('stops offering search when its budget is exhausted and reserves the final decision for review', async () => {
+    const turn = { question: 'test', plan: ['check'], history: [], evidence: [], remaining: 3, searchesRemaining: 0 }
+    const offered: string[][] = []
+    const decide = modelDecisions({ async *stream(opts: GenerateOptions) {
+      offered.push(opts.tools?.map(tool => tool.name) ?? [])
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }, { provider: 'fixture', model: 'selected' })
+    await decide(turn, signal)
+    await decide({ ...turn, remaining: 1 }, signal)
+    expect(offered).toEqual([['read_source', 'finish_research'], ['finish_research']])
+  })
+
   it('ignores incomplete responses and never executes multiple model decisions together', async () => {
     const turn = { question: 'test', plan: [], history: [], evidence: [], remaining: 5 }
     const route = { provider: 'fixture', model: 'selected' }
@@ -452,6 +468,22 @@ describe('model-facing knowledge tool contracts', () => {
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
     } }, route)
     expect(await multi(turn, signal)).toBeUndefined()
+  })
+
+  it('retains a later condition when the lead search term is in a page header', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'field reports' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const quote = 'Site entry requires a clearance letter.'
+    await knowledge.addTextDocument({ baseId: base.id, title: 'Report',
+      content: 'Handover records. ' + 'Filing procedures. '.repeat(35) + quote })
+    await knowledge.waitForIdle()
+    const report = await runResearch(knowledge, { question: 'Handover?', baseIds: [base.id], signal }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'Handover', plan: ['Check dependencies'] } }
+      const source = turn.evidence.find(row => row.text.includes(quote))?.source
+      return { name: 'finish_research', args: { findings: [{ source, claim: 'Entry requires clearance', quote }], gaps: [] } }
+    })
+    expect(report.status).toBe('complete')
   })
 
   it('merges independent follow-ups in order and requires evidence for every answer reference', async () => {

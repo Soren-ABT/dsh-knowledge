@@ -2,21 +2,19 @@ import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
-import { withExcerpt } from '../knowledge/citations.js'
-import { locateCitationText } from '../knowledge/citation-text.js'
 import { serveIndex, type Channel } from './index-channel.js'
 import { runResearch, ResearchOutputLimit, type Decide } from './research.js'
 import { indexerRoute, modelDecisions } from './research-tool.js'
-import { clipAroundQuery, sourceLabel, CITATION_GUIDANCE } from './render.js'
+import { clipRange, portableEvidence, sourceLabel, CITATION_GUIDANCE } from './render.js'
 import { requireDocumentEnabled } from './tool-access.js'
-import { buildAutoRetrieveMessage } from './auto-retrieve.js'
+import { retrieveForTurn } from './auto-retrieve.js'
 
 const id = z.string().min(1).max(160)
 const scope = z.array(id).max(128).optional()
 const session = z.object({ session: id })
 const turn = session.extend({ run: z.string().regex(/^[a-f0-9]{64}$/) })
 const request = z.discriminatedUnion('kind', [
-  session.extend({ kind: z.literal('watch'), message: id, rpc: id.optional() }),
+  session.extend({ kind: z.literal('watch'), origin: z.string().max(512), message: id, rpc: id.optional() }),
   turn.extend({ kind: z.literal('context'), text: z.string().max(16000) }),
   turn.extend({ kind: z.literal('bases') }),
   turn.extend({ kind: z.literal('search'), query: z.string().trim().min(1).max(2000), baseIds: scope,
@@ -59,12 +57,7 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   for (const hit of hits) {
     if (!guards.get(hit.docId)?.() || !visible.has(hit.baseId) || omitted.has(hit.chunkId) ||
         !service.documentVisibleToService(hit.docId)) continue
-    const excerpt = clipAroundQuery(hit.text, query, 480)
-    const citation = service.citationFor(hit)
-    const range = locateCitationText(hit.text, hit.text, () => [], excerpt.replace(/^…|…$/g, '').trim())
-    const href = citation && range ? withExcerpt(citation.href, range) : citation?.href
-    const text = range ? hit.text.slice(range.start, range.end) : excerpt
-    lines.push(sourceLabel(hit) + '\n' + text + (citation && href ? '\n[' + citation.label + '](' + href + ')' : ''))
+    lines.push(portableEvidence(sourceLabel(hit), hit.text, clipRange(hit.text, query, 480), service.citationFor(hit)))
   }
   return lines.length ? CITATION_GUIDANCE + '\n\n' + lines.join('\n\n') : 'No matching passages.'
 }
@@ -106,6 +99,7 @@ export function indexHandler(ctx: Context) {
     await untilAbort(service.whenReady(), signal)
     const send = (value: unknown) => connection.send({ kind: 'result', value })
     if (req.kind === 'watch') {
+      if (req.origin !== service.citationOrigin()) throw new Error('Public origins must match.')
       if (watchers.has(req.session)) throw new Error('Turn already running.')
       watchers.set(req.session, connection)
       try {
@@ -113,7 +107,11 @@ export function indexHandler(ctx: Context) {
           if (!connection.signal.aborted) connection.send({ kind: 'cancel' })
         })
         connection.send({ kind: 'watching', run: presence.currentRun(req.session) })
-        await untilAbort(connection.read(), signal)
+        for (;;) {
+          const frame = await untilAbort(connection.read(), signal)
+          if (frame.kind !== 'ping') return
+          connection.send({ kind: 'pong' })
+        }
       } finally {
         watchers.delete(req.session)
         presence.end(req.session)
@@ -132,7 +130,7 @@ export function indexHandler(ctx: Context) {
       return send(text)
     }
     if (req.kind === 'context') {
-      const context = await buildAutoRetrieveMessage(service, { id: req.session, inject() {} }, req.text, signal)
+      const context = await retrieveForTurn(service, { id: req.session, inject() {} }, req.text, signal, true)
       check()
       if (!context?.current()) return send(null)
       send(context.message)
@@ -158,11 +156,8 @@ export function indexHandler(ctx: Context) {
         connection.send({ kind: 'progress', preview, step })
       }
       progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
-      // Keep reading during indexer inference so Stop/disconnect is observed
-      // even when no progress frame is due.
-      if (!harness) void connection.read().catch(() => {})
       const report = await runResearch(service, {
-        question: req.question, baseIds: req.baseIds, maxSteps: req.maxSteps, agentId: req.session, signal, progress,
+        placement: harness ? 'harness' : 'indexer', question: req.question, baseIds: req.baseIds, maxSteps: req.maxSteps, agentId: req.session, signal, progress,
       }, (state, deadline) => {
         check()
         return run.decide(deadline, active => decide(state, active))

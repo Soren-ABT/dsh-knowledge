@@ -18,28 +18,47 @@ export async function privatePath(path: string) {
 }
 
 const limit = 2 * 1024 * 1024
-async function* frames(socket: Socket): AsyncGenerator<unknown> {
-  let pending = ''
-  socket.setEncoding('utf8')
-  for await (const data of socket) {
-    pending += data
-    for (;;) {
-      const end = pending.indexOf('\n')
-      if (end > limit || (end < 0 && pending.length > limit)) throw new Error('Index message too large.')
-      if (end < 0) break
-      const raw = pending.slice(0, end)
-      pending = pending.slice(end + 1)
-      yield JSON.parse(raw)
-    }
-  }
-}
-
+// Keep consuming the socket while the peer is waiting for inference. A
+// suspended async iterator would observe a disconnect only on the next read.
 export function channel(socket: Socket) {
-  const stream = frames(socket)
   const end = new AbortController()
-  const close = () => end.abort()
+  const queue: { value: object; bytes: number }[] = []
+  let buffered = 0
+  let pending = ''
+  let reader: { resolve: (value: object) => void; reject: (error: Error) => void } | undefined
+  const close = () => {
+    end.abort()
+    reader?.reject(new Error('Indexer disconnected.'))
+    reader = undefined
+  }
   socket.on('error', close).once('close', close).once('end', close)
   socket.setTimeout(510_000, () => socket.destroy())
+  socket.setEncoding('utf8')
+  socket.on('data', (data: string) => {
+    pending += data
+    try {
+      let at: number
+      while ((at = pending.indexOf('\n')) >= 0) {
+        const raw = pending.slice(0, at)
+        pending = pending.slice(at + 1)
+        const bytes = Buffer.byteLength(raw)
+        if (bytes > limit || buffered + bytes > 2 * limit || queue.length >= 128) throw new Error()
+        const value = JSON.parse(raw)
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
+        if (reader) {
+          reader.resolve(value)
+          reader = undefined
+        } else {
+          queue.push({ value, bytes })
+          buffered += bytes
+        }
+      }
+      if (Buffer.byteLength(pending) > limit) throw new Error()
+    } catch {
+      close()
+      socket.destroy()
+    }
+  })
   return {
     signal: end.signal,
     send(data: unknown) {
@@ -49,9 +68,14 @@ export function channel(socket: Socket) {
       socket.write(text + '\n')
     },
     async read(): Promise<any> {
-      const item = await stream.next()
-      if (item.done || !item.value || typeof item.value !== 'object') throw new Error('Indexer disconnected.')
-      return item.value
+      if (reader) throw new Error('A read is already pending.')
+      const item = queue.shift()
+      if (item) {
+        buffered -= item.bytes
+        return item.value
+      }
+      if (end.signal.aborted) throw new Error('Indexer disconnected.')
+      return new Promise<object>((resolve, reject) => { reader = { resolve, reject } })
     },
   }
 }

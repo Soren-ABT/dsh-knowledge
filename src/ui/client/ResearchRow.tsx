@@ -93,7 +93,7 @@ export function ResearchRow({ callId, phase, block, useProjection, useDisclosure
       title={t('researchMode')} icon={<IconThinkOutlineRegular size={14} />} running={running}
       open={expanded} expandable expandOnRowClick onToggle={toggle} collapsedContent={expanded ? null : preview}>
       {expanded && <div className="kb-research-body">
-        <div>{status} {elapsed}</div>
+        <div>{status} {elapsed}{timeline[0]?.placement && <> · {t(timeline[0].placement === 'harness' ? 'researchHarness' : 'researchIndexer')}</>}</div>
         {timeline.map((step, index) => <StepRow key={index} step={step} index={index} t={t} useDisclosure={useDisclosure} />)}
         {running && active?.preview && active.preview !== status && <div>{active.preview}</div>}
         {!timeline.length && run?.plan?.map((q, i) => <div key={i}>{i + 1}. {q}</div>)}

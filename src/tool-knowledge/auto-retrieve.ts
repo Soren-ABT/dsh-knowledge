@@ -18,31 +18,39 @@ export function registerAutoRetrieve(ctx: Context): void {
     if (decision.kind === 'reject' || decision.messages.length === 0 || signal.aborted) return decision
     const text = userTextOf(messages)
     if (text.length === 0) return decision
-    // Follow-up context stores only bounded, cleaned retrieval queries, never
-    // arbitrary full user messages. A deictic follow-up ("那第二步呢？") can
-    // still resolve its topic without growing agent memory with long prompts.
-    const prior = retrievalHistories.get(knowledge)?.get(agent.id)?.recent ?? []
-    const remembered = cleanRetrieveQuery(text)
-    const nextRecent = [...prior, remembered].filter(query => query.length > 0).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
-    const background = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior)
-    const history = retrievalHistories.get(knowledge)?.get(agent.id)
-    if (!history || signal.aborted) return decision
-    if (background === undefined) {
-      history.recent = nextRecent
-      return decision
-    }
+    const background = await retrieveForTurn(knowledge, agent, text, signal)
+    if (!background) return decision
     // DSH brands UserMessage#id as MessageId; our literal cannot name the
     // brand, and the runtime accepts any unique string (the inject path has
     // used the same literal shape since the feature shipped).
     const folded = foldBackground(decision.messages, messages, background.message as never)
     if (signal.aborted || !background.current()) return decision
-    history.recent = nextRecent
     background.commit()
     return { kind: 'enter', messages: folded }
   })
   // Forget this agent's throttle + context when it goes away.
   ctx.on('agent/disposed', ({ agent }) => { retrievalHistories.get(knowledge)?.delete(agent.id) })
   ctx.effect(() => () => { retrievalHistories.delete(knowledge) }, 'knowledge: forget retrieval history')
+}
+
+// Both deployment modes remember the same bounded, cleaned search terms
+// so a short follow-up can refer to the previous subject.
+export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRetrieveAgent,
+  text: string, signal: AbortSignal, portable = false): Promise<AutoRetrieveBackground | undefined> {
+  const prior = retrievalHistories.get(knowledge)?.get(agent.id)?.recent ?? []
+  const remembered = cleanRetrieveQuery(text)
+  const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
+  const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable)
+  const history = retrievalHistories.get(knowledge)?.get(agent.id)
+  if (!history || signal.aborted) return
+  if (!result) {
+    history.recent = recent
+    return
+  }
+  return { ...result, commit() {
+    history.recent = recent
+    result.commit()
+  } }
 }
 
 /** Extract the claimed USER input (source kind 'user') from a pre-step batch —
@@ -154,8 +162,11 @@ function retrievalHistory(knowledge: KnowledgeService, agentId: string): Retriev
   let history = agents.get(agentId)
   if (!history) {
     history = { recent: [], lastInjection: 0, firstInjected: false, keywords: [], chunks: new Set() }
-    agents.set(agentId, history)
   }
+  // A remote host may disappear without an agent/disposed event.
+  agents.delete(agentId)
+  agents.set(agentId, history)
+  if (agents.size > 4096) agents.delete(agents.keys().next().value!)
   return history
 }
 /** Last logged failure signature by stage, per service instance. Agents share
@@ -186,7 +197,7 @@ export async function buildAutoRetrieveMessage(
   agent: AutoRetrieveAgent,
   text: string,
   signal?: AbortSignal,
-  contextText?: string | readonly string[],
+  contextText?: string | readonly string[], portable = false,
 ): Promise<AutoRetrieveBackground | undefined> {
   try {
     if (signal?.aborted) return undefined
@@ -408,7 +419,7 @@ export async function buildAutoRetrieveMessage(
 
     const rendered = renderAutoRetrieveBackground(
       chosen, nameOf, relevanceQuery, identifiers,
-      knowledge.getConfig().autoRetrieveCitation !== false, citationOfHit,
+      knowledge.getConfig().autoRetrieveCitation !== false, citationOfHit, portable,
     )
     if (rendered === undefined || signal?.aborted) return undefined
 

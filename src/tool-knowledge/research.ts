@@ -18,6 +18,7 @@ export interface ResearchFinding {
 }
 
 export type ResearchStep = {
+  placement?: 'indexer' | 'harness'
   kind: 'plan' | 'search' | 'read' | 'verify' | 'review' | 'retry'
   request: string
   response: string
@@ -48,6 +49,7 @@ export interface ResearchTurn {
   history: string[]
   evidence: Array<{ source: string; title: string; index: number; text: string }>
   remaining: number
+  searchesRemaining?: number
   feedback?: string
 }
 
@@ -96,6 +98,7 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
  * The model chooses queries and reads. Only the service supplies IDs and source links. */
 export async function runResearch(service: KnowledgeService, input: {
   question: string; baseIds?: string[]; maxSteps?: number; agentId?: string; signal: AbortSignal
+  placement?: 'indexer' | 'harness'
   progress?: (preview: string, step?: ResearchStep) => void
 }, decide?: Decide): Promise<ResearchReport> {
   const question = text(input.question, 2000)
@@ -120,7 +123,7 @@ export async function runResearch(service: KnowledgeService, input: {
     return { title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), text: excerpt, ...(href && { href }) }
   }
   const log = (kind: ResearchStep['kind'], request: string, response: string, passages: ResearchStep['passages'] = []) => {
-    input.progress?.(response || request, { kind, request, response, passages })
+    input.progress?.(response || request, { kind, request, response, passages, ...(input.placement && { placement: input.placement }) })
   }
   const stopped = (reason: string): ResearchReport => ({
     status: sources.size ? 'partial' : 'unavailable', plan, steps, findings: [], gaps: [reason],
@@ -141,7 +144,10 @@ export async function runResearch(service: KnowledgeService, input: {
     const existing = [...sources.values()].find(s => s.hit.chunkId === hit.chunkId)
     if (existing && !expand) return
     const id = existing?.id ?? 'S' + (sources.size + 1)
-    const excerpt = clipAroundQuery(hit.text, focus, expand ? 650 : 160)
+    // Early results on a scanned page often mention the query in a header
+    // and give the actual condition much further down. Keep more of these
+    // pages, with a smaller budget for the long tail of follow-up hits.
+    const excerpt = clipAroundQuery(hit.text, focus, expand || sources.size < 12 ? 650 : 320)
     sources.set(id, { id, hit, current, excerpt })
     return id
   }
@@ -154,7 +160,7 @@ export async function runResearch(service: KnowledgeService, input: {
   for (let step = 0; step < limit; step++) {
     check()
     const turn: ResearchTurn = {
-      question, plan, history: steps, remaining: limit - step, feedback,
+      question, plan, history: steps, remaining: limit - step, searchesRemaining: 12 - seen.size, feedback,
       evidence: [...sources.values()].map(({ id, hit, excerpt }) => ({
         source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index, text: excerpt,
       })),

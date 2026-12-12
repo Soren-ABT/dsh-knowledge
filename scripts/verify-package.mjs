@@ -40,6 +40,8 @@ const REQUIRED_FILES = [
   'docs/search-guide.md',
   'docs/retrieval-controls.md',
   'lib/index.js',
+  'lib/bridge.js',
+  'lib/types/bridge.d.ts',
   'lib/knowledge/index.js',
   'lib/knowledge/mineru-deployment.mjs',
   'lib/knowledge/embed-process.mjs',

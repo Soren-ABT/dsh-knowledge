@@ -46,7 +46,6 @@ function match(source: PassageSource, phrase: string) {
 // Resolve verbatim spans only. On a paraphrase accept a contiguous run
 // of actual source words, never a date or number by itself.
 export function preciseSource(sources: PassageSource[], source: PassageSource, before: string, after: string) {
-  if (!source.passage) return source
   const related = sources.filter(s => s.doc === source.doc && s.passage && s.research === source.research)
   const block = before.trim().startsWith('>') ? before.trim().slice(1).trim().replaceAll('**', '') : undefined
   const literal = quoteAfterLabel(after) ?? [...before.matchAll(/["“]([^"”\n]{8,600})["”]/g)].at(-1)?.[1] ?? block
@@ -55,7 +54,9 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
     // Keep the source spelling and require a unique range across pages.
     const initial = literal[0]!.toUpperCase()
     const variants = initial !== literal[0] && initial.length === 1 ? [literal, initial + literal.slice(1)] : [literal]
-    const hits = related.flatMap(s => variants.flatMap(phrase => match(s, phrase) ?? []))
+    const found = related.flatMap(s => variants.flatMap(phrase => match(s, phrase) ?? []))
+    // Overlapping search crops can resolve to the same publication and span.
+    const hits = [...new Map(found.map(hit => [hit.href, hit])).values()]
     return hits.length === 1 ? { ...hits[0]!, quoted: true } : source
   }
   if (source.research) return source

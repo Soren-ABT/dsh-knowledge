@@ -7,7 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { SEARCH_RENDER_MAX_TOKENS } from './render.js'
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
-import { assertSearchScope } from '../knowledge/search-scope.js'
+import { modelSearchScope } from '../knowledge/search-scope.js'
 import { ResearchOutputLimit, runResearch, type Decide, type ResearchReport } from './research.js'
 import { activityFor } from './research-activity.js'
 import { toolOutput } from './tool-schemas.js'
@@ -17,6 +17,7 @@ const instructions = [
   'First call search_library with a query string and a plan of one to five short questions.',
   'Example arguments for the first call are {"query":"delivery schedule","plan":["When was it sent?","What is the delivery window?"]}.',
   'After each result check whether the evidence answers every part of the question. Search for missing facts or read context.',
+  'Search for each named condition or dependency by itself. Do not require a supporting document to repeat the original subject. Before reporting a gap, check any relevant truncated passage with read_source.',
   'Follow references to other documents. Use followUps for independent searches. Check conflicting dates, dependencies and exceptions.',
   'When sufficient, give a short answer citing source handles like [S1] and [S2]. Include a separate finding for each supporting source.',
   'Only flag uncertainty that could change the conclusion. When any necessary fact is missing, search for it before finishing. If still missing, list it in gaps, leave answer empty and avoid a definite conclusion.',
@@ -63,7 +64,8 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
       first ? { query: string, plan: { ...list, minItems: 1, maxItems: 5 } } : { query: string, followUps: {
         type: 'array', maxItems: 2, items: string, description: 'Optional extra queries for separate missing facts, up to 320 characters each.',
       } }, first ? ['query', 'plan'] : ['query'])
-    const tools = first ? [search] : turn.remaining === 1 ? [finish] : [search, read, finish]
+    const tools = first ? [search] : turn.remaining === 1 ? [finish]
+      : turn.searchesRemaining === 0 ? [read, finish] : [search, read, finish]
     const { BlockAssembler } = await import('@deepseek-ai/dsh-llm')
     signal.throwIfAborted()
     const assembled = new BlockAssembler()
@@ -132,23 +134,18 @@ export function render(report: ResearchReport, origin?: string): string {
   const truncated = 'Some details were omitted for length. Narrow the question for more evidence.'
   let remaining = SEARCH_RENDER_MAX_TOKENS - estimateContextTokens([...lines, truncated].join('\n\n'))
   let omitted = false
-  let omittedEvidence = false
   const evidence = report.findings.map(row => '[' + row.source + '] ' + row.citation)
-  for (const [index, line] of [...evidence, ...retrievedLinks(report, origin), ...report.plan.map(item => 'Question — ' + item), ...report.steps].entries()) {
+  for (const line of [...evidence, ...retrievedLinks(report, origin), ...report.plan.map(item => 'Question — ' + item), ...report.steps]) {
     const cost = estimateContextTokens('\n\n' + line)
     if (cost > remaining) {
       omitted = true
-      if (index < evidence.length) omittedEvidence = true
       continue
     }
     remaining -= cost
     lines.push(line)
   }
-  if (report.answer && !omittedEvidence) {
-    const answer = 'Proposed answer — ' + report.answer
-    if (estimateContextTokens('\n\n' + answer) <= remaining) lines.splice(2, 0, answer)
-    else omitted = true
-  }
+  // The review step keeps the planner draft for inspection. The final
+  // model receives the checked evidence and makes its own calculation.
   if (omitted) lines.push(truncated)
   return lines.join('\n\n')
 }
@@ -236,6 +233,7 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
         answer: { type: 'string' }, plan: strings, steps: strings, gaps: strings,
         elapsedMs: { type: 'number' },
         timeline: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+          placement: { type: 'string', enum: ['indexer', 'harness'] },
           kind: { ...required, enum: ['plan', 'search', 'read', 'verify', 'review', 'retry'] },
           request: required, response: required,
           passages: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
@@ -253,7 +251,7 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
       render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report, bridge?.origin ?? knowledge?.citationOrigin?.()) }],
     },
     async execute(args, exec) {
-      assertSearchScope(args.baseId, args.baseIds)
+      const baseIds = modelSearchScope(args.baseId, args.baseIds)
       if (!knowledge) {
         if (!bridge || !exec.agent) throw new Error('Research needs an active chat.')
         const activity = activityFor(exec.agent.session, exec.callId)
@@ -292,8 +290,8 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
           : decide
         activity.progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
         report = await runResearch(knowledge, {
-          question: args.question, baseIds: args.baseId === undefined ? args.baseIds : [args.baseId],
-          maxSteps: args.maxSteps, agentId: exec.agent?.id, signal: exec.signal, progress: activity.progress,
+          question: args.question, baseIds,
+          placement: harness ? 'harness' : 'indexer', maxSteps: args.maxSteps, agentId: exec.agent?.id, signal: exec.signal, progress: activity.progress,
         }, active)
         const output = toolOutput(activity.result(report))
         exec.signal.throwIfAborted()

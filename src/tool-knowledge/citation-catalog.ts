@@ -9,6 +9,7 @@ const markdown = (source: Source) => `[${source.label}](${source.href})`
 // Only evidence supplied to the model in this turn can become a citation.
 export class CitationCatalog {
   private readonly sources: Source[] = []
+  private readonly crops: Source[] = []
   private readonly used = new Map<string, Source>()
   private readonly researchHandles = new Map<string, number | null>()
   private pending = ''
@@ -46,15 +47,14 @@ export class CitationCatalog {
       }
       // A split deployment only receives bounded excerpts. The indexer
       // supplies their UTF-16 offsets alongside the current publication.
-      if (!this.read && (kind === 'knowledge_search' || kind === 'knowledge_read_document') && target.processingRevision) {
-        const range = excerptRange(new URL(href).searchParams.get('excerpt') ?? '')
+      if (!this.read && (kind === 'context' || kind === 'knowledge_search' || kind === 'knowledge_read_document') && target.processingRevision) {
         const label = content.lastIndexOf('[source: ', offset)
         const start = content.indexOf(']\n', label) + 2
-        if (range && label >= 0 && start > label && offset - 1 - start === range.end - range.start &&
-            content.slice(label, start).includes('; docId=' + target.documentId + '; chunkId=' + target.chunkId + ';')) {
-          const source = this.sources[index]!
-          source.passage = content.slice(start, offset - 1)
-          source.offset = range.start
+        const metadata = content.slice(label, start)
+        const span = /; span=(\d{1,9})-(\d{1,9})\]\n$/.exec(metadata)
+        if (span && label >= 0 && start > label && offset - 1 - start === Number(span[2]) - Number(span[1]) &&
+            metadata.includes('; docId=' + target.documentId + '; chunkId=' + target.chunkId + ';')) {
+          this.crops.push({ ...this.sources[index]!, passage: content.slice(start, offset - 1), offset: Number(span[1]) })
         }
       }
       if (this.read && (kind === 'knowledge_search' || kind === 'context') && target.processingRevision && target.pageIndex !== undefined) {
@@ -84,6 +84,14 @@ export class CitationCatalog {
         const source = this.sources[index]!
         source.research = true
         const excerpt = excerptRange(new URL(href).searchParams.get('excerpt') ?? '')
+        if (excerpt && !this.read && target.processingRevision) {
+          const after = content.slice(offset + match[0].length, offset + match[0].length + 1900)
+          const quote = /^(?:\n> [^\n]*)+/.exec(after)?.[0].slice(1).replace(/^> /gm, '')
+          if (quote && quote.length === excerpt.end - excerpt.start) {
+            source.passage = quote
+            source.offset = excerpt.start
+          }
+        }
         if (excerpt && this.read && target.processingRevision) {
           const text = this.read(source.doc, source.chunk, target.processingRevision)
           if (text && excerpt.end <= text.length) {
@@ -177,7 +185,11 @@ export class CitationCatalog {
       const source = this.sources.find(item => item.href === href)
       if (!source || line.slice(0, at).split('`').length % 2 === 0) return full
       const before = line.slice(0, at)
-      const hit = preciseSource(this.sources, source, before, line.slice(at + full.length))
+      const hit = preciseSource([...this.sources, ...this.crops], source, before, line.slice(at + full.length))
+      if (/^[SK]\d+$/i.test(label)) {
+        this.used.set(hit.href, hit)
+        return markdown(hit)
+      }
       if (!hit.quoted) return full
       this.used.set(hit.href, hit)
       return label === source.label ? markdown(hit) : '[' + label + '](' + hit.href + ')'
@@ -258,7 +270,7 @@ export class CitationCatalog {
         const tail = line.slice(pos + label.length).replace(/^,?\s*p\.\s*\d+/, '')
         const after = tail.replace(/^\s*\[K(\d+)\]/i, (full, number) =>
           this.sources[Number(number) - 1] === source ? '' : full)
-        const hit = preciseSource(this.sources, source, before, after)
+        const hit = preciseSource([...this.sources, ...this.crops], source, before, after)
         if (needsQuote && (hit === source || !hit.quoted)) return label
         inline.add(source)
         this.used.set(hit.href, hit)
@@ -284,7 +296,7 @@ export class CitationCatalog {
       const before = !previous && precedingQuote && !segment.trim() ? '"' + precedingQuote + '"' : segment
       previous = at + full.length
       if (!source || inline.has(source)) return ''
-      const hit = preciseSource(this.sources, source, before, line.slice(previous))
+      const hit = preciseSource([...this.sources, ...this.crops], source, before, line.slice(previous))
       this.used.set(hit.href, hit)
       return markdown(hit)
     })

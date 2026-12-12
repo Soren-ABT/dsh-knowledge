@@ -8,6 +8,7 @@ import { ResearchOutputLimit, type ResearchReport } from './tool-knowledge/resea
 import { notConfirmed } from './tool-knowledge/research-credit.js'
 import { citeChat } from './tool-knowledge/chat-citations.js'
 import { foldBackground, userTextOf, type AutoRetrieveBackground } from './tool-knowledge/auto-retrieve.js'
+import { modelSearchScope } from './knowledge/search-scope.js'
 import { untilAbort } from './knowledge/shared-work.js'
 
 interface Watch { message: string; stop: AbortController; ready: Promise<string> }
@@ -30,12 +31,24 @@ export class IndexClient implements ResearchBridge {
     const watch = { message, stop, ready: promise }
     this.turns.set(session, watch)
     void exchange(this.path, stop.signal, async peer => {
-      peer.send({ kind: 'watch', session, message, rpc })
+      peer.send({ kind: 'watch', session, message, rpc, origin: this.origin })
       const ack = await untilAbort(peer.read(), AbortSignal.timeout(10000))
       if (ack.kind !== 'watching' || typeof ack.run !== 'string') throw new Error('Index connection unavailable.')
       resolve(ack.run)
-      const update = await peer.read()
-      if (update.kind === 'cancel' && !stop.signal.aborted) cancel()
+      // A long chat can reach its approval step late in the turn. Keep the
+      // watch alive independently of the five-minute research deadline.
+      const timer = setInterval(() => {
+        try { peer.send({ kind: 'ping' }) } catch { stop.abort() }
+      }, 60_000)
+      timer.unref()
+      try {
+        for (;;) {
+          const update = await peer.read()
+          if (update.kind === 'pong') continue
+          if (update.kind === 'cancel' && !stop.signal.aborted) cancel()
+          return
+        }
+      } finally { clearInterval(timer) }
     }).catch(reject).finally(() => {
       if (this.turns.get(session) === watch) this.end(session)
     })
@@ -70,7 +83,7 @@ export class IndexClient implements ResearchBridge {
     const guard = AbortSignal.any([lifetime, signal, AbortSignal.timeout(500000)])
     return exchange(this.path, guard, async peer => {
       peer.send({ kind: 'research', session, run, question: args.question, maxSteps: args.maxSteps,
-        baseIds: args.baseId === undefined ? args.baseIds : [args.baseId] })
+        baseIds: modelSearchScope(args.baseId, args.baseIds) })
       const ack = await peer.read()
       if (ack.kind === 'duplicate') return unavailable(notConfirmed)
       if (ack.kind === 'unconfigured') return unavailable('Ask an administrator to configure an indexing server research model.')
@@ -152,11 +165,13 @@ export function apply(ctx: Context) {
   })
   ctx.tools.register(defineTool({
     name: 'knowledge_search', description: 'Search internal documents for evidence and clickable citations.',
-    parameters: { query: { type: 'string', required: true }, baseIds: { type: 'array', items: { type: 'string' } },
+    parameters: { query: { type: 'string', required: true },
+      baseId: { type: 'string', description: 'One enabled base. Omit when using baseIds.' }, baseIds: { type: 'array', items: { type: 'string' } },
       topK: { type: 'number', description: '1–8 passages.' } },
     output,
     async execute(args, exec) {
-      return { text: String(await client.request(exec.agent?.id ?? '', exec.signal, { ...args, kind: 'search' })) }
+      return { text: String(await client.request(exec.agent?.id ?? '', exec.signal, { kind: 'search', query: args.query,
+        topK: args.topK, baseIds: modelSearchScope(args.baseId, args.baseIds) })) }
     },
   }))
   ctx.tools.register(defineTool({

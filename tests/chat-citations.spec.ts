@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BlockAssembler, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { portableEvidence } from '../src/tool-knowledge/render.js'
 import { citeChat } from '../src/tool-knowledge/chat-citations.js'
 import { originalSourceUrl } from '../src/knowledge/citations.js'
 
@@ -27,7 +28,7 @@ async function run(messages: unknown[], response: string, passages?: string[], p
   let streamed = ''
   for await (const chunk of citeChat({
     provider, model: 'selected', messages: messages as GenerateOptions['messages'],
-  }, fixture(), origin, (_doc, id, revision) => revision === 'rev' ? passages?.[Number(id.split('-')[1])] : undefined)) {
+  }, fixture(), origin, provider === 'split' ? undefined : (_doc, id, revision) => revision === 'rev' ? passages?.[Number(id.split('-')[1])] : undefined)) {
     assembled.push(chunk)
     if (chunk.type === 'text-delta') streamed += chunk.text
   }
@@ -37,6 +38,23 @@ async function run(messages: unknown[], response: string, passages?: string[], p
 }
 
 describe('shared chat citations', () => {
+  it('matches a short quote inside overlapping remote crops without highlighting a whole search result', async () => {
+    const fact = 'The Cedar clearance takes effect on May 16, 2026.'
+    const text = 'Unrelated text. '.repeat(43) + fact + ' More notes.'.repeat(70)
+    const title = 'Clearance.pdf'
+    const url = href(2)
+    const source = '[source: demo; docId=doc-2; chunkId=passage-2; chunkIndex=2; title=Clearance.pdf]'
+    const crop = (start: number) => portableEvidence(source, text, { start, end: text.length }, { href: url, label: title + ', p. 3' })
+    const earlier = '[Clearance.pdf, p. 1](' + href(0).replace('doc-0', 'doc-2') + ')'
+    const background = { role: 'user', source: { kind: 'dsh-knowledge' }, content: [{ type: 'text', text: earlier + '\n' + crop(620) }] }
+    for (const messages of [[question, background], [question, background, ...read(3, 'knowledge_search', crop(100))]]) {
+      const output = await run(messages, '“' + fact + '” (Clearance.pdf, note 11)', undefined, 'split')
+      expect(output.streamed.match(/excerpt=688-737#page=3/g)).toHaveLength(2)
+      const unrelated = await run(messages, '“Wrong date here” (Clearance.pdf, note 11)', undefined, 'split')
+      expect(unrelated.streamed).not.toContain('excerpt=')
+    }
+  })
+
   it.each(['demo', 'another-provider'])('links note references to the exact quoted pages on %s', async provider => {
     const facts = ['Unrelated', 'The Aster site may open three calendar days after handover, but only once the Cedar clearance is effective. Both conditions apply.',
       'The Aster site handover was signed on May 10, 2026.', 'The Cedar clearance takes effect on May 16, 2026.', 'Unrelated travel']
@@ -237,6 +255,11 @@ describe('shared chat citations', () => {
     const { streamed } = await run([question, ...read(3, 'knowledge_research', '[S1] ' + finding + '\n> ' + text)],
       '"' + phrase + '" [S1]', [text])
     expect(streamed.split('excerpt=' + text.indexOf(phrase) + '-' + text.length)).toHaveLength(3)
+    const remote = await run([question, ...read(3, 'knowledge_research', '[S1] ' + finding + '\n> ' + text)],
+      '"' + phrase + '" (' + finding.replace(files[0]!, 'S1') + ')', undefined, 'split')
+    expect(remote.streamed.split('excerpt=' + text.indexOf(phrase) + '-' + text.length)).toHaveLength(3)
+    expect(remote.streamed).not.toContain('[S1]')
+    expect(remote.streamed.split('[Handover.txt]')).toHaveLength(3)
   })
 
   it('keeps retrieved research documents in the footer only and ignores directory listings', async () => {
