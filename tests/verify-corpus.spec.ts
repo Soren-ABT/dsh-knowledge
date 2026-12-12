@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -60,4 +60,48 @@ it('gates only the requested source tree and base on complete, published vectors
   expect(run(1)).toMatchObject({ duplicateSources: 1 })
   db.exec("DELETE FROM document WHERE id = 'copy'")
   expect(run(1)).toMatchObject({ unfinishedDocuments: 1 })
+})
+
+it('checks the complete index snapshot in the selected profile and rejects empty scopes', () => {
+  const home = mkdtempSync(join(tmpdir(), 'knowledge-index-'))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  mkdirSync(join(home, 'storages'))
+  const db = new DatabaseSync(join(home, 'storages', 'knowledge-chunks.sqlite'))
+  onTestFinished(() => db.close())
+  db.exec(`
+    CREATE TABLE document(id TEXT, base_id TEXT, payload TEXT);
+    CREATE TABLE chunk(doc_id TEXT, base_id TEXT, embedding BLOB);
+    INSERT INTO document VALUES ('doc', 'test', '{"sourceType":"file","chunkCount":1}');
+    INSERT INTO chunk VALUES ('doc', 'test', x'12345678');
+  `)
+  function run(status: number, base = 'test') {
+    const result = spawnSync(process.execPath, ['scripts/verify-index.mjs', '', base],
+      { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+    expect(result.status, result.stderr + result.stdout).toBe(status)
+    return JSON.parse(result.stdout)
+  }
+  expect(run(0)).toMatchObject({ chunks: 1, chunksWithVectors: 1 })
+  expect(run(1, 'unknown')).toMatchObject({ documents: 0 })
+  db.exec("UPDATE document SET payload=json_set(payload, '$.incomplete', 1)")
+  expect(run(1)).toMatchObject({ unfinishedDocuments: 1 })
+  db.exec("UPDATE document SET payload=json_remove(payload, '$.incomplete'); UPDATE chunk SET embedding=x''")
+  expect(run(1)).toMatchObject({ chunksWithoutVectors: 1 })
+  db.exec("INSERT INTO chunk VALUES ('doc', 'test', NULL), ('missing', 'test', x'12')")
+  expect(run(1)).toMatchObject({ chunks: 3, chunksWithoutVectors: 2, wrongChunkCounts: 1, orphanChunks: 1 })
+})
+
+it('checks complete guide actions across parameter syntaxes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'knowledge-guides-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'scripts'))
+  mkdirSync(join(dir, 'docs'))
+  copyFileSync('scripts/check-guides.mjs', join(dir, 'scripts/check-guides.mjs'))
+  for (const file of ['architecture', 'search-guide']) writeFileSync(join(dir, 'docs', file + '.md'), '')
+  writeFileSync(join(dir, 'docs/FEATURES.md'), '`POST /knowledge/bases/:id/source-path`')
+  function run(action: string) {
+    writeFileSync(join(dir, 'docs/it-runbook.md'), '`POST /knowledge/bases/{baseId}/' + action + '`')
+    return spawnSync(process.execPath, ['scripts/check-guides.mjs'], { cwd: dir, encoding: 'utf8' })
+  }
+  expect(run('source-path').status).toBe(0)
+  expect(run('source').stderr).toContain('Undocumented API')
 })

@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const docs = ['architecture.md', 'search-guide.md', 'it-runbook.md']
-const routes = await readFile(resolve(root, 'docs/FEATURES.md'), 'utf8')
+function references(body) {
+  return [...body.matchAll(/`(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/knowledge\/[^`?\s#]+)/g)]
+    .map(([, method, path]) => method + ' ' + path.replace(/\/(?:\{[\w-]+\}|:[\w-]+)(?=\/|$)/g, '/:param'))
+}
+const routes = new Set(references(await readFile(resolve(root, 'docs/FEATURES.md'), 'utf8')))
 function anchors(body) {
   return new Set([...body.matchAll(/^#{1,6} (.+)$/gm)].map(m => m[1].toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, '').trim().replace(/ +/g, '-')))
 }
@@ -21,8 +25,8 @@ for (const doc of docs) {
     if (target) assert(anchors(await readFile(pointed, 'utf8')).has(target), address)
     links++
   }
-  for (const [, method, path] of body.matchAll(/`(GET|POST|PATCH|DELETE) (\/knowledge\/[\w/-]+)/g)) {
-    assert(routes.includes(method + ' ' + path), 'Undocumented API ' + method + ' ' + path)
+  for (const reference of references(body)) {
+    assert(routes.has(reference), 'Undocumented API ' + reference)
     api++
   }
 }

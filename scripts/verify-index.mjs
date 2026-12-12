@@ -2,23 +2,44 @@
 // Verify that every non-directory document in a base has chunks and vectors.
 // Usage: node scripts/verify-index.mjs [database] [baseId]
 import { DatabaseSync } from 'node:sqlite'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-const database = process.argv[2] ?? join(homedir(), '.dsh/storages/knowledge-chunks.sqlite')
+const home = process.env.DSH_HOME?.trim()
+if (!process.argv[2] && !home) throw new Error('Specify a database or set DSH_HOME')
+const database = resolve(process.argv[2] || join(home, 'storages', 'knowledge-chunks.sqlite'))
 const baseId = process.argv[3]
 const db = new DatabaseSync(database, { readOnly: true })
-const scope = baseId === undefined ? '' : ' AND base_id = ?'
+const scope = baseId === undefined ? '' : ' WHERE base_id = ?'
 const params = baseId === undefined ? [] : [baseId]
-
-const chunkless = db.prepare(`
-  SELECT count(*) AS n FROM document d
-  WHERE json_extract(d.payload, '$.sourceType') != 'directory'
-    AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.doc_id = d.id)${scope.replace('base_id', 'd.base_id')}
-`).get(...params).n
-const chunks = db.prepare(`SELECT count(*) AS n FROM chunk WHERE embedding IS NOT NULL${scope}`).get(...params).n
-const empty = db.prepare(`SELECT count(*) AS n FROM chunk WHERE embedding IS NULL${scope}`).get(...params).n
-const documents = db.prepare(`SELECT count(*) AS n FROM document WHERE 1 = 1${scope}`).get(...params).n
-console.log(JSON.stringify({ database, baseId: baseId ?? 'all', documents, chunks, chunksWithVectors: chunks, chunksWithoutVectors: empty, chunklessDocuments: chunkless }, null, 2))
-const ok = chunkless === 0 && empty === 0
-process.exitCode = ok ? 0 : 1
+try {
+  db.exec('BEGIN')
+  const documents = db.prepare(`
+    WITH counts AS (
+      SELECT base_id, doc_id, count(*) AS n FROM chunk ${scope} GROUP BY base_id, doc_id
+    )
+    SELECT count(*) AS documents,
+      count(*) FILTER (WHERE leaf) AS contentDocuments,
+      count(*) FILTER (WHERE leaf AND total = 0) AS chunklessDocuments,
+      count(*) FILTER (WHERE total IS NOT declared AND (leaf OR total > 0)) AS wrongChunkCounts,
+      count(*) FILTER (WHERE incomplete OR failed) AS unfinishedDocuments
+    FROM (
+      SELECT json_extract(payload, '$.sourceType') IS NOT 'directory' AS leaf,
+        json_extract(payload, '$.chunkCount') AS declared, coalesce(n, 0) AS total,
+        json_extract(payload, '$.incomplete') AS incomplete,
+        json_extract(payload, '$.errorCode') IS NOT NULL OR json_extract(payload, '$.embeddingError') IS NOT NULL AS failed
+      FROM (SELECT * FROM document ${scope}) d LEFT JOIN counts c ON c.doc_id=d.id AND c.base_id=d.base_id
+    )
+  `).get(...params, ...params)
+  const chunks = db.prepare(`
+    SELECT count(*) AS chunks,
+      count(*) FILTER (WHERE typeof(embedding) = 'blob' AND length(embedding) > 0) AS chunksWithVectors,
+      count(*) FILTER (WHERE d.id IS NULL OR json_extract(d.payload, '$.sourceType') = 'directory') AS orphanChunks
+    FROM (SELECT * FROM chunk ${scope}) c LEFT JOIN document d ON d.id=c.doc_id AND d.base_id=c.base_id
+  `).get(...params)
+  const chunksWithoutVectors = chunks.chunks - chunks.chunksWithVectors
+  console.log(JSON.stringify({ database, baseId: baseId ?? 'all', ...documents, ...chunks, chunksWithoutVectors }, null, 2))
+  if (!documents.contentDocuments || documents.chunklessDocuments || documents.wrongChunkCounts ||
+      documents.unfinishedDocuments || chunks.orphanChunks || chunksWithoutVectors) process.exitCode = 1
+} finally {
+  db.close()
+}
