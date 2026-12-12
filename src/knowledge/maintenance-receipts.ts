@@ -6,10 +6,10 @@ type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | 
  * for reconnection. The source and cache stores own the durable state. */
 export class MaintenanceReceipts {
   private readonly active = new Set<string>()
-  private readonly finished = new Map<string, { at: number; receipt: Receipt }>()
+  private readonly finished = new Map<string, { at: number; receipt: Receipt; bytes: number }>()
 
   private prune(): void {
-    pruneBoundedCache(this.finished, row => JSON.stringify(row.receipt).length * 2,
+    pruneBoundedCache(this.finished, row => row.bytes,
       { maxEntries: 128, maxBytes: 1_048_576, ttlMs: 15 * 60_000 })
   }
 
@@ -20,16 +20,24 @@ export class MaintenanceReceipts {
     return this.finished.get(key)?.receipt
   }
 
-  async run<T>(owner: string, id: string, work: () => Promise<T>): Promise<T> {
+  private remember(key: string, receipt: Receipt): void {
+    const bytes = 2 * (key.length + JSON.stringify(receipt).length)
+    if (bytes <= 1_048_576) this.finished.set(key, { at: Date.now(), receipt, bytes })
+  }
+
+  async run<T>(owner: string, id: string, work: () => Promise<T>, summarizeDocument = false): Promise<T> {
     const key = JSON.stringify([owner, id])
     this.active.add(key)
     try {
       const value = await work()
-      this.finished.set(key, { at: Date.now(), receipt: { state: 'completed', result: value } })
+      if (summarizeDocument && value && typeof value === 'object') {
+        const { id, title, chunkCount, skipped } = value as Record<string, unknown>
+        this.remember(key, { state: 'completed', result: { id, title, chunkCount, skipped } })
+      } else this.remember(key, { state: 'completed', result: value })
       return value
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      this.finished.set(key, { at: Date.now(), receipt: { state: 'failed', message: message.slice(0, 4096) } })
+      this.remember(key, { state: 'failed', message: message.slice(0, 4096) })
       throw error
     } finally {
       this.active.delete(key)

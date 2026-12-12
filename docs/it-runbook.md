@@ -89,6 +89,19 @@ items missing from the new tree immediately**, including files below nested
 mounts. Inspect the sync result before scheduling another scan. After a
 partial move, verify all child mounts before confirming again.
 
+### Operation receipts
+
+For a slow upload or drive sync, include a new `operationId` in the JSON
+body of `POST /knowledge/import` or `POST /knowledge/bases/{baseId}/`
+followed by `files-batch`, `documents` or `sharepoint/sync`. Use the same ID
+format as for moves below. If the response is lost, keep the same account
+and grants and query `GET /knowledge/operations/{operationId}`. The status
+and retention rules below apply. A single document receipt includes only
+its ID, title, chunk count and any skip flag. A completed upload can still
+have background indexing pending. Allow a running operation to finish
+after resume. If the result is unknown, inspect the document list or last
+drive sync before submitting more work.
+
 ### Move receipts
 
 For `POST /knowledge/bases/{baseId}/source-path` and `POST /knowledge/local-models/migrate`,

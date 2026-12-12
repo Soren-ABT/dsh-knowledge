@@ -677,19 +677,19 @@ export class KnowledgeApi {
     return envelope.value
   }
 
-  /** A lost response is ambiguous. Never repeat a move to find out if it worked. */
-  private async move<T>(path: string, body: Record<string, string>): Promise<T> {
+  /** A lost response is ambiguous. Read the original result without resubmitting work. */
+  private async tracked<T>(path: string, body: Record<string, unknown>, scope: 'maintenance' | 'operations' = 'operations'): Promise<T> {
     const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
     try {
-      return await this.call<T>('POST', path, { ...body, operationId }, DOCUMENT_INDEX_TIMEOUT_MS)
+      return await this.call<T>('POST', path, { ...body, operationId }, scope === 'maintenance' ? DOCUMENT_INDEX_TIMEOUT_MS : 60_000)
     } catch (error) {
-      if (error instanceof KnowledgeApiError && (error.code || permanentRequestFailure(error))) throw error
+      if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
     type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string } | { state: 'completed'; result: T }
     const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
     let failures = 0
     while (Date.now() < deadline) {
-      const status = await this.call<Status>('GET', '/maintenance/' + operationId, undefined, 10_000).catch(error => {
+      const status = await this.call<Status>('GET', '/' + scope + '/' + operationId, undefined, 10_000).catch(error => {
         if (permanentRequestFailure(error)) throw error
         return undefined
       })
@@ -699,6 +699,7 @@ export class KnowledgeApi {
       else if (++failures >= 3) break
       await new Promise(resolve => setTimeout(resolve, 2000))
     }
+    if (scope === 'operations') throw new Error('Could not confirm completion. Check processing status and the document list before retrying.')
     throw new Error('Could not confirm the move. It may still be running. Check the saved location before retrying.')
   }
 
@@ -804,7 +805,7 @@ export class KnowledgeApi {
   }
 
   migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {
-    return this.move('/local-models/migrate', { to })
+    return this.tracked('/local-models/migrate', { to }, 'maintenance')
   }
 
   /** Prepare the selected/default cache directory without saving or moving models. */
@@ -883,7 +884,7 @@ export class KnowledgeApi {
 
   /** Run one Microsoft Graph delta sync for a SharePoint/OneDrive base. */
   syncSharePoint(baseId: string): Promise<SharePointSyncResult | { completed: true }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/sharepoint/sync`, {}, 10 * 60_000)
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/sharepoint/sync`, {})
   }
 
   /** Origin, configured state and last delta run of a graph-backed base. */
@@ -902,7 +903,7 @@ export class KnowledgeApi {
     conflict: 'detect' | 'rename' | 'replace',
     parentDirectoryId?: string,
   ): Promise<AddFilesResult> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/files-batch`, { files, conflict, parentDirectoryId })
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/files-batch`, { files, conflict, parentDirectoryId })
   }
 
   /** Base that receives imports made without an explicit base selection. */
@@ -932,7 +933,7 @@ export class KnowledgeApi {
     parentDirectoryId?: string,
     baseId?: string,
   ): Promise<DefaultImportResult> {
-    return this.call('POST', '/import', {
+    return this.tracked('/import', {
       files,
       conflict,
       parentDirectoryId,
@@ -1021,7 +1022,7 @@ export class KnowledgeApi {
   }
 
   addTextDocument(baseId: string, title: string, content: string, parentDirectoryId?: string): Promise<{ id: string; title: string; chunkCount: number }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/documents`, {
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/documents`, {
       baseId, title, content,
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
     })
@@ -1035,7 +1036,7 @@ export class KnowledgeApi {
     conflict?: 'keep' | 'replace' | 'rename' | 'detect',
     parentDirectoryId?: string,
   ): Promise<{ id: string; title: string; chunkCount: number; skipped?: boolean }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/documents`, {
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/documents`, {
       baseId, fileName, mimeType, contentBase64, conflict,
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
     })
@@ -1049,10 +1050,10 @@ export class KnowledgeApi {
   }
 
   addUrlDocument(baseId: string, url: string, parentDirectoryId?: string): Promise<{ id: string; title: string; chunkCount: number }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/documents`, {
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/documents`, {
       baseId, url,
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
-    }, DOCUMENT_INDEX_TIMEOUT_MS)
+    })
   }
 
   startDirectoryImport(baseId: string, path: string): Promise<{ jobId: string; total: number }> {
@@ -1087,7 +1088,7 @@ export class KnowledgeApi {
 
   /** Repoint the base's source path (validated server-side). */
   setBaseSourcePath(baseId: string, sourceId: string, path: string): Promise<{ set: number }> {
-    return this.move(`/bases/${encodeURIComponent(baseId)}/source-path`, { baseId, sourceId, path })
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/source-path`, { baseId, sourceId, path }, 'maintenance')
   }
 
   getDirectoryImport(jobId: string): Promise<DirectoryImportStatus> {

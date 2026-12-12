@@ -15,6 +15,29 @@ function stubFetch(): ReturnType<typeof vi.fn> {
 describe('lost move responses', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
+  it.each([
+    ['sync', (api: KnowledgeApi) => api.syncSharePoint('b')],
+    ['replace', (api: KnowledgeApi) => api.addFileDocument('b', 'file.pdf', 'application/pdf', 'AA==', 'replace')],
+    ['text', (api: KnowledgeApi) => api.addTextDocument('b', 'text', 'hello')],
+    ['url', (api: KnowledgeApi) => api.addUrlDocument('b', 'https://example.org')],
+    ['batch', (api: KnowledgeApi) => api.addFiles('b', [], 'replace')],
+    ['default', (api: KnowledgeApi) => api.importFiles([], 'replace')],
+  ] as const)('recovers %s after a timeout without a second POST', async (_, start) => {
+    vi.useFakeTimers()
+    const fetch = vi.fn()
+      .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
+      .mockResolvedValueOnce(Response.json({ ok: true, value: { state: 'running' } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, value: { state: 'completed', result: { id: 'saved' } } }))
+    vi.stubGlobal('fetch', fetch)
+    const pending = start(new KnowledgeApi())
+    await vi.advanceTimersByTimeAsync(2001)
+    expect(await pending).toEqual({ id: 'saved' })
+    const id = JSON.parse(fetch.mock.calls[0]![1].body).operationId
+    expect(id).toMatch(/^[a-f0-9]{32}$/)
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET'])
+    expect(fetch.mock.calls[1]![0]).toBe('/knowledge/operations/' + id)
+  })
+
   it('waits for a pending source edit and reports partial publication without replaying it', async () => {
     vi.useFakeTimers()
     const fetch = vi.fn()

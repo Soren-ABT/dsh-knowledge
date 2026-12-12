@@ -489,10 +489,13 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const privateBaseId = (privateBase.body.value as { id: string }).id
     const upload = await call(root, 'POST', `/bases/${privateBaseId}/files-batch`, {
       cookie: alice,
-      body: { files: [{ fileName: 'mine.md', contentBase64: Buffer.from('# mine\n').toString('base64') }] },
+      body: { operationId: 'reader-upload-12345', files: [{ fileName: 'mine.md', contentBase64: Buffer.from('# mine\n').toString('base64') }] },
     })
     expect(upload.status, JSON.stringify(upload.body)).toBe(200)
     const carol = await login(root, 'carol', 'carol-pw')
+    const receipt = (cookie: string) => call(root, 'GET', '/operations/reader-upload-12345', { cookie })
+    expect((await receipt(alice)).body.value).toEqual({ state: 'completed', result: upload.body.value })
+    expect((await receipt(carol)).body.value).toEqual({ state: 'unknown' })
     const intruder = await call(root, 'POST', `/bases/${privateBaseId}/files-batch`, {
       cookie: carol,
       body: { files: [{ fileName: 'theirs.md', contentBase64: Buffer.from('# theirs\n').toString('base64') }] },

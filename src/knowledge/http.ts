@@ -586,6 +586,9 @@ async function assertPathImportQuota(
 
 function requiredPermission(method: string, segments: string[]): Permission | undefined {
   const first = segments[0] ?? ''
+  // The receipt key also binds the initiating grants. A sync operator may
+  // legitimately have no general read permission.
+  if (method === 'GET' && first === 'operations' && segments.length === 2) return undefined
   const isReadOnlyGet = method === 'GET' && [
     'config', 'groups', 'stats', 'indexing-status', 'knowledge-toggle', 'default-base', 'setup-status',
     'bases', 'documents', 'import-directory', 'reindex', 'local-model-status', 'notifications', 'imports', 'embeddings', 'pipeline',
@@ -630,17 +633,37 @@ async function route(
   user: SessionUser,
   disconnect: AbortSignal,
 ): Promise<unknown | undefined> {
-  const receiptOwner = () => JSON.stringify([authModeOf(service), user.kind, user.id, user.directory?.userSid])
-  if (method === 'GET' && segments[0] === 'maintenance' && segments.length === 2) {
-    return service.maintenance.get(receiptOwner(), segments[1]!) ?? { state: 'unknown' }
+  const [first, second, third, fourth] = segments
+  const owner = (scope: string) => JSON.stringify([scope, authModeOf(service), user.kind, user.id,
+    user.directory?.userSid, [...user.permissions].sort(), [...user.groups].sort(), user.directory?.groupSids.slice().sort()])
+  if (method === 'GET' && (first === 'maintenance' || first === 'operations') && segments.length === 2) {
+    return service.maintenance.get(owner(first), second!) ?? { state: 'unknown' }
   }
-  const tracked = <T>(task: () => Promise<T>): Promise<T> => {
-    const id = body.operationId
-    if (id === undefined) return task()
-    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(id)) throw new InvalidRequestError('Invalid operation ID')
-    if (service.maintenance.get(receiptOwner(), id)) throw new ConflictError('Operation ID already in use')
-    return service.maintenance.run(receiptOwner(), id, task)
-  }
+  const execute = () => dispatchRoute(service, method, segments, body, query, user, disconnect)
+  const id = body.operationId
+  if (method !== 'POST' || id === undefined) return execute()
+  const move = (first === 'local-models' && second === 'migrate') || (first === 'bases' && third === 'source-path')
+  const ingest = first === 'import' || (first === 'bases' && (third === 'files-batch' || third === 'documents'
+    || (third === 'sharepoint' && fourth === 'sync')))
+  if (!move && !ingest) return execute()
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(id)) throw new InvalidRequestError('Invalid operation ID')
+  const key = owner(move ? 'maintenance' : 'operations')
+  if (service.maintenance.get(key, id)) throw new ConflictError('Operation ID already in use')
+  // Single-document results can include an entire extracted book. Keep
+  // only the acknowledgement the panel consumes, never the source text.
+  const summarize = first === 'bases' && third === 'documents'
+  return service.maintenance.run(key, id, execute, summarize)
+}
+
+async function dispatchRoute(
+  service: KnowledgeService,
+  method: string,
+  segments: string[],
+  body: Record<string, unknown>,
+  query: URLSearchParams,
+  user: SessionUser,
+  disconnect: AbortSignal,
+): Promise<unknown | undefined> {
   if (segments[0] === 'processors' && segments[1] === 'managed' && segments.length === 3) {
     const action = segments[2]
     if (action === 'status' && method === 'GET') return service.mineruDeployment.status()
@@ -919,7 +942,7 @@ async function route(
     if (segments[1] === 'migrate' && method === 'POST') {
       if (typeof body.to !== 'string') throw new InvalidRequestError('to must be a directory path string')
       const to = body.to
-      return tracked(() => service.migrateLocalModels(to))
+      return service.migrateLocalModels(to)
     }
     return undefined
   }
@@ -1326,11 +1349,11 @@ async function route(
         }))
       }
       if (segments[2] === 'source-path' && method === 'POST') {
-        return tracked(() => service.withSourceAccess(user, () => service.setBaseSourcePath(
+        return service.withSourceAccess(user, () => service.setBaseSourcePath(
           baseId,
           typeof body.sourceId === 'string' ? body.sourceId : '',
           typeof body.path === 'string' ? body.path : '',
-        )))
+        ))
       }
       if (segments[2] === 'directories' && method === 'POST') {
         return service.createDirectory(
