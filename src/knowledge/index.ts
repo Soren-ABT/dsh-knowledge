@@ -77,7 +77,7 @@ import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GR
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
-import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
+import { MAX_CITATION_PAGE_INDEX, originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
@@ -8259,7 +8259,7 @@ export class KnowledgeService extends Service {
     if (early !== undefined) { early.at = Date.now(); return early.image }
     const image = await this.citationImagePending.run(earlyKey, signal, async owner =>
       this.withCitationPdf(documentId, revision, owner, async source => {
-        if (!source || !validPageIndex(pageIndex, source.pageCount)) return undefined
+        if (!source || source.pageCount > MAX_CITATION_PAGE_INDEX + 1 || !validPageIndex(pageIndex, source.pageCount)) return undefined
         let page: PdfPageImage
         try { page = await renderPdfPage(source.bytes, pageIndex, owner, this.pdfViewWorkers) } catch (error) {
           owner.throwIfAborted()
@@ -8322,6 +8322,12 @@ export class KnowledgeService extends Service {
         }
       }
       this.assertCitationRevision(documentId, revision)
+      if (raw.pageCount > MAX_CITATION_PAGE_INDEX + 1) {
+        return {
+          kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
+          reason: `The PDF exceeds the viewer limit of ${MAX_CITATION_PAGE_INDEX + 1} pages. Use extracted text or open the original file.`,
+        }
+      }
       const loadMany = async (pages: readonly number[], subscriber = signal): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
         subscriber?.throwIfAborted()
         const keyOf = (page: number): string => `${documentId}:${revision}:${page}`

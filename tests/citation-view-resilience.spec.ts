@@ -143,6 +143,24 @@ async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: s
 }
 
 describe('citation view resilience', () => {
+  it.each([100_001, 100_002])('only advertises addressable pages in a %i-page PDF', async pages => {
+    const { knowledge, docId } = await serviceFixture()
+    const prior = pdfState.pages
+    pdfState.pages = pages
+    try {
+      const view = await knowledge.getCitationView(docId, undefined, 100_000)
+      if (pages === 100_001) {
+        expect(view.pageCount).toBe(pages)
+        expect(view.imageUrl).toContain('page=100000&')
+      } else {
+        expect(view).toMatchObject({ kind: 'unsupported', pageCount: 0 })
+        expect(view.reason).toContain('100001 pages')
+        expect(view.imageUrl).toBeUndefined()
+        expect(await knowledge.getDocumentPageImage(docId, 0)).toBeUndefined()
+      }
+    } finally { pdfState.pages = prior }
+  })
+
   it('opens a published PDF while a paused parser owns the background byte budget', async () => {
     const { knowledge, docId } = await serviceFixture()
     const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')

@@ -1882,6 +1882,8 @@ never as filesystem paths.
 
 For `citation-view`, `hint` is a zero-based starting page (0–100,000).
 Invalid hints are ignored. An invalid explicit `page` returns an error.
+PDFs with more than 100,001 pages return `unsupported` and no page image.
+Use extracted text or open the original file for those documents.
 An explicit `page` or a recorded page takes precedence. If rendering fails,
 the response can include `retryable: true` and a reason for the text fallback. Both citation routes
 accept `quoteHint`, clipped to 1,000 UTF-16 units. It can narrow the highlight

@@ -523,9 +523,9 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
     return (
       <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        {view.retryable && <div className="kb-original-bar" role="alert">
+        {view.kind === 'unsupported' && view.reason && <div className="kb-original-bar" role={view.retryable ? 'alert' : 'status'}>
           <span>{view.reason}</span>
-          <button type="button" onClick={retry}>Retry original</button>
+          {view.retryable && <button type="button" onClick={retry}>Retry original</button>}
         </div>}
         {showText && <div className="kb-original-bar"><button type="button" onClick={() => {
           pendingScrollPage.current = view.page

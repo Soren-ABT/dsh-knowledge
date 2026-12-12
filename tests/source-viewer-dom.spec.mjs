@@ -58,6 +58,18 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('explains a permanent PDF limit without offering a futile retry', async () => {
+    const { window, doc, close } = browser(url => url.pathname.endsWith('/text-window')
+      ? { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'r' }
+      : { kind: 'unsupported', page: 0, pageCount: 0, boxes: [], reason: 'Page limit exceeded' })
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('evidence'))
+      expect(doc.body.textContent).toContain('Page limit exceeded')
+      expect(doc.body.textContent).not.toContain('Retry original')
+    } finally { close() }
+  })
+
   it('ignores an oversized hint and retries a failed original alongside extracted text', async () => {
     let attempts = 0
     const { window, doc, close } = browser(url => {
