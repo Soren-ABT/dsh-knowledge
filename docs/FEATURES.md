@@ -2025,7 +2025,10 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 - Light search is the default. Deep research follows up inside up to two
   documents, then combines ranks across rounds. Each round can use its own
   reranker. The final scores use reciprocal rank fusion (`scoreKind: rrf`,
-  `reranked: false`). Elapsed time covers all rounds.
+  `reranked: false`). Elapsed time covers all rounds. The rendered heading
+  shortens long query variants to 160 UTF-16 units plus an ellipsis. The
+  structured result retains the full queries. Light search may include `acl`
+  with the filtering mode, checked and hidden counts, and elapsed time.
 - `citations[]` is built only for the visible hits after omission filtering.
 
 `knowledge_list_bases`:

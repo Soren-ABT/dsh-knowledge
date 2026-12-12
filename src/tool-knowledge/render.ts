@@ -102,24 +102,30 @@ export function renderKnowledgeReadResult(value: {
  * named helper lets the benchmark and contract tests measure the exact same
  * output that the tool runtime sends to the model. */
 export function renderKnowledgeSearchResult(
-  value: SearchResult,
+  value: SearchResult & { research?: { rounds: number; queries: readonly string[] } },
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
   citationFor?: CitationResolver,
 ): string {
   // `skipped` is not a failure — the reranker was never invoked (a readiness,
   // queue or circuit gate refused it). Say so distinctly so the model can act on
   // it instead of reading it as a degraded rerank.
+  // Preserve the full queries in the structured result. Keep the heading
+  // short enough that even four long variants leave space for evidence.
+  const research = value.research
+  const heading = research === undefined ? '' : `Deep research: ${research.rounds} rounds, queries: ${
+    research.queries.map(q => q.length > 160 ? q.slice(0, snapSliceEnd(q, 160)) + '…' : q).join(' | ')
+  }\n\n`
   const rerank = value.rerank
   const warning = rerank?.status === 'degraded'
     ? `Rerank degraded (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'using retrieval order'}\n`
     : rerank?.status === 'skipped'
       ? `Rerank skipped (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'ranking without a reranker'}\n`
       : ''
-  if (value.hits.length === 0) return ensureWellFormed(`${warning}no matches for "${value.query}"`)
+  if (value.hits.length === 0) return ensureWellFormed(`${heading}${warning}no matches for "${value.query}"`)
 
   const scoreKind = value.scoreKind === undefined ? '' : `, ${value.scoreKind}`
   const citationHint = citationFor === undefined ? '' : 'Cite the source link under a result when quoting it.\n'
-  const header = `${warning}${value.hits.length} result(s) for "${value.query}" (${value.mode}${scoreKind}):\n${citationHint}`
+  const header = `${heading}${warning}${value.hits.length} result(s) for "${value.query}" (${value.mode}${scoreKind}):\n${citationHint}`
   const top = value.hits[0]
   const continuation = top === undefined
     ? ''

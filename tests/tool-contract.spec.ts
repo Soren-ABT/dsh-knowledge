@@ -242,6 +242,16 @@ describe('model-facing knowledge tool contracts', () => {
     expect(valueOf(await execute(ctx, 'knowledge_stats', { baseId: base.id }))).toMatchObject({ documentCount: 2 })
   })
 
+  it('accepts permission diagnostics in a light search without hits', async () => {
+    const acl = { mode: 'postfilter' as const, checked: 1, hidden: 1, elapsedMs: 3 }
+    const mock = vi.spyOn(harness.knowledge, 'search').mockResolvedValueOnce({
+      query: 'probe', mode: 'lexical', total: 0, hits: [], reranked: false, elapsedMs: 4, acl,
+    })
+    try {
+      expect(valueOf(await execute(harness.ctx, 'knowledge_search', { query: 'probe' }))).toMatchObject({ hits: [], acl })
+    } finally { mock.mockRestore() }
+  })
+
   it('reports the final rank fusion for deep research, including follow-ups', async () => {
     const { ctx, knowledge, primaryBase } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())
@@ -595,7 +605,7 @@ describe('model-facing knowledge tool contracts', () => {
     expect(rendered).toContain('anchorChunkId=')
   })
 
-  it('keeps the exact explicit-search rendering inside its global token budget', () => {
+  it.each([false, true])('keeps explicit-search rendering inside its global token budget (deep=%s)', deep => {
     const longHits = Array.from({ length: 50 }, (_, index) => ({
       chunkId: `chunk-${index}`,
       docId: `doc-${index}`,
@@ -607,6 +617,7 @@ describe('model-facing knowledge tool contracts', () => {
     }))
     const rendered = ToolKnowledge.renderKnowledgeSearchResult({
       query: 'visible evidence',
+      ...(deep ? { research: { rounds: 3, queries: Array(4).fill('語'.repeat(2000)) } } : {}),
       mode: 'lexical',
       total: longHits.length,
       reranked: false,
@@ -614,6 +625,8 @@ describe('model-facing knowledge tool contracts', () => {
       hits: longHits,
     })
 
+    expect(rendered.startsWith('Deep research:')).toBe(deep)
+    expect(rendered).toContain('manual 0')
     expect(estimateContextTokens(rendered)).toBeLessThanOrEqual(ToolKnowledge.SEARCH_RENDER_MAX_TOKENS)
     expect(rendered.match(/Need more context\?/g)).toHaveLength(1)
   })

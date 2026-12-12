@@ -53,6 +53,14 @@ export function registerSearchTool(ctx: Context): void {
         properties: {
           query: { type: 'string', required: true },
           mode: { type: 'string', enum: ['auto', 'hybrid', 'vector', 'lexical'], required: true },
+          acl: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              mode: { type: 'string', enum: ['prefilter', 'postfilter'], required: true },
+              checked: { type: 'number', required: true }, hidden: { type: 'number', required: true },
+              elapsedMs: { type: 'number', required: true },
+            },
+          },
           scoreKind: { type: 'string', enum: ['lexical_relevance', 'vector_similarity', 'rrf', 'rerank'] },
           retrieval: {
             type: 'object',
@@ -146,10 +154,7 @@ export function registerSearchTool(ctx: Context): void {
       render: (_args, value: SearchResult & { citations?: string[]; research?: { queries: string[]; rounds: number; notes: string[] } }) => {
         const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
         const citationFor = (hit: SearchHit) => knowledge.citationFor(hit)
-        const heading = value.research === undefined
-          ? ''
-          : `Deep research: ${String(value.research.rounds)} rounds, queries: ${value.research.queries.join(' | ')}\n\n`
-        return [{ type: 'text', text: heading + renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), citationFor) }]
+        return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), citationFor) }]
       },
     },
     async execute(args, exec: { agent?: { id?: string }; signal?: AbortSignal }) {
