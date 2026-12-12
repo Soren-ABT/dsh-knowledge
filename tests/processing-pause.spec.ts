@@ -947,6 +947,24 @@ describe('processing pause (service)', () => {
     await service.setConfig({ localEmbeddingDevice: 'auto', localEmbeddingLanes: 'cpu:1' })
   })
 
+  it.each(['main', 'invalid'])('falls back to CPU when startup lanes %s cannot start a worker', async localEmbeddingLanes => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-invalid-layout-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    for (const name of ['openvino_model.xml', 'openvino_model.bin', 'config.json', 'tokenizer_config.json', 'tokenizer.json']) {
+      await writeFile(join(dir, name), '{}')
+    }
+    const service = await mountService({
+      embeddingProvider: 'local', localEmbeddingDevice: 'auto', localEmbeddingLanes,
+      localEmbeddingMainGpu: false, ovModelDir: dir, ovPython: process.execPath,
+    })
+    expect(service.embeddingStatus().backend).toBe('onnx')
+    await service.pauseAllProcessing()
+    await service.resumeAllProcessing()
+    expect(service.embeddingStatus().backend).toBe('onnx')
+    await service.setConfig({ localEmbeddingLanes: 'cpu:1' })
+    expect(service.embeddingStatus().backend).toBe('pool')
+  })
+
   it('binds accelerators to their model and worker settings and reopens the pool on a configuration change', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

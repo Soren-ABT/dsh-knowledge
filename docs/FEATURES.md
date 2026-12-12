@@ -2633,6 +2633,11 @@ and killed on a 180 s request timeout.
 
 ### 11.2 Multi-lane embedding
 
+The settings panel rejects invalid lane names and a main-only pool with
+the main GPU disabled. If an old profile requests an invalid pool at
+startup, the plugin logs the reason and selects the CPU backend. Check
+that the CPU model is installed or correct the layout before importing.
+
 With `embeddingProvider: local`, an installed OpenVINO runtime and both
 `localEmbeddingDevice` and `localEmbeddingLanes` set to `auto`, a global queue
 supplies independent workers.

@@ -508,6 +508,10 @@ function setupModels(config: KnowledgeConfig, accelerator?: EmbeddingRuntime) {
 // committing settings or replacing the currently working encoder.
 function checkLayout(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConfig): void {
   if (!patch || !('localEmbeddingLanes' in patch || 'localEmbeddingMainGpu' in patch || 'localEmbeddingDevice' in patch)) return
+  validateLaneSelection(config)
+}
+
+function validateLaneSelection(config: KnowledgeConfig): void {
   const layout = (config.localEmbeddingLanes ?? 'auto').trim().toLowerCase()
   if (!layout || layout === 'auto') return
   let enabled = false
@@ -1074,6 +1078,9 @@ export class KnowledgeService extends Service {
     if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL || config.localEmbeddingDevice === 'cpu' || config.localEmbeddingDevice === undefined) {
       return
     }
+    // Host profiles and old persisted settings can bypass the edit path.
+    // Reject an empty pool before it can suppress startup CPU provisioning.
+    if (config.localEmbeddingDevice === 'auto') validateLaneSelection(config)
     const modelDir = resolveIgpuModelDir(config.ovModelDir ?? '')
     if (modelDir === undefined) {
       this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no model was found (set ovModelDir or place one under <DSH_HOME>/storages/knowledge-igpu/model); using CPU')
