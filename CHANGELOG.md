@@ -11,7 +11,7 @@
 ### Reading and search
 
 - Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
-- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions and units. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
+- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions, ranges and case-sensitive units. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
 - Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking. Skip model startup for bases with no eligible passages.
 - Respect source permissions, omitted passages and document revisions across automatic retrieval, follow-up searches and neighboring passages. See the [search guide](docs/search-guide.md) for examples and limits.
 - Retain short country codes and numbers next to Chinese text in keyword searches.

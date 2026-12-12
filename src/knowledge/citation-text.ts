@@ -42,15 +42,15 @@ export function normalizeCitationGlyphs(text: string): string {
   return separated.replace(/[^¹²³⁰-₟]+/gu, run => run.normalize('NFKC'))
 }
 
-// Test every split within the uncertainty operator, including individual
+// Test every split within an interval or uncertainty operator, including individual
 // glyphs from different OCR boxes. Keep source offsets in the original text.
-function splitsUncertainty(source: string, left: number, after: string): boolean {
+function splitsQuantity(source: string, left: number, after: string): boolean {
   const prefix = source.slice(Math.max(0, left - 24), left).normalize('NFKC').replace(/\s/g, '')
   const value = prefix + after.replace(/\s/g, '')
   // Include a unit on the central value and an optional currency prefix
   // on the tolerance. A partial amount can be misleading on either side.
-  const uncertainty = /\p{N}(?:[%‰‱٪\p{Sc}]|°?\p{L}{1,8}|°)?(?:±|∓|\+[/⁄∕][−-]|[−-][/⁄∕]\+)\p{Sc}?(?=[.,]?\p{N})/gu
-  for (const match of value.matchAll(uncertainty)) {
+  const quantity = /\p{N}(?:[%‰‱٪\p{Sc}]|°?\p{L}{1,8}|°)?(?:±|∓|\+[/⁄∕][−-]|[−-][/⁄∕]\+|[\p{Pd}−~∼]|\.{2,3}|to)[+−-]?\p{Sc}?(?=[.,]?\p{N})/giu
+  for (const match of value.matchAll(quantity)) {
     if (match.index! < prefix.length && match.index! + match[0].length >= prefix.length) return true
   }
   return false
@@ -89,7 +89,8 @@ export function splitsNumber(source: string, at: number): boolean {
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[-−](?=$|[\s.,;:)\]])/u.test(after)) return true
   const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u
   // Check both boundaries, including a quote that starts at the sign.
-  if ((/[±∓+/⁄∕−-]$/u.test(before) || /[±∓+−-]/u.test(after)) && splitsUncertainty(source, left, after)) return true
+  if ((/[±∓+/⁄∕−\p{Pd}~∼.o]$/iu.test(before) || /[±∓+−\p{Pd}~∼.]|to/iu.test(after))
+    && splitsQuantity(source, left, after)) return true
   if (/\p{N}$/u.test(before) && /^[×·⋅•xX*]/u.test(suffix) && scale.test(suffix.slice(1).trimStart())) return true
   if (/[×·⋅•xX*]$/u.test(before) && scale.test(suffix)
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true

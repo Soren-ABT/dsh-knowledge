@@ -40,10 +40,6 @@ export interface PdfPageImage {
 
 const standalone = new PdfViewWorkers()
 
-function normalized(text: string): string {
-  return normalizeCitationGlyphs(text).replace(/\s+/g, ' ').trim().toLowerCase()
-}
-
 /** True when a zero-based page index names a page this document has. */
 export function validPageIndex(pageIndex: number, pageCount: number): boolean {
   return Number.isInteger(pageIndex) && pageIndex >= 0 && pageIndex < pageCount
@@ -79,6 +75,12 @@ export interface CitationMatch {
 
 export function matchCitation(page: PdfPageText, chunkText: string | undefined, evidence: CitationEvidence = {}): CitationMatch {
   if (!page.lines.length) return { kind: 'scan', boxes: [], reason: 'This page has no text layer. Use the extracted text for a transcript.' }
+  // Explicit evidence is case-sensitive (e.g. mW and MW). Keep
+  // case-insensitive lookup for ordinary chunk fallback.
+  const normalized = (text: string) => {
+    const value = normalizeCitationGlyphs(text).replace(/\s+/g, ' ').trim()
+    return evidence.explicit ? value : value.toLowerCase()
+  }
   const wanted = normalized(chunkText ?? '')
   if (!wanted) return { kind: 'no-match', boxes: [], reason: 'No cited chunk was supplied.' }
   const lines: Array<{ start: number; end: number; text: string; rect?: CitationRect }> = []

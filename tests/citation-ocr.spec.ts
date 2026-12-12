@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CitationOcrRuntime, selectedTesseractLanguages, matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractCaches, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
+import { matchCitation } from '../src/knowledge/citation-pdf.js'
+import { exactCitationOffset } from '../src/knowledge/citation-text.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
   return ['5', '1', '1', String(line), '1', '95', String(left), String(top), String(width), String(height), '90', text].join('\t')
@@ -155,6 +157,23 @@ describe('citation OCR boxes', () => {
       word('2%', 10, 60, 25, 20, 2)].join('\n'), 200, 100)
     for (const fragment of ['1', '2%']) expect(matchOcrCitation(page, fragment, { explicit: true })).toEqual([])
     expect(matchOcrCitation(page, '1' + separator + '2%', { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
+  })
+
+  it.each([
+    ['Power 5 MW', 'Power 5 mW'], ['Power 5 mW', 'Power 5 MW'],
+    ['Power 5 °C', 'Power 5 C'], ['10–20%', '20%'], ['10–20%', '10'],
+    ['10 – 20%', '20%'], ['10 — 20%', '10'], ['10–20%', '10 20%'],
+    ['10 kg – 20 kg', '10 kg'], ['10% to 20%', '20%'], ['10‒20%', '20%'],
+    ['10–20%', '–20%'], ['10–20%', '10–'], ['10−20%', '10'],
+  ])('checks exact evidence consistently across all three viewers for %s versus %s', (text, fragment) => {
+    const pdf = { width: 100, height: 100, text, lines: [{ text, x: 1, y: 1, w: 80, h: 8 }] }
+    const words = text.split(' ').map((part, i) => word(part, i * 100, 30, 60, 18))
+    const scan = parseOcrTsv(['header', ...words].join('\n'), 700, 100)
+    for (const quote of [text, fragment]) {
+      expect(exactCitationOffset(text, quote) === 0).toBe(quote === text)
+      expect(matchCitation(pdf, quote, { explicit: true }).boxes.length > 0).toBe(quote === text)
+      expect(matchOcrCitation(scan, quote, { explicit: true }).length > 0).toBe(quote === text)
+    }
   })
 
   it.each(['Balance', '余额'])('keeps numeric meaning in explicit quotes for %s', label => {

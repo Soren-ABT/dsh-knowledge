@@ -16,6 +16,8 @@ distinguishes previously published empty files from unfinished new imports.
 
 The text and PDF citation endpoints reject exact quotes over 2,000 UTF-16
 units. They never verify a shortened prefix on behalf of the caller.
+Explicit quotes preserve case, including unit prefixes (`mW` and `MW`).
+An isolated endpoint of a numeric range such as `10–20%` can be left unmarked.
 
 The original viewer stacks pages vertically. Repeated quotations use nearby
 words or saved block geometry to select the occurrence. For scans, the viewer
