@@ -39,7 +39,7 @@ import { clampInt } from './bounds.js'
 import { combineRetrievalStatus, KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
-import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ReindexPlan, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
+import { failedItems, DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ReindexPlan, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
 import { dshHome } from './ocr3-release.js'
 import { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
 import { webhookSinks, type NotificationSink } from './notify.js'
@@ -387,13 +387,6 @@ interface PendingQuotaCredit {
 // Preserve the distinction between an operator cancellation and the aborts
 // used for shutdown, deletion and temporary worker preemption.
 const userCancellation = new DOMException('Processing aborted by user', 'AbortError')
-
-// Root diagnostics describe the scan, not an attempted file. Retain the
-// existing error detail wire format without counting warnings toward ETA.
-function failedItems(job: BackgroundJob): number {
-  if (job.failed !== undefined) return job.failed
-  return job.kind === 'directory' ? job.errors.reduce((n, item) => n + Number(item.file !== '.'), 0) : job.errors.length
-}
 
 function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
   return !!doc.sourcePath && !doc.processingRechunk

@@ -578,6 +578,7 @@ export interface DocumentEvidence {
 }
 
 export interface DirectoryImportStatus {
+  countsRedacted?: boolean
   suspended?: boolean
   partial?: boolean
   unprocessed?: number

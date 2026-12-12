@@ -753,3 +753,10 @@ export class DirectoryImportResumeStore {
     }
   }
 }
+
+// Root diagnostics describe the scan, not an attempted file. Retain the
+// existing error detail wire format without counting warnings toward ETA.
+export function failedItems(job: { kind: string; failed?: number; errors: readonly { file: string }[] }): number {
+  if (job.failed !== undefined) return job.failed
+  return job.kind === 'directory' ? job.errors.reduce((n, item) => n + Number(item.file !== '.'), 0) : job.errors.length
+}

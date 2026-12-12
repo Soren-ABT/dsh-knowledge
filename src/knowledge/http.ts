@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream/promises'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { lookup } from 'node:dns/promises'
+import { failedItems } from './import-resume.js'
 import type { ImportQuota, KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, DocumentChangedError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { PdfViewBusyError } from './pdf-view-workers.js'
@@ -890,9 +891,7 @@ async function dispatchRoute(
     }
     return jobs
       .filter(job => visible.has(job.baseId))
-      .map(({ jobId, baseId, kind, startedAt, done, cancelled, suspended }) => ({
-        jobId, baseId, kind, startedAt, done, cancelled, ...(suspended && { suspended: true }), current: '', total: 0, imported: 0, skipped: 0, errors: 0, queuePosition: null,
-      }))
+      .map(job => ({ jobId: job.jobId, ...redactedJobOutcome(job), errors: 0, queuePosition: null }))
   }
 
   // /notifications — in-app notices for the signed-in user's own long jobs.
@@ -1055,8 +1054,7 @@ async function dispatchRoute(
       const job = directory ? service.directoryImportStatus(jobId) : service.reindexJobStatus(jobId)
       if (!job || !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError(missing)
       if (user.permissions.includes('settings')) return job
-      return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
-        ...(job.suspended && { suspended: true }), cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
+      return { ...redactedJobOutcome({ ...job, errors: failedItems(job) }), errors: [] }
     }
     if (segments.length === 3 && segments[2] === 'cancel' && method === 'POST') {
       const job = await service.jobForCancellation(jobId, directory ? 'directory' : 'reindex')
@@ -1881,6 +1879,17 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
 function redactDirectorySyncRun(run: NonNullable<DirectoryScanSnapshot['last']>): NonNullable<DirectoryScanSnapshot['last']> {
   const { error: _error, unprocessed: _unprocessed, ...rest } = run
   return { ...rest, countsRedacted: true, created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
+}
+
+function redactedJobOutcome(job: {
+  kind: string; baseId: string; startedAt: number; done: boolean; cancelled: boolean
+  suspended?: boolean; partial?: boolean; errors: number
+}) {
+  return {
+    kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done, cancelled: job.cancelled,
+    ...(job.suspended && { suspended: true }), partial: !!job.partial || job.errors > 0, countsRedacted: true,
+    total: 0, skipped: 0, imported: 0, current: '',
+  }
 }
 
 function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot, user: SessionUser | undefined): DirectoryScanSnapshot {

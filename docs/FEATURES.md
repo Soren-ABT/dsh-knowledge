@@ -2022,6 +2022,9 @@ the original account to resume, or cancel the saved job. For a completed
 attempt also check `cancelled`, `partial` and `errors` where available.
 The job list omits private bases owned by other users, including for
 administrators. Readers without settings permission receive no file details.
+For these readers `countsRedacted: true` marks placeholder zeros and empty
+error lists. Use `partial`, `suspended` and `cancelled` to interpret `done`.
+A failed item sets `partial` even when its details are hidden.
 
 Additional permission checks apply to the following operations.
 
