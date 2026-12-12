@@ -18,14 +18,17 @@ import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js
 import type { Store } from '../src/knowledge/store.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
-const pdfState = vi.hoisted(() => ({ fail: false, pages: 1, footer: false, lines: undefined as undefined | string[] }))
+const pdfState = vi.hoisted(() => ({ failCount: false, fail: false, pages: 1, footer: false, lines: undefined as undefined | string[] }))
 const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[], hold: undefined as undefined | { start(signal: AbortSignal): void; wait: Promise<void> } }))
 
 vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-pdf.js')>()
   return {
     ...actual,
-    pdfPageCount: async () => pdfState.lines?.length ?? pdfState.pages,
+    pdfPageCount: async () => {
+      if (pdfState.failCount) throw new Error('queue full')
+      return pdfState.lines?.length ?? pdfState.pages
+    },
     readPdfPagesText: async (_bytes: Uint8Array, pages: readonly number[]) => {
       if (pdfState.fail) throw new Error('internal mupdf batch failure')
       if (pdfState.lines) return pages.map(i => ({ width: 100, height: 100, pageCount: pdfState.lines!.length,
@@ -245,6 +248,15 @@ describe('citation view resilience', () => {
       }
       expect(await knowledge.getCitationView(docId, undefined, undefined, quote)).toMatchObject({ kind: 'pdf', page: 2 })
     } finally { pdfState.lines = undefined }
+  })
+
+  it('allows retry after a transient page-count failure without caching the failure', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    pdfState.failCount = true
+    try {
+      expect(await knowledge.getCitationView(docId, undefined, 0)).toMatchObject({ kind: 'unsupported', retryable: true })
+    } finally { pdfState.failCount = false }
+    expect((await knowledge.getCitationView(docId, undefined, 0)).pageCount).toBeGreaterThan(0)
   })
 
   it('returns an unsupported result with a static reason when the page batch rejects', async () => {

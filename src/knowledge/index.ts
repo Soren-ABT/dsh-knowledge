@@ -631,7 +631,7 @@ export class KnowledgeService extends Service {
   // A parked background parse may still own its input. Opening an already
   // published PDF has its own bounded byte admission and never needs Resume.
   private readonly citationReadBytes = new Capacity(sourceBufferBudget.limit)
-  private readonly citationSources = new SharedResources<{ bytes: Uint8Array; pageCount: number } | undefined>()
+  private readonly citationSources = new SharedResources<{ bytes: Uint8Array; pageCount: number } | 'count_failed' | undefined>()
   private readonly recentCitationSources = new Map<string, { at: number; bytes: Uint8Array; pageCount: number }>()
 
   private readonly searchEngine = new KnowledgeSearch(
@@ -8117,7 +8117,7 @@ export class KnowledgeService extends Service {
   /** Share bytes and the page count through the last render using them.
    * Keep up to two small recent PDFs for the next viewport request. */
   private withCitationPdf<R>(id: string, revision: string, signal: AbortSignal | undefined,
-    use: (source: { bytes: Uint8Array; pageCount: number } | undefined) => R | Promise<R>): Promise<R> {
+    use: (source: { bytes: Uint8Array; pageCount: number } | 'count_failed' | undefined) => R | Promise<R>): Promise<R> {
     const key = id + ':' + revision
     const prune = () => pruneBoundedCache(this.recentCitationSources, entry => entry.bytes.byteLength,
       { maxEntries: 2, maxBytes: 32 * 1024 * 1024, ttlMs: 20_000 })
@@ -8141,7 +8141,12 @@ export class KnowledgeService extends Service {
         if (!raw || !isPdfBytes(raw.bytes)) return { value: undefined, release }
         let pageCount: number
         raw.bytes = sharePdfBytes(raw.bytes)
-        try { pageCount = await pdfPageCount(raw.bytes, owner, this.pdfViewWorkers) } catch { owner.throwIfAborted(); return { value: undefined, release } }
+        try {
+          pageCount = await pdfPageCount(raw.bytes, owner, this.pdfViewWorkers)
+        } catch {
+          owner.throwIfAborted()
+          return { value: 'count_failed' as const, release }
+        }
         owner.throwIfAborted()
         this.assertCitationRevision(id, revision)
         const source = { at: Date.now(), bytes: raw.bytes, pageCount }
@@ -8270,7 +8275,7 @@ export class KnowledgeService extends Service {
     if (early !== undefined) { early.at = Date.now(); return early.image }
     const image = await this.citationImagePending.run(earlyKey, signal, async owner =>
       this.withCitationPdf(documentId, revision, owner, async source => {
-        if (!source || source.pageCount > MAX_CITATION_PAGE_INDEX + 1 || !validPageIndex(pageIndex, source.pageCount)) return undefined
+        if (!source || source === 'count_failed' || source.pageCount > MAX_CITATION_PAGE_INDEX + 1 || !validPageIndex(pageIndex, source.pageCount)) return undefined
         let page: PdfPageImage
         try { page = await renderPdfPage(source.bytes, pageIndex, owner, this.pdfViewWorkers) } catch (error) {
           owner.throwIfAborted()
@@ -8326,6 +8331,10 @@ export class KnowledgeService extends Service {
     const initialPage = pageIndex ?? spanPage ?? pageHint ?? 0
     const revision = this.citationHeaderRevision(document)
     return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
+      if (raw === 'count_failed') {
+        return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], retryable: true,
+          reason: 'Could not count the PDF pages. Retry the original or use the extracted text.' }
+      }
       if (!raw) {
         return {
           kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
