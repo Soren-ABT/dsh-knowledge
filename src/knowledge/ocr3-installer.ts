@@ -17,7 +17,7 @@
 
 import { lockOcr3Root } from './ocr3-lock.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { link, lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
@@ -46,6 +46,10 @@ export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing
 
 export interface OcrRemovalTarget { root: string; revision: string }
 
+function ownsRoot(root: string, marker: { schema?: unknown; owner?: unknown; root?: unknown } | null | undefined): boolean {
+  return marker?.schema === 1 && marker.owner === OWNER && marker.root === root
+}
+
 // Bind the confirmation to the directory, ownership marker and atomic release
 // receipt. Older and incomplete installations may lack a release receipt.
 function installRevision(root: string): string | undefined {
@@ -56,6 +60,7 @@ function installRevision(root: string): string | undefined {
       const info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
       if (!info && path === receipt) continue
       if (!info || (path === root ? !info.isDirectory() : !info.isFile())) return undefined
+      if (path === marker && !ownsRoot(root, JSON.parse(readFileSync(marker, 'utf8')))) return undefined
       hash.update(`|${info.dev}:${info.ino}:${info.birthtimeNs}`)
       if (path !== root) hash.update(`:${info.ctimeNs}:${info.mtimeNs}:${info.size}`)
     }
@@ -75,7 +80,9 @@ export interface OcrInstallStatus {
   message: string
   /** Effective managed install root. */
   root: string
-  /** True when the ready install is the managed one (removable here). */
+  /** An owned directory can be removed even when installation was interrupted. */
+  removable?: boolean
+  /** True when the ready install is the managed one. */
   managed: boolean
   /** True when the previous plugin's install makes OCR available. */
   legacyDetected: boolean
@@ -186,22 +193,24 @@ export class Ocr3Installer {
     let managed = false
     try { managed = this.deps.findManaged(root) !== undefined } catch { managed = false }
     const revision = installRevision(root)
+    const removal = { revision, removable: !!revision }
     if (managed) {
       return {
-        revision,
+        ...removal,
         state: 'ready', progress: 100, receivedBytes: this.live.totalBytes, totalBytes: this.live.totalBytes,
         root, managed: true, legacyDetected, message: 'OvisOCR3 is ready (managed install)',
       }
     }
     if (legacyDetected) {
       return {
+        ...removal,
         state: 'ready', progress: 100, receivedBytes: this.live.totalBytes, totalBytes: this.live.totalBytes,
         root, managed: false, legacyDetected: true, message: 'OvisOCR3 detected (legacy install)',
       }
     }
     if (this.live.state === 'ready') this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: '' }
-    if (this.live.state === 'error') return { ...this.live, root, revision, managed: false, legacyDetected }
-    return { ...this.live, revision, state: 'idle', progress: 0, root, managed: false, legacyDetected }
+    if (this.live.state === 'error') return { ...this.live, root, ...removal, managed: false, legacyDetected }
+    return { ...this.live, ...removal, state: 'idle', progress: 0, root, managed: false, legacyDetected }
   }
 
   /**
@@ -276,7 +285,7 @@ export class Ocr3Installer {
       }
       release = await this.lock(root)
       const marker = await readFile(paths.marker, 'utf8').then(value => JSON.parse(value)).catch(() => undefined)
-      if (marker?.schema !== 1 || marker.owner !== OWNER || marker.root !== root) {
+      if (!ownsRoot(root, marker)) {
         throw new OcrInstallError('not_managed', 'The configured directory is not owned by this plugin. Refusing removal.', 409)
       }
       resume = await this.beginChange?.()
@@ -598,7 +607,7 @@ export class Ocr3Installer {
   private async ensureMarker(paths: Ocr3Paths): Promise<void> {
     try {
       const existing = JSON.parse(await readFile(paths.marker, 'utf8')) as { schema?: unknown; owner?: unknown; root?: unknown }
-      if (existing.schema !== 1 || existing.owner !== OWNER || existing.root !== paths.root) {
+      if (!ownsRoot(paths.root, existing)) {
         throw new OcrInstallError('foreign_root', 'The configured directory is owned by a different installation; refusing to write into it.', 409)
       }
       return

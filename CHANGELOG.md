@@ -35,6 +35,7 @@
 - Preserve a completed markup-only file if a replacement fails to embed, including during restart recovery.
 
 - Recheck available GPU memory after loading OpenVINO, and calibrate an INT8 fallback even after a delayed start. Skip the duplicate ONNX download on accelerator installations.
+- Offer confirmed cleanup of incomplete, plugin-owned OCR installations in Local Models.
 - Allow a managed OCR installation beside an incomplete legacy installation. Display the final publishing step after cancellation closes.
 - **Pause all** blocks new work across bases, lets admitted writes settle and releases local workers. The panel distinguishes stopping, failed shutdown and completed pause. **Retry stop** keeps admission closed. **Resume all** continues retained work.
 - Share embedding work across CPU, Intel GPU, Intel NPU and a qualified Blackwell GPU. The CUDA lane claims work after waking, yields to interactive work and coordinates memory use with OCR. See [performance measurements](docs/performance.md).

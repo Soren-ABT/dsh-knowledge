@@ -126,7 +126,11 @@ only for the installation you intend to delete. This removes the managed
 directory, including its models. Legacy installations remain in place.
 
 API clients with settings permission first call `GET /knowledge/ocr/install-status`.
-Check the directory and copy `root` and `revision` from that response into
+A cancelled install can leave a partial model cache. When `removable` is
+true, the plugin recognizes its directory even if `managed` is false. The
+latter means there is no ready managed release. Use **Remove incomplete OCR
+installation** to clean up those files in the panel. For API removal,
+check the directory and copy `root` and `revision` from that response into
 the JSON body of `DELETE /knowledge/ocr/remove`. Include the management
 header. If the status has no revision, removal is unavailable. On HTTP 409
 stop and review the current status. A different path or a replacement

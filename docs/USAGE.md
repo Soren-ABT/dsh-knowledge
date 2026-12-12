@@ -698,12 +698,19 @@ curl -sS http://127.0.0.1:3095/knowledge/ocr/install-status
 Important fields:
 
 - `state`: `idle`, `downloading`, `verifying`, `installing`, `finalizing`, `ready`, or `error`;
-- `managed`: true only for an install owned by this plugin;
+- `managed` means the ready installation belongs to this plugin.
+- `removable` indicates that the plugin verified ownership of the managed directory. A partial installation can be removable while `managed` is false.
 - `legacyDetected` is true when the previous plugin has an executable interpreter, readable CLI, installation marker and nonempty weights.
 - `root`: the effective managed root;
 - `receivedBytes` and `totalBytes`.
 
 Cancel is available until **Finalizing installation**. At that point the service finishes publishing the installation receipt. Wait for Ready or an error.
+
+If you cancel or the install fails, downloaded files may remain for a retry.
+Choose **Install OCR pipeline** to try again if available. To reclaim the space, choose
+**Remove incomplete OCR installation**. Check the displayed path before
+clicking again to confirm. Removal deletes the managed directory and its
+models. A detected legacy installation remains available.
 
 Default managed root:
 

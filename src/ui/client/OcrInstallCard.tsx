@@ -132,7 +132,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   }
 
   const remove = async (): Promise<void> => {
-    if (!status?.revision || !status.managed) return
+    if (!status?.revision || !status.removable) return
     if (!confirmRemove) {
       review(status)
       return
@@ -177,7 +177,6 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
 
   const ready = status?.state === 'ready'
   const legacy = ready && status.legacyDetected && !status.managed
-  const managed = ready && status.managed
   const tone = status?.state === 'error' ? C.danger : ready ? C.success : active ? C.accent : C.muted
 
   return (
@@ -204,10 +203,10 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
 
       {status !== null && (
         <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'baseline', fontSize: 11.5, color: C.muted }}>
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }} title={status.root}>
+          <span style={{ overflowWrap: 'anywhere', maxWidth: '100%' }} title={status.root}>
             {status.root || DEFAULT_ROOT}
           </span>
-          {status.message !== '' && <span style={{ color: status.state === 'error' ? C.danger : C.muted }}>· {status.message}</span>}
+          {status.state !== 'error' && status.message !== '' && <span>· {status.message}</span>}
         </div>
       )}
 
@@ -236,15 +235,16 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
           <button className="kb-btn" style={style.button} disabled={busy || status?.state === 'finalizing'} onClick={() => void cancel()}>
             {t('cancel')}
           </button>
-        ) : managed ? (
-          <button className="kb-btn" style={style.button} disabled={busy || !status?.revision} onClick={() => void remove()}>
-            <IconTrash size={13} /> {confirmRemove ? t('ocrConfirmRemove') : t('ocrRemovePipeline')}
-          </button>
         ) : legacy ? (
           <span style={{ fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('ocrLegacyDetectedHint')}</span>
-        ) : (
+        ) : !ready && (
           <button className="kb-btn" style={{ ...style.primary, opacity: busy ? 0.6 : 1 }} disabled={busy} onClick={() => void install()}>
             {busy ? `${t('ocrInstall')}…` : t('ocrInstall')}
+          </button>
+        )}
+        {!active && status?.removable && status.revision && (
+          <button className="kb-btn" style={style.button} disabled={busy} onClick={() => void remove()}>
+            <IconTrash size={13} /> {confirmRemove ? t('ocrConfirmRemove') : t(status.managed ? 'ocrRemovePipeline' : 'ocrRemovePartial')}
           </button>
         )}
       </div>

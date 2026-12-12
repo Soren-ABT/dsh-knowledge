@@ -301,6 +301,20 @@ describe('managed OvisOCR3 installer state machine', () => {
     expect(changes).toBe(2)
   })
 
+  it('distinguishes a partial installation from legacy availability and unowned directories', async () => {
+    const { root } = await fixture()
+    const deps = fakeDeps(manifestFixture(), [])
+    const installer = new Ocr3Installer({ root: () => root, deps })
+    installer.install()
+    expect((await settled(installer)).state).toBe('ready')
+    await rm(ocr3Paths(root).receipt)
+    const mixed = new Ocr3Installer({ root: () => root, deps: { ...deps, findLegacy: () => ({ source: 'legacy', python: 'python', packageDir: 'package', modelDir: 'model' }) } })
+    expect(mixed.status()).toMatchObject({ state: 'ready', legacyDetected: true, managed: false, removable: true })
+    await writeFile(ocr3Paths(root).marker, JSON.stringify({ schema: 1, root, owner: 'other' }))
+    expect(mixed.status().removable).toBe(false)
+    expect(mixed.status().revision).toBeUndefined()
+  })
+
   it('shares an exclusive root lock across independent installers and removal', async () => {
     const { root } = await fixture()
     let entered!: () => void
@@ -316,7 +330,10 @@ describe('managed OvisOCR3 installer state machine', () => {
       expect((await settled(contender)).state).toBe('error')
       expect(owner.running).toBe(true)
     } finally { owner.cancel(); await settled(owner) }
-    await contender.remove()
+    const partial = contender.status()
+    expect(partial).toMatchObject({ managed: false, removable: true, root })
+    expect(partial.revision).toMatch(/^[0-9a-f]{64}$/)
+    await contender.remove({ root, revision: partial.revision! })
     expect(existsSync(root)).toBe(false)
   })
 
@@ -414,6 +431,7 @@ describe('managed OvisOCR3 installer state machine', () => {
     resetOvisInstallCache()
     expect(findOvisInstall()?.source).toBe('managed')
 
+    expect(installer.status()).toMatchObject({ managed: true, removable: true })
     const reviewed = { root, revision: installer.status().revision! }
     expect(reviewed.revision).toMatch(/^[a-f0-9]{64}$/)
     await expect(installer.remove({ ...reviewed, root: join(parent, 'other') })).rejects.toMatchObject({ code: 'install_changed' })
@@ -433,7 +451,7 @@ describe('managed OvisOCR3 installer state machine', () => {
       root: () => root,
       deps: { ...fakeDeps(manifest, []), findLegacy: () => findLegacyOcr3Install() },
     })
-    expect(legacyOnly.status()).toMatchObject({ state: 'ready', managed: false, legacyDetected: true })
+    expect(legacyOnly.status()).toMatchObject({ state: 'ready', managed: false, legacyDetected: true, removable: false })
     expect(() => legacyOnly.install()).toThrowError(/legacy/i)
     await expect(legacyOnly.remove()).rejects.toMatchObject({ code: 'not_managed' })
   })

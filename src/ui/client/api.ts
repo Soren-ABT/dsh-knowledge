@@ -273,23 +273,8 @@ export interface LocalModelStatus {
   loadDurationMs?: number
 }
 
-/** Managed OvisOCR3 install state exposed by `/knowledge/ocr/install-status`. */
-export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'finalizing' | 'ready' | 'error'
-
-export interface OcrInstallStatus {
-  revision?: string
-  state: OcrInstallState
-  /** 0–100. */
-  progress: number
-  receivedBytes: number
-  totalBytes: number
-  message: string
-  root: string
-  /** Ready install owned by this plugin (removal is allowed). */
-  managed: boolean
-  /** The previous plugin's install is present (detected, never installed/removed here). */
-  legacyDetected: boolean
-}
+import type { OcrInstallStatus } from '../../knowledge/ocr3-installer.js'
+export type { OcrInstallState, OcrInstallStatus } from '../../knowledge/ocr3-installer.js'
 
 export interface ModelSuggestions {
   embedding: string[]

@@ -118,6 +118,7 @@ export type KnowledgeKey =
   | 'ocrRemove'
   | 'ocrInstall'
   | 'ocrRemovePipeline'
+  | 'ocrRemovePartial'
   | 'ocrConfirmRemove'
   | 'ocrStateIdle'
   | 'ocrStateDownloading'
@@ -706,6 +707,7 @@ export const zh: Record<KnowledgeKey, string> = {
   ocrDownload: '下载 OCR 模型',
   ocrRemove: '删除 OCR 模型',
   ocrInstall: '安装 OCR 管线',
+  ocrRemovePartial: '清理未完成的 OCR 安装',
   ocrRemovePipeline: '移除 OCR 管线',
   ocrConfirmRemove: '再次点击确认移除',
   ocrStateIdle: '未安装',
@@ -1301,6 +1303,7 @@ export const en: Record<KnowledgeKey, string> = {
   ocrDownload: 'Download OCR models',
   ocrRemove: 'Remove OCR models',
   ocrInstall: 'Install OCR pipeline',
+  ocrRemovePartial: 'Remove incomplete OCR installation',
   ocrRemovePipeline: 'Remove OCR pipeline',
   ocrConfirmRemove: 'Click again to confirm removal',
   ocrStateIdle: 'Not installed',

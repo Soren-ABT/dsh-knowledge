@@ -90,6 +90,29 @@ it('keeps working details until enabled and ignores a late config read after a n
 })
 
 describe('model settings permissions', () => {
+  it.each(['idle', 'error'])('offers retry and confirmed cleanup for a partial OCR installation (%s)', async state => {
+    page.window.HTMLDialogElement.prototype.close = vi.fn()
+    const target = { root: '/tmp/managed-ocr', revision: 'd'.repeat(64) }
+    const status = { state, ...target, managed: false, removable: true, legacyDetected: false, message: '', progress: 0 }
+    const api = {
+      authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, user: { permissions: ['read', 'settings'] } }),
+      getConfig: async () => ({}),
+      getOcrInstallStatus: vi.fn(async () => status),
+      removeOcrInstall: vi.fn(async () => { status.removable = false }),
+      mineruDeploymentStatus: async () => ({ active: false, phase: 'absent', service: 'stopped' }),
+    }
+    page.window.showModels(api)
+    const button = key => [...doc.querySelectorAll('button')].find(el => el.textContent.trim() === key)
+    await vi.waitFor(() => expect(button('ocrRemovePartial')).toBeTruthy())
+    expect(button('ocrInstall')).toBeTruthy()
+    button('ocrRemovePartial').click()
+    await vi.waitFor(() => expect(button('ocrConfirmRemove')).toBeTruthy())
+    expect(api.removeOcrInstall).not.toHaveBeenCalled()
+    button('ocrConfirmRemove').click()
+    await vi.waitFor(() => expect(api.removeOcrInstall).toHaveBeenCalledWith(target))
+    await vi.waitFor(() => expect(button('ocrRemovePartial')).toBeUndefined())
+  })
+
   it('changes polling and managed controls on account changes and stops on logout', async () => {
     page.window.HTMLDialogElement.prototype.close = vi.fn()
     let permissions = ['read', 'settings']
