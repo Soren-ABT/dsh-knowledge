@@ -1879,6 +1879,7 @@ export class KnowledgeService extends Service {
 
   private async recoverDocumentJob(id: string): Promise<void> {
     let claimed: KnowledgeDocument | undefined
+    let stagedRaw: string | undefined
     let reserved = false
     try {
       const store = this.requireStore()
@@ -1886,6 +1887,7 @@ export class KnowledgeService extends Service {
       const doc = store.getDocument(id)
       if (!doc || !this.needsRecovery(store, doc)) { this.deferredDocuments.delete(id); return }
       claimed = doc
+      stagedRaw = store.getStagedHeader(id)?.rawFilePath
       // A live reindex/import already owns this document; recovery must not
       // start a second generation for it.
       if (this.indexing.has(id)) return
@@ -1914,6 +1916,12 @@ export class KnowledgeService extends Service {
               await store.raw?.delete(candidate.rawFilePath)
             }
           }
+        }).catch(error => {
+          // Keep sign-in deferral only for an unavailable grant or session.
+          // A terminal parse failure or quota rejection must settle once.
+          if (!(error instanceof NotFoundError) && (!(error instanceof AuthError) || error.code === 'storage_quota_exceeded')
+            && this.authService.sessionActive(actor)) this.deferredDocuments.delete(id)
+          throw error
         })
         return
       }
@@ -1983,27 +1991,13 @@ export class KnowledgeService extends Service {
             mimeType: doc.mimeType, bytes, resume: true, signal: controller.signal }), doc.sourceHash)
       }
       controller.signal.throwIfAborted()
-      try {
-        await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
-      } catch (error) {
-        if (quota && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
-          await store.discardStagedDocumentGeneration(id)
-          if (!doc.reindexPrior && doc.errorCode !== 'parse_failed' && doc.chunkCount === 0) {
-            await this.withBaseWriteLock(doc.baseId, () => this.discardQuotaRejectedImport(doc))
-          } else {
-            const live = store.getDocument(id)
-            if (live) {
-              const { incomplete: _interrupted, reindexPrior, processingAccountId: _actor, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, ...prior } = live
-              await store.putDocument({ ...prior, ...(reindexPrior === 'empty' ? { incomplete: false } : {}),
-                ...(reindexPrior === 'failed' ? { incomplete: false, errorCode: 'parse_failed' as const } : {}) })
-            }
-          }
-          if (candidate.rawFilePath && candidate.rawFilePath !== doc.rawFilePath) await store.raw?.delete(candidate.rawFilePath)
-          return
-        }
-        throw error
-      }
+      await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
     } catch (error) {
+      if (claimed && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+        this.deferredDocuments.delete(id)
+        await this.settleRecoveryQuota(claimed, stagedRaw, reserved)
+        return
+      }
       if (reserved && claimed && this.indexing.get(id)?.controller?.signal.reason === userCancellation) {
         await this.settleCancellation(claimed)
         return
@@ -2042,6 +2036,25 @@ export class KnowledgeService extends Service {
         this.processingProgress.delete(id)
       }
     }
+  }
+
+  private async settleRecoveryQuota(doc: KnowledgeDocument, stagedRaw: string | undefined, reserved: boolean): Promise<void> {
+    const store = this.requireStore()
+    const { id } = doc
+    await this.withBaseWriteLock(doc.baseId, async () => {
+      const live = store.getDocument(id)
+      if (!live || !samePublication(doc, live) || (!reserved && this.indexing.has(id))) return
+      await store.discardStagedDocumentGeneration(id)
+      if (!doc.reindexPrior && doc.errorCode !== 'parse_failed' && doc.chunkCount === 0) {
+        await this.discardQuotaRejectedImport(doc)
+      } else {
+        const { incomplete: _interrupted, reindexPrior, processingAccountId: _actor, processingAsAdmin: _admin,
+          processingRechunk: _mode, processingQuotaEnforced: _enforced, ...prior } = live
+        await store.putDocument({ ...prior, ...(reindexPrior === 'empty' ? { incomplete: false } : {}),
+          ...(reindexPrior === 'failed' ? { incomplete: false, errorCode: 'parse_failed' as const } : {}) })
+      }
+      if (stagedRaw && stagedRaw !== doc.rawFilePath) await store.raw?.delete(stagedRaw)
+    })
   }
 
   /** Resume the persisted candidate without paying for a second parse. */

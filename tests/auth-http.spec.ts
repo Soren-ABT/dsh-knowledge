@@ -1214,6 +1214,44 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(completed.processingAsAdmin).toBeUndefined()
   })
 
+  it.each(['fresh', 'published', 'parse'])('settles delegated %s recovery once after sign-in', async mode => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-resume-ad-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'pub.md')
+    const bytes = Buffer.from('New searchable evidence. '.repeat(600))
+    await writeFile(path, bytes)
+    const { root, service, engineeringBaseId: baseId, pubId } = await adFixture(dir)
+    const internal = service as unknown as { store: Store; deferredDocuments: Map<string, string>
+      recoverStartupDocuments(ids: string[]): Promise<void>; resumePass: Promise<void>; extractDocumentText(): Promise<unknown> }
+    const store = internal.store
+    const old = store.getDocument(pubId)!
+    const id = mode === 'published' ? pubId : crypto.randomUUID()
+    const rawFilePath = mode === 'published' ? old.rawFilePath! : await store.raw!.write(baseId, id, '.md', bytes)
+    const seed = mode === 'published' ? { ...old, reindexPrior: 'indexed' as const }
+      : { id, baseId, title: 'pub.md', sourceType: 'file' as const, fileName: 'pub.md',
+        createdAt: Date.now(), updatedAt: Date.now(), charCount: 0, chunkCount: 0, sourceHash: createHash('sha256').update(bytes).digest('hex') }
+    await store.putDocument({ ...seed, sourcePath: path, rawFilePath, incomplete: true, importedBy: 'dave',
+      processingAccountId: 'dave', processingQuotaEnforced: true })
+    const quota = (await service.beginStorageQuota('dave'))!
+    const prior = quota.usedBytes
+    service.setUserControls('dave', { storageLimitBytes: prior })
+    if (mode === 'parse') vi.spyOn(internal, 'extractDocumentText').mockRejectedValueOnce(new Error('unreadable input'))
+    await internal.recoverStartupDocuments([id])
+    expect(internal.deferredDocuments.get(id)).toBe('dave')
+    await login(root, 'dave', 'dave-pw')
+    await internal.resumePass
+    expect(internal.deferredDocuments.has(id)).toBe(false)
+    if (mode === 'fresh') {
+      expect(store.getDocument(id)).toBeUndefined()
+      expect(await store.raw!.size(rawFilePath)).toBeNull()
+      expect(quota.usedBytes).toBe(0)
+    } else {
+      expect(quota.usedBytes).toBe(prior)
+      if (mode === 'published') expect(store.getDocument(id)).toMatchObject({ rawText: old.rawText, chunkCount: old.chunkCount })
+      else expect(store.getDocument(id)).toMatchObject({ errorCode: 'parse_failed', incomplete: false })
+    }
+  })
+
   it.each(['enabled', 'opt-out', 'legacy'])('waits for the delegated account and re-verifies the source after startup (%s)', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
