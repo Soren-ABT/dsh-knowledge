@@ -205,6 +205,21 @@ describe('MultiLaneEmbedder', () => {
     expect(await pool.embed(Array(96).fill('resumed'))).toHaveLength(96)
   })
 
+  it('counts only surviving requests in the device and pool throughput windows', async () => {
+    const { pool } = await poolFor('cpu:1')
+    const state = pool as unknown as {
+      lanes: Array<{ completed: number; completionWindow: { count: number }[] }>
+      completionWindow: { count: number }[]
+      completeBatch(lane: unknown, jobs: unknown[], vectors: number[][]): void
+    }
+    const lane = state.lanes[0]!
+    const live = { settled: false, results: [], done: 0, total: 2 }
+    state.completeBatch(lane, [{ call: { settled: true }, index: 0 }, { call: live, index: 0 }], [[1, 0], [0, 1]])
+    expect(lane.completed).toBe(1)
+    expect(lane.completionWindow.map(entry => entry.count)).toEqual([1])
+    expect(state.completionWindow.map(entry => entry.count)).toEqual([1])
+  })
+
   it('cancels a sole cold owner immediately and allows fresh qualification', async () => {
     const { pool } = await poolFor('cpu:2')
     const owner = new AbortController()

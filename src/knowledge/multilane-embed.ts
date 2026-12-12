@@ -1480,6 +1480,7 @@ export class MultiLaneEmbedder {
     if (vectors.some(vector => !validVector(vector) || vector.length !== dimension)) {
       throw new Error(`embedding lane ${lane.device} returned invalid vectors for ${batch.length} texts`)
     }
+    const previous = lane.completed
     for (let index = 0; index < batch.length; index++) {
       const job = batch[index]
       const vector = vectors[index]
@@ -1490,8 +1491,9 @@ export class MultiLaneEmbedder {
       this.totalTexts += 1
       if (job.call.done === job.call.total) this.succeed(job.call)
     }
-    pushCompletion(lane.completionWindow, batch.length)
-    this.recordThroughput(batch.length)
+    const delivered = lane.completed - previous
+    pushCompletion(lane.completionWindow, delivered)
+    this.recordThroughput(delivered)
     this.lastDevice = lane.worker.status().lastDevice ?? lane.device
   }
 
