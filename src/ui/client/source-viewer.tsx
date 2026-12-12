@@ -609,60 +609,58 @@ export function installKnowledgeSource(ctx: Context): void {
       // streams mutate the DOM per token, so coalesce full-document scans into
       // one frame instead of running a query on every mutation record.
       let linksScheduled = false
-      // Only refresh a hint we supplied. Preserve unrelated anchors and
-      // explicit links that the streaming renderer has since replaced.
-      const upgraded = new WeakMap<HTMLAnchorElement, { plain: string; href: string }>()
-      const reuse = (link: HTMLAnchorElement, plain: string, expected: string): boolean => {
-        const previous = upgraded.get(link)
-        if (link.href !== plain && link.href !== expected &&
-          !(previous?.plain === plain && previous.href === link.href)) return false
-        if (link.href !== expected) {
-          link.href = expected
-          upgraded.set(link, { plain, href: link.href })
+      let disposed = false
+      // Track the citation that owns each injected link or temporary quote
+      // hint. The renderer may replace a node, its href or just its text.
+      const originals = new Map<HTMLAnchorElement, { link: HTMLAnchorElement; supplied?: string; plain: string; href: string }>()
+      const release = (owner: HTMLAnchorElement): void => {
+        const entry = originals.get(owner)
+        if (!entry) return
+        originals.delete(owner)
+        if (entry.supplied === undefined) entry.link.remove()
+        else if (entry.link.href === entry.href && entry.link.getAttribute('href') !== entry.supplied) {
+          entry.link.setAttribute('href', entry.supplied)
         }
-        return true
       }
-      // The quote may be in a sibling blockquote (older layout) or in the
-      // same blockquote as the citation link (tool layout).
       const ensureOriginalLinks = (): void => {
-        for (const anchor of document.querySelectorAll('a[href*="/knowledge/documents/"][href*="chunk="]')) {
-          try {
-            if (anchor.hasAttribute('data-knowledge-source-external')) continue
-            const url = new URL((anchor as HTMLAnchorElement).href)
-            if (parseTarget(url.href) === undefined) continue
-            url.searchParams.delete('chunk')
-            const plain = url.toString()
-            const quote = quoteBefore(anchor as HTMLAnchorElement)
-            if (quote !== undefined && !url.searchParams.has('quote')) url.searchParams.set('quoteHint', quote)
-            const expected = url.toString()
-            const next = anchor.nextElementSibling
-            // The tool output already ships both links, but only the injected
-            // one carries our class. Reuse whatever original link is already
-            // there and upgrade it with the quote; never add a third link.
-            if (next?.classList.contains('kb-original-link') === true) {
-              // A later streaming frame can append the model's link after ours.
-              const supplied = next.nextElementSibling
-              if (supplied instanceof HTMLAnchorElement && reuse(supplied, plain, expected)) {
-                next.remove()
-              } else if (next instanceof HTMLAnchorElement) next.href = expected
-              continue
-            }
-            if (next instanceof HTMLAnchorElement && reuse(next, plain, expected)) {
-              const synthetic = next.nextElementSibling
-              if (synthetic?.classList.contains('kb-original-link')) synthetic.remove()
-              continue
-            }
-            const link = document.createElement('a')
+        if (disposed) return
+        const active = new Set<HTMLAnchorElement>()
+        for (const anchor of document.querySelectorAll<HTMLAnchorElement>('a[href*="/knowledge/documents/"][href*="chunk="]')) {
+          if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute('data-knowledge-source-external') || !parseTarget(anchor.href)?.chunkId) continue
+          const url = new URL(anchor.href)
+          url.searchParams.delete('chunk')
+          const plain = url.href
+          const quote = quoteBefore(anchor)
+          if (quote !== undefined && !url.searchParams.has('quote')) url.searchParams.set('quoteHint', quote)
+          const expected = url.href
+          active.add(anchor)
+          const previous = originals.get(anchor)
+          if (previous && (anchor.nextElementSibling !== previous.link || previous.link.href !== previous.href)) release(anchor)
+          const owned = originals.get(anchor)
+          const next = owned && owned.supplied === undefined ? owned.link.nextElementSibling : anchor.nextElementSibling
+          const supplied = next instanceof HTMLAnchorElement && (next.href === plain || next.href === expected ||
+            (next === owned?.link && owned.supplied !== undefined && owned.plain === plain))
+          if (supplied) {
+            if (owned && owned.link !== next) release(anchor)
+            const original = owned?.link === next ? owned.supplied : next.getAttribute('href')!
+            if (next.href !== expected) next.href = expected
+            originals.set(anchor, { link: next, supplied: original, plain, href: expected })
+            continue
+          }
+          if (owned?.supplied !== undefined) release(anchor)
+          let link = originals.get(anchor)?.link
+          if (!link) {
+            link = document.createElement('a')
             link.className = 'kb-original-link'
-            link.href = expected
             link.target = '_blank'
             link.rel = 'noreferrer'
             link.textContent = '↗ original'
             anchor.after(link)
-          } catch {
-            // ignore malformed anchors
           }
+          if (link.href !== expected) link.href = expected
+          originals.set(anchor, { link, plain, href: expected })
         }
+        for (const owner of originals.keys()) if (!active.has(owner)) release(owner)
       }
       const scheduleOriginalLinks = (): void => {
         if (linksScheduled) return
@@ -673,14 +671,13 @@ export function installKnowledgeSource(ctx: Context): void {
       }
       ensureOriginalLinks()
       const observer = new MutationObserver(scheduleOriginalLinks)
-      observer.observe(document.body, { childList: true, characterData: true, subtree: true })
+      observer.observe(document.body, { childList: true, characterData: true, attributes: true, attributeFilter: ['href', 'data-knowledge-source-external'], subtree: true })
 
       // First-run onboarding: show download/loading progress until every
       // required step reports ready, with one action that starts all missing
       // downloads.
       let banner: HTMLDivElement | undefined
       let timer: ReturnType<typeof setInterval> | undefined
-      let disposed = false
       const stopPolling = (): void => {
         if (timer !== undefined) { clearInterval(timer); timer = undefined }
       }
@@ -792,7 +789,9 @@ export function installKnowledgeSource(ctx: Context): void {
         disposed = true
         unwatch()
         resetSetup()
-        observer.disconnect(); style.remove(); document.removeEventListener('click', onClick, true)
+        observer.disconnect()
+        for (const owner of originals.keys()) release(owner)
+        style.remove(); document.removeEventListener('click', onClick, true)
       }
     })
   })

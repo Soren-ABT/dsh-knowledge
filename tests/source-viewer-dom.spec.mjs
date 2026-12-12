@@ -58,6 +58,28 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('tracks href-only citation changes and removes generated links on removal and disposal', async () => {
+    const { window, doc } = browser(() => ({ ready: true }))
+    try {
+      const anchor = doc.createElement('a')
+      anchor.href = '/knowledge/documents/A/raw?chunk=c1'
+      doc.body.append(anchor)
+      window.setup()
+      const generated = () => doc.querySelector('.kb-original-link')
+      expect(generated().pathname).toContain('/A/')
+      anchor.href = '/knowledge/documents/B/raw?chunk=c2'
+      await vi.waitFor(() => expect(generated().pathname).toContain('/B/'))
+      anchor.remove()
+      await vi.waitFor(() => expect(generated()).toBeNull())
+      doc.body.append(anchor)
+      await vi.waitFor(() => expect(generated()).toBeTruthy())
+      anchor.href = '/knowledge/documents/C/raw?chunk=c3'
+      window.cleanup()
+      await new Promise(resolve => window.requestAnimationFrame(resolve))
+      expect(generated()).toBeNull()
+    } finally { window.close() }
+  })
+
   it('retains exactly the supplied original when it streams in after a citation', async () => {
     const { window, doc, close } = browser(() => ({ ready: true }))
     try {
