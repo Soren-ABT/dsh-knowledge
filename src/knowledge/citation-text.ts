@@ -83,10 +83,15 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
 function splitsUnit(source: string, left: number, right: number, before: string, suffix: string): boolean {
   if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
   if (!/[\p{L}\p{M}°/⁄∕·⋅×*^]$/u.test(before)) return false
-  const insideToken = left === right && /^[\p{L}\p{M}\p{N}]/u.test(suffix)
-  const continuation = /^(?:[/⁄∕·⋅×*]\s*[\p{L}°(]|(?:\^|\*\*)\s*[({]?\s*[+±\p{Pd}−]?\s*\p{N}|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹])/u.test(suffix)
+  const next = normalizeCitationGlyphs(suffix)
+  const insideToken = left === right && /^[\p{L}\p{M}\p{N}]/u.test(next)
+  const continuation = /^(?:[/⁄∕·⋅×*]\s*[\p{L}°(]|(?:\^|\*\*)\s*[({]?\s*[+±\p{Pd}−]?\s*\p{N}|[⁺⁻]?\s*[⁰¹²³⁴⁵⁶⁷⁸⁹])/u.test(next)
   if (!insideToken && !continuation) return false
-  return /\p{N}\s*[°\p{L}][\p{L}\p{M}°/⁄∕·⋅×*^]*$/u.test(source.slice(Math.max(0, left - 96), left))
+  // OCR can split "m / s²" into several runs. Fold operator spacing
+  // in this bounded copy only, keeping offsets in the original text.
+  const unit = normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left))
+    .replace(/\s*([/⁄∕·⋅×*^])\s*/gu, '$1')
+  return /\p{N}\s*[°\p{L}][\p{L}\p{M}°/⁄∕·⋅×*^]*$/u.test(unit)
 }
 
 // A literal substring can reverse the meaning of a number. Check both

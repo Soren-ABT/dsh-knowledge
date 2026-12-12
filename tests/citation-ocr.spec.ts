@@ -133,6 +133,8 @@ describe('citation OCR boxes', () => {
     ['Limit ≤ . 50', '. 50'], ['Limit > , 25', ', 25'],
     ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
     ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
+    ['Acceleration 5 m / s²', 'Acceleration 5 m / s'], ['Acceleration 5 m/s²', 'Acceleration 5 m/s'],
+    ['5 kg · m / s²', '5 kg · m / s'], ['5 m ／ s ⁻ ²', '5 m ／ s'],
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
     ['Value 10²', 'Value 102'], ['Value 10₂', 'Value 102'], ['Value 10²', 'Value 10₂'],
     ['Scale 12 × 3', 'Scale 12 ÷ 3'], ['Scale 12 * 3', 'Scale 12 3'], ['Scale 12 ^ 3', 'Scale 12 3'],
