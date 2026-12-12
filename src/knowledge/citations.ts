@@ -75,7 +75,7 @@ export function citationLabel(title: string, page?: number): string {
  * Relative path of the raw route. Returns `undefined` for an invalid id so a
  * caller can never assemble a traversal-shaped URL.
  */
-export function originalSourcePath(documentId: string, pageIndex?: number, chunkId?: string): string | undefined {
+export function originalSourcePath(documentId: string, pageIndex?: number, chunkId?: string, processingRevision?: string): string | undefined {
   if (!isValidDocumentId(documentId)) return undefined
   const page = pageIndex !== undefined && Number.isSafeInteger(pageIndex) && pageIndex >= 0 && pageIndex <= MAX_CITATION_PAGE_INDEX
     ? `#page=${String(pageIndex + 1)}`
@@ -83,7 +83,9 @@ export function originalSourcePath(documentId: string, pageIndex?: number, chunk
   const chunk = chunkId !== undefined && /^[A-Za-z0-9_-]{1,160}$/.test(chunkId)
     ? `&chunk=${encodeURIComponent(chunkId)}`
     : ''
-  return `${ORIGINAL_SOURCE_ROUTE}/${encodeURIComponent(documentId)}/raw?inline=1${chunk}${page}`
+  if (processingRevision !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(processingRevision)) return undefined
+  const revision = processingRevision === undefined ? '' : `&processingRevision=${processingRevision}`
+  return `${ORIGINAL_SOURCE_ROUTE}/${encodeURIComponent(documentId)}/raw?inline=1${chunk}${revision}${page}`
 }
 
 /** Parse an origin, rejecting credentials, non-http(s) schemes, and path parts. */
@@ -111,10 +113,11 @@ export function originalSourceUrl(
   documentId: string,
   pageIndex?: number,
   chunkId?: string,
+  processingRevision?: string,
 ): string | undefined {
   if (origin === undefined) return undefined
   const base = sameOrigin(origin)
-  const path = originalSourcePath(documentId, pageIndex, chunkId)
+  const path = originalSourcePath(documentId, pageIndex, chunkId, processingRevision)
   if (base === undefined || path === undefined) return undefined
   return new URL(path, base).href
 }
@@ -123,6 +126,7 @@ export interface ParsedOriginalSourceUrl {
   readonly documentId: string
   /** Chunk id carried by `?chunk=` (the sidebar's highlighted passage). */
   readonly chunkId?: string
+  readonly processingRevision?: string
   /** Zero-based page index recovered from the one-based `#page` fragment. */
   readonly pageIndex?: number
 }
@@ -152,15 +156,18 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
   if (url.username !== '' || url.password !== '') return undefined
-  // `originalSourcePath` emits `inline=1` plus an optional `chunk=`; reject
+  // `originalSourcePath` emits `inline=1` plus optional chunk and revision fields, reject
   // every other parameter so the parser and builder stay exact inverses.
   if (url.searchParams.getAll('inline').length !== 1 || url.searchParams.get('inline') !== '1') return undefined
   for (const key of url.searchParams.keys()) {
-    if (key !== 'inline' && key !== 'chunk') return undefined
+    if (key !== 'inline' && key !== 'chunk' && key !== 'processingRevision') return undefined
   }
   const chunkParam = url.searchParams.get('chunk')
   if (chunkParam !== null && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkParam)) return undefined
   if (url.searchParams.getAll('chunk').length > 1) return undefined
+
+  const revisions = url.searchParams.getAll('processingRevision')
+  if (revisions.length > 1 || (revisions[0] !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(revisions[0]))) return undefined
 
   const segments = url.pathname.split('/')
   if (segments.length !== 5 || segments[0] !== '' || segments[1] !== 'knowledge'
@@ -176,13 +183,17 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
   if (documentId.includes('/') || documentId.includes('\\') || documentId.includes('\0')) return undefined
   if (!isValidDocumentId(documentId)) return undefined
 
-  const chunkId = chunkParam ?? undefined
-  if (url.hash === '') return { documentId, ...(chunkId !== undefined ? { chunkId } : {}) }
+  const target = {
+    documentId,
+    ...(chunkParam !== null ? { chunkId: chunkParam } : {}),
+    ...(revisions[0] !== undefined ? { processingRevision: revisions[0] } : {}),
+  }
+  if (url.hash === '') return target
   const pageIndex = citationFragmentIndex(url.hash)
   if (pageIndex === undefined) {
-    return chunkId && url.hash.startsWith('#page=') ? { documentId, chunkId } : undefined
+    return chunkParam && url.hash.startsWith('#page=') ? target : undefined
   }
-  return { documentId, ...(chunkId !== undefined ? { chunkId } : {}), pageIndex }
+  return { ...target, pageIndex }
 }
 
 /** Every source span the model can see for a hit, in reading order. */
@@ -230,8 +241,10 @@ export function originalCitationFor(
   if (document === undefined) return undefined
   if (document.sourceType !== 'file' || document.rawFilePath === undefined) return undefined
   if (origin === undefined) return undefined
-  const pageIndex = isPdf(document) ? citationPageIndex(hit, document.processing?.revision) : undefined
-  const href = originalSourceUrl(origin, document.id, pageIndex, hit.chunkId)
+  const revision = document.processing?.revision
+  if (hit.docId !== document.id || (hit.processingRevision !== undefined && hit.processingRevision !== revision)) return undefined
+  const pageIndex = isPdf(document) ? citationPageIndex(hit, revision) : undefined
+  const href = originalSourceUrl(origin, document.id, pageIndex, hit.chunkId, revision)
   if (href === undefined) return undefined
   const title = document.fileName ?? document.title
   if (isPdf(document)) {

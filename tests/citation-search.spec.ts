@@ -12,8 +12,9 @@ import { join } from 'node:path'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
+import type { Store } from '../src/knowledge/store.js'
 import type { Config } from '../src/knowledge/config.js'
-import { renderKnowledgeSearchResult } from '../src/tool-knowledge/render.js'
+import { citationOf, renderKnowledgeSearchResult } from '../src/tool-knowledge/render.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
@@ -115,7 +116,7 @@ describe('search citation -> original raw route', () => {
     const hit = result.hits[0]!
     const citation = knowledge.citationFor(hit)
     expect(citation).toBeDefined()
-    expect(citation!.href).toBe(`${origin}/knowledge/documents/${doc.id}/raw?inline=1&chunk=${hit.chunkId}#page=1`)
+    expect(citation!.href).toBe(`${origin}/knowledge/documents/${doc.id}/raw?inline=1&chunk=${hit.chunkId}&processingRevision=${hit.processingRevision}#page=1`)
     expect(citation!.label).toBe('scan.pdf, p. 1')
 
     const rendered = renderKnowledgeSearchResult(result, () => 'scans', candidate => knowledge.citationFor(candidate))
@@ -125,6 +126,18 @@ describe('search citation -> original raw route', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toBe('application/pdf')
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+
+    const companion = new URL(citation!.href)
+    companion.searchParams.delete('chunk')
+    expect(citationOf(hit, citation)).toContain(`[↗ original](${companion.href})`)
+    const store = (knowledge as unknown as { store: Store }).store
+    const current = store.getDocument(doc.id)!
+    await store.putDocument({ ...current, processing: { ...current.processing!, revision: 'replacement' } })
+    for (const link of [citation!.href, companion.href]) {
+      const stale = await fetch(link)
+      expect(stale.status).toBe(409)
+      await stale.arrayBuffer()
+    }
   })
 
   it('marks text documents without an uploaded original as source unavailable', async () => {

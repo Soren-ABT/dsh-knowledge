@@ -114,6 +114,9 @@ describe('original-source citation paths', () => {
       `${path}?inline=1#page=x`,
       `${path}?inline=1#page=2&zoom=1`,
       `${path}?inline=1#section`,
+      `${path}?inline=1&processingRevision=`,
+      `${path}?inline=1&processingRevision=one&processingRevision=two`,
+      `${path}?inline=1&processingRevision=a/b`,
       `${path}?inline=1&chunk=`,
       `${path}?inline=1&chunk=a/b`,
       `${path}?inline=1&chunk=one&chunk=two`,
@@ -156,13 +159,17 @@ describe('original-source citation paths', () => {
   it('builds a citation only for an existing file document with raw bytes', () => {
     const citation = originalCitationFor(hit({ sourceSpans: [span(2)], processingRevision: 'rev-1' }), pdfDocument(), ORIGIN)
     expect(citation).toEqual({
-      href: `${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1#page=3`,
+      href: `${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1#page=3`,
       label: 'scan.pdf, p. 3',
       page: 3,
     })
+    expect(parseOriginalSourceUrl(citation!.href, ORIGIN)).toEqual({
+      documentId: DOC_ID, chunkId: 'chunk-1', processingRevision: 'rev-1', pageIndex: 2,
+    })
+    expect(originalCitationFor(hit({ processingRevision: 'rev-old' }), pdfDocument(), ORIGIN)).toBeUndefined()
     const noPage = originalCitationFor(hit({ sourceSpans: [], processingRevision: 'rev-1' }), pdfDocument(), ORIGIN)
     expect(noPage).toEqual({
-      href: `${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1`,
+      href: `${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1`,
       label: 'scan.pdf',
     })
     // A non-PDF never receives a page fragment even when spans carry one.
@@ -171,7 +178,7 @@ describe('original-source citation paths', () => {
       pdfDocument({ fileName: 'notes.txt', mimeType: 'text/plain' }),
       ORIGIN,
     )
-    expect(text?.href).toBe(`${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1`)
+    expect(text?.href).toBe(`${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1`)
     for (const document of [
       undefined,
       pdfDocument({ sourceType: 'text', rawFilePath: undefined }),
@@ -200,7 +207,7 @@ describe('original-source citation paths', () => {
     expect(rendered).not.toContain('\n> forged')
     expect(rendered.split('\n').filter(line => line.startsWith('> — '))).toHaveLength(1)
     expect(rendered).not.toContain('](javascript:')
-    expect(rendered).toContain(`${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1`)
+    expect(rendered).toContain(`${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1`)
     // The secondary link always drops the chunk highlight but keeps the page.
     expect(rendered).toContain('[↗ original]')
     expect(rendered).not.toContain('chunk=chunk-1#page=3) [↗ original]')
@@ -215,7 +222,7 @@ describe('original-source citation paths', () => {
       value, () => 'manual', candidate => originalCitationFor(candidate, pdfDocument(), ORIGIN),
     )
     expect(rendered).toContain('Cite the source link under a result when quoting it.')
-    expect(rendered).toContain(`source: [scan.pdf, p. 3](${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1#page=3)`)
+    expect(rendered).toContain(`source: [scan.pdf, p. 3](${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1#page=3)`)
 
     const unavailable = renderKnowledgeSearchResult(value, () => 'manual', () => undefined)
     expect(unavailable).toContain('[source unavailable]')

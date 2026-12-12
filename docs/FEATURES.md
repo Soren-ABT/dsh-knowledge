@@ -1324,8 +1324,11 @@ only bases that request an acknowledgement carry a marker.
 - and the listener origin is available.
 
 The href is absolute: `<origin>/knowledge/documents/<id>/raw?inline=1` plus
-`&chunk=<chunkId>` when the chunk id matches `[A-Za-z0-9_-]{1,160}`, plus
-`#page=N` for PDFs.
+`&chunk=<chunkId>` when the chunk ID matches `[A-Za-z0-9_-]{1,160}`,
+`&processingRevision=<revision>` when available, and `#page=N` for PDFs.
+The companion original link omits the chunk and keeps the revision. If the
+source has since been reprocessed, both saved links return HTTP 409.
+Run the search again to cite the current version.
 
 The label is the file name (or title), sanitized to one line, brackets and
 backticks removed, capped at 160 characters, with `, p. N` for a page.
@@ -1346,8 +1349,8 @@ link.
 - and at least one visible source span (hit spans or context-window spans) has
   the current revision and a non-negative integer `pageIndex`.
 
-The fragment is one-based (`pageIndex + 1`). When the revision is stale or no
-span carries a page, the link has no fragment and opens the original file
+The fragment is one-based (`pageIndex + 1`). A stale hit produces no link.
+When no current span carries a page, the link opens the original file
 without page targeting. Non-PDF files never get a fragment.
 
 ### 5.3 Raw original route
