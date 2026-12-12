@@ -3584,9 +3584,9 @@ export class KnowledgeService extends Service {
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, ...stamp,
           updatedAt, sharePointContentUpdatedAt: existing?.sourceHash === sourceHash ? previousContentTime : updatedAt,
         }, next => this.publishGeneration(store, next, chunks, { expectedUpdatedAt: marker.updatedAt }))
+        if (marker.rawFilePath) await store.raw?.delete(marker.rawFilePath).catch(() => {})
+        await this.touchBase(input.baseId)
       })
-      if (marker.rawFilePath) await store.raw?.delete(marker.rawFilePath).catch(() => {})
-      await this.touchBase(input.baseId)
       return { documentId, action: placeholder ? 'created' : 'updated' }
     } catch (error) {
       const current = store.getDocument(documentId)
@@ -5654,7 +5654,6 @@ export class KnowledgeService extends Service {
       if (bound.relocatingSource) {
         const outcome = await this.syncDirectorySource(bound, canonical, 'rebound', [], undefined, bound.directorySyncUserId ?? bound.importedBy)
         if (outcome.status === 'partial') {
-          await this.touchBase(baseId)
           throw new Error(`Source path saved. Partial scan of ${canonical} found ${outcome.failed} unresolved items. `
             + `Created ${outcome.created}, updated ${outcome.updated}, deleted ${outcome.deleted}. Check the folder and retry the scan.`)
         }
@@ -5672,7 +5671,6 @@ export class KnowledgeService extends Service {
       // Publication changes the bytes, source ACL identity and chunks together.
       await this.syncDirectoryFile(source, canonical, { manualBinding: true })
     }
-    await this.touchBase(baseId)
     return { set: 1 }
   }
 
@@ -6282,31 +6280,31 @@ export class KnowledgeService extends Service {
         grant?.validate()
         this.validateRebuiltContent(document, next)
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate(); validateQuota?.() } })
-      }, grant?.current)
-      candidateCommitted = true
-      this.deferredDocuments.delete(id)
-      if (quota) this.quotaLedgerOf(quota).baseline.delete(id)
-      if (quota !== undefined && quotaCredit > 0) {
-        // A smaller rebuild frees bytes. Apply the credit only after the commit
-        // is authoritative; a failed credit merely over-charges until the next
-        // reseed and must never turn a successful rebuild into an error.
-        try {
-          await this.creditStorageQuota(quota, quotaCredit)
-        } catch (error) {
-          this.ctx.logger.warn(`knowledge: storage credit after rebuild failed: ${error instanceof Error ? error.message : String(error)}`)
+        candidateCommitted = true
+        this.deferredDocuments.delete(id)
+        if (quota) this.quotaLedgerOf(quota).baseline.delete(id)
+        if (quota !== undefined && quotaCredit > 0) {
+          // A smaller rebuild frees bytes. Apply the credit only after the commit
+          // is authoritative; a failed credit merely over-charges until the next
+          // reseed and must never turn a successful rebuild into an error.
+          try {
+            await this.creditStorageQuota(quota, quotaCredit)
+          } catch (error) {
+            this.ctx.logger.warn(`knowledge: storage credit after rebuild failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
         }
-      }
 
-      if (rebuilt.previousRawFilePath !== undefined && rebuilt.previousRawFilePath !== rebuilt.rawFilePath) {
-        try {
-          await store.raw?.delete(rebuilt.previousRawFilePath)
-        } catch (error) {
-          // The new document already points at the committed candidate. Leave
-          // an undeleted predecessor for startup orphan reconciliation.
-          this.ctx.logger.warn(`knowledge: failed to remove superseded raw source ${rebuilt.previousRawFilePath}: ${error instanceof Error ? error.message : String(error)}`)
+        if (rebuilt.previousRawFilePath !== undefined && rebuilt.previousRawFilePath !== rebuilt.rawFilePath) {
+          try {
+            await store.raw?.delete(rebuilt.previousRawFilePath)
+          } catch (error) {
+            // The new document already points at the committed candidate. Leave
+            // an undeleted predecessor for startup orphan reconciliation.
+            this.ctx.logger.warn(`knowledge: failed to remove superseded raw source ${rebuilt.previousRawFilePath}: ${error instanceof Error ? error.message : String(error)}`)
+          }
         }
-      }
-      await this.touchBase(document.baseId)
+        await this.touchBase(document.baseId)
+      }, grant?.current)
       return next
     } catch (error) {
       // A rejected optimistic write must not consume the next retry's quota.
@@ -6832,6 +6830,7 @@ export class KnowledgeService extends Service {
       const next = { ...current, sourcePath, directoryIdentity, updatedAt: nextPublicationTime(current.updatedAt),
         ...(current.sourcePath ? { relocatingSource: true, relocationRoots: [...roots] } : {}) }
       await this.requireStore().putDocument(next)
+      if (rebind && !next.relocatingSource) await this.touchBase(document.baseId)
       return next
     })
   }
@@ -7404,6 +7403,7 @@ export class KnowledgeService extends Service {
           const live = store.getDocument(document.id)
           if (live && live.rawFilePath === document.rawFilePath && live.updatedAt === document.updatedAt) {
             await store.putDocument({ ...live, fileSize: info.fileSize, fileMtime: info.fileMtime })
+            if (manualBinding) await this.touchBase(document.baseId)
           }
         })
       }
@@ -10422,6 +10422,7 @@ export class KnowledgeService extends Service {
           }
           await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.(); validateQuota?.() } })
           if (input.quota && publicationCharge < 0) await this.creditStorageQuota(input.quota, -publicationCharge)
+          await this.touchBase(input.baseId)
           return next
         }, () => {
           if (input.current && !input.current()) return false
@@ -10437,7 +10438,6 @@ export class KnowledgeService extends Service {
         }
         throw error
       }
-      await this.touchBase(input.baseId)
       return document
     } catch (error) {
       if (signal.reason === userCancellation) await this.settleCancellation(half)
@@ -10916,7 +10916,6 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Bump the base's updatedAt so the data view's "更新于" stays meaningful. */
   /** Activity timestamps follow durable writes. A stale list timestamp must
    * never turn a published generation into a failed or deleted document. */
   private async touchBase(baseId: string): Promise<void> {

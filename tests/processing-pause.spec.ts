@@ -232,6 +232,35 @@ describe('processing pause (service)', () => {
     await service.resumeAllProcessing()
   })
 
+  it.each(['import', 'reindex'])('includes the %s library timestamp in the pause drain', async operation => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'pending timestamp' })
+    const add = () => service.addTextDocument({ baseId: base.id, title: 'article', content: 'test document' })
+    const prior = operation === 'reindex' ? await add() : undefined
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const patch = store.patchBase.bind(store)
+    const queued = latch(), release = latch()
+    const spy = vi.spyOn(store, 'patchBase').mockImplementationOnce(async (...args) => {
+      queued.resolve()
+      await release.promise
+      return patch(...args)
+    })
+    const pending = prior ? service.reindexDocument(prior.id) : add()
+    await queued.promise
+    const pause = service.pauseAllProcessing()
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      expect(service.processingStatus().phase).toBe('draining')
+    } finally {
+      release.resolve()
+      await pause
+      spy.mockRestore()
+    }
+    expect(service.processingStatus().phase).toBe('released')
+    await service.resumeAllProcessing()
+    await pending
+  })
+
   it.each(['unchanged', 'failed'])('drains a pending %s scan record before releasing pause', async status => {
     const service = await mountService()
     const base = await service.createBase({ name: 'scan history' })
