@@ -80,7 +80,17 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
     const calls = assembled.blocks().filter(b => b.type === 'tool-call')
     const call = calls[0]
     if (!call || calls.length !== 1 || !tools.some(tool => tool.name === call.name) || call.arguments.length > 48_000) return
-    try { return { name: call.name, args: JSON.parse(call.arguments) as unknown } } catch { return }
+    let args: unknown
+    try { args = JSON.parse(call.arguments) } catch { return }
+    // A proposed answer is optional. Don't retry an entire local investigation
+    // just to add citations to a draft the foreground chat will write anyway.
+    // Keep all findings and gaps for normal validation, including bad handles.
+    if (local && call.name === 'finish_research' && args && typeof args === 'object' &&
+        'answer' in args && typeof args.answer === 'string' && !/\bS\d+\b/i.test(args.answer)) {
+      const { answer: _, ...evidence } = args
+      args = evidence
+    }
+    return { name: call.name, args }
   }
 }
 

@@ -2247,8 +2247,9 @@ can run at once per tool registration. The model can request up to two
 extra searches alongside a follow-up and can read up to two passages either
 side of a source per action. The last decision is reserved for synthesis.
 
-The local LFM3 shortcut passes the original question and library scope on
-a follow-up. Local research decisions allow up to 8,192 output tokens.
+The local LFM3 adapter passes the original question and library scope on
+a follow-up. If its optional draft summary has no source handles, chat
+receives the checked evidence and gaps without that draft. Local research decisions allow up to 8,192 output tokens.
 If a decision reaches the limit, the tool discards the incomplete result
 and can use one remaining decision to retry with thinking off. This keeps
 the existing time limit and leaves the final chat response settings intact.

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Local research omits an uncited draft and sends verified findings to chat for the final answer. Quotation checks still apply.
+
 - Local chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.
 - Chat asks for one credit before starting deep research. Cancel continues the original question with ordinary search. Only completed runs count.
 

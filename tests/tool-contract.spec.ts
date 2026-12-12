@@ -330,6 +330,20 @@ describe('model-facing knowledge tool contracts', () => {
     } finally { spy.mockRestore() }
   })
 
+  it('drops only the optional uncited LFM3 draft and preserves all evidence for validation', async () => {
+    const turn = { question: 'test', plan: ['check'], history: [], evidence: [], remaining: 1 }
+    const evidence = { findings: [{ claim: 'claim', quote: 'quote', source: 'S1' }], gaps: ['missing fact'] }
+    for (const [provider, answer] of [['knowledge-local', 'Uncited'], ['knowledge-local', 'Wrong [S9]'], ['other', 'Uncited']] as const) {
+      const args = { ...evidence, answer }
+      const decide = modelDecisions({ async *stream() {
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('finish'),
+          name: 'finish_research', arguments: JSON.stringify(args) } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      } }, { provider, model: 'selected' })
+      expect((await decide(turn, signal))?.args).toEqual(provider === 'knowledge-local' && answer === 'Uncited' ? evidence : args)
+    }
+  })
+
   it('bounds local research recovery after a truncated tool call and keeps another model unchanged', async () => {
     const { knowledge, primaryBase } = harness
     const attempts: Array<[number, boolean]> = []
