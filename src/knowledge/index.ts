@@ -6374,19 +6374,19 @@ export class KnowledgeService extends Service {
     rebuildTree = false,
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
-    // A manual tree import and the scheduled resync share this entry point.
-    // Seed one actual-storage reservation per pass; an existing guard from a
-    // flat directory job is reused so the whole job has one running total.
-    // A folder created in the panel can be bound later with no importer.
-    // New children must use the same storage ceiling as updated children.
-    const payer = importedBy || root.directorySyncUserId || root.importedBy
-      || this.requireStore().getBase(root.baseId)?.config?.ownerId || 'public'
-    const jobQuota = quota ?? await this.beginStorageQuota(payer)
     const record = (run: DirectorySyncRun): Promise<void> => this.withBaseWriteLock(root.baseId, async () => {
       const current = this.requireStore().getDocument(root.id)
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
     })
     try {
+      // A manual tree import and the scheduled resync share this entry point.
+      // Seed one actual-storage reservation per pass; an existing guard from a
+      // flat directory job is reused so the whole job has one running total.
+      // A folder created in the panel can be bound later with no importer.
+      // New children must use the same storage ceiling as updated children.
+      const payer = importedBy || root.directorySyncUserId || root.importedBy
+        || this.requireStore().getBase(root.baseId)?.config?.ownerId || 'public'
+      const jobQuota = quota ?? await this.beginStorageQuota(payer)
       const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, rebuildTree)
       const { items: _items, sourceId: _sourceId, unprocessed: _unstarted, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')

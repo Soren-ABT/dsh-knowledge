@@ -426,6 +426,33 @@ describe('storage estimate', () => {
     expect(service.listDocuments(base.id)).toHaveLength(1)
   }, 30_000)
 
+  it('persists the failed rescan ID when initial quota measurement fails and allows a fresh run', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-rescan-quota-'))
+    dirs.push(dir)
+    await writeFile(join(dir, 'source.txt'), 'Original file for a rescan')
+    const base = await service.createBase({ name: 'rescan' })
+    const source = (await service.importFromPath(base.id, dir, 'dave')).sourceId!
+    const internals = service as unknown as {
+      storageQuotaLedgers: Map<string, unknown>
+      rawBytesOf(path?: string): Promise<number | undefined>
+    }
+    // Simulate a cold ledger on the first scan after service restart.
+    internals.storageQuotaLedgers.delete('dave')
+    const measure = vi.spyOn(internals, 'rawBytesOf').mockRejectedValueOnce(new Error('measurement failed'))
+    try {
+      expect(service.startDirectoryRescan(source, 'failed-run').active?.runId).toBe('failed-run')
+      await vi.waitFor(() => expect(service.getDirectoryRescan(source).active).toBeUndefined())
+      expect(service.getDocument(source).lastDirectorySync).toMatchObject({
+        runId: 'failed-run', status: 'failed', failed: 1, error: expect.stringContaining('measurement failed'),
+      })
+      expect(service.startDirectoryRescan(source, 'failed-run').active).toBeUndefined()
+      expect(service.startDirectoryRescan(source, 'new-run').active?.runId).toBe('new-run')
+      await vi.waitFor(() => expect(service.getDirectoryRescan(source).active).toBeUndefined())
+      expect(service.getDirectoryRescan(source).last).toMatchObject({ runId: 'new-run', failed: 0 })
+    } finally { measure.mockRestore() }
+  })
+
   it('rejects a changed compressed DOCX whose storage delta exceeds the limit', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-changed-docx-'))
