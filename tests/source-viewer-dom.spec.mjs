@@ -437,20 +437,27 @@ describe('continuous source viewer', () => {
 
   it.each([524, 300])('restores the reading page after a transcript round trip at width %i', async nextWidth => {
     let width = 524
-    const { window, doc, close } = browser(url => url.pathname.endsWith('/text-window')
-      ? { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'r1' }
-      : { kind: 'pdf', page: 1, pageCount: 50, width: 500, height: 500, revision: 'r1',
-        imageUrl: 'page-image', boxes: [{ x: .1, y: .5, w: .2, h: .02 }] }, () => width)
+    let transcript
+    const { window, doc, close } = browser(url => {
+      if (url.pathname.endsWith('/text-window')) {
+        transcript = url.searchParams
+        return { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'r1' }
+      }
+      return { kind: 'pdf', publication: 'p1', page: 1, pageCount: 50, width: 500, height: 500, revision: 'r1',
+        imageUrl: 'page-image', boxes: [{ x: .1, y: .5, w: .2, h: .02 }] }
+    }, () => width)
     const button = label => [...doc.querySelectorAll('button')].find(node => node.textContent === label)
     const panel = () => doc.querySelector('.kb-original-scroll')
     try {
-      window.show()
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&quote=test&quoteHint=hint&processingRevision=rev#page=2')
       await vi.waitFor(() => expect(panel()?.scrollTop).toBeGreaterThan(0))
       panel().scrollTop = 9800
       panel().dispatchEvent(new window.Event('scroll'))
       await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 20 of 50'))
+      expect(doc.querySelector('a[data-knowledge-source-external]').hash).toBe('#page=20')
       button('Extracted text').click()
-      await vi.waitFor(() => expect(button('Back to original')).toBeTruthy())
+      await vi.waitFor(() => expect(transcript).toBeTruthy())
+      expect(Object.fromEntries(transcript)).toEqual({ page: '19', processingRevision: 'rev', revision: 'r1' })
       width = nextWidth
       button('Back to original').click()
       await vi.waitFor(() => expect(panel()?.scrollTop).toBeGreaterThan(4500))
