@@ -836,6 +836,8 @@ describe('directory import resume', () => {
     const second = await mountService()
     await waitFor(() => second.service.listDocuments(base.id).filter(doc => doc.sourceType === 'file').length === 2)
     await waitFor(async () => !(await pendingRecords()).includes(`${jobId}.json`))
+    await waitFor(() => second.service.notifications('public').some(n => n.title === 'Import finished · tree'))
+    expect(second.service.notifications('public').filter(n => n.title === 'Import finished · tree')).toHaveLength(1)
     const documents = second.service.listDocuments(base.id)
     expect(documents.filter(doc => doc.sourceType === 'file').map(doc => doc.title).sort()).toEqual(['a.md', 'b.md'])
     expect(documents.filter(doc => doc.sourceType === 'directory')).toHaveLength(1)

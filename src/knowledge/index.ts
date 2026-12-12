@@ -1703,7 +1703,7 @@ export class KnowledgeService extends Service {
       }
       return
     }
-    const treeJob: BackgroundJob = { baseId: record.baseId, kind: 'directory', startedAt: record.startedAt,
+    const treeJob: BackgroundJob = { baseId: record.baseId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt,
       done: false, cancelled: false, current: '', total: 1, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
@@ -1726,6 +1726,7 @@ export class KnowledgeService extends Service {
       if (treeJob.explicitCancel) return
       treeJob.retainResumeRecord = true
       treeJob.partial = true
+      treeJob.errors.push({ file: '.', error: 'Directory recovery stopped before completion.' })
       if (this.store?.getBase(record.baseId) === undefined) {
         await this.forgetResumeJob(record.jobId)
         return
@@ -1734,6 +1735,7 @@ export class KnowledgeService extends Service {
       this.ctx.logger.warn(`knowledge: could not resume the interrupted tree import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
     } finally {
       treeJob.done = true
+      this.notifyJobCompletion(treeJob)
     }
   }
 
