@@ -402,6 +402,7 @@ export type KnowledgeKey =
   | 'kbInvocation'
   | 'kbOn'
   | 'kbOff'
+  | 'kbNoVisibleSelection'
   | 'kbAll'
   | 'kbScopeHint'
   | 'dragResize'
@@ -917,6 +918,7 @@ export const zh: Record<KnowledgeKey, string> = {
   kbInvocation: '知识库调用',
   kbOn: '开',
   kbOff: '关',
+  kbNoVisibleSelection: '已选知识库不可用',
   kbAll: '全部',
   kbScopeHint: '留空 = 全部库可用',
   dragResize: '拖动调整宽度',
@@ -1413,6 +1415,7 @@ export const en: Record<KnowledgeKey, string> = {
   kbInvocation: 'Knowledge base',
   kbOn: 'on',
   kbOff: 'off',
+  kbNoVisibleSelection: 'Selected bases unavailable',
   kbAll: 'All',
   kbScopeHint: 'Empty = all bases',
   dragResize: 'Drag to resize',

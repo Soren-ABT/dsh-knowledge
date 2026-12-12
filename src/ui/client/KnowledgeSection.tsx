@@ -385,7 +385,7 @@ function KnowledgeWorkspace(props: {
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
   const [globalConfig, setGlobalConfig] = useState<KnowledgeConfigView | null>(null)
-  const [toggle, setToggle] = useState<{ enabled: boolean; enabledBaseIds: string[] } | null>(null)
+  const [toggle, setToggle] = useState<Awaited<ReturnType<KnowledgeApi['getKnowledgeToggle']>> | null>(null)
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [hits, setHits] = useState<SearchHit[]>([])
@@ -1771,9 +1771,10 @@ function KnowledgeWorkspace(props: {
             <KnowledgeToggle
               enabled={toggle.enabled}
               enabledBaseIds={toggle.enabledBaseIds}
+              hasSelection={toggle.hasSelection}
               bases={bases}
               t={t}
-              onChange={(enabled, ids) => void updateToggle({ enabled, enabledBaseIds: ids })}
+              onChange={patch => void run(() => updateToggle(patch))}
             />
           )}
           <button style={style.closeButton} onClick={onClose} title={t('close')} aria-label={t('close')}>✕</button>
@@ -2890,9 +2891,10 @@ function StatChip(props: { value: string | number; label: string; title?: string
 function KnowledgeToggle(props: {
   enabled: boolean
   enabledBaseIds: string[]
+  hasSelection: boolean
   bases: BaseSummary[]
   t: Translate
-  onChange: (enabled: boolean, ids: string[]) => void
+  onChange: (patch: { enabled?: boolean; enabledBaseIds?: string[] }) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -2907,9 +2909,12 @@ function KnowledgeToggle(props: {
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
 
+  // A saved scope may contain only deleted or inaccessible bases. Only
+  // the explicit All action may clear the saved IDs.
+  const allChecked = !props.hasSelection && props.enabledBaseIds.length === 0
   const toggleBase = (id: string): void => {
     let ids: string[]
-    if (props.enabledBaseIds.length === 0) {
+    if (allChecked) {
       ids = props.bases.map(b => b.id).filter(x => x !== id)
     } else if (props.enabledBaseIds.includes(id)) {
       ids = props.enabledBaseIds.filter(x => x !== id)
@@ -2918,18 +2923,17 @@ function KnowledgeToggle(props: {
     }
     // An empty scope means all bases. Deselecting the last one must disable
     // invocation, otherwise a narrower scope silently expands to the library.
-    props.onChange(props.enabled && ids.length > 0, ids.length ? ids : [id])
+    props.onChange(ids.length ? { enabledBaseIds: ids } : { enabled: false, enabledBaseIds: [id] })
     if (ids.length === 0) setOpen(false)
   }
 
-  const allChecked = props.enabledBaseIds.length === 0
   const baseChecked = (id: string): boolean => allChecked || props.enabledBaseIds.includes(id)
 
   return (
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
       <button
         className="kb-row"
-        onClick={() => props.onChange(!props.enabled, props.enabledBaseIds)}
+        onClick={() => props.onChange({ enabled: !props.enabled })}
         title={props.enabled ? props.t('kbOff') : props.t('kbOn')}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 600,
@@ -2951,7 +2955,7 @@ function KnowledgeToggle(props: {
             padding: '3px 8px', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap',
           }}
         >
-          {allChecked ? props.t('kbAll') : `${props.enabledBaseIds.length} ${props.t('kbInvocation')}`} ▾
+          {allChecked ? props.t('kbAll') : !props.enabledBaseIds.length ? props.t('kbNoVisibleSelection') : `${props.enabledBaseIds.length} ${props.t('kbInvocation')}`} ▾
         </button>
       )}
       {open && (
@@ -2963,7 +2967,7 @@ function KnowledgeToggle(props: {
           <div style={{ fontSize: 11, color: C.muted, padding: '4px 8px' }}>{props.t('kbScopeHint')}</div>
           <label className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
             <input type="checkbox" checked={allChecked} onChange={() => {
-              props.onChange(!allChecked, [])
+              props.onChange(allChecked ? { enabled: false } : { enabledBaseIds: [] })
               if (allChecked) setOpen(false)
             }} />
             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{props.t('kbAll')}</span>

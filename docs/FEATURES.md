@@ -1829,7 +1829,7 @@ never as filesystem paths.
 | `PUT /knowledge/config` | `settings` | `ConfigOverrides` fields | Resolved config after save. May start an in-place embedding backfill. Rejects base/model changes that would invalidate vectors. |
 | `GET /knowledge/setup-status` | `read` | none | `{ready, canStart, steps[]}`. Only users with settings permission see the setup action (`canStart`). Each step has `id`, `label`, `state` (`ready`, `downloading`, `error`, `pending`), `progress`, `detail` and optional `optional`. Detailed diagnostic text requires model or settings permission. |
 | `POST /knowledge/setup-ensure` | `settings` | none | `{started: string[], ready: boolean}`. Starts configured local embedding/reranker downloads and the managed OCR install; long downloads continue in the background. |
-| `GET /knowledge/knowledge-toggle` | `read` | none | `{enabled, enabledBaseIds}`. |
+| `GET /knowledge/knowledge-toggle` | `read` | none | `{enabled, enabledBaseIds, hasSelection}`. In AD the IDs are filtered to visible bases. A saved selection can have no visible IDs. |
 | `PUT /knowledge/knowledge-toggle` | `settings` | `{enabled?, enabledBaseIds?}` | Same shape; ids are deduplicated. |
 | `GET /knowledge/stats` | `read`; AD non-settings get 403 | none | Global `BaseStats`. |
 | `GET /knowledge/usage` | `settings` | none | `{users[], totals}`; per-user searches, tokens, totalMs, avgMs, lastAt, storageBytes, bases, documents, chunks, disabled, optional storageLimitBytes. |
@@ -2317,10 +2317,12 @@ The header toggle has two controls:
 
 Selection semantics:
 
-- An empty `enabledBaseIds` means "all".
-- Unchecking one base while "all" is active writes every other base id.
-- Unchecking the last remaining base writes `[]`, which means "all" again.
-  The UI cannot express "no bases".
+- `hasSelection: false` means all eligible bases. In AD an empty visible list
+  with `hasSelection: true` means no selected base is available to this caller.
+- Switching invocation off or on preserves the saved selection.
+- Unchecking one base while all are active selects the remaining visible bases.
+- Unchecking the last selected base disables invocation and preserves that ID.
+  To explicitly select all eligible bases, send `enabledBaseIds: []`.
 
 The toggle writes `PUT /knowledge-toggle` and updates local state from the
 response.

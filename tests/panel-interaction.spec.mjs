@@ -533,6 +533,19 @@ describe('desktop knowledge panel (#83)', () => {
     ]))
   })
 
+  it('keeps an unavailable selection when switching invocation off and back on', async () => {
+    const save = vi.fn(async patch => ({ hasSelection: true, enabledBaseIds: [], ...patch }))
+    page.window.panelApi.setKnowledgeToggle = save
+    const power = key => [...doc.querySelectorAll('button')].find(button => button.textContent.includes('kbInvocation ' + key))
+    await vi.waitFor(() => expect(power('kbOn')).toBeTruthy())
+    power('kbOn').click()
+    await vi.waitFor(() => expect(power('kbOff')).toBeTruthy())
+    power('kbOff').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('kbNoVisibleSelection'))
+    expect(save.mock.calls).toEqual([[{ enabled: false }], [{ enabled: true }]])
+    expect(doc.body.textContent).not.toContain('kbAll ▾')
+  })
+
   it('turns invocation off instead of expanding to all bases when the last base is unchecked', async () => {
     const save = vi.fn(async patch => patch)
     page.window.panelApi.setKnowledgeToggle = save

@@ -686,7 +686,7 @@ async function route(
       const ids = service.getEnabledBaseIds()
       const enabledBaseIds = authModeOf(service) !== 'ad' ? ids : (await Promise.all(ids.map(async id =>
         await canAccessBase(service, user, id, disconnect) ? id : undefined))).filter(id => id !== undefined)
-      return { enabled: service.isEnabled(), enabledBaseIds }
+      return { enabled: service.isEnabled(), enabledBaseIds, hasSelection: ids.length > 0 }
     }
     if (method === 'GET') return visibleSettings()
     if (method === 'PUT') {

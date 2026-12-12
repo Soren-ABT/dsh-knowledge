@@ -1163,6 +1163,21 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
   })
 
+  it('preserves an unavailable invocation selection across AD power changes', async () => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    await service.setInvocationSettings({ enabled: true, enabledBaseIds: ['deleted-base'] })
+    for (const enabled of [true, false, true]) {
+      const response = enabled === service.isEnabled()
+        ? await call(root, 'GET', '/knowledge-toggle', { cookie })
+        : await call(root, 'PUT', '/knowledge-toggle', { cookie, body: { enabled } })
+      expect(response.body).toMatchObject({ value: { enabled, hasSelection: true, enabledBaseIds: [] } })
+      expect(service.resolveInvocationScope().enabled).toEqual([])
+    }
+    await call(root, 'PUT', '/knowledge-toggle', { cookie, body: { enabledBaseIds: [] } })
+    expect(service.resolveInvocationScope().enabled.some(base => base.id === engineeringBaseId)).toBe(true)
+  })
+
   it('requires sync on AD source changes and records the initiating administrator', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-ad-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
