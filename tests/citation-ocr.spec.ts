@@ -153,6 +153,13 @@ describe('citation OCR boxes', () => {
     expect(match('−500', '-', '500')).toHaveLength(1)
     expect(match('-500', '−500')).toHaveLength(1)
     expect(match('500', '500.01')).toEqual([])
+    expect(match('500', '500', '.', '01')).toEqual([])
+    expect(match('500', '500', '%')).toEqual([])
+    expect(match('500', '$', '500')).toEqual([])
+    expect(match('500.01', '500', '.', '01')[0]!.w).toBeCloseTo(360 / 700)
+    expect(match('500%', '500', '%')).toHaveLength(1)
+    expect(match('-$500', '-', '$', '500')).toHaveLength(1)
+    expect(match('1,500', '1,', '500')).toHaveLength(1)
   })
 
   it('declines highlights when the TSV word limit cuts off an additional occurrence', () => {

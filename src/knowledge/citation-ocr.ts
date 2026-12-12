@@ -232,25 +232,53 @@ function characterBoxes(page: OcrPage): TokenBox[] {
   return boxes
 }
 
-// Exact evidence keeps each number intact, including its sign, decimal
-// separators and percent suffix. Tesseract can give a sign its own box.
+// Match exact amounts across Tesseract word boundaries, never line breaks.
+// Normalize each word before recording offsets since NFKC can change length.
+function normalizeExact(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/−/gu, '-')
+}
+
+function* exactSpans(normalized: string, characters: boolean) {
+  const pattern = /(?:[+±-][ \t]*)?(?:\p{Sc}[ \t]*)?\p{N}+(?:[ \t]*[.,][ \t]*\p{N}+)*(?:[ \t]*(?:%|\p{Sc}(?![ \t]*\p{N})))?|\p{L}+|[+±-]/gu
+  for (const match of normalized.matchAll(pattern)) {
+    const unit = match[0].replace(/[ \t]/g, '')
+    const tokens = characters && /^\p{L}/u.test(unit) ? [...unit] : [unit]
+    yield { start: match.index, end: match.index + match[0].length, tokens }
+  }
+}
+
 function exactUnits(text: string, characters: boolean): string[] {
-  const normalized = text.normalize('NFKC').toLowerCase().replace(/−/gu, '-')
-  const units = normalized.match(/[+±-]?\p{Sc}?\p{N}+(?:[.,]\p{N}+)*%?|\p{L}+|[+±-]/gu) ?? []
-  return characters ? units.flatMap(unit => /^\p{L}/u.test(unit) ? [...unit] : [unit]) : units
+  return [...exactSpans(normalizeExact(text), characters)].flatMap(span => span.tokens)
 }
 
 function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
   const result: TokenBox[] = []
-  for (const { text, line, x, y, w, h } of page.words) {
-    for (const token of exactUnits(text, characters)) {
-      const sign = result.at(-1)
-      if (sign && sign.line === line && /^[+±-]$/.test(sign.token) && /^\p{Sc}?\p{N}/u.test(token)) {
-        result.pop()
-        const left = Math.min(sign.rect.x, x), top = Math.min(sign.rect.y, y)
-        result.push({ token: sign.token + token, line, rect: { x: left, y: top,
-          w: Math.max(x + w, sign.rect.x + sign.rect.w) - left, h: Math.max(y + h, sign.rect.y + sign.rect.h) - top } })
-      } else result.push({ token, line, rect: { x, y, w, h } })
+  for (let i = 0; i < page.words.length;) {
+    const line = page.words[i]!.line
+    const words: Array<{ start: number; word: OcrWord }> = []
+    const parts: string[] = []
+    let at = 0
+    while (i < page.words.length && page.words[i]!.line === line) {
+      const word = page.words[i++]!
+      const text = normalizeExact(word.text)
+      words.push({ start: at, word })
+      parts.push(text)
+      at += text.length + 1
+    }
+    let first = 0
+    for (const span of exactSpans(parts.join(' '), characters)) {
+      while (first + 1 < words.length && words[first + 1]!.start <= span.start) first++
+      const { x, y, w, h } = words[first]!.word
+      let left = x, top = y, right = x + w, bottom = y + h
+      for (let j = first + 1; j < words.length && words[j]!.start < span.end; j++) {
+        const word = words[j]!.word
+        left = Math.min(left, word.x)
+        top = Math.min(top, word.y)
+        right = Math.max(right, word.x + word.w)
+        bottom = Math.max(bottom, word.y + word.h)
+      }
+      const rect = { x: left, y: top, w: right - left, h: bottom - top }
+      for (const token of span.tokens) result.push({ token, line, rect })
     }
   }
   return result
@@ -381,7 +409,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     return pos === undefined ? undefined : indices[pos]
   }
   if (evidence.explicit) {
-    const wanted = exactUnits(chunkText.replace(/([+±−-])\s+(?=\p{Sc}?\p{N})/gu, '$1'), characterMode)
+    const wanted = exactUnits(chunkText, characterMode)
     if (!wanted.length) return []
     const found = longestRun(wanted, boxes, select)
     if (found.length !== wanted.length) return []

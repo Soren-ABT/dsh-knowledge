@@ -46,7 +46,7 @@ describe('citation PDF matching', () => {
   })
 
   it.each([['Balance 500.01', 'Balance 500'], ['−500', '500'], ['- 500', '500'], ['500%', '500'],
-    ['1,500', '500'], ['5000', '500'], ['500.01', '500.']])('rejects partial numeric quotes in %s', (text, quote) => {
+    ['500 . 01', '500'], ['500 . 01', '01'], ['1,500', '500'], ['5000', '500'], ['500.01', '500.']])('rejects partial numeric quotes in %s', (text, quote) => {
     const page = { width: 100, height: 100, text, lines: [{ text, x: 1, y: 1, w: 80, h: 8 }] }
     expect(matchCitation(page, quote, { explicit: true }).boxes).toEqual([])
     expect(matchCitation(page, text, { explicit: true }).boxes).toHaveLength(1)

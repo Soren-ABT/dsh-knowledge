@@ -29,6 +29,11 @@ function splitsNumber(source: string, at: number): boolean {
   while (right < source.length && /\s/u.test(source[right]!)) right++
   const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
   const after = source.slice(right, right + 4).normalize('NFKC')
+  // The separator and the following digits can occupy separate boxes.
+  if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)
+    && /\p{N}$/u.test(source.slice(Math.max(0, left - 32), left - 1).trimEnd().normalize('NFKC'))) return true
+  if (/\p{N}$/u.test(before) && /^[.,]/.test(after)
+    && /^\p{N}/u.test(source.slice(right + 1, right + 32).trimStart().normalize('NFKC'))) return true
   if (/^\p{N}/u.test(after)) {
     if (/[+±−\p{Sc}-]$/u.test(before) || /\p{N}[.,]$/u.test(before)) return true
     if (left === right && /\p{N}$/u.test(before)) return true
