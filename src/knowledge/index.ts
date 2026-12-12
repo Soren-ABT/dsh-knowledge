@@ -4784,9 +4784,8 @@ export class KnowledgeService extends Service {
                 flushErrors()
                 return
               }
-              const message = error instanceof Error ? error.message : String(error)
-              // Re-importing an already-indexed file is a skip, not a failure.
-              if (/already contains identical content|duplicate document/i.test(message)) {
+              // Diagnostic text can include the source filename.
+              if (processorErrorCode(error) === 'duplicate_document') {
                 job.skipped += 1
                 failedByIndex[index] = undefined
               } else failFile(index, error)

@@ -1470,9 +1470,9 @@ describe('directory import resume', () => {
     expect(third.service.getDocument(third.service.listDocuments(base.id)[0]!.id).rawText).toBe('original volume')
   })
 
-  it('retains a changed tracked path while another job rechunks its saved text', async () => {
+  it.each(['note.md', 'Duplicate document.md', 'Already contains identical content.md'])('retains a changed path during concurrent rechunk (%s)', async name => {
     const source = join(home, 'busy')
-    const file = await writeSourceFile(source, 'note.md', 'previous text')
+    const file = await writeSourceFile(source, name, 'previous text')
     const { service, fiber } = await mountService()
     await waitForBootResumePass()
     const { id: baseId } = await service.createBase({ name: 'busy tracked file' })
