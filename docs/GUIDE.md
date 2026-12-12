@@ -1247,7 +1247,7 @@ populated base's embedding model is rejected until the base is rebuilt.
 - `mineru` (cloud) sends PDFs to the MinerU API and requires an API key. If
   the service rejects the job or reports a failed extraction, the built-in
   parser tries the file and records a warning. If both fail, look for `parse_failed`.
-  A missing acknowledgement or interrupted upload, poll or download can leave a
+  A missing acknowledgement, gateway timeout or interrupted upload, poll or download can leave a
   paid job running or already complete. On `submission_unknown` or `result_not_saved`,
   check the provider before selecting **Reparse**. Automatic scans leave the
   submission on hold to avoid duplicate charges.

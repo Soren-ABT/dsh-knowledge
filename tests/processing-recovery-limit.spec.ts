@@ -23,6 +23,29 @@ async function interrupted(startupAttempts: number) {
 }
 
 describe('bounded automatic startup recovery (#37)', () => {
+  it.each(['mineru', 'mineru-local'] as const)('holds an accepted %s submission after a gateway timeout, even under a fresh document ID', async provider => {
+    const input = await interrupted(0)
+    const host = 'http://127.0.0.1'
+    const config = { ...input.config, documentProcessorProvider: provider, mineruLocalUrl: host,
+      mineruApiKey: 'fixture', mineruApiHost: host, mineruTier: 'basic' as const }
+    const args = { ...input, config, sourceIdentity: 'gateway-source' }
+    const accepted: string[] = []
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async target => {
+      const path = new URL(String(target)).pathname
+      if (path === '/v1/health') return Response.json({ status: 'ok', version: '4.0.6', features: { sources: ['file_id'], output_formats: ['zip'] } })
+      if (path === '/v1/tiers') return Response.json({ object: 'list', data: [{ id: 'basic' }] })
+      if (path === '/v1/uploads') return Response.json({ id: 'upload', status: 'completed', file: { id: 'file', bytes: bytes.length, purpose: 'parse' } })
+      accepted.push(path)
+      return new Response(null, { status: 504 })
+    })
+    try {
+      await expect(processDocumentFile(args)).rejects.toMatchObject({ code: 'submission_unknown' })
+      await expect(processDocumentFile({ ...args, documentId: 'rescan' })).rejects.toMatchObject({ code: 'submission_unknown' })
+      expect(accepted).toEqual([provider === 'mineru' ? '/api/v4/file-urls/batch' : '/v1/parse/jobs'])
+      expect(parse).not.toHaveBeenCalled()
+    } finally { post.mockRestore() }
+  })
+
   it('persists a submission barrier before cloud POST and never retries a lost reply', async () => {
     const input = await interrupted(0)
     const config = { ...input.config, documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', mineruApiHost: 'http://127.0.0.1' } as KnowledgeConfig

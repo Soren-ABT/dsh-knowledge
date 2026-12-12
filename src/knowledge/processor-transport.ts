@@ -11,6 +11,15 @@ export class ProcessorError extends Error {
   }
 }
 
+// A proxy may have lost the upstream reply after the job was accepted.
+// Only submission requests need this guard. Polls retain their own job ID.
+export function checkSubmissionResponse(response: Response): void {
+  const { status } = response
+  if (status !== 408 && status !== 502 && status !== 503 && status !== 504 && status < 520) return
+  void response.body?.cancel().catch(() => {})
+  throw new ProcessorError('submission_unknown', `MinerU submission outcome is unknown (HTTP ${status}). Check the provider before reparsing.`)
+}
+
 export function processorUrl(value: string, base?: URL): URL {
   let url: URL
   try { url = new URL(value, base) } catch { throw new ProcessorError('invalid_config', 'Invalid MinerU HTTP service URL.') }
@@ -147,6 +156,7 @@ export class ProcessorTransport {
         url = next
         continue
       }
+      if (options.ambiguousSubmission) checkSubmissionResponse(response)
       if (!response.ok) {
         await response.body?.cancel()
         const code = response.status === 404 && options.missingJob ? 'job_lost' :

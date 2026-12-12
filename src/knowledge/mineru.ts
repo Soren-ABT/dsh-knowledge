@@ -10,7 +10,7 @@
  * @module dsh-knowledge/knowledge/mineru
  */
 
-import { processingBudget, processingDelay, ProcessorError } from './processor-transport.js'
+import { checkSubmissionResponse, processingBudget, processingDelay, ProcessorError } from './processor-transport.js'
 import type { ProcessingGate } from './processing-gate.js'
 import JSZip from 'jszip'
 import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, withValidatedHost, normalizeHostname, providerEndpoint } from './net.js'
@@ -88,6 +88,7 @@ async function apiJson<T>(
     if (init?.method === 'POST') throw Object.assign(new Error('MinerU batch submission outcome unknown'), { code: 'submission_unknown' })
     throw error
   })
+  if (init?.method === 'POST') checkSubmissionResponse(response)
   if (response.status >= 300 && response.status < 400) {
     throw new Error(`mineru request refused a redirect: HTTP ${response.status}`)
   }
