@@ -20,6 +20,35 @@ const openSeeded = (): ChunkDatabase => {
 afterEach(() => {})
 
 describe('ChunkDatabase lexical lane', () => {
+  it('reopens and reindexes damaged published and staged vectors without guessing their width', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-vector-recovery-'))
+    try {
+      const file = join(dir, 'chunks.db')
+      const chunk = { id: 'c', docId: 'd', baseId: 'b', index: 0, text: 'retrievable', embedding: [0, 1], embeddingModel: 'm' }
+      const seed = new ChunkDatabase(file)
+      seed.putChunks([chunk])
+      seed.stageDocumentGeneration({ id: 'd', baseId: 'b', title: 'test', sourceType: 'text', charCount: 11,
+        chunkCount: 1, createdAt: 1, updatedAt: 1 }, [chunk])
+      seed.close()
+      const raw = new DatabaseSync(file)
+      raw.exec("UPDATE chunk SET embedding = X''; UPDATE document_generation_chunk SET embedding = X'0000000000'")
+      raw.close()
+      const db = new ChunkDatabase(file)
+      try {
+        expect(db.vectorProgress('b')).toEqual({ chunks: 1, vectors: 0 })
+        expect(db.docChunkStatus('b').missingEmbedding.has('d')).toBe(true)
+        expect(db.getStagedDocumentGeneration('d')?.chunks[0]?.embeddingModel).toBeUndefined()
+        expect(db.embeddingWidthFor('m')).toBeUndefined()
+        expect(db.chunkStats(['b']).embedded).toBe(false)
+        db.putChunks([chunk])
+        expect(db.vectorProgress('b').vectors).toBe(1)
+        expect(db.embeddingWidthFor('m')).toBe(2)
+        db.putChunks([{ ...chunk, embedding: [] }])
+        expect(db.vectorProgress('b').vectors).toBe(0)
+      } finally { db.close() }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('refuses migrations when SQLite reports an unhealthy database', async () => {
     const { DatabaseSync } = await import('node:sqlite')
     const { mkdtemp, rm } = await import('node:fs/promises')

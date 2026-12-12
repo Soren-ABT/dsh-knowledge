@@ -44,8 +44,8 @@ const INSERT_CHUNK = 'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, s
 function writeChunk(statement: StatementSync, chunk: KnowledgeChunk): void {
   const text = searchTextOf(chunk)
   statement.run(chunk.id, chunk.docId, chunk.baseId, chunk.index, chunk.text, text,
-    chunk.heading ?? null, chunk.context ?? null, chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-    chunk.embeddingModel ?? null, chunk.embedding !== undefined ? hashEmbeddingText(text) : null,
+    chunk.heading ?? null, chunk.context ?? null, chunk.embedding?.length ? encodeEmbedding(chunk.embedding) : null,
+    chunk.embedding?.length ? chunk.embeddingModel ?? null : null, chunk.embedding?.length ? hashEmbeddingText(text) : null,
     chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null)
 }
 
@@ -206,8 +206,8 @@ function encodeEmbedding(values: readonly number[]): Buffer {
 }
 
 function decodeEmbedding(blob: Buffer | null | undefined): number[] | undefined {
-  if (blob === undefined || blob === null || blob.byteLength === 0) return undefined
-  const floats = new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
+  const floats = decodeEmbeddingFloat32(blob)
+  if (!floats) return undefined
   const values = new Array<number>(floats.length)
   for (let i = 0; i < floats.length; i++) values[i] = floats[i]!
   return values
@@ -215,7 +215,7 @@ function decodeEmbedding(blob: Buffer | null | undefined): number[] | undefined 
 
 /** Decode an embedding BLOB straight into a Float32Array (cache path). */
 function decodeEmbeddingFloat32(blob: Buffer | null | undefined): Float32Array | undefined {
-  if (blob === undefined || blob === null || blob.byteLength === 0) return undefined
+  if (!blob?.byteLength || blob.byteLength % 4) return undefined
   return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
 }
 
@@ -498,6 +498,22 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateEvidenceColumns()
     this.migrateFromBundleLayout()
     this.migratePassageCounts()
+    this.repairInvalidEmbeddings()
+  }
+
+  /** NULL is the single missing-vector representation for coverage, reuse
+   * and width checks. The partial indexes stay empty on healthy stores, so
+   * restart can resume repair without scanning every passage again. */
+  private repairInvalidEmbeddings(): void {
+    const invalid = "embedding IS NOT NULL AND (typeof(embedding) <> 'blob' OR length(embedding) = 0 OR length(embedding) % 4 <> 0)"
+    for (const table of ['chunk', 'document_generation_chunk']) {
+      const index = `${table}_invalid_embedding_idx`
+      this.db.exec(`CREATE INDEX IF NOT EXISTS ${index} ON ${table}(chunk_id) WHERE ${invalid}`)
+      const metadata = table === 'chunk' ? '' : ", chunk_json = json_remove(chunk_json, '$.embedding', '$.embeddingModel')"
+      const clear = this.db.prepare(`UPDATE ${table} SET embedding = NULL, embedding_model = NULL, embedding_text_hash = NULL${metadata}
+        WHERE rowid IN (SELECT rowid FROM ${table} INDEXED BY ${index} WHERE ${invalid} LIMIT 256)`)
+      while (Number(clear.run().changes)) this.checkpoint()
+    }
   }
 
   /** Count published chunks in the same SQLite transaction as each change.
@@ -1452,10 +1468,11 @@ export class ChunkDatabase implements RetrievalLane {
     for (const chunk of chunks) {
       // The vector already has a compact binary column. Avoid serializing it
       // a second time as ~20 KB of decimal JSON for every 1024-D checkpoint.
-      const { embedding, ...metadata } = chunk
-      insert.run(doc.id, chunk.id, JSON.stringify(metadata),
-        embedding !== undefined ? hashEmbeddingText(searchTextOf(chunk)) : null,
-        chunk.embeddingModel ?? null, embedding !== undefined ? encodeEmbedding(embedding) : null)
+      const { embedding, embeddingModel, ...metadata } = chunk
+      const model = embedding?.length ? embeddingModel : undefined
+      insert.run(doc.id, chunk.id, JSON.stringify({ ...metadata, embeddingModel: model }),
+        embedding?.length ? hashEmbeddingText(searchTextOf(chunk)) : null,
+        model ?? null, embedding?.length ? encodeEmbedding(embedding) : null)
     }
   }
 

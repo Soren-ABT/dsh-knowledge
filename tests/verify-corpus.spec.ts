@@ -105,7 +105,7 @@ it('checks the complete index snapshot in the selected profile and rejects empty
   db.exec("UPDATE document SET payload=json_remove(payload, '$.incomplete'); UPDATE chunk SET embedding=x''")
   expect(run(1)).toMatchObject({ chunksWithoutVectors: 1 })
   db.exec("INSERT INTO chunk VALUES ('doc', 'test', NULL), ('missing', 'test', x'12')")
-  expect(run(1)).toMatchObject({ chunks: 3, chunksWithoutVectors: 2, wrongChunkCounts: 1, orphanChunks: 1 })
+  expect(run(1)).toMatchObject({ chunks: 3, chunksWithoutVectors: 3, wrongChunkCounts: 1, orphanChunks: 1 })
 })
 
 it('checks complete guide actions across parameter syntaxes', () => {

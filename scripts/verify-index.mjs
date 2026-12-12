@@ -34,7 +34,7 @@ try {
   `).get(...params, ...params)
   const chunks = db.prepare(`
     SELECT count(*) AS chunks,
-      count(*) FILTER (WHERE typeof(embedding) = 'blob' AND length(embedding) > 0) AS chunksWithVectors,
+      count(*) FILTER (WHERE typeof(embedding) = 'blob' AND length(embedding) > 0 AND length(embedding) % 4 = 0) AS chunksWithVectors,
       count(*) FILTER (WHERE d.id IS NULL OR json_extract(d.payload, '$.sourceType') = 'directory') AS orphanChunks
     FROM (SELECT * FROM chunk ${scope}) c LEFT JOIN document d ON d.id=c.doc_id AND d.base_id=c.base_id
   `).get(...params)

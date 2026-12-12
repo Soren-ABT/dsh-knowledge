@@ -45,6 +45,12 @@ There is no supported force-delete switch.
 
 ## Install into a separate profile
 
+Allow extra time on first open of an existing library. SQLite builds partial
+indexes for malformed vector data in published passages and checkpoints.
+An empty value, a non-binary value or a byte count incompatible with float32
+is treated as missing. Text is preserved. Reindex affected documents and
+check vector counts again before enabling vector-only search.
+
 Source builds need the matching host SDK and Zod installation in a sibling
 `../dsh` checkout. Use Node.js 24.9.0 or newer and each repository's pinned
 pnpm version. For a new workspace, run these commands from the plugin root
