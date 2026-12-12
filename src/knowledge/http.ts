@@ -1119,9 +1119,9 @@ async function dispatchRoute(
     const conflict = readUploadConflict(bodyRequest.conflict)
     return service.addFilesToDefault({
       files: readUploadItems(bodyRequest.files, conflict, 'import'),
-      ...(typeof bodyRequest.baseId === 'string' ? { baseId: bodyRequest.baseId } : {}),
+      baseId: destinationId(body, 'baseId'),
       conflict,
-      ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
+      parentDirectoryId: destinationId(body, 'parentDirectoryId'),
     }, undefined, user)
   }
 
@@ -1274,7 +1274,7 @@ async function dispatchRoute(
         const files = readUploadItems(rawFiles, conflict, 'files-batch')
         const request: AddFilesRequest = {
           baseId, files, conflict,
-          ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
+          parentDirectoryId: destinationId(body, 'parentDirectoryId'),
         }
         const add = (quota?: ImportQuota) => service.addFiles(request, quota, user)
         if (conflict === 'detect') {
@@ -1357,7 +1357,7 @@ async function dispatchRoute(
         return service.createDirectory(
           baseId,
           typeof body.title === 'string' ? body.title : 'directory',
-          typeof body.parentDirectoryId === 'string' ? body.parentDirectoryId : undefined,
+          destinationId(body, 'parentDirectoryId'),
         )
       }
       if (segments[2] === 'documents') {
@@ -1384,7 +1384,7 @@ async function dispatchRoute(
               baseId,
               url: body.url,
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
-              ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
+              parentDirectoryId: destinationId(body, 'parentDirectoryId'),
             } satisfies ImportUrlRequest)
           }
           // Uploads are quota-checked only for a non-settings caller who owns
@@ -1400,7 +1400,7 @@ async function dispatchRoute(
               ...(typeof body.mimeType === 'string' ? { mimeType: body.mimeType } : {}),
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
               conflict,
-              ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
+              parentDirectoryId: destinationId(body, 'parentDirectoryId'),
               contentBase64: body.contentBase64,
             }, quotaApplies ? await service.beginStorageQuota(user.id) : undefined, user)
           }
@@ -1408,7 +1408,7 @@ async function dispatchRoute(
             baseId,
             title: typeof body.title === 'string' ? body.title : 'untitled',
             content: typeof body.content === 'string' ? body.content : '',
-            ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
+            parentDirectoryId: destinationId(body, 'parentDirectoryId'),
           }
           // Text ingest is synchronous, so the actual-bytes check can answer
           // 413 to this request. Re-seed inside the lock so a concurrent add by
@@ -1806,6 +1806,14 @@ function readUploadItems(rawFiles: readonly unknown[], conflict: AddFilesRequest
       ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
     }
   })
+}
+
+// Only omission selects the default library or the top-level folder.
+function destinationId(body: Record<string, unknown>, key: 'baseId' | 'parentDirectoryId'): string | undefined {
+  const value = body[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !value.trim()) throw new InvalidRequestError(`${key} must be a nonempty string`)
+  return value
 }
 
 function deleteOptions(body: Record<string, unknown>, queryRecursive = false) {

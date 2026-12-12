@@ -1784,6 +1784,29 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(invalid.status).toBe(400)
   }, 30_000)
 
+  it('never redirects an invalid destination to the default library or the root folder', async () => {
+    const { service, root } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const { id: baseId } = await service.createBase({ name: 'targets' })
+    const file = { fileName: 'note.md', contentBase64: 'YQ==' }
+    const initial = service.getDefaultBaseId()
+    for (const invalid of [42, null, false, '', ' ']) {
+      for (const [path, body] of [
+        ['/import', { files: [file], baseId: invalid }],
+        ['/import', { files: [file], baseId, parentDirectoryId: invalid }],
+        [`/bases/${baseId}/files-batch`, { files: [file], parentDirectoryId: invalid, conflict: 'replace' }],
+        [`/bases/${baseId}/documents`, { ...file, parentDirectoryId: invalid }],
+        [`/bases/${baseId}/documents`, { content: 'note', parentDirectoryId: invalid }],
+        [`/bases/${baseId}/directories`, { title: 'nested', parentDirectoryId: invalid }],
+      ] as const) {
+        const reply = await call(root, 'POST', path, { cookie, body })
+        expect(reply.status, JSON.stringify(reply.body)).toBe(400)
+      }
+    }
+    expect(service.getDefaultBaseId()).toBe(initial)
+    expect(service.listDocuments(baseId)).toEqual([])
+  })
+
   it('rejects invalid upload conflict options before a replace default can apply', async () => {
     const { service, root } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')
