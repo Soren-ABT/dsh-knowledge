@@ -1,0 +1,104 @@
+import { useEffect, useState } from 'react'
+import {
+  DisclosureRow, IconBrowseOutlineRegular, IconSearchOutlineRegular, IconThinkOutlineRegular, TextShimmer,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { Activity } from '../../tool-knowledge/research-activity.js'
+import type { ResearchStep } from '../../tool-knowledge/research.js'
+import { parseOriginalSourceUrl } from '../../knowledge/citations.js'
+import type { Translate } from './locales.js'
+
+interface ResearchProps {
+  callId: string
+  phase: 'preparing' | 'start' | 'result'
+  block: {
+    isError?: boolean
+    meta?: Partial<Activity> & { elapsedMs?: number }
+    content?: Array<{ type: string; text?: string }>
+  }
+  useProjection(key: string): Activity | null
+  useDisclosure(): { expanded: boolean; toggle(): void }
+  t: Translate
+}
+
+function duration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+}
+
+function Timer({ started }: { started: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return <>{duration(now - started)}</>
+}
+
+const titleKey = {
+  plan: 'researchPlan', search: 'researchSearch', read: 'researchRead',
+  verify: 'researchVerify', review: 'researchReview', retry: 'researchRetry',
+} as const
+
+function Passage({ passage }: { passage: ResearchStep['passages'][number] }) {
+  const href = passage.href && parseOriginalSourceUrl(passage.href)?.chunkId ? passage.href : undefined
+  return <div className="kb-research-passage">
+    {href ? <a href={href}>{passage.title}</a> : <strong>{passage.title}</strong>}
+    <div>{passage.text}</div>
+  </div>
+}
+
+function StepRow({ step, index, useDisclosure, t }: Pick<ResearchProps, 'useDisclosure' | 't'> & {
+  step: ResearchStep; index: number
+}) {
+  const { expanded, toggle } = useDisclosure()
+  const Icon = step.kind === 'search' ? IconSearchOutlineRegular
+    : step.kind === 'read' || step.kind === 'verify' ? IconBrowseOutlineRegular : IconThinkOutlineRegular
+  const summary = step.kind === 'verify' || step.kind === 'read' ? step.passages[0]?.title ?? step.response
+    : step.kind === 'review' ? step.response : step.request
+  return <DisclosureRow rowClassName="kb-research-row" titleClassName="kb-research-title" leadingClassName="kb-research-icon"
+    title={`${index + 1}. ${t(titleKey[step.kind])}`} icon={<Icon size={14} />} running={false}
+    open={expanded} expandable expandOnRowClick keepContentWhenOpen onToggle={toggle}
+    collapsedContent={<><span className="kb-research-dot" aria-hidden />
+      <span className="kb-research-summary">{summary}</span></>}>
+    {expanded && <div className="kb-research-io">
+      <div><span>{t('researchInput')}</span><div>{step.request}</div></div>
+      <div><span>{t('researchOutput')}</span><div>{step.response}
+        {step.passages.map((passage, i) => <Passage key={i} passage={passage} />)}
+      </div></div>
+    </div>}
+  </DisclosureRow>
+}
+
+export function ResearchRow({ callId, phase, block, useProjection, useDisclosure, t }: ResearchProps) {
+  const { expanded, toggle } = useDisclosure()
+  const latest = useProjection('knowledgeResearch')
+  const active = latest?.callId === callId ? latest : null
+  const run = block.meta?.timeline || block.meta?.steps ? block.meta : active
+  const running = phase !== 'result' && (!run || run.status === 'running')
+  const status = running ? t('researchRunning') : block.isError || run?.status === 'stopped'
+    ? t('researchStopped') : run?.status === 'complete' ? t('researchComplete') : t('researchIncomplete')
+  const elapsed = running && active ? <Timer started={active.started} /> : block.meta?.elapsedMs !== undefined
+    ? duration(block.meta.elapsedMs) : active?.ended ? duration(active.ended - active.started) : null
+  const preview = <><span className="kb-research-dot" aria-hidden data-shimmer-decoration="" />
+    <span className="kb-research-time">{elapsed}</span>
+    {running && <span className="kb-research-preview">
+      <TextShimmer>{active?.preview ?? t('researchPlanning')}</TextShimmer></span>}
+    {!running && run?.status !== 'complete' && <span className="kb-research-summary">{status}</span>}</>
+  // Older sessions only persisted text summaries. Never invent a response for them.
+  const timeline = run?.timeline ?? []
+  return <div className="kb-research" data-tool="knowledge_research" data-variant="think"
+    data-state={running ? 'running' : block.isError ? 'error' : 'ok'} data-expanded={expanded || undefined}>
+    <DisclosureRow rowClassName="kb-research-row" titleClassName="kb-research-title" leadingClassName="kb-research-icon"
+      title={t('researchMode')} icon={<IconThinkOutlineRegular size={14} />} running={running}
+      open={expanded} expandable expandOnRowClick onToggle={toggle} collapsedContent={expanded ? null : preview}>
+      {expanded && <div className="kb-research-body">
+        <div>{status} {elapsed}</div>
+        {timeline.map((step, index) => <StepRow key={index} step={step} index={index} t={t} useDisclosure={useDisclosure} />)}
+        {running && <div>{active?.preview ?? t('researchPlanning')}</div>}
+        {!timeline.length && run?.plan?.map((q, i) => <div key={i}>{i + 1}. {q}</div>)}
+        {!timeline.length && run?.steps?.map((step, i) => <div key={i}>{step}</div>)}
+        {(!run || block.isError) && block.content?.map((b, i) => b.type === 'text' && <div key={i}>{b.text}</div>)}
+      </div>}
+    </DisclosureRow>
+  </div>
+}

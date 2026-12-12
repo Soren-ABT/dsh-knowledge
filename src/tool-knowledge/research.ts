@@ -15,7 +15,16 @@ export interface ResearchFinding {
   citation: string
 }
 
+export type ResearchStep = {
+  kind: 'plan' | 'search' | 'read' | 'verify' | 'review' | 'retry'
+  request: string
+  response: string
+  passages: Array<{ title: string; text: string; href?: string }>
+}
+
 export interface ResearchReport {
+  timeline?: ResearchStep[]
+  elapsedMs?: number
   status: 'complete' | 'partial' | 'unavailable'
   answer?: string
   plan: string[]
@@ -77,6 +86,7 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
  * The model chooses queries and reads. Only the service supplies IDs and source links. */
 export async function runResearch(service: KnowledgeService, input: {
   question: string; baseIds?: string[]; maxSteps?: number; agentId?: string; signal: AbortSignal
+  progress?: (preview: string, step?: ResearchStep) => void
 }, decide?: Decide): Promise<ResearchReport> {
   const question = text(input.question, 2000)
   if (!question) throw new Error('Research requires a question of 1 to 2,000 characters.')
@@ -92,6 +102,14 @@ export async function runResearch(service: KnowledgeService, input: {
   const plan: string[] = []
   const sources = new Map<string, Source>()
   const seen = new Set<string>()
+  const passage = (source: Source, excerpt = source.excerpt) => {
+    const { hit } = source
+    const href = service.citationPathFor(hit)
+    return { title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), text: excerpt, ...(href && { href }) }
+  }
+  const log = (kind: ResearchStep['kind'], request: string, response: string, passages: ResearchStep['passages'] = []) => {
+    input.progress?.(response || request, { kind, request, response, passages })
+  }
   const stopped = (reason: string): ResearchReport => ({
     status: sources.size ? 'partial' : 'unavailable', plan, steps, findings: [], gaps: [reason],
   })
@@ -127,6 +145,9 @@ export async function runResearch(service: KnowledgeService, input: {
         source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index, text: excerpt,
       })),
     }
+    if (feedback) log('retry', 'Check the previous request', feedback)
+    input.progress?.(!plan.length ? 'Planning the search…'
+      : turn.evidence.length ? `Checking ${turn.evidence.length} passages for missing facts…` : 'Looking for another source…')
     let action
     try {
       signal.throwIfAborted()
@@ -163,6 +184,11 @@ export async function runResearch(service: KnowledgeService, input: {
         if (step < limit - 1) continue
         gaps.push('The summary did not reference the verified findings.')
       }
+      for (const row of findings) {
+        const source = sources.get(row.source)!
+        log('verify', row.claim, 'Matched the quotation in ' + source.hit.documentTitle.slice(0, 120), [passage(source, row.quote)])
+      }
+      log('review', question, gaps.length ? gaps.join('\n') : answer || 'Evidence checked.')
       steps.push('Finished evidence review')
       return { status: gaps.length ? 'partial' : 'complete', plan, steps, findings, gaps,
         ...(answer && supported && !gaps.length ? { answer } : {}) }
@@ -181,8 +207,10 @@ export async function runResearch(service: KnowledgeService, input: {
         const questions = strings(args.plan, 5)
         if (!questions?.length) continue
         plan.push(...questions)
+        log('plan', question, questions.map((item, i) => `${i + 1}. ${item}`).join('\n'))
       }
       invalidDecisions = 0
+      input.progress?.(queries.map(q => `Searching “${q}”`).join(' · '))
       const searches = await Promise.allSettled(queries.map(async query => {
         seen.add(query)
         const guards = new Map<string, () => boolean>()
@@ -202,13 +230,17 @@ export async function runResearch(service: KnowledgeService, input: {
         const query = queries[index]!
         if (search.status === 'rejected') {
           retrievalGap = true
+          log('search', query, 'Search unavailable.')
           steps.push(`Search “${query}” — unavailable`)
           continue
         }
         const { result, guards } = search.value
+        const passages: ResearchStep['passages'] = []
         const ids = result.hits.flatMap(hit => {
           const guard = guards.get(hit.docId)
           const id = guard && add(hit, guard, query, false)
+          const match = id ? sources.get(id) : [...sources.values()].find(s => s.hit.chunkId === hit.chunkId)
+          if (match && guard?.() && match.current()) passages.push(passage(match))
           return id ? [id] : []
         })
         const diagnostics = result.retrieval
@@ -221,6 +253,10 @@ export async function runResearch(service: KnowledgeService, input: {
         const rerank = result.rerank?.status
         if (rerank === 'skipped' || rerank === 'degraded') warnings.push('rerank ' + rerank)
         if (failed || warnings.length) retrievalGap = true
+        const count = passages.length
+        const response = failed ? 'Search unavailable.' : !count ? 'No matching passages.'
+          : `${count} matching passage${count === 1 ? '' : 's'}${ids.length === count ? '' : ` · ${ids.length} new`}`
+        log('search', query, [response, ...warnings].join(' · '), passages)
         const summary = failed ? 'unavailable' : ids.join(', ') || 'no new evidence'
         steps.push(`Search “${query}” — ${[summary, ...warnings].join(', ')}`)
       }
@@ -230,9 +266,14 @@ export async function runResearch(service: KnowledgeService, input: {
       const offset = args.offset ?? 0
       if (!source || typeof offset !== 'number' || !Number.isInteger(offset) || Math.abs(offset) > 2) continue
       const index = source.hit.index + offset
+      const focus = text(args.focus, 200) ?? question
+      input.progress?.('Reading ' + source.hit.documentTitle.slice(0, 120))
       const chunk = index >= 0 ? service.listChunks(source.hit.docId, 1, index, undefined, false)[0] : undefined
       const id = chunk && chunk.index === index && add({ ...chunk, chunkId: chunk.id,
-        documentTitle: source.hit.documentTitle, score: 0 }, source.current, text(args.focus, 200) ?? question, true)
+        documentTitle: source.hit.documentTitle, score: 0 }, source.current, focus, true)
+      const read = id && sources.get(id)
+      log('read', focus, read ? `${read.hit.documentTitle.slice(0, 120)} · passage ${index + 1}` : 'Passage unavailable.',
+        read ? [passage(read)] : [])
       invalidDecisions = 0
       steps.push(`Read ${source.id} at offset ${offset} — ${id || 'unavailable'}`)
       feedback = undefined

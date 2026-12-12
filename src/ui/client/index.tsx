@@ -7,6 +7,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { ResearchRow } from './ResearchRow.js'
 import { KnowledgeApi } from './api.js'
 import { KnowledgePanel, SidebarKnowledgeAction } from './KnowledgeSection.js'
 import { LocalModelsSection } from './LocalModelsSection.js'
@@ -51,6 +52,10 @@ export function apply(ctx: Context): void {
     label: () => t('nav'),
     inject: () => ({ store, t }),
   }, SidebarKnowledgeAction))
+
+  slots.inject('tool.call.toolview', () => slots.register({
+    name: 'tool.call.toolview', key: 'knowledge_research', inject: () => ({ t }),
+  }, ResearchRow))
 
   slots.inject('shell.overlay', () => slots.register({
     name: 'shell.overlay',

@@ -190,6 +190,12 @@ describe('model-facing knowledge tool contracts', () => {
     const report = valueOf<ResearchReport>(response)
     expect(report).toMatchObject({ status: 'complete', plan: ['Find policy', 'Check invoice'], gaps: [],
       findings: [{ documentId: grepDoc.id, baseId: primaryBase.id, quote: 'invoice CODE-42 amount is 120' }] })
+    expect(report.timeline?.map(item => item.kind)).toEqual(['plan', 'search', 'read', 'search', 'retry', 'verify', 'review'])
+    expect(report.timeline?.[1]?.request).toBe('needle')
+    expect(report.timeline?.[2]?.passages).toMatchObject([{ title: 'primary manual', text: 'alpha continuation evidence' }])
+    expect(report.timeline?.[5]?.passages).toMatchObject([{ title: 'grep manual', text: 'invoice CODE-42 amount is 120' }])
+    expect(JSON.stringify(report.timeline)).not.toContain('foreign')
+    expect(report.elapsedMs).toBeGreaterThanOrEqual(0)
     expect(calls).toHaveLength(5)
     expect(calls[0]!.tools).toEqual(['search_library'])
     expect(calls[1]!.tools).toEqual(['search_library', 'read_source', 'finish_research'])

@@ -38,6 +38,7 @@ function load(file: string, modules: Record<string, unknown>, globals: Record<st
 function clientEntry(globals: Record<string, unknown> = {}) {
   return load('index.tsx', {
     './api.js': { KnowledgeApi: class {} },
+    './ResearchRow.js': { ResearchRow: () => null },
     './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
     './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
     './source-viewer.js': { installKnowledgeSource: () => undefined, KnowledgeSource: () => null, SOURCE_CSS: '' },
@@ -391,6 +392,7 @@ describe('directory action injection (#42)', () => {
     const get = vi.fn((name: string) => services[name])
     const entry = load('index.tsx', {
       './api.js': { KnowledgeApi: class {} },
+      './ResearchRow.js': { ResearchRow: () => null },
       './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
       './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
       './source-viewer.js': { installKnowledgeSource: () => undefined, KnowledgeSource: () => null, SOURCE_CSS: '' },
@@ -474,7 +476,7 @@ describe('Cordis directory service integration (#47)', () => {
     fixture.ctx.provide('uiWorkspace', uiWorkspace)
     await expect(directoryActions.pickDirectory?.()).resolves.toBe('C:\\ui')
     expect(uiWorkspace.pickDirectory).toHaveBeenCalledOnce()
-    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge', 'local-models'])
+    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', undefined, 'knowledge', 'local-models'])
   })
 
   it('keeps the native picker usable on a host without a session namespace or workspace picker', async () => {
@@ -533,6 +535,7 @@ describe('Cordis directory service integration (#47)', () => {
     await retainedOpen('C:\\replacement-cache')
     expect(replacement.requests).toEqual([{ path: 'C:\\replacement-cache' }])
     expect(first.requests).toHaveLength(1)
-    expect(fixture.registrations).toHaveLength(3)
+    expect(fixture.registrations).toHaveLength(4)
+    expect(fixture.registrations[1]?.options.key).toBe('knowledge_research')
   })
 })

@@ -22,7 +22,7 @@ export function registerSearchTool(ctx: Context): void {
       + 'If nothing relevant comes back, say so instead of guessing; for a hard query try 2–3 phrasings '
       + 'via extraQueries. ' + CITATION_GUIDANCE + ' '
       + 'DEPTH: use light search for ordinary factual questions. When the question is broad, comparative, or asks for a report, '
-      + 'ask the user whether they want a deep research pass (slower, multi-round, more sources) before doing it. '
+      + 'ask the user whether they want a deep research pass for one research credit before doing it. '
       + 'For explicit deep research call knowledge_research directly. Use depth "deep" for a fixed multi-round search or as a fallback.',
     parameters: {
       depth: { type: 'string', enum: ['light', 'deep'], description: 'Use "deep" for a multi-round research pass across more sources; "light" for the normal single-pass search.' },
