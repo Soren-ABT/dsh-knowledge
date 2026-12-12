@@ -17,7 +17,7 @@ import { OcrInstallCard } from './OcrInstallCard.js'
 import { WORKING_CONFIG_EVENT } from './working-collapse-model.js'
 import type { KnowledgeKey, Translate } from './locales.js'
 
-const SEARCH_MODE_LABEL: Record<SearchMode, KnowledgeKey> = {
+export const SEARCH_MODE_LABEL: Record<SearchMode, KnowledgeKey> = {
   auto: 'modeAuto',
   hybrid: 'modeHybrid',
   vector: 'modeVector',

@@ -7,7 +7,7 @@ Use **Knowledge** when you want an answer grounded in your own manuals, papers, 
 1. Open the Knowledge panel and sign in if prompted. Select a base you recognize. If you have permission, you can create a private base and upload your own files.
 2. Open the document list. Look for a completed document with at least one passage. A file containing only formatting marks can finish with no searchable text. The pipeline view shows whether an import is still parsing, running OCR, or creating embeddings.
 3. Open **Recall Test** and try a phrase you can see in the source. For example, in a travel handbook, search for `lost receipt`. Open a result and read the sentences around it.
-4. Now try a question with different wording, such as “How do I claim an expense when I have no proof of purchase?” Use **Auto** or **Hybrid** for this comparison. Check whether the result states a rule, qualifies it, or merely mentions a similar situation.
+4. Now try a question with different wording, such as “How do I claim an expense when I have no proof of purchase?” Recall Test uses the search mode configured for the base. If you can edit its settings, try **Auto** or **Hybrid** under **Search mode**. Check whether the result states a rule, qualifies it, or merely mentions a similar situation.
 5. To use the collection in chat, enable Knowledge and select the relevant bases. Ask for evidence, for example “Using the travel handbook, tell me when a missing receipt needs approval. Cite the paragraph.” Open the citation before relying on the answer.
 
 ## What the search modes do
@@ -21,7 +21,7 @@ The importer breaks long documents into passages. It includes the document title
 | Hybrid | Runs both searches when available and combines the positions of the results. | A policy question containing a product name or acronym. |
 | Auto | Uses the available search methods. With usable embeddings it can combine word matches and meaning. If vectors are unavailable it can still return word matches. | Ordinary questions when you do not know how the base was indexed. |
 
-An optional *reranker* reads a shortlist of passages alongside the question and changes their order. Administrators control whether it runs locally or at a configured service. The result details show the methods actually used and whether reranking succeeded. A high score means the search considers the passage relevant. It gives no probability that a claim is true. Scores produced by different methods use different scales.
+An optional *reranker* reads a shortlist of passages alongside the question and changes their order. Administrators control whether it runs locally or at a configured service. Recall Test shows the mode used, the scoring method and any search failures. For example, **Hybrid → Lexical** means that only word matches were used. If you see `embedding_unavailable`, ask an administrator to check that the embedding model is installed and running. A high score means the search considers the passage relevant. It gives no probability that a claim is true. Scores produced by different methods use different scales.
 
 ## Ways to narrow or broaden the question
 

@@ -34,7 +34,7 @@ import type {
   KnowledgeConfigView,
   LocalModelStatus,
   SearchHit,
-  RerankStatus,
+  SearchResult,
 } from './api.js'
 import { C, PANEL_CSS, avatarColor, formatRelativeTime, formatSize, style } from './theme.js'
 import {
@@ -82,7 +82,7 @@ import { uploadSelection, uploadBatches } from './upload-batches.js'
 import type { CreateSharePointBaseOptions, RestoreEmbeddingConfig, Toast } from './dialogs.js'
 import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
-import { RagConfigPanel } from './rag-config.js'
+import { RagConfigPanel, SEARCH_MODE_LABEL } from './rag-config.js'
 import { readPreviewBlob } from './pdf-preview.js'
 import { DirectoryScanStatus, DirectorySyncControls, scanOutcome } from './DirectorySyncControls.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
@@ -395,8 +395,7 @@ function KnowledgeWorkspace(props: {
   const [toggle, setToggle] = useState<Awaited<ReturnType<KnowledgeApi['getKnowledgeToggle']>> | null>(null)
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
-  const [hits, setHits] = useState<SearchHit[]>([])
-  const [searchMeta, setSearchMeta] = useState<{ reranked: boolean; elapsedMs: number; rerank?: RerankStatus } | null>(null)
+  const [recallResult, setRecallResult] = useState<SearchResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [syncingBaseId, setSyncingBaseId] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -553,8 +552,7 @@ function KnowledgeWorkspace(props: {
     setChunks([])
     setRawText(null)
     setRawTextTruncated(false)
-    setHits([])
-    setSearchMeta(null)
+    setRecallResult(null)
     // Clear the previous base's rows before the fetch resolves so a slow
     // response cannot show A's documents and counts under B's name.
     setDocuments([])
@@ -826,7 +824,7 @@ function KnowledgeWorkspace(props: {
         setDocuments([])
         setChunks([])
         setRawText(null)
-        setHits([])
+        setRecallResult(null)
         setStats(null)
       }
       setDialog(null)
@@ -1460,17 +1458,22 @@ function KnowledgeWorkspace(props: {
   // query (or switching base) while the previous search is still in flight
   // must not let the stale response overwrite the newer one.
   const searchSeq = useRef(0)
+  const editRecallQuery = useCallback((value: string): void => {
+    searchSeq.current++
+    setSearchQuery(value)
+    setRecallResult(null)
+  }, [])
   const doSearch = useCallback(async (query: string): Promise<void> => {
     const trimmed = query.trim()
     if (trimmed === '') return
     const seq = ++searchSeq.current
     const nav = navSeq.current
     setSearchQuery(trimmed)
+    setRecallResult(null)
     await run(async () => {
       const result = await api.search({ query: trimmed, baseId: selectedBaseId ?? undefined })
       if (seq !== searchSeq.current || nav !== navSeq.current) return
-      setHits(result.hits)
-      setSearchMeta({ reranked: result.reranked, elapsedMs: result.elapsedMs, ...(result.rerank !== undefined ? { rerank: result.rerank } : {}) })
+      setRecallResult(result)
       setRecallHistory(prev => [{ id: Date.now(), query: trimmed, time: Date.now() }, ...prev].slice(0, 20))
     })
   }, [api, run, selectedBaseId])
@@ -2364,10 +2367,9 @@ function KnowledgeWorkspace(props: {
               t={t}
               busy={busy}
               searchQuery={searchQuery}
-              hits={hits}
-              searchMeta={searchMeta}
+              result={recallResult}
               history={recallHistory}
-              onQueryChange={setSearchQuery}
+              onQueryChange={editRecallQuery}
               onSearch={(query) => void doSearch(query)}
               onReplay={(query) => void doSearch(query)}
               onRemoveHistory={removeRecallHistory}
@@ -2678,8 +2680,7 @@ function RecallPanel(props: {
   t: Translate
   busy: boolean
   searchQuery: string
-  hits: SearchHit[]
-  searchMeta: { reranked: boolean; elapsedMs: number; rerank?: RerankStatus } | null
+  result: SearchResult | null
   history: readonly RecallEntry[]
   onQueryChange: (value: string) => void
   onSearch: (query: string) => void
@@ -2693,7 +2694,10 @@ function RecallPanel(props: {
   const historyRef = useRef<HTMLDivElement>(null)
   useEffect(() => listenForEscape(historyRef.current, () => setHistoryOpen(false)), [hasHistory, historyOpen])
   const canSearch = props.searchQuery.trim().length > 0 && !props.busy
-  const topScore = props.hits.length > 0 ? Math.max(...props.hits.map(hit => hit.score)) : 0
+  const { result } = props
+  const retrieval = result?.retrieval
+  const mode = retrieval?.effectiveMode ?? result?.mode
+  const topScore = result?.hits.length ? Math.max(...result.hits.map(hit => hit.score)) : 0
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, flex: 1 }}>
@@ -2745,25 +2749,35 @@ function RecallPanel(props: {
           <span className="kb-spinner" style={style.spinner} />
           <span>{t('recallSearching')}</span>
         </div>
-      ) : props.searchMeta === null ? (
+      ) : result === null ? (
         <div style={{ ...style.empty, flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
           <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{t('recallEmptyTitle')}</div>
           <div style={{ fontSize: 12 }}>{t('recallEmptyDesc')}</div>
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }} className="kb-scroll">
-          {props.searchMeta.rerank?.status === 'degraded' && (
+          {mode && <div style={{ fontSize: 12, marginBottom: 8, color: C.muted }}>
+            {t('searchMode')}: {retrieval && retrieval.requestedMode !== mode && <>{t(SEARCH_MODE_LABEL[retrieval.requestedMode])} → </>}
+            {t(SEARCH_MODE_LABEL[mode])}
+            {result.scoreKind && <> · {t('recallScoreKind')}: {result.scoreKind.replaceAll('_', ' ')}</>}
+          </div>}
+          {retrieval && (['lexical', 'vector'] as const).map(lane => retrieval[lane].errorCode && (
+            <div role="status" key={lane} style={{ fontSize: 12, marginBottom: 8 }}>
+              {t(SEARCH_MODE_LABEL[lane])} · {t('recallIncomplete')} ({retrieval[lane].errorCode})
+            </div>
+          ))}
+          {result.rerank?.status === 'degraded' && (
             <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid #d9a441', background: 'color-mix(in srgb, #d9a441 12%, transparent)', color: C.text, fontSize: 12, lineHeight: 1.5 }}>
-              ⚠ {props.searchMeta.rerank.error?.message ?? 'Rerank unavailable; using the original retrieval order.'}
+              ⚠ {result.rerank.error?.message ?? 'Rerank unavailable; using the original retrieval order.'}
             </div>
           )}
           <div style={{ display: 'flex', gap: 12, fontSize: 12, color: C.muted, paddingBottom: 8, borderBottom: `1px solid ${C.border}`, marginBottom: 8 }}>
-            <span>✨ {props.hits.length} {t('recallResultsSuffix')}</span>
-            <span>⏱ {props.searchMeta.elapsedMs}ms</span>
-            {props.searchMeta.rerank?.status === 'applied' && <span>{t('reranked')} · {props.searchMeta.rerank.elapsedMs ?? 0}ms</span>}
+            <span>✨ {result.hits.length} {t('recallResultsSuffix')}</span>
+            <span>⏱ {result.elapsedMs}ms</span>
+            {result.rerank?.status === 'applied' && <span>{t('reranked')} · {result.rerank.elapsedMs ?? 0}ms</span>}
             <span>{t('recallTopScore')}: {Math.round(topScore * 100)}%</span>
           </div>
-          {props.hits.map((hit, index) => (
+          {result.hits.map((hit, index) => (
             <RecallResultCard key={hit.chunkId} hit={hit} index={index} t={t} />
           ))}
         </div>

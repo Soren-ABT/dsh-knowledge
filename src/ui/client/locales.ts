@@ -360,6 +360,8 @@ export type KnowledgeKey =
   | 'recallEmptyDesc'
   | 'recallSearching'
   | 'recallResultsSuffix'
+  | 'recallScoreKind'
+  | 'recallIncomplete'
   | 'recallTopScore'
   | 'recallRelevance'
   | 'recallCopy'
@@ -858,6 +860,8 @@ export const zh: Record<KnowledgeKey, string> = {
   recallEmptyDesc: '结果将展示匹配的文档片段和分数',
   recallSearching: '正在检索...',
   recallResultsSuffix: '个结果',
+  recallScoreKind: '评分方式',
+  recallIncomplete: '部分或全部检索失败',
   recallTopScore: '最高',
   recallRelevance: '相关度',
   recallCopy: '复制引用',
@@ -1362,6 +1366,8 @@ export const en: Record<KnowledgeKey, string> = {
   recallEmptyDesc: 'Results will show matching document chunks and scores',
   recallSearching: 'Searching...',
   recallResultsSuffix: 'results',
+  recallScoreKind: 'Scoring',
+  recallIncomplete: 'Some or all searches failed',
   recallTopScore: 'Top',
   recallRelevance: 'Relevance',
   recallCopy: 'Copy citation',

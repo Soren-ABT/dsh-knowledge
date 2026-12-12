@@ -501,6 +501,47 @@ describe('desktop knowledge panel (#83)', () => {
     }
   })
 
+  it('binds Recall Test results to the current query and explains fallback', async () => {
+    const result = {
+      query: 'first', mode: 'lexical', hits: [], elapsedMs: 10, scoreKind: 'lexical_relevance',
+      retrieval: { requestedMode: 'hybrid', effectiveMode: 'lexical', lexical: { succeeded: true },
+        vector: { errorCode: 'embedding_unavailable' } },
+    }
+    let finish
+    const search = vi.fn().mockResolvedValueOnce(result)
+      .mockRejectedValueOnce(new Error('too long'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(result) }))
+    Object.assign(page.window.panelApi, { search, listDocuments: async () => [],
+      stats: async () => ({ documentCount: 1, chunkCount: 1, charCount: 12 }), getIndexingStatus: async () => [] })
+    doc.querySelector('.kb-card').click()
+    const button = key => Array.from(doc.querySelectorAll('button')).find(b => b.textContent.includes(key))
+    await vi.waitFor(() => expect(button('recallTest')).toBeTruthy())
+    button('recallTest').click()
+    const input = () => doc.querySelector('input[placeholder="searchPlaceholder"]')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    const edit = value => {
+      Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input(), value)
+      input().dispatchEvent(new page.window.Event('input', { bubbles: true }))
+    }
+    const submit = async value => {
+      edit(value)
+      await vi.waitFor(() => expect(button('searchButton')?.disabled).toBe(false))
+      button('searchButton').click()
+    }
+    await submit('first')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('modeHybrid → modeLexical'))
+    expect(doc.body.textContent).toContain('embedding_unavailable')
+    await submit('x'.repeat(2001))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('too long'))
+    expect(doc.body.textContent).not.toContain('embedding_unavailable')
+    await submit('slow')
+    await vi.waitFor(() => expect(finish).toBeTruthy())
+    edit('changed before the reply')
+    finish()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('recallEmptyTitle'))
+    expect(doc.body.textContent).not.toContain('embedding_unavailable')
+  })
+
   it('blocks the picker and first drop when the empty library reports a pause', async () => {
     const createBase = vi.fn()
     page.window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: { paused: true } }) })
