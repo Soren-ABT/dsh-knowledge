@@ -447,7 +447,8 @@ SharePoint/OneDrive:
 - Each run handles up to 100 pages and 2,000 items. Zero-byte files and files
   above 50 MiB are skipped. The sync removes any previous indexed copy and
   retries if removal fails.
-- Unchanged bytes refresh only `acl` and `sharePointPath`.
+- An identical item refreshes permissions and path metadata. If its saved original is missing or corrupt, sync restores the downloaded bytes without repeating OCR. Changes to the filename or media type trigger reprocessing.
+- A sync can add storage even when the owner's upload limit is full. The updated total counts toward future quota checks.
 - Changed bytes reuse the existing document id, parse through the normal
   processor chain, and replace the previous raw copy.
 - Deleted items remove chunks, raw bytes, the document row, and touch the base.
@@ -1757,14 +1758,14 @@ never as filesystem paths.
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `GET /knowledge/bases` | `read` | none | `BaseSummary[]` visible to the caller. Includes counts, config, `sourceInfo` (up to 4 top-level sources), and `isDefault`. |
+| `GET /knowledge/bases` | `read` | none | `BaseSummary[]` visible to the caller. Includes counts, config, `canImportPath`, `canUploadFiles`, `canSyncDrive`, `sourceInfo` (up to 4 top-level sources), and `isDefault`. |
 | `POST /knowledge/bases` | `read` | `{name, description?, group?, config?, sharepoint?}` | `KnowledgeBase`. Non-settings callers get only `{shared:false, ownerId:user.id}` as config. Graph targets require `settings` and configured credentials. |
 | `PATCH /knowledge/bases/:id` | `settings` | `{name?, description?, group?, config?}` | Updated base. `ownerId` in the patch is rejected. `shared` and `smb` are honored here. |
 | `DELETE /knowledge/bases/:id` | `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
 | `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
-| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. |
+| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` (`conflicts`, `clean`, or `added` with accepted ids). The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | Requires access to every source document. Copies files, folder structure and citation artifacts. The new base retains ownership, sharing and SMB/Graph policy. Incomplete restores fail. |
 | `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?}` | `{jobId, total, documentTotal}`. Background reindex job. |
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
@@ -1780,7 +1781,7 @@ never as filesystem paths.
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
 | `GET /knowledge/documents/:id` | `read` + document access | query `includeChunks` (default false, first 128 chunks without vectors when true), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
-| `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. A URL document gains `urlTitleOverride`. |
+| `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. Updates indexed context and enabled embeddings while retaining chunk IDs. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | query `recursive=true` or body `{recursive}` | `{deleted: true}`. Non-empty directory requires the flag. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. |
 | `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. |

@@ -1,5 +1,11 @@
 ## Unreleased
 
+- Keep cancelled uploads stopped across restarts. Recover the latest staged URL snapshot and rebuild lost or outdated processing artifacts from verified saved files.
+- Retain tracked files restored during a rescan. Retry interrupted folders and notify uploaders when extraction exceeds quota. Restore missing Graph originals and account for exempt storage in future quota checks.
+- Keep the reading position when resizing late PDF pages. Keep title search and embeddings in sync with document renames while preserving citation IDs.
+- Use server permissions when offering imports. Report partial drive syncs, retry saturated local OCR without repeating a remote submission and count delivered work in worker rates.
+- Exclude stale vectors from diversity ranking. Reject empty verification scopes and check full guide routes.
+
 - Keep Graph drive identity and access checks consistent across cursor failures, empty files, local upload conflicts and multiple events for the same item.
 - Apply managed-processor permissions to planning, expire idle viewer caches on read and require saved page geometry to agree with a highlighted quote.
 - Settle storage charges after publication even if journal acknowledgement must wait. Share the source memory limit across upload replacements and skip completed manual repairs during startup recovery.

@@ -349,6 +349,8 @@ Link imports one URL at a time:
 - the fetch has a 30-second budget and an 8 MiB body cap;
 - redirects are checked against the same private-address policy on every hop.
 
+Renaming an indexed document updates the searchable title on every passage. If embeddings are enabled, the configured provider can receive the passages again and may charge for the work. The old title and passages stay available until the update succeeds. Existing citation links retain their passage IDs.
+
 Refresh snapshot re-fetches the URL in place and keeps the document id, folder, and custom title. An unchanged page reports `page unchanged`. The URL refresh sweep runs hourly when `urlRefreshHours` is greater than 0; only URL documents older than the configured number of hours are refreshed.
 
 ### 2.5 Add SharePoint or OneDrive
