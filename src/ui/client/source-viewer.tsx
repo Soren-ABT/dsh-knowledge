@@ -82,7 +82,7 @@ function applyCitationHint(url: URL, anchor: HTMLAnchorElement): void {
 }
 import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 
-import type { CitationTextWindow, TextRange } from '../../knowledge/citation-text.js'
+import { citationFormat, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
 
 /** Retain a small strip of rendered Markdown regardless of the source size. */
 const MAX_TEXT_WINDOWS = 5
@@ -97,7 +97,7 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   const blocks = useMemo(() => {
     // Plain text and worksheet rows use whitespace as data. Keep it in
     // every window, including those above and below the cited passage.
-    if (/\.(?:txt|csv|tsv|xls[xmb]?|ods|json|log)$/i.test(part.title)) {
+    if ((part.format ?? citationFormat(part.title)) === 'text') {
       return [{ start: 1, end: offsets.length, html: undefined, left: part.start, right: part.end }]
     }
     return renderMarkdown(part.text, part.inFence, part).map(block => ({

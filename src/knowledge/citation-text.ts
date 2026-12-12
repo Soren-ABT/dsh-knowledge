@@ -7,6 +7,7 @@ export interface TextRange { start: number; end: number }
 export interface CitationTextWindow extends TextRange {
   /** Offsets are relative to a legacy passage view when the original is missing. */
   approximate?: true
+  format?: 'text' | 'markdown'
   text: string
   line: number
   inFence?: boolean
@@ -17,6 +18,13 @@ export interface CitationTextWindow extends TextRange {
   revision: string
   title: string
   focus?: TextRange
+}
+
+// Built-in Office extractors return literal rows and paragraphs. Treating
+// these as Markdown could drop a comparison or a leading minus sign.
+export function citationFormat(title: string, provider = 'builtin'): 'text' | 'markdown' {
+  return provider === 'builtin' && /\.(?:txt|docx?|pptx|csv|tsv|xls[xmb]?|ods|json|log)$/i.test(title)
+    ? 'text' : 'markdown'
 }
 
 const WIDTH = 64 * 1024
@@ -39,7 +47,10 @@ function splitsNumber(source: string, at: number): boolean {
   while (left && /\s/u.test(source[left - 1]!)) left--
   while (right < source.length && /\s/u.test(source[right]!)) right++
   const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
-  const after = source.slice(right, right + 24).normalize('NFKC')
+  const suffix = source.slice(right, right + 24)
+  // Inspect raised and lowered signs before NFKC makes them ordinary signs.
+  if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
+  const after = suffix.normalize('NFKC')
   // Parentheses can mark negative amounts. Comparisons and unit signs
   // change the meaning even when a PDF puts them in separate text runs.
   if (/[!<>≤≥≠≈=~(]$/u.test(before) && /^(?:[+±−-]|\p{Sc}|[.,]?\p{N}|[=<>])/u.test(after)) return true

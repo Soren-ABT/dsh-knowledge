@@ -1939,7 +1939,7 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
-| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
 
 For `citation-view`, `hint` is a zero-based starting page (0–100,000).
 Invalid hints are ignored. An invalid explicit `page` returns an error.

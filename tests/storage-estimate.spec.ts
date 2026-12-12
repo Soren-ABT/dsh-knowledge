@@ -468,6 +468,7 @@ describe('storage estimate', () => {
     const beforeDoc = service.listDocuments(base.id).find(document => document.sourceType === 'file')!
     const beforeDetail = service.getDocument(beforeDoc.id)
     expect(beforeDetail.rawText).toContain('small evidence sentence')
+    expect(await service.getCitationText(beforeDoc.id, {})).toMatchObject({ format: 'text' })
     expect(beforeDetail.chunkCount).toBeGreaterThan(0)
     const beforeBytes = (await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0
     expect(beforeBytes).toBeGreaterThan(0)

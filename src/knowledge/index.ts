@@ -85,7 +85,7 @@ import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { CitationLineIndex, citationQuote, citationSliceEnd, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -8425,7 +8425,12 @@ export class KnowledgeService extends Service {
     this.citationLines.delete(key)
     this.citationLines.set(key, index)
     if (this.citationLines.size > 64) this.citationLines.delete(this.citationLines.keys().next().value!)
-    return { ...citationTextWindow(source, revision, doc.fileName ?? doc.title, { before, after, focus }, index), ...(approximate && { approximate }) }
+    const title = doc.fileName ?? doc.title
+    return {
+      ...citationTextWindow(source, revision, title, { before, after, focus }, index),
+      format: citationFormat(title, doc.processing?.provider),
+      ...(approximate && { approximate }),
+    }
   }
 
   private assertCitationRevision(documentId: string, revision: string): void {

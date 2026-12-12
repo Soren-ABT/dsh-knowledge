@@ -118,6 +118,7 @@ describe('citation OCR boxes', () => {
   })
 
   it.each([
+    ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
     ['Value 10²', 'Value 102'], ['Value 10₂', 'Value 102'], ['Value 10²', 'Value 10₂'],
     ['Scale 12 × 3', 'Scale 12 ÷ 3'], ['Scale 12 * 3', 'Scale 12 3'], ['Scale 12 ^ 3', 'Scale 12 3'],
   ])('preserves the mathematical meaning of %s in exact matching', (text, wrong) => {

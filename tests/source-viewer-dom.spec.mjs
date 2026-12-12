@@ -490,11 +490,13 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
-  it('preserves literal JSON in the initial window and adjacent text', async () => {
-    const first = '{"formula":"2*3*4",\n'
-    const last = '"value":"**literal**"}'
+  it.each([
+    ['data.JSON', '{"formula":"2*3*4",\n', '"value":"**literal**"}'],
+    ['policy.docx', '>= 500 units\n', '- 500'],
+    ['Report', '> 50 units\n', '- **literal**', 'text'],
+  ])('preserves literal %s in the initial window and adjacent text', async (title, first, last, format) => {
     const { window, doc, close } = browser(url => {
-      const common = { total: first.length + last.length, revision: 'r', title: 'data.JSON' }
+      const common = { total: first.length + last.length, revision: 'r', title, format }
       if (url.searchParams.has('after')) return { ...common, start: first.length, end: common.total, text: last, line: 2 }
       return { ...common, start: 0, end: first.length, text: first, line: 1 }
     })

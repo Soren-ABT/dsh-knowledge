@@ -240,7 +240,7 @@ function normalizeExact(text: string): string {
 function* exactSpans(normalized: string, characters: boolean) {
   // Keep comparisons, accounting parentheses and per-unit suffixes on
   // the amount. Otherwise the opposite condition can look like an exact run.
-  const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±-][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±-][ \t]*|[+±-][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*e[ \t]*[+-]?[ \t]*\p{N}+)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±-][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[\p{Sm}!~*^·/⁄∕-]/gu
+  const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±-][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±-][ \t]*|[+±-][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*(?:[⁺⁻₊₋][ \t]*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+)?(?:[ \t]*e[ \t]*[+-]?[ \t]*\p{N}+)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±-][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[\p{Sm}!~*^·/⁄∕-]/gu
   for (const match of normalized.matchAll(pattern)) {
     // Preserve mixed fractions as distinct from an improper fraction
     // such as 51/2 while folding separators split across OCR words.
