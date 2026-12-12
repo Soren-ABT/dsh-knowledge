@@ -532,7 +532,7 @@ A reader’s new base is private.
 - For a Graph base: **Sync now**, drive target, last sync time, and
   created/updated/deleted/failed counts; a settings gear opens the Graph
   connection dialog for administrators.
-- A red **Rebuild base** warning appears when some embedded chunks were produced
+- On populated bases, settings users can choose **Rebuild base** to make a new copy with a different model. The button turns red when some embedded chunks were produced
   by a different model than the current config (`staleEmbeddings`).
 
 ### 4.4 Adding sources

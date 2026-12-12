@@ -288,7 +288,7 @@ After the restart:
 3. Open the panel and confirm the bases and document counts are present.
 4. If the release notes call for a schema migration, let startup finish before importing. The 0.9.1 release moved document metadata from the DSH domain JSON unit into `knowledge-chunks.sqlite` with a one-time migration.
 
-Changing a base's embedding model does not take effect by editing the field on a populated base. The service refuses the direct switch and directs you to rebuild the base. Use the Rebuild action and let the reindex finish. The rebuild keeps the source base's SMB mounts, SharePoint drive, probe credentials, and ACL settings; the model override changes only the embedding fields it names. Reindexing a file also refreshes its stored source hash from the processor artifact, so a later directory rescan sees the current file.
+Changing a base's embedding model does not take effect by editing the field on a populated base. The service refuses the direct switch and directs you to rebuild the base. Select **Rebuild base** in the base header, choose a name and model for the new copy, and let the reindex finish. This action is available with settings permission on populated bases even when the current model is healthy. Accounts with models permission also run a dimension check before rebuilding. Check the new copy with **Recall Test** before switching over. The rebuild keeps the source base's SMB mounts, SharePoint drive, probe credentials, and ACL settings; the model override changes only the embedding fields it names. Reindexing a file also refreshes its stored source hash from the processor artifact, so a later directory rescan sees the current file.
 
 ### 1.8 Uninstall
 

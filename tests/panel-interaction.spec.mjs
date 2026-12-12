@@ -91,6 +91,26 @@ describe('model settings permissions', () => {
 })
 
 describe('bound directory rescan (#84)', () => {
+  it.each([false, true])('offers model migration alongside normal base controls (stale=%s)', async staleEmbeddings => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const totals = { documentCount: 2, charCount: 16, chunkCount: 2, embedded: true, staleEmbeddings }
+    Object.assign(page.window.panelApi, {
+      listBases: async () => [{ id: 'b', name: 'Handbook', canSyncDrive: true, ...totals }],
+      listDocuments: async () => [], stats: async () => totals, getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    const button = key => Array.from(doc.querySelectorAll('button')).find(b => b.textContent.trim() === key)
+    await vi.waitFor(() => expect(button('rebuildBase')?.title).toBe(staleEmbeddings ? 'rebuildHint' : 'restoreHint'))
+    expect(button('syncNow')).toBeTruthy()
+    expect(button('recallTest')).toBeTruthy()
+    expect(doc.querySelector('button[aria-label="settings"]')).toBeTruthy()
+    button('rebuildBase').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('restoreKeepModel'))
+  })
+
   it.each([false, true])('hides administrative controls and honors sync permission with a redacted path (sync=%s)', async sync => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())

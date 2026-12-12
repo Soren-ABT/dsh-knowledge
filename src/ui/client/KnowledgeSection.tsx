@@ -1432,7 +1432,9 @@ function KnowledgeWorkspace(props: {
       // Cherry's restore flow probes the new embedding model's dimension
       // before committing — a wrong-dimension/unavailable model fails the
       // restore up front instead of mid-rebuild.
-      if (config !== undefined) {
+      // The optional probe needs models permission. Restore validates
+      // the actual candidate before publishing it for all settings users.
+      if (config !== undefined && canModels) {
         try {
           await api.probeEmbeddingDimensions({
             provider: config.provider,
@@ -1458,7 +1460,7 @@ function KnowledgeWorkspace(props: {
       await refreshBases()
       await selectBase(created.id)
     })
-  }, [api, run, refreshBases, selectBase, notify, selectedBaseId, t])
+  }, [api, canModels, run, refreshBases, selectBase, notify, selectedBaseId, t])
 
   const docTypeLabel = useCallback((doc: DocumentSummary): string => {
     if (doc.sourceType === 'url') return t('tabUrl')
@@ -1883,51 +1885,45 @@ function KnowledgeWorkspace(props: {
                 </span>
                 <span style={style.actionsRow}>
                   {stats?.encoderIssue && <span role="status" style={{ fontSize: 12 }}>{t(stats.encoderIssue === 'changed' ? 'encoderChanged' : 'encoderUnverified')}</span>}
-                  {canManage && stats?.staleEmbeddings === true ? (
+                  {canManage && (stats?.documentCount ?? selectedBase.documentCount) > 0 && (
                     <button
                       className="kb-row"
-                      style={{
-                        display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600,
-                        color: C.danger, border: `1px solid ${C.danger}`, borderRadius: 999, padding: '2px 10px',
-                        background: 'transparent', cursor: 'pointer',
-                      }}
+                      style={{ ...style.ghostButton, ...(stats?.staleEmbeddings ? { color: C.danger } : {}) }}
+                      disabled={busy || processingPaused}
                       onClick={() => setDialog({ kind: 'restoreBase' })}
-                      title={t('rebuildHint')}
+                      title={t(stats?.staleEmbeddings ? 'rebuildHint' : 'restoreHint')}
                     >
-                      ✕ {t('rebuildBase')}
+                      <IconRefresh size={14} />{t('rebuildBase')}
                     </button>
-                  ) : (
-                    <>
-                      {selectedBase.canSyncDrive && !processingPaused && (
-                        <button
-                          className="kb-row"
-                          style={style.ghostButton}
-                          disabled={busy || syncingBaseId === selectedBase.id}
-                          onClick={() => void syncSharePointBase(selectedBase)}
-                          title={t('syncNow')}
-                        >
-                          <IconRefresh size={14} />
-                          {syncingBaseId === selectedBase.id ? t('syncRunning') : t('syncNow')}
-                        </button>
-                      )}
-                      <button
-                        className="kb-row"
-                        style={{ ...style.ghostButton, ...(recallOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
-                        onClick={() => setRecallOpen(v => !v)}
-                      >
-                        <IconFlask size={14} />{t('recallTest')}
-                      </button>
-                      {canManage && <button
-                        className="kb-iconbtn"
-                        style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
-                        title={t('settings')}
-                        aria-label={t('settings')}
-                        onClick={() => setRagOpen(v => !v)}
-                      >
-                        <IconSliders size={14} />
-                      </button>}
-                    </>
                   )}
+                  {selectedBase.canSyncDrive && !processingPaused && (
+                    <button
+                      className="kb-row"
+                      style={style.ghostButton}
+                      disabled={busy || syncingBaseId === selectedBase.id}
+                      onClick={() => void syncSharePointBase(selectedBase)}
+                      title={t('syncNow')}
+                    >
+                      <IconRefresh size={14} />
+                      {syncingBaseId === selectedBase.id ? t('syncRunning') : t('syncNow')}
+                    </button>
+                  )}
+                  <button
+                    className="kb-row"
+                    style={{ ...style.ghostButton, ...(recallOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
+                    onClick={() => setRecallOpen(v => !v)}
+                  >
+                    <IconFlask size={14} />{t('recallTest')}
+                  </button>
+                  {canManage && <button
+                    className="kb-iconbtn"
+                    style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
+                    title={t('settings')}
+                    aria-label={t('settings')}
+                    onClick={() => setRagOpen(v => !v)}
+                  >
+                    <IconSliders size={14} />
+                  </button>}
                 </span>
               </div>
 
