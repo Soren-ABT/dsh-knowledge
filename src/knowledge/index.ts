@@ -388,10 +388,12 @@ interface BackgroundJob {
   errors: Array<{ file: string; error: string }>
   done: boolean
   startedAt: number
+  /** Counters start over on each recovered attempt. */
+  attemptStartedAt?: number
+  pausedMs?: number
   /** An operator cancelled this job through {@link cancelDirectoryImport};
    *  unlike a shutdown or base-delete cancellation, that is explicit intent to
    *  abandon the durable resume record too. */
-  pausedMs?: number
   explicitCancel?: boolean
   cancelCleanupPending?: boolean
   /** A resumed file could not be repaired (for example an incomplete document
@@ -958,7 +960,7 @@ export class KnowledgeService extends Service {
         const now = Date.now()
         const since = this.processingGate.pausedAt ?? now
         for (const job of this.jobs.values()) {
-          if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.startedAt, since))
+          if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.attemptStartedAt ?? job.startedAt, since))
         }
         this.processingGate.resume()
         this.ctx.logger.info('knowledge: processing resumed')
@@ -1777,7 +1779,7 @@ export class KnowledgeService extends Service {
       }
       return
     }
-    const treeJob: BackgroundJob = { baseId: record.baseId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt,
+    const treeJob: BackgroundJob = { baseId: record.baseId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
       done: false, cancelled: false, current: '', total: 1, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
@@ -3900,7 +3902,7 @@ export class KnowledgeService extends Service {
       ...(limits.length ? { partial: true } : {}),
       errors: limits.map(error => ({ file: '.', error })),
       done: false,
-      startedAt: resume?.startedAt ?? Date.now(),
+      startedAt: resume?.startedAt ?? Date.now(), attemptStartedAt: Date.now(),
       ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
       ...(quota !== undefined ? { quota } : {}),
     })
@@ -3984,7 +3986,7 @@ export class KnowledgeService extends Service {
     const jobSummary = (entry: BackgroundJob, id?: string) => {
       const failed = failedItems(entry)
       const doneCount = Math.min(entry.total, entry.imported + entry.skipped + failed)
-      const elapsed = Math.max(1, (Date.now() - entry.startedAt - (entry.pausedMs ?? 0)) / 1000)
+      const elapsed = Math.max(1, (Date.now() - (entry.attemptStartedAt ?? entry.startedAt) - (entry.pausedMs ?? 0)) / 1000)
       return {
         imported: entry.imported, skipped: entry.skipped, failed, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
@@ -6792,7 +6794,7 @@ export class KnowledgeService extends Service {
     this.pruneJobs()
     const job: BackgroundJob = {
       baseId, kind: 'reindex', importedBy: record.importedBy, cancelled: false, imported: 0, skipped: 0,
-      total: plan.roots.length, current: '', errors: [], done: false, startedAt,
+      total: plan.roots.length, current: '', errors: [], done: false, startedAt, attemptStartedAt: Date.now(),
       ...(plan.mode === 'damaged' ? { damagedOnly: true } : {}),
     }
     this.jobs.set(jobId, job)

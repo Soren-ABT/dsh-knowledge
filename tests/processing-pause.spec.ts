@@ -180,12 +180,13 @@ describe('processing pause (service)', () => {
     await store.putChunks([first, { ...first, id: first.id + '2', index: 1, embedding: [1, 0] }])
     await store.putDocument({ ...doc, chunkCount: 2 })
     const jobs = (service as unknown as { jobs: Map<string, unknown> }).jobs
+    const startedAt = Date.now() - 86_400_000
     jobs.set('rebuild', { kind: 'reindex', baseId: base.id, total: 103, imported: 20, skipped: 20,
-      current: 'file', cancelled: false, done: false, startedAt: Date.now() - 100_000,
+      current: 'file', cancelled: false, done: false, startedAt, attemptStartedAt: Date.now() - 110_000, pausedMs: 10_000,
       errors: Array.from({ length: 60 }, (_, i) => ({ file: String(i), error: 'error' })) })
     expect(await service.pipelineSnapshot(base.id)).toMatchObject({
       embedding: { chunkless: 3, repairable: 1, vectors: 1, chunks: 2, embedded: false },
-      reindex: { imported: 20, failed: 60, skipped: 20, doneCount: 100, etaSeconds: 3 },
+      reindex: { startedAt, imported: 20, failed: 60, skipped: 20, doneCount: 100, etaSeconds: 3 },
     })
     await service.pauseAllProcessing()
     expect(await service.pipelineSnapshot(base.id)).toMatchObject({ reindex: { etaSeconds: null } })
