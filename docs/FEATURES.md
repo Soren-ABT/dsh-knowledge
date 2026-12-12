@@ -1845,7 +1845,7 @@ never as filesystem paths.
 | `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. Updates indexed context and enabled embeddings while retaining chunk IDs. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | query `recursive=true` or body `{recursive}` | `{deleted: true}`. Non-empty directory requires the flag. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. |
-| `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. Reading a live path in AD also requires `sync`. |
+| `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. Each selected folder rebuilds its subtree, including unchanged files. Selecting a child too does not repeat the work. Reading a live path in AD also requires `sync`. |
 | `POST /knowledge/documents/:id/reindex` | `settings` | `{mode?: 'reparse' or 'rechunk'}` | `ReindexDocumentResult`, with `sync` for a directory rescan. Reading a live path in AD also requires `sync`. A stored-text rechunk preserves that mode across recovery. |
 | `POST /knowledge/documents/:id/cancel` | `settings` | none | `{cancelled: boolean}`. |
 | `GET /knowledge/documents/:id/chunks` | `read` + document access | query `limit` (1–500, default 500), `offset` (0–10,000,000), `includeEmbeddings` (default false, reduces maximum and default to 128 when true) | `KnowledgeChunk[]`. Invalid values answer 400. |

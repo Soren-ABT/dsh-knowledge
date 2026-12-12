@@ -7265,7 +7265,9 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        const result = await this.continueReindex(id)
+        // The parent absorbed explicitly selected leaves. Even byte-identical
+        // descendants need the current chunking and embedding settings.
+        const result = await this.continueReindex(id, { rebuildTree: true })
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {

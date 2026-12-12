@@ -402,16 +402,17 @@ describe('directory import concurrency', () => {
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(job.imported)
   })
 
-  it('rebuilds unchanged sources when the synchronous whole-base tool changes chunk size', async () => {
+  it.each(['base', 'selection'])('rebuilds unchanged sources after a chunk size change (%s)', async scope => {
     const dir = await makeScanDir('full-tool', { 'a.md': Array.from({ length: 900 }, (_, i) => 'A different sentence ' + i + '.').join(' ') })
     const { service } = await mount(3)
     const base = await service.createBase({ name: 'tool', config: { chunkSize: 1200, chunkOverlap: 0 } })
-    await service.importDirectoryTree(base.id, dir)
+    const tree = await service.importDirectoryTree(base.id, dir)
     const doc = service.listDocuments(base.id).find(row => row.sourceType === 'file')!
     const previous = service.listChunks(doc.id).length
     await service.renameBase(base.id, { config: { chunkSize: 120, chunkOverlap: 0 } })
-    const result = await service.reindexBase(base.id)
+    const result = scope === 'base' ? await service.reindexBase(base.id) : await service.reindexDocuments([tree.sourceId, doc.id])
     expect(result.failed).toBe(0)
+    expect(result.reindexed).toBe(1)
     expect(service.listChunks(doc.id).length).toBeGreaterThan(previous)
   })
 
