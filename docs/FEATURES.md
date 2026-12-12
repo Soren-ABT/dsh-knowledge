@@ -1843,9 +1843,14 @@ never as filesystem paths.
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same count, path and error redaction. It starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `settings` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
-| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `quote?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
+| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
-| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
+
+For `citation-view`, `hint` is a zero-based starting page (0–100,000).
+An explicit `page` or a recorded page takes precedence. Both citation routes
+accept `quoteHint`, clipped to 1,000 UTF-16 units. It can narrow the highlight
+only when it matches the cited passage. An explicit `quote` always takes precedence.
 
 ### 7.6 Search, import, pipeline, jobs, notifications
 
@@ -1940,18 +1945,21 @@ does not upload a file. It is not loopback-gated.
 
 ### 7.9 Error codes
 
+Common responses include the following. Check the error code before retrying.
+
 | Status | Codes and sources |
 |---|---|
 | 400 | `invalid_request` (bad body, query, mode, interval, oversized body), `invalid_root` (OCR root), `auth_disabled` (login or password in the wrong mode). |
 | 401 | `unauthorized` (no session), `invalid_credentials`. |
 | 403 | `forbidden` (permission or first-run location), `no_permissions` (no Knowledge group), `account_disabled`, `local_management_only`, `invalid_host`, `management_header_required`, `cross_origin_request`. |
 | 404 | `not_found` (unknown base, document, job, evidence asset, route), `source unavailable`. |
-| 409 | `conflict` (same-name detect), `ambiguous_source`, `source_path_conflict`, `recursive_confirmation_required`, `install_running`, `already_installed`, `unsupported_platform`, `password_required`. |
-| 413 | `storage_quota_exceeded`. |
+| 409 | `processing_paused` (wait for resume), `conflict` (conflicting updates or source changes), `ambiguous_source`, `source_path_conflict`, `recursive_confirmation_required`, `install_running`, `already_installed`, `unsupported_platform`, `password_required`. |
+| 413 | `storage_quota_exceeded` (check the payer’s storage limit), `original_too_large` (the original exceeds the download buffer). |
 | 415 | `invalid_content_type` on managed MinerU non-GET requests. |
-| 429 | `rate_limited`. |
+| 429 | `rate_limited`, `ocr_busy` (citation OCR queue full). Wait before retrying. |
 | 500 | `error` (unclassified), `invalid_manifest` (OCR pin mismatch). |
 | 503 | `storage_unavailable` (durable store failed), `auth_unavailable` (AD backend or group service). |
+| 504 | `timeout` (request deadline reached). Check job status before repeating a write. |
 
 ### 7.10 Reader-visible redaction and resource guards
 
