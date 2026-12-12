@@ -25,6 +25,7 @@
 
 ### Recovery and administration
 
+- **API change** — Recursive document deletion now requires the revisions returned by the delete preview. The panel previews a bulk selection in one request and checks the reviewed contents again before removal.
 - Log explicit administrator retries after a delegated PDF submission loses its reply. Reconcile folder moves even when Graph omits the change type. Show failed recovery separately from processed items.
 - Return an input error for empty or conflicting document submissions. Include disabled accounts and directory outages in sign-in history.
 - Recover flat and tree imports, reindexes, stored-text repairs and pending cleanup. Preserve cancellation and the original account. Show jobs waiting for sign-in. Reject mismatched storage inventories before cleanup.

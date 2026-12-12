@@ -128,6 +128,18 @@ receipt includes `status` 409 and `code` `processing_paused`. The browser keeps
 the current folder item for continuation after resume. If a response was lost
 and the result is unknown, inspect the document list or last drive sync before retrying.
 
+### Confirm folder deletion
+
+Preview a folder with `GET /knowledge/documents/{id}/delete-impact`. For
+multiple selections, use `POST /knowledge/documents/delete-impact` with
+`{"ids":["folder","leaf"]}`. The batch preview counts selected descendants
+only once. Review the totals before proceeding. A recursive DELETE requires
+`recursive: true` and a `revisions` object in its JSON body. Map each
+previewed root ID to its returned `revision`. For a bulk DELETE include
+the original `ids` as well. A change to a subtree invalidates its confirmation.
+After HTTP 409, obtain a new preview and confirm it again. Use one base
+per request to keep the confirmation and deletion under one write lock.
+
 ### Move receipts
 
 For `POST /knowledge/bases/{baseId}/source-path` and `POST /knowledge/local-models/migrate`,

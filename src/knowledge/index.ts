@@ -114,6 +114,7 @@ import {
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
+import { planDeletion, checkDeletion, type DeleteOptions } from './delete-plan.js'
 import { documentHeader, documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
 import { completedChunkState, DocumentGenerationCommitError, hasCompleteIndex, hasCompletedEmptyIndex, openStore, resumableGeneration, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
@@ -5478,67 +5479,18 @@ export class KnowledgeService extends Service {
   /** Preview the exact tree and durable raw snapshots affected by a delete.
    * This is read-only and is safe to call before showing a destructive UI. */
   getDeleteImpact(id: string): DeleteImpact {
-    const store = this.requireStore()
-    const root = store.getDocument(id)
-    if (root === undefined) throw new Error(`document not found: ${id}`)
-    const childrenByParent = new Map<string, KnowledgeDocument[]>()
-    for (const document of documentHeaders(store, root.baseId)) {
-      if (document.parentDirectoryId === undefined) continue
-      const children = childrenByParent.get(document.parentDirectoryId) ?? []
-      children.push(document)
-      childrenByParent.set(document.parentDirectoryId, children)
-    }
-    const nodes: KnowledgeDocument[] = []
-    const visit = (document: KnowledgeDocument): void => {
-      nodes.push(document)
-      for (const child of childrenByParent.get(document.id) ?? []) visit(child)
-    }
-    visit(root)
-    const descendants = nodes.length - 1
-    return {
-      documentId: root.id,
-      baseId: root.baseId,
-      directories: nodes.filter(document => document.sourceType === 'directory').length,
-      files: nodes.filter(document => document.sourceType !== 'directory').length,
-      chunks: nodes.reduce((sum, document) => sum + document.chunkCount, 0),
-      rawSnapshots: new Set(nodes.flatMap(document => document.rawFilePath === undefined ? [] : [document.rawFilePath])).size,
-      requiresRecursive: root.sourceType === 'directory' && descendants > 0,
-    }
+    const [impact] = this.getDeleteImpacts([id])
+    if (!impact) throw new NotFoundError(`document not found: ${id}`)
+    return impact
   }
 
-  private assertDeleteImpacts(ids: readonly string[], recursive: boolean): string[] {
-    const store = this.requireStore()
-    const roots = this.outermostSelectedIds(ids).filter(id => store.getDocument(id) !== undefined)
-    const impacts = roots.map(id => this.getDeleteImpact(id))
-    const recursiveImpacts = impacts.filter(impact => impact.requiresRecursive)
-    if (recursiveImpacts.length > 0 && !recursive) {
-      throw new DirectorySourceError(
-        'recursive_confirmation_required',
-        'deleting a non-empty directory requires explicit recursive confirmation',
-        { impacts: recursiveImpacts },
-      )
-    }
-    return roots
+  getDeleteImpacts(ids: readonly string[]): DeleteImpact[] {
+    return planDeletion(this.requireStore(), ids).impacts
   }
 
-  async deleteDocument(id: string, options?: { recursive?: boolean }): Promise<void> {
-    const store = this.requireStore()
-    const existing = store.getDocument(id)
-    if (existing === undefined) throw new Error(`document not found: ${id}`)
-    this.assertDeleteImpacts([id], options?.recursive === true)
-    await this.withDirectoryDeleteLock(existing.baseId, async () => {
-      if (!store.getDocument(id)) return
-      // Serialize the row lookup + marker credit with `conflict: 'replace'` and
-      // a base delete. Without this lock both operations could capture the same
-      // document and credit its marker twice.
-      await this.withBaseWriteLock(existing.baseId, () => {
-        this.assertDeleteImpacts([id], options?.recursive === true)
-        return this.deleteDocumentRecursive(id)
-      })
-      // One updatedAt write per delete, not per descendant.
-      await this.touchBase(existing.baseId)
-      await this.reconcileAfterDelete()
-    })
+  async deleteDocument(id: string, options?: DeleteOptions): Promise<void> {
+    if (!documentHeaderById(this.requireStore(), id)) throw new NotFoundError(`document not found: ${id}`)
+    await this.deleteDocuments([id], options)
   }
 
   /** Post-delete cleanup: drop chunk rows whose document is already gone (a
@@ -7523,36 +7475,32 @@ export class KnowledgeService extends Service {
    *  Counting folded roots instead made the confirmation ("delete these N rows")
    *  and the result ("deleted: 1" for a directory holding 200 files) describe the
    *  same action with different numbers. `roots` carries the folded count. */
-  async deleteDocuments(ids: readonly string[], options?: { recursive?: boolean }): Promise<{ deleted: number; roots: number }> {
+  async deleteDocuments(ids: readonly string[], options: DeleteOptions = {}): Promise<{ deleted: number; roots: number }> {
     const store = this.requireStore()
-    if (ids.length === 0) throw new Error('no documents selected')
-    // Fold to outermost roots so a directory and its selected descendants are
-    // not deleted twice. Preflight *all* roots before the first delete so a
-    // missing recursive confirmation can never produce a partial batch write.
-    const roots = this.assertDeleteImpacts(ids, options?.recursive === true)
-    const touched = new Set<string>()
-    let deleted = 0
-    let removedRoots = 0
-    for (const id of roots) {
-      const document = store.getDocument(id)
-      if (document === undefined) continue
-      await this.withDirectoryDeleteLock(document.baseId, async () => {
-        if (store.getDocument(id) === undefined) return
-        await this.withBaseWriteLock(document.baseId, async () => {
-          if (!store.getDocument(id)) return
-          this.assertDeleteImpacts([id], options?.recursive === true)
-          const impact = this.getDeleteImpact(id)
-          await this.deleteDocumentRecursive(id)
-          deleted += impact.directories + impact.files
-        })
-        touched.add(document.baseId)
-        removedRoots += 1
-      })
+    const impacts = this.getDeleteImpacts(ids)
+    checkDeletion(impacts, options)
+    const groups = new Map<string, DeleteImpact[]>()
+    for (const impact of impacts) {
+      const group = groups.get(impact.baseId) ?? []
+      group.push(impact)
+      groups.set(impact.baseId, group)
     }
-    // One updatedAt write per affected base, not per document.
-    for (const baseId of touched) await this.touchBase(baseId)
+    let deleted = 0, roots = 0
+    for (const [baseId, group] of groups) {
+      await this.withDirectoryDeleteLock(baseId, () => this.withBaseWriteLock(baseId, async () => {
+        const plan = planDeletion(store, group.map(item => item.documentId))
+        const revisions = options.revisions && Object.fromEntries(group.map(item => [item.documentId, item.revision]))
+        checkDeletion(plan.impacts, { recursive: options.recursive, revisions })
+        for (const impact of plan.impacts) {
+          await this.deleteDocumentRecursive(impact.documentId, plan.children)
+          deleted += impact.directories + impact.files
+          roots++
+        }
+      }))
+      await this.touchBase(baseId)
+    }
     await this.reconcileAfterDelete()
-    return { deleted, roots: removedRoots }
+    return { deleted, roots }
   }
 
   /**
@@ -7563,7 +7511,7 @@ export class KnowledgeService extends Service {
    * once by the recursive operations.
    */
   private outermostSelectedIds(
-    ids: readonly string[], rows?: readonly KnowledgeDocument[], operation: 'delete' | 'reindex' | 'background' = 'delete',
+    ids: readonly string[], rows?: readonly KnowledgeDocument[], operation: 'reindex' | 'background' = 'reindex',
   ): string[] {
     if (ids.length === 0) return []
     const store = this.requireStore()
@@ -7589,7 +7537,7 @@ export class KnowledgeService extends Service {
         // Disk scans can only rebuild path-bound children on the scanned
         // path. Uploads, notes and independently mounted subtrees keep their
         // own work item. Deletion still follows the complete logical tree.
-        if (operation !== 'delete' && parent.sourcePath !== undefined &&
+        if (parent.sourcePath !== undefined &&
           (!(child.sourceType === 'file' || child.sourceType === 'directory') || !child.sourcePath ||
             !this.tracksDiskChild(parent, child.sourcePath))) break
         if (selected.has(parentId) && (operation !== 'background' || parent.sourcePath !== undefined)) return false

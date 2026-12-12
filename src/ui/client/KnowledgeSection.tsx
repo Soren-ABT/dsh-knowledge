@@ -1221,18 +1221,17 @@ function KnowledgeWorkspace(props: {
     })
   }, [api, run, reloadDocuments, notify, t])
 
-  const removeDocument = useCallback(async (doc: DocumentSummary, recursive = false): Promise<void> => {
+  const removeDocument = useCallback(async (doc: DocumentSummary, confirmed?: DeleteImpact): Promise<void> => {
     await run(async () => {
       // A non-empty directory takes its whole subtree with it, so the exact
       // scope is fetched and confirmed before any destructive call is issued.
-      if (!recursive) {
-        const impact = await api.getDeleteImpact(doc.id)
-        if (impact.requiresRecursive) {
-          setDialog({ kind: 'confirmCascadeDelete', doc, impact })
-          return
-        }
+      const impact = confirmed ?? await api.getDeleteImpact(doc.id)
+      if (!confirmed && impact.requiresRecursive) {
+        setDialog({ kind: 'confirmCascadeDelete', doc, impact })
+        return
       }
-      await api.deleteDocument(doc.id, recursive)
+      setDialog(null)
+      await api.deleteDocument(doc.id, impact)
       notify('success', `${t('delete')}: ${doc.title}`)
       if (selectedDocId === doc.id) { setChunks([]); setRawText(null); setRawTextTruncated(false); setSelectedDocId(null) }
       setDialog(null)
@@ -1394,16 +1393,15 @@ function KnowledgeWorkspace(props: {
     })
   }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, optimisticProcessing, canReindexSource])
 
-  const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
+  const bulkDelete = useCallback(async (ids: string[], confirmed?: DeleteImpact[]): Promise<void> => {
     await run(async () => {
-      if (!recursive) {
-        const impacts = await Promise.all(ids.map(id => api.getDeleteImpact(id)))
-        if (impacts.some(impact => impact.requiresRecursive)) {
-          setDialog({ kind: 'confirmCascadeBulkDelete', ids, impacts })
-          return
-        }
+      const impacts = confirmed ?? await api.getDeleteImpacts(ids)
+      if (!confirmed && impacts.some(impact => impact.requiresRecursive)) {
+        setDialog({ kind: 'confirmCascadeBulkDelete', ids, impacts })
+        return
       }
-      const result = await api.deleteDocuments(ids, recursive)
+      setDialog(null)
+      const result = await api.deleteDocuments(ids, impacts)
       notify('success', `${t('delete')}: ${result.deleted}`)
       setCheckedDocIds(new Set())
       setDialog(null)
@@ -2490,7 +2488,7 @@ function KnowledgeWorkspace(props: {
           details={cascadeImpactDetails([dialog.impact])}
           confirmLabel={t('cascadeDeleteConfirm')}
           busy={busy}
-          onConfirm={() => void removeDocument(dialog.doc, true)}
+          onConfirm={() => void removeDocument(dialog.doc, dialog.impact)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -2501,7 +2499,7 @@ function KnowledgeWorkspace(props: {
           details={cascadeImpactDetails(dialog.impacts)}
           confirmLabel={`${t('cascadeDeleteConfirm')} (${dialog.ids.length})`}
           busy={busy}
-          onConfirm={() => void bulkDelete(dialog.ids, true)}
+          onConfirm={() => void bulkDelete(dialog.ids, dialog.impacts)}
           onClose={() => setDialog(null)}
         />
       )}

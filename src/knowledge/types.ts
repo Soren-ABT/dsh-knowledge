@@ -385,6 +385,7 @@ export type ReindexDocumentResult = KnowledgeDocument & {
 
 /** The scope that would be removed by a document delete operation. */
 export interface DeleteImpact {
+  readonly revision: string
   readonly documentId: string
   readonly baseId: string
   readonly directories: number

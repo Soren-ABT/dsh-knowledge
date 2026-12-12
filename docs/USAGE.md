@@ -21,7 +21,8 @@ folder clears the selection. To reindex manually added notes or uploads in
 a disk-backed folder, open it and select those rows. Rescanning the folder
 itself checks files on disk. Deleting a folder removes its descendants,
 including manual notes. Check the combined file, folder, passage and
-snapshot counts before confirming a recursive deletion.
+snapshot counts before confirming a recursive deletion. If the selection
+changes while the dialog is open, open Delete again and review the new totals.
 
 ## When a folder goes offline
 

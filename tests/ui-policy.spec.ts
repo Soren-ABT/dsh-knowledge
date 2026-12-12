@@ -52,8 +52,8 @@ describe('knowledge UI policy', () => {
     expect(panel).toMatch(/impact\.requiresRecursive/)
     expect(panel).toMatch(/kind: 'confirmCascadeDelete'/)
     expect(panel).toMatch(/kind: 'confirmCascadeBulkDelete'/)
-    expect(panel).toMatch(/api\.deleteDocument\(doc\.id, recursive\)/)
-    expect(panel).toMatch(/api\.deleteDocuments\(ids, recursive\)/)
+    expect(panel).toMatch(/api\.deleteDocument\(doc\.id, impact\)/)
+    expect(panel).toMatch(/api\.deleteDocuments\(ids, impacts\)/)
   })
 
   it('never sets the recursive delete flag implicitly', async () => {
@@ -76,7 +76,9 @@ describe('knowledge UI policy', () => {
     try {
       const api = new KnowledgeApi()
       await api.deleteDocument('doc-1')
-      await api.deleteDocuments(['a', 'b'], true)
+      const impact = { documentId: 'a', baseId: 'base', directories: 1, files: 1, chunks: 0, rawSnapshots: 0,
+        requiresRecursive: true, revision: 'a'.repeat(64) }
+      await api.deleteDocuments(['a', 'b'], [impact])
       await api.getDeleteImpact('doc-1')
 
       expect(calls[0]?.method).toBe('DELETE')
@@ -85,7 +87,7 @@ describe('knowledge UI policy', () => {
       expect(calls[0]?.url).not.toContain('recursive')
       // The batch flag travels in the body, exactly as the host reads it.
       expect(calls[1]?.url).toBe('/knowledge/documents')
-      expect(JSON.parse(calls[1]?.body ?? '{}')).toEqual({ ids: ['a', 'b'], recursive: true })
+      expect(JSON.parse(calls[1]?.body ?? '{}')).toEqual({ ids: ['a', 'b'], recursive: true, revisions: { a: impact.revision } })
       expect(calls[2]?.url).toContain('/delete-impact')
     } finally {
       vi.unstubAllGlobals()

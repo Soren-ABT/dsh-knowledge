@@ -626,6 +626,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(scan.body.value).toMatchObject({ active: { processed: 0, countsRedacted: true } })
     const impact = await call(root, 'GET', `/documents/${directory.id}/delete-impact`, { cookie })
     expect(impact.body.value).toMatchObject({ files: 0, directories: 0, chunks: 0, rawSnapshots: 0 })
+    expect(impact.body.value).not.toHaveProperty('revision')
     const stats = await call(root, 'GET', `/bases/${baseId}/stats`, { cookie })
     expect(stats.body.value).toMatchObject({ embedded: false })
     const detail = await call(root, 'GET', `/documents/${noteId}`, { cookie })
@@ -1253,6 +1254,35 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(load).toHaveBeenCalledWith(doc.baseId, id)
     expect(await internal.artifacts.getJob(doc.baseId, id)).toMatchObject({ updatedAt: 42, errorCode: 'submission_unknown' })
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
+  })
+
+  it('binds recursive confirmation to the previewed roots and descendants', async () => {
+    const { service, root, engineeringBaseId: baseId, noteId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const folder = await service.createDirectory(baseId, 'reviewed')
+    const add = (title: string) => service.addTextDocument({ baseId, title, content: title, parentDirectoryId: folder.id })
+    const leaf = await add('original')
+    const ids = [folder.id, leaf.id, noteId]
+    const preview = async () => {
+      const reply = await call(root, 'POST', '/documents/delete-impact', { cookie, body: { ids } })
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200)
+      const impacts = reply.body.value as { documentId: string; revision: string }[]
+      expect(impacts).toHaveLength(2)
+      return Object.fromEntries(impacts.map(item => [item.documentId, item.revision]))
+    }
+    const remove = (revisions: Record<string, string>) => call(root, 'DELETE', '/documents',
+      { cookie, body: { ids, recursive: true, revisions } })
+    const before = await preview()
+    const single = `/documents/${folder.id}`
+    expect((await call(root, 'DELETE', single + '?recursive=true', { cookie })).status).toBe(400)
+    const added = await add('arrived during confirmation')
+    expect((await remove(before)).status).toBe(409)
+    expect((await call(root, 'DELETE', single, { cookie, body: {
+      recursive: true, revisions: { [folder.id]: before[folder.id] },
+    } })).status).toBe(409)
+    expect(service.getDocument(added.id).title).toBe('arrived during confirmation')
+    expect(service.getDocument(noteId)).toBeDefined()
+    expect((await remove(await preview())).body.value).toEqual({ roots: 2, deleted: 4 })
   })
 
   it('rejects missing or ambiguous document inputs before creating a placeholder', async () => {

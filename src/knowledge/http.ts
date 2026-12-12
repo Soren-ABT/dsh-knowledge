@@ -1426,8 +1426,11 @@ async function dispatchRoute(
   // /documents/:id (and sub-resources) + bulk routes
   if (segments[0] === 'documents') {
     if (segments.length === 1) {
-      if (method === 'DELETE') return service.deleteDocuments(readIds(body), { recursive: body.recursive === true })
+      if (method === 'DELETE') return service.deleteDocuments(readIds(body), deleteOptions(body))
       return undefined
+    }
+    if (segments.length === 2 && segments[1] === 'delete-impact' && method === 'POST') {
+      return service.getDeleteImpacts(readIds(body))
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
@@ -1456,7 +1459,7 @@ async function dispatchRoute(
       }
       if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
       if (method === 'DELETE') {
-        return service.deleteDocument(documentId, { recursive: query.get('recursive') === 'true' || body.recursive === true })
+        return service.deleteDocument(documentId, deleteOptions(body, query.get('recursive') === 'true'))
           .then(() => ({ deleted: true }))
       }
       return undefined
@@ -1506,7 +1509,9 @@ async function dispatchRoute(
         const impact = service.getDeleteImpact(documentId)
         // Aggregate chunk/raw counts cover hidden descendants; readers get the
         // delete decision fields without the totals.
-        return user.permissions.includes('settings') ? impact : { ...impact, directories: 0, files: 0, chunks: 0, rawSnapshots: 0 }
+        if (user.permissions.includes('settings')) return impact
+        const { revision: _revision, ...visible } = impact
+        return { ...visible, directories: 0, files: 0, chunks: 0, rawSnapshots: 0 }
       }
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
       if (segments[2] === 'text-window' && method === 'GET') {
@@ -1801,6 +1806,17 @@ function readUploadItems(rawFiles: readonly unknown[], conflict: AddFilesRequest
       ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
     }
   })
+}
+
+function deleteOptions(body: Record<string, unknown>, queryRecursive = false) {
+  const recursive = queryRecursive || body.recursive === true
+  const revisions = body.revisions
+  if (revisions === undefined && !recursive) return { recursive }
+  if (!revisions || typeof revisions !== 'object' || Array.isArray(revisions)
+    || Object.values(revisions).some(value => typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value))) {
+    throw new InvalidRequestError('Supply revisions from the delete preview before confirming recursive deletion')
+  }
+  return { recursive, revisions: revisions as Record<string, string> }
 }
 
 function readIds(body: Record<string, unknown>): string[] {

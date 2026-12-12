@@ -1557,6 +1557,22 @@ describe('KnowledgeService', () => {
     expect(subNode?.depth).toBe(1)
   })
 
+  it('previews leaves without scanning the base and shares one directory index per base', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'preview' })
+    const left = await service.createDirectory(baseId, 'left')
+    const right = await service.createDirectory(baseId, 'right')
+    const leaves = await Promise.all([left, right].map(folder => service.addTextDocument({
+      baseId, parentDirectoryId: folder.id, title: 'leaf', content: 'leaf in ' + folder.title,
+    })))
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const scan = store.listDocumentHeaders ? vi.spyOn(store, 'listDocumentHeaders') : vi.spyOn(store, 'listDocuments')
+    expect(service.getDeleteImpacts(leaves.map(row => row.id))).toHaveLength(2)
+    expect(scan).not.toHaveBeenCalled()
+    expect(service.getDeleteImpacts([left.id, right.id, ...leaves.map(row => row.id)])).toHaveLength(2)
+    expect(scan).toHaveBeenCalledTimes(1)
+  })
+
   it('deletes a directory subtree and folds nested selections to the outermost root', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'fold-delete' })

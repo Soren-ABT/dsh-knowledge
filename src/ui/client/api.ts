@@ -219,6 +219,7 @@ export interface BaseSummary {
 /** Read-only preview of what one delete would remove. The panel fetches this
  *  before a destructive call so a cascading directory delete is never silent. */
 export interface DeleteImpact {
+  revision: string
   documentId: string
   baseId: string
   directories: number
@@ -1158,15 +1159,21 @@ export class KnowledgeApi {
     return this.call('GET', `/documents/${encodeURIComponent(documentId)}/delete-impact`)
   }
 
-  deleteDocument(id: string, recursive = false): Promise<{ deleted: boolean }> {
-    const query = recursive ? '?recursive=true' : ''
-    return this.call('DELETE', `/documents/${encodeURIComponent(id)}${query}`)
+  getDeleteImpacts(ids: string[]): Promise<DeleteImpact[]> {
+    return this.call('POST', '/documents/delete-impact', { ids })
+  }
+
+  deleteDocument(id: string, impact?: DeleteImpact): Promise<{ deleted: boolean }> {
+    return this.call('DELETE', `/documents/${encodeURIComponent(id)}`, impact && {
+      recursive: impact.requiresRecursive, revisions: { [id]: impact.revision },
+    })
   }
 
   /** Delete a selection. `deleted` is the number of documents removed (including
    *  the descendants of a selected directory); `roots` is the folded count. */
-  deleteDocuments(ids: string[], recursive = false): Promise<{ deleted: number; roots: number }> {
-    return this.call('DELETE', '/documents', { ids, recursive })
+  deleteDocuments(ids: string[], impacts?: DeleteImpact[]): Promise<{ deleted: number; roots: number }> {
+    const revisions = impacts && Object.fromEntries(impacts.map(item => [item.documentId, item.revision]))
+    return this.call('DELETE', '/documents', { ids, recursive: impacts?.some(item => item.requiresRecursive) ?? false, revisions })
   }
 
   listChunks(documentId: string, limit?: number, offset = 0): Promise<ChunkView[]> {
