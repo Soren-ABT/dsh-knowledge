@@ -940,8 +940,15 @@ export class KnowledgeService extends Service {
     if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active, resident)
   }
 
+  // A rerank can outlive the acceleration pool it started with. Hold one
+  // CPU reservation on the current pool until the last search leaves.
+  private activeReranks = 0
   private setEmbeddingSearchActive(active: boolean): void {
-    if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setSearchActive(active)
+    const wasActive = this.activeReranks > 0
+    this.activeReranks = Math.max(0, this.activeReranks + (active ? 1 : -1))
+    if (wasActive !== (this.activeReranks > 0) && this.localEmbedder instanceof MultiLaneEmbedder) {
+      this.localEmbedder.setSearchActive(active)
+    }
   }
 
   // The host reports idle once per agent turn, including turns that dispatch
@@ -1052,6 +1059,7 @@ export class KnowledgeService extends Service {
     this.localEmbedder = embedder
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
+      if (previous !== embedder && this.activeReranks > 0) embedder.setSearchActive(true)
       embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrResident)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }

@@ -14,7 +14,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { processingBudget } from '../src/knowledge/processor-transport.js'
-import { resolveEmbeddingCpuTopology } from '../src/knowledge/multilane-embed.js'
+import { MultiLaneEmbedder, resolveEmbeddingCpuTopology } from '../src/knowledge/multilane-embed.js'
 import { ProcessingGate } from '../src/knowledge/processing-gate.js'
 import { KnowledgeService, ProcessingPausedError } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
@@ -544,6 +544,34 @@ describe('processing pause (service)', () => {
     expect(restart).toHaveBeenCalledTimes(1)
     await service.resumeAllProcessing()
     expect(service.processingStatus().paused).toBe(false)
+  })
+
+  it('holds CPU capacity across replacement of the embedding pool and overlapping reranks', async () => {
+    const service = await mountService()
+    const internal = service as unknown as {
+      bindAcceleration(pool: unknown): Promise<void>
+      setEmbeddingSearchActive(active: boolean): void
+    }
+    const pool = () => Object.assign(Object.create(MultiLaneEmbedder.prototype), {
+      setMainGpuAllowed: vi.fn(), setSearchActive: vi.fn(), setOcrActive: vi.fn(), dispose: vi.fn(),
+    })
+    const first = pool(), second = pool()
+    await internal.bindAcceleration({ embedder: first, identity: {} })
+    const rerank = async (gate: ReturnType<typeof latch>) => {
+      internal.setEmbeddingSearchActive(true)
+      try { await gate.promise } finally { internal.setEmbeddingSearchActive(false) }
+    }
+    const a = latch(), b = latch()
+    const earlier = rerank(a)
+    await internal.bindAcceleration({ embedder: second, identity: {} })
+    expect(second.setSearchActive.mock.calls).toEqual([[true]])
+    const later = rerank(b)
+    a.resolve()
+    await earlier
+    expect(second.setSearchActive.mock.calls).toEqual([[true]])
+    b.resolve()
+    await later
+    expect(second.setSearchActive.mock.calls).toEqual([[true], [false]])
   })
 
   it('resizes the shared parser queue without dropping waiters or preempting active files', async () => {
