@@ -401,6 +401,36 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('recenters the highlighted text after a width change until the reader scrolls', async () => {
+    const { window, doc, close } = browser(() => ({
+      start: 0, end: 12, text: 'quoted words', total: 12, line: 1, revision: 'r', title: 'Test', focus: { start: 0, end: 6 },
+    }))
+    let resize, width = 600
+    window.ResizeObserver = class {
+      constructor(callback) { resize = callback }
+      observe(panel) {
+        Object.defineProperty(panel, 'clientWidth', { get: () => width })
+        Object.defineProperty(panel, 'clientHeight', { value: 450 })
+      }
+      disconnect() {}
+    }
+    try {
+      window.show(false)
+      const center = window.HTMLElement.prototype.scrollIntoView
+      await vi.waitFor(() => expect(center).toHaveBeenCalledOnce())
+      width = 300
+      resize()
+      await vi.waitFor(() => expect(center).toHaveBeenCalledTimes(2))
+      const panel = doc.querySelector('[role=region]')
+      panel.scrollTop = 500
+      panel.dispatchEvent(new window.Event('scroll'))
+      width = 500
+      resize()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      expect(center).toHaveBeenCalledTimes(2)
+    } finally { close() }
+  })
+
   it('centers and fills a sparse text pane when it becomes visible', async () => {
     const { window, doc, close } = browser(url => {
       const start = Number(url.searchParams.get('after') ?? 0)

@@ -195,6 +195,22 @@ export function KnowledgeSource(props: SourceProps & { revision?: string; onRelo
     reload={props.onReload ?? (() => setAttempt(value => value + 1))} />
 }
 
+// A window or paragraph may span hundreds of wrapped lines. Capture one
+// character near the top of the reading area before the next width change.
+function textReadingPosition(panel: HTMLElement): { range: Range; top: number } | undefined {
+  const doc = panel.ownerDocument
+  const bounds = panel.getBoundingClientRect()
+  const x = bounds.left + panel.clientWidth / 2
+  const y = bounds.top + panel.clientHeight / 3
+  const caret = doc.caretPositionFromPoint?.(x, y)
+  const range = caret ? doc.createRange() : doc.caretRangeFromPoint?.(x, y)
+  if (!range) return
+  if (caret) range.setStart(caret.offsetNode, caret.offset)
+  range.collapse(true)
+  if (!panel.contains(range.startContainer)) return
+  return { range, top: range.getBoundingClientRect().top - bounds.top }
+}
+
 function TextDocument({ target, title, revision, reload }: {
   target: CitationTarget; title?: string; revision?: string; reload: () => void
 }): React.ReactElement {
@@ -206,6 +222,9 @@ function TextDocument({ target, title, revision, reload }: {
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ element: Element; top: number }>()
   const center = useRef(true)
+  const followCitation = useRef(true)
+  const reading = useRef<ReturnType<typeof textReadingPosition>>()
+  const position = useRef({ width: 0, height: 0, top: 0 })
   const movedWhileLoading = useRef(false)
   const [edgeRetry, setEdgeRetry] = useState(0)
   const path = `/knowledge/documents/${encodeURIComponent(target.docId)}/text-window`
@@ -284,12 +303,20 @@ function TextDocument({ target, title, revision, reload }: {
   useLayoutEffect(() => {
     const panel = scroller.current
     if (!panel || !panel.clientHeight || !first) return
-    if (center.current) {
+    const resized = position.current.width !== panel.clientWidth || position.current.height !== panel.clientHeight
+    const saved = reading.current
+    if (center.current || (resized && followCitation.current)) {
       center.current = false
-      panel.querySelector('.kb-cited')?.scrollIntoView({ block: 'center' })
+      const cited = panel.querySelector('.kb-cited')
+      followCitation.current = !!cited
+      cited?.scrollIntoView({ block: 'center' })
+    } else if (resized && saved && panel.contains(saved.range.startContainer)) {
+      panel.scrollTop += saved.range.getBoundingClientRect().top - panel.getBoundingClientRect().top - saved.top
     } else if (anchor.current?.element.isConnected) {
       panel.scrollTop += anchor.current.element.getBoundingClientRect().top - anchor.current.top
     }
+    position.current = { width: panel.clientWidth, height: panel.clientHeight, top: panel.scrollTop }
+    if (!followCitation.current && !saved) reading.current = textReadingPosition(panel)
     anchor.current = undefined
     // A reader can reverse direction all the way to an edge during a slow
     // request. At scrollTop zero the next wheel tick emits no scroll event.
@@ -309,11 +336,24 @@ function TextDocument({ target, title, revision, reload }: {
     return () => observer.disconnect()
   }, [])
 
+  const onTextScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const panel = event.currentTarget
+    const last = position.current
+    // Scroll events from centering, edge insertion or reflow do not count
+    // as a reader leaving the citation.
+    if (last.width === panel.clientWidth && last.height === panel.clientHeight && panel.scrollTop !== last.top) {
+      followCitation.current = false
+      reading.current = textReadingPosition(panel)
+      last.top = panel.scrollTop
+    }
+    loadAtEdge(true)
+  }
   const back = (): void => {
     active.current?.abort()
     active.current = undefined
     setLoading(false)
     center.current = true
+    reading.current = undefined
     movedWhileLoading.current = false
     setParts([initial.current!])
   }
@@ -329,7 +369,7 @@ function TextDocument({ target, title, revision, reload }: {
       {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
       {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
       {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
-      <div ref={scroller} onScroll={() => loadAtEdge(true)} role="region" aria-label="Extracted text" tabIndex={0}
+      <div ref={scroller} onScroll={onTextScroll} role="region" aria-label="Extracted text" tabIndex={0}
         style={{ overflow: 'auto', overflowAnchor: 'none', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif' }}>
         {parts.map(part => <TextSegment key={part.start} part={part} focus={focus} />)}
       </div>
