@@ -63,12 +63,12 @@ export class LocalCitations {
   }
 
   get instructions(): string {
+    if (!this.sources.length) return ''
+    const lead = 'First line of your final reply: the direct answer in bold, or what is unknown. No preamble. Then explain briefly. '
     if (this.researchHandles.size) {
-      return 'Cite each fact inline with the supplied [S1] style reference. These references are clickable links. The interface adds the Sources list.'
+      return lead + 'Cite each fact inline with the supplied [S1] style reference. These references are clickable links. The interface adds the Sources list.'
     }
-    return this.sources.length
-      ? 'Use the supplied [K1], [K2] style references after supported claims. The interface turns them into links. The interface adds the Sources list. Omit raw document IDs and URLs.'
-      : ''
+    return lead + 'Cite facts inline with [K1], [K2] style references. The interface adds links and a Sources list. Omit raw document IDs and URLs.'
   }
 
   // Resolve a whole source label before emitting Markdown. Bound the delay on

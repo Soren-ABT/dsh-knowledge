@@ -1126,7 +1126,7 @@ the panel.
 |---|---|---|
 | `autoRetrieve` | `true` | Per-base flag exists. |
 | `autoRetrieveMode` | `every` | `every`/`first`/`manual`; a base may further restrict the profile mode. |
-| `acknowledgeFirst` | `true` | Ask for an acknowledgement before searching. Configurable per base. |
+| `acknowledgeFirst` | `false` | Ask for an acknowledgement before searching. Configurable per base. |
 | `autoRetrieveCitation` | `true` | Adds the "cite source labels" instruction; global only. |
 | `injectUsagePrompt` | `true` | Include base names/ids in the system prompt; per-base flag. |
 | `autoRetrieveWeight` | `3` | Per-base seat cap 0–5; 0 excludes. |

@@ -83,6 +83,7 @@ describe('LFM3 chat', () => {
 
   it('resolves handles split across frames with the exact revision, chunk and page', async () => {
     const { payload, streamed } = await run([question, ...read(2, 'knowledge_search')], 'May 16 [K1].')
+    expect(payload).toContain('First line of your final reply: the direct answer')
     expect(payload).toContain('Clearance.txt [K1]')
     expect(streamed).toBe('May 16 ' + link(2) + '.\n\n**Sources**\n\n- ' + link(2))
   })

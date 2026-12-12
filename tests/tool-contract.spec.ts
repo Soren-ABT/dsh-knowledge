@@ -445,7 +445,7 @@ describe('model-facing knowledge tool contracts', () => {
     // Names are paired with their ids so the model can target a base, and the
     // guidance lives here rather than being duplicated by every tool schema.
     expect(text).toContain(`Selected internal knowledge bases: primary (${harness.primaryBase.id}), foreign (${harness.foreignBase.id}).`)
-    expect(text).toContain('Before searching or answering')
+    expect(text).toContain('Before searching, briefly acknowledge')
     expect(text).toContain('Use them for questions about policies, reports, contracts')
     expect(text).toContain('Otherwise cite the source label')
     expect(text).not.toContain('extraQueries')
@@ -625,7 +625,8 @@ describe('model-facing knowledge tool contracts', () => {
     const text = (await harness.ctx.systemPrompt.assemble()).sections
       .find(section => section.name === 'knowledge:usage')?.text ?? ''
     expect(text).toContain('Selected internal knowledge bases:')
-    expect(text).not.toContain('Before searching or answering')
+    expect(text).not.toContain('Before searching, briefly acknowledge')
+    expect(text).toContain('Start the final reply with the direct answer')
     await harness.knowledge.setConfig({ acknowledgeFirst: true })
   })
 
@@ -703,7 +704,7 @@ describe('model-facing knowledge tool contracts', () => {
     await knowledge.setEnabledBaseIds([foreignBase.id])
     expect(await usage()).not.toContain('[acknowledge first]')
     await knowledge.setEnabledBaseIds([primaryBase.id])
-    expect(await usage()).toContain('Before searching or answering')
+    expect(await usage()).toContain('Before searching, briefly acknowledge')
     await knowledge.setConfig({ acknowledgeFirst: true })
     await knowledge.renameBase(primaryBase.id, { config: { acknowledgeFirst: false } })
     expect(await usage()).not.toContain('Before searching')

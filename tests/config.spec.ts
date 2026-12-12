@@ -78,7 +78,7 @@ describe('resolveConfig', () => {
       structuredChunking: true,
       injectUsagePrompt: true,
       autoRetrieveCitation: true,
-      acknowledgeFirst: true,
+      acknowledgeFirst: false,
       autoRepairMaxDocuments: 2000,
       autoRetrieveMode: undefined,
       rerankCandidates: undefined,
@@ -120,7 +120,7 @@ describe('resolveConfig', () => {
   it('persists the acknowledge-first prompt switch and defaults it on', () => {
     expect(configOverridesSchema.parse({ acknowledgeFirst: false })).toEqual({ acknowledgeFirst: false })
     expect(baseConfigSchema.parse({ acknowledgeFirst: false })).toEqual({ acknowledgeFirst: false })
-    expect(resolveConfig(base, {}).acknowledgeFirst).toBe(true)
+    expect(resolveConfig(base, {}).acknowledgeFirst).toBe(false)
     expect(resolveConfig(base, { acknowledgeFirst: false }).acknowledgeFirst).toBe(false)
     expect(resolveConfigFor(base, { acknowledgeFirst: false }, { acknowledgeFirst: true }).acknowledgeFirst).toBe(true)
     expect(() => configOverridesSchema.parse({ acknowledgeFirst: 'false' })).toThrow()

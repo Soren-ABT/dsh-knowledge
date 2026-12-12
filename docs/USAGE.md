@@ -517,7 +517,7 @@ Automatic retrieval runs before a model step and folds a bounded evidence block 
 | `autoRetrieve` | `true` | Enables or disables automatic retrieval |
 | `autoRetrieveMode` | `every` | `every` searches each user message, `first` until the first committed injection, `manual` disables automatic injection |
 | `autoRetrieveWeight` | `3` per base | Maximum chunks this base may contribute to one injection; `0` excludes the base |
-| `acknowledgeFirst` | `true` | Adds an instruction to say what the model understood before searching |
+| `acknowledgeFirst` | `false` | Adds an instruction to say what the model understood before searching |
 | `notificationWebhookUrl` | empty | Optional http(s) URL that receives import/reindex completion notices as JSON |
 | `autoRetrieveCitation` | `true` | Adds the instruction to cite the injected source labels |
 | `injectUsagePrompt` | `true` | Lists available base names in the system prompt |
@@ -639,7 +639,7 @@ curl -sS -X PUT http://127.0.0.1:3095/knowledge/config \
 ### 4.2 Acknowledge before searching
 
 Under Advanced Settings, set `acknowledgeFirst` for the global defaults or a
-single base. The default is on. It asks the model to tell you briefly what it
+single base. The default is off so the final answer leads with the conclusion. Enabling this asks the model to tell you briefly what it
 understood before searching. When enabled bases have different preferences,
 the prompt marks the ones that request this acknowledgement. A base excluded
 from the prompt cannot change the instruction. This setting adds no model

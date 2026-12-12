@@ -66,7 +66,7 @@ export function registerToolAccess(ctx: Context): void {
       const visible = bases.filter(base => knowledge.baseVisibleToService(base.id))
       if (visible.length === 0) return ''
       const acknowledgeIds = new Set(visible
-        .filter(base => knowledge.getConfigFor(base.id).acknowledgeFirst !== false)
+        .filter(base => knowledge.getConfigFor(base.id).acknowledgeFirst === true)
         .map(base => base.id))
       const mixed = acknowledgeIds.size > 0 && acknowledgeIds.size < visible.length
       const names = visible.map(base => {
@@ -80,7 +80,7 @@ export function registerToolAccess(ctx: Context): void {
       const acknowledge = mixed
         ? 'Before searching a base marked [acknowledge first], briefly tell the user what you understood and that you are going to look into it. '
         : acknowledgeIds.size > 0
-          ? 'Before searching or answering, briefly tell the user what you understood and that you are going to look into it. Then continue working. '
+          ? 'Before searching, briefly acknowledge the request in the progress update. '
           : ''
       const profile = knowledge.getConfig()
       const manual = !profile.autoRetrieve || profile.autoRetrieveMode === 'manual'
@@ -98,6 +98,7 @@ export function registerToolAccess(ctx: Context): void {
         + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
         + 'Quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
         + CITATION_GUIDANCE + ' '
+        + 'Start the final reply with the direct answer in one bold sentence. If evidence is insufficient, say what cannot be determined first. Explain briefly below. '
         + 'Link sources inline beside the claims they support. Repeat each cited link once in a Sources list at the bottom. '
         + 'A linked title opens the passage. The optional ↗ original link opens the stored file. '
         + 'Use fenced code blocks for code and tables for comparisons. '

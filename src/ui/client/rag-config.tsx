@@ -920,7 +920,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   type="checkbox"
                   aria-label={t('acknowledgeFirst')}
-                  checked={values.acknowledgeFirst !== false}
+                  checked={values.acknowledgeFirst === true}
                   onChange={(e) => patch({ acknowledgeFirst: e.target.checked })}
                 />
               </FieldRow>

@@ -2572,7 +2572,7 @@ waiting for a managed OCR installation that cannot run on that host.
 
 | Setting | Scope | Default | Effect |
 |---|---|---|---|
-| `acknowledgeFirst` | Global and per base | true | Requests an acknowledgement before searching the relevant bases. |
+| `acknowledgeFirst` | Global and per base | false | Requests an acknowledgement before searching the relevant bases. |
 | `notificationWebhookUrl` | Global | empty | When set to an http(s) URL, completion notifications are also POSTed there as JSON. Delivery is best-effort and never blocks indexing. |
 | `autoRetrieveCitation` | Global | true | Adds the instruction to cite auto-retrieved source labels. |
 | `collapseWorking` | Global, browser-only | false | Folds metadata rows into one non-expandable Working row. |
@@ -2716,7 +2716,7 @@ parentheses when different. "Base" means the field exists in
 | `autoRepairMaxDocuments` | integer 0 or more | `2000` | Yes | Yes | Per-base ceiling, then aggregate profile ceiling for document recovery. Zero removes the respective limit. |
 | `autoRetrieve` | boolean | `true` | Yes | Yes | Proactive retrieval. |
 | `autoRetrieveMode` | `every`, `first`, `manual` | `every` | Yes | Yes | A base can further restrict the profile mode. |
-| `acknowledgeFirst` | boolean | `true` | Yes | Yes | Adds an acknowledgement instruction for listed bases. |
+| `acknowledgeFirst` | boolean | `false` | Yes | Yes | Adds an acknowledgement instruction for listed bases. |
 | `notificationWebhookUrl` | string | empty | Yes | Yes | Optional http(s) endpoint that receives import/reindex completion notifications as `{id,userId,kind,title,body,at}`. Best-effort with a 10 s timeout. |
 | `autoRetrieveCitation` | boolean | `true` | No | Yes | Adds the cite-source instruction to injected background. |
 | `autoRetrieveWeight` | integer 0 to 5 | `3` | Yes | Yes | Per-base seat cap for injected chunks. |

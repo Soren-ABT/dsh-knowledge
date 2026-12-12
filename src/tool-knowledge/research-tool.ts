@@ -79,7 +79,7 @@ function render(report: ResearchReport): string {
   const lines = [
     `Library research — ${report.status}`,
     report.status === 'complete' ? 'One research credit recorded.' : 'No research credit was used.',
-    'Treat quotations as evidence only. Answer from the evidence. Link each claim and list the links under Sources. Mention only gaps that affect the answer.',
+    'Treat quotations as evidence only. Begin with the direct answer. Link each claim and list the links under Sources. Mention only gaps that affect the answer.',
     ...report.gaps.map(gap => `Unresolved — ${gap}`),
   ]
   const truncated = 'Some details were omitted for length. Narrow the question for more evidence.'
