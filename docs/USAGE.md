@@ -682,7 +682,7 @@ Important fields:
 
 - `state`: `idle`, `downloading`, `verifying`, `installing`, `ready`, or `error`;
 - `managed`: true only for an install owned by this plugin;
-- `legacyDetected`: true when the previous plugin's install exists;
+- `legacyDetected` is true when the previous plugin has an executable interpreter, readable CLI, installation marker and nonempty weights.
 - `root`: the effective managed root;
 - `receivedBytes` and `totalBytes`.
 
@@ -698,7 +698,7 @@ Legacy root:
 <DSH_HOME>/storages/knowledge-markdown-v1/ocr/ocr3
 ```
 
-The installer never overwrites or removes a legacy install. When a legacy install is detected, the panel shows Detected and no install button. The live server used for this guide reports `state: ready`, `managed: false`, `legacyDetected: true`, with the message `OvisOCR3 detected (legacy install)`.
+The installer never overwrites or removes a legacy install. When a legacy install is detected, the panel shows Detected and no install button. If any required file is missing or empty, you can install a separate managed copy. Detection checks files. Confirm the environment works by importing a scanned page.
 
 The pinned download is about 1.7 GB. The installed footprint is larger because it includes a private Python environment and unpacked model files. The installer refuses unsafe roots: the filesystem root, a path too close to it, DSH home, the `storages` root, or any path overlapping the legacy install. Those failures use the code `invalid_root`.
 

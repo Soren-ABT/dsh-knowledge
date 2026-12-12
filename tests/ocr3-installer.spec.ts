@@ -350,6 +350,28 @@ describe('managed OvisOCR3 installer state machine', () => {
     expect(withNativeOwner(second, findOvisInstall)).toBeUndefined()
   })
 
+  it('allows a separate managed installation beside a partially restored legacy model', async () => {
+    const { root, parent } = await fixture()
+    process.env.DSH_HOME = join(parent, 'home')
+    const legacy = legacyOcr3Root()
+    const model = join(legacy, 'models', 'partial')
+    const release = join(legacy, 'releases', 'r1')
+    await mkdir(model, { recursive: true })
+    await mkdir(join(release, 'venv', 'bin'), { recursive: true })
+    await mkdir(join(release, 'package', 'ovisocr3_pipeline'), { recursive: true })
+    await writeFile(join(release, 'venv', 'bin', 'python'), 'fixture', { mode: 0o755 })
+    await writeFile(join(release, 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
+    await writeFile(join(model, 'ovisocr3-installed.json'), '{}')
+    await writeFile(join(model, 'model.safetensors'), '')
+    const installer = new Ocr3Installer({ root: () => root, deps: {
+      ...fakeDeps(manifestFixture(), []), findLegacy: () => findLegacyOcr3Install(),
+    } })
+    expect(installer.status()).toMatchObject({ state: 'idle', legacyDetected: false })
+    installer.install()
+    expect(await settled(installer)).toMatchObject({ state: 'ready', managed: true })
+    expect((await lstat(join(model, 'model.safetensors'))).size).toBe(0)
+  })
+
   it('removes only a managed install and never the legacy install', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'ocr3-remove-'))
     directories.push(parent)
@@ -367,8 +389,12 @@ describe('managed OvisOCR3 installer state machine', () => {
     await mkdir(join(legacy, 'releases', 'r1', 'package', 'ovisocr3_pipeline'), { recursive: true })
     await mkdir(join(legacy, 'releases', 'r1', 'venv', 'bin'), { recursive: true })
     await mkdir(join(legacy, 'models', 'm1'), { recursive: true })
-    await writeFile(join(legacy, 'releases', 'r1', 'venv', 'bin', 'python'), '#!/bin/sh\nexit 0\n')
+    await writeFile(join(legacy, 'releases', 'r1', 'venv', 'bin', 'python'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     await writeFile(join(legacy, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
+    expect(findLegacyOcr3Install()).toBeUndefined()
+    await writeFile(join(legacy, 'models', 'm1', 'model.safetensors'), 'fixture')
+    expect(findLegacyOcr3Install()).toBeUndefined()
+    await writeFile(join(legacy, 'releases', 'r1', 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
     expect(findLegacyOcr3Install()).toBeDefined()
     // Discovery prefers the ready managed release over the legacy install.
     resetOvisInstallCache()

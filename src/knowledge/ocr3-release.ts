@@ -16,7 +16,7 @@
  */
 
 import { nativeState } from './native-scope.js'
-import { existsSync, realpathSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, realpathSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -361,20 +361,29 @@ export function findManagedOcr3Install(root: string = managedOcr3Root()): OcrIns
   return undefined
 }
 
-/** Find the previous plugin's install, read-only. */
+function legacyFile(path: string, executable = false): boolean {
+  try {
+    const file = statSync(path)
+    if (!file.isFile() || !file.size) return false
+    accessSync(path, executable ? constants.X_OK : constants.R_OK)
+    return true
+  } catch { return false }
+}
+
+/** Find a complete legacy layout without modifying it or starting a worker. */
 export function findLegacyOcr3Install(root: string = legacyOcr3Root()): OcrInstall | undefined {
   try {
     const releases = readdirSync(join(root, 'releases'))
     const modelIds = readdirSync(join(root, 'models'))
     const modelDir = modelIds
       .map(id => join(root, 'models', id))
-      .find(dir => existsSync(join(dir, 'ovisocr3-installed.json')))
+      .find(dir => legacyFile(join(dir, 'ovisocr3-installed.json')) && legacyFile(join(dir, 'model.safetensors')))
     if (modelDir === undefined) return undefined
     for (const id of releases) {
       const release = join(root, 'releases', id)
       const python = join(release, 'venv', 'bin', 'python')
       const packageDir = join(release, 'package')
-      if (existsSync(python) && existsSync(join(packageDir, 'ovisocr3_pipeline'))) {
+      if (legacyFile(python, true) && legacyFile(join(packageDir, 'ovisocr3_pipeline', 'cli.py'))) {
         return { python, packageDir, modelDir, source: 'legacy', releaseDir: release }
       }
     }

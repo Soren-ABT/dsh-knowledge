@@ -665,7 +665,7 @@ of the entire source.
 OCR readiness (`isOcrReady`) is filesystem discovery with a 30-second cache. It
 prefers a managed install under the configured root and falls back to the
 legacy `knowledge-markdown-v1/ocr/ocr3` install, which is never written or
-removed.
+removed. Legacy detection checks the executable Python interpreter and nonempty, readable CLI, marker and weights. A partial layout leaves managed installation available.
 
 Managed install:
 

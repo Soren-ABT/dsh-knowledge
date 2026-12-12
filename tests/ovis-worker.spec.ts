@@ -36,6 +36,8 @@ async function fakeOvisInstall(): Promise<string> {
   await mkdir(bin, { recursive: true })
   await mkdir(join(root, 'models', 'm1'), { recursive: true })
   await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
+  await writeFile(join(root, 'models', 'm1', 'model.safetensors'), 'fixture')
+  await writeFile(join(release, 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
   await writeFile(join(bin, 'fake-worker.mjs'), `
 import readline from 'node:readline'
 import { existsSync, writeFileSync } from 'node:fs'

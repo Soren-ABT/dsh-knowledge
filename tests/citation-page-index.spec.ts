@@ -113,9 +113,11 @@ input.on('line', line => {
 })
 `
   const python = join(release, 'venv', 'bin', 'python')
-  await writeFile(python, script)
+  await writeFile(python, script, { mode: 0o755 })
   worker.path = python
   await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
+  await writeFile(join(root, 'models', 'm1', 'model.safetensors'), 'fixture')
+  await writeFile(join(release, 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
 }
 
 describe('OCR page boundaries -> citation page', () => {

@@ -234,6 +234,8 @@ async function smokeOvis(home) {
         mkdirSync(dir, { recursive: true })
       }
       writeFileSync(join(model, 'ovisocr3-installed.json'), '{}')
+      writeFileSync(join(model, 'model.safetensors'), 'fixture')
+      writeFileSync(join(release, 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
       writeFileSync(join(bin, 'python'), String.raw`#!/usr/bin/env node
 const assert = require('node:assert/strict')
 const fs = require('node:fs')

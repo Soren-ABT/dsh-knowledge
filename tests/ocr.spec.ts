@@ -175,7 +175,7 @@ describe('local OCR fallback', () => {
     await mkdir(join(release, 'package', 'ovisocr3_pipeline'), { recursive: true })
     await mkdir(join(root, 'models', 'm1'), { recursive: true })
     const python = join(release, 'venv', 'bin', 'python')
-    await writeFile(python, 'fixture')
+    await writeFile(python, 'fixture', { mode: 0o755 })
     // Exercise the actual worker exit path on all platforms. Node rejects
     // the Python module arguments immediately, without a shell fixture.
     const discover = releaseDiscovery.findLegacyOcr3Install
@@ -184,6 +184,8 @@ describe('local OCR fallback', () => {
       return installation && { ...installation, python: process.execPath }
     })
     await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
+    await writeFile(join(root, 'models', 'm1', 'model.safetensors'), 'fixture')
+    await writeFile(join(release, 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
     vi.stubEnv('DSH_HOME', dir)
     setLocalModelCacheDir(dir)
     resetOvisInstallCache()
