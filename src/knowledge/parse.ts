@@ -317,7 +317,10 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
   // Aggregate parsers cannot prove page coverage. If both page readers
   // rejected a multi-page document, require a complete OCR recovery.
   if (primaryError) {
-    const count = await (await import('./citation-pdf.js')).pdfPageCount(buffer).catch(() => 0)
+    const count = await (await import('./citation-pdf.js')).pdfPageCount(buffer, signal).catch(() => {
+      signal?.throwIfAborted()
+      return 0
+    })
     if (!count) throw new Error(`PDF parsing failed: ${primaryError.message}`)
     if (count > 1) {
       const recovered = await ocrFallback(buffer, signal)

@@ -539,7 +539,7 @@ export async function ocrPdfText(
     pages = native.map((original, i) => ({ page: i + 1, text: original.scan ? pages[scan++]!.text : original.text }))
   }
   signal?.throwIfAborted()
-  const expected = native?.length ?? await (await import('./citation-pdf.js')).pdfPageCount(bytes)
+  const expected = native?.length ?? await (await import('./citation-pdf.js')).pdfPageCount(bytes, signal)
   if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {
     throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
   }

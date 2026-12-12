@@ -24,6 +24,20 @@ describe('citation PDF matching', () => {
     } finally { await pool.close() }
   })
 
+  it('cancels a queued page count without interrupting the active counts', async () => {
+    const pool = new PdfViewWorkers()
+    const controller = new AbortController()
+    const reason = new Error('parse attempt paused')
+    try {
+      const active = [pdfPageCount(fixture, undefined, pool), pdfPageCount(fixture, undefined, pool)]
+      const queued = pdfPageCount(fixture, controller.signal, pool)
+      controller.abort(reason)
+      await expect(queued).rejects.toBe(reason)
+      await expect(Promise.all(active)).resolves.toEqual([1, 1])
+      expect(await pdfPageCount(fixture, undefined, pool)).toBe(1)
+    } finally { await pool.close() }
+  })
+
   it('bounds both pixel area and sides for extreme sizes and aspect ratios', () => {
     for (const [w, h] of [[1e9, 1e9], [1, 1e9], [1e9, 2], [9200, 10400]]) {
       const scale = citationRasterScale(w, h)
