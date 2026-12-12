@@ -210,6 +210,25 @@ describe('shared chat citations', () => {
     expect(streamed.split('\n\n')[0]).toBe('**' + link(0) + '** Signed May 10.\n' + link(1) + ' Wait three days.\nMay 16 ' + link(2) + '.')
   })
 
+  it('selects the adjacent verified quote when one research handle represents two ranges', async () => {
+    const phrases = ['The handover was signed on Monday.', 'The clearance arrives on Friday.']
+    const body = phrases.join(' Extra details. ')
+    const rows = phrases.map(phrase => {
+      const start = body.indexOf(phrase)
+      const url = link(0).replace('#page', '&excerpt=' + start + '-' + (start + phrase.length) + '#page')
+      return { url, content: '[S1] ' + url + '\n> ' + phrase }
+    })
+    const report = rows.map(row => row.content).join('\n\n')
+    const reply = phrases.map(phrase => '"' + phrase + '" [S1]').join('\n') + '\nTiming [S1].'
+    for (const passages of [undefined, [body]]) {
+      const { streamed } = await run([question, ...read(1, 'knowledge_research', report)], reply, passages, passages ? 'combined' : 'split')
+      expect(streamed.split('\n\n')[0]).toBe(phrases.map((p, i) => '"' + p + '" ' + rows[i]!.url).join('\n') + '\nTiming ' + link(0) + '.')
+    }
+    const separate = await run([question, ...read(1, 'knowledge_research', rows[0]!.content),
+      ...read(2, 'knowledge_research', rows[1]!.content)], 'Timing [S1].')
+    expect(separate.streamed.split('\n')[0]).toBe('Timing [S1].')
+  })
+
   it('does not guess which of two research reports a repeated source number refers to', async () => {
     const { streamed } = await run([question, ...read(0, 'knowledge_research', '[S1] ' + link(0)),
       ...read(1, 'knowledge_research', '[S1] ' + link(1))], 'Conflicting reports [S1].')

@@ -8913,13 +8913,19 @@ export class KnowledgeService extends Service {
     const currentPassage = chunk?.docId === doc.id && matchesCitationRevision(doc, chunk)
     if (currentPassage) {
       const quote = citationQuote(chunk.text, options.quote, options.quoteHint, options.excerpt)
-      if (chunk.sourceSpans?.length && (!options.quoteOnly || quote)) {
+      // An unquoted link should still open at the cited chunk. Resolve
+      // its position, but do not paint the entire chunk as quoted text.
+      if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
           const parsed = await getProjection()
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
-      } else if (!options.quoteOnly || quote) {
+      } else {
         focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
+      }
+      if (options.quoteOnly && !quote) {
+        pageOffset = focus?.start
+        focus = undefined
       }
     } else if (!adjacent && chunkId === undefined && options.quote?.trim()) {
       // No passage ID to disambiguate repeated text. Preserve literal offsets
@@ -8931,7 +8937,7 @@ export class KnowledgeService extends Service {
     }
     // An ambiguous quote still has a usable page. Navigate without marking
     // text, but never treat a missing or superseded chunk as a page citation.
-    if (!focus && !adjacent && (chunkId === undefined || currentPassage) && options.page !== undefined) {
+    if (!focus && pageOffset === undefined && !adjacent && (chunkId === undefined || currentPassage) && options.page !== undefined) {
       const parsed = await getProjection()
       if (parsed?.text === source) {
         const block = parsed.blocks.find(item => item.pageIndex === options.page && item.text.trim())

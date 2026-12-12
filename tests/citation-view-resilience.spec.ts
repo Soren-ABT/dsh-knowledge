@@ -419,6 +419,22 @@ describe('citation view resilience', () => {
     } finally { finish(); ocrState.hold = undefined; raw.mockRestore() }
   })
 
+  it('opens a late unquoted text citation at the current chunk without painting the chunk', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const end = 'The archives open after commissioning.'
+    const text = 'Office notes and supply orders.\n\n'.repeat(2400) + end
+    const doc = await knowledge.addFileDocument({ baseId: knowledge.getDocument(docId).baseId,
+      fileName: 'long.txt', mimeType: 'text/plain', contentBase64: Buffer.from(text).toString('base64') })
+    await knowledge.waitForIdle()
+    const count = knowledge.getDocument(doc.id).chunkCount
+    const chunk = knowledge.listChunks(doc.id, 1, count - 1)[0]!
+    const window = await knowledge.getCitationText(doc.id, { chunkId: chunk.id, quoteOnly: true })
+    expect(window.focus).toBeUndefined()
+    expect(window.start).toBeGreaterThan(65536)
+    expect(window.pageOffset).toBe(window.start)
+    expect(window.text).toContain(end)
+  })
+
   it('does not highlight an earlier passage revision even when its text still matches', async () => {
     const { knowledge, docId } = await serviceFixture()
     const { store } = knowledge as unknown as { store: Store }

@@ -12,6 +12,7 @@ export class CitationCatalog {
   private readonly crops: Source[] = []
   private readonly used = new Map<string, Source>()
   private readonly researchHandles = new Map<string, number | null>()
+  private readonly findingGroups = new Map<Source, Source[]>()
   private pending = ''
   private firstLine = true
   private bibliography = false
@@ -34,6 +35,7 @@ export class CitationCatalog {
   get size() { return this.sources.length }
 
   private collect(kind: string, content: string) {
+    const findings = new Map<string, Set<number>>()
     const bodyStart = kind === 'knowledge_read_document' ? content.indexOf('\n') + 1 : 0
     const bodyEnd = bodyStart || kind === 'knowledge_get_document' ? content.lastIndexOf('\n\nCite each passage with its supplied link.\n') : -1
     for (const match of content.matchAll(link)) {
@@ -103,10 +105,37 @@ export class CitationCatalog {
         // assume S2 is the second hit or reuse an ambiguous number across runs.
         const ref = /(?:^|\n)\[(S[1-9]\d{0,5})\] $/.exec(content.slice(Math.max(0, offset - 12), offset))?.[1]
         if (ref) {
-          const prior = this.researchHandles.get(ref)
-          this.researchHandles.set(ref, prior === undefined || prior === index ? index : null)
+          if (!findings.has(ref)) findings.set(ref, new Set())
+          findings.get(ref)!.add(index)
         }
       }
+    }
+    for (const [ref, indices] of findings) {
+      if (this.researchHandles.has(ref)) {
+        this.researchHandles.set(ref, null)
+        continue
+      }
+      const [first] = indices
+      if (indices.size === 1) {
+        this.researchHandles.set(ref, first!)
+        continue
+      }
+      // One handle can support multiple verified quotes from one published
+      // chunk. With no adjacent quote use the chunk, never an arbitrary range.
+      const group = [...indices].map(index => this.sources[index]!)
+      const urls = group.map(source => {
+        const url = new URL(source.href)
+        url.searchParams.delete('excerpt')
+        return url.href
+      })
+      if (new Set(urls).size !== 1) {
+        this.researchHandles.set(ref, null)
+        continue
+      }
+      const { label, doc, chunk } = group[0]!
+      const parent = { label, doc, chunk, research: true, href: urls[0]! }
+      this.findingGroups.set(parent, group)
+      this.researchHandles.set(ref, this.sources.push(parent) - 1)
     }
   }
 
@@ -309,7 +338,7 @@ export class CitationCatalog {
       const before = !previous && precedingQuote && !segment.trim() ? '"' + precedingQuote + '"' : segment
       previous = at + full.length
       if (!source || inline.has(source)) return ''
-      const hit = preciseSource([...this.sources, ...this.crops], source, before, line.slice(previous))
+      const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, before, line.slice(previous))
       this.used.set(hit.href, hit)
       return markdown(hit)
     })
