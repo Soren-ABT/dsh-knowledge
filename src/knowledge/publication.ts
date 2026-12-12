@@ -53,10 +53,25 @@ export function sameAcl(
 ): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined || left.length !== right.length) return false
-  return left.every((entry, index) => {
+  if (left.every((entry, index) => {
     const other = right[index]!
     return entry.kind === other.kind
       && entry.principal === other.principal
       && entry.permission === other.permission
-  })
+  })) return true
+  // Graph may page the same grants in a different order. Count whole
+  // entries to preserve permission changes and duplicate multiplicity.
+  const key = (entry: SharePointAclEntry) => JSON.stringify([entry.kind, entry.principal, entry.permission])
+  const counts = new Map<string, number>()
+  for (const grant of left) {
+    const id = key(grant)
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  for (const grant of right) {
+    const id = key(grant)
+    const remaining = counts.get(id)
+    if (!remaining) return false
+    counts.set(id, remaining - 1)
+  }
+  return true
 }

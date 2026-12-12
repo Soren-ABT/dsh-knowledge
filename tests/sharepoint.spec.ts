@@ -983,9 +983,10 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.ingest).toHaveBeenCalledOnce()
   })
 
-  it.each(['unchanged', 'moved', 'revoked', 'deleted', 'untyped'])('checks staged descendants after a late folder change (%s)', async kind => {
+  it.each(['unchanged', 'moved', 'revoked', 'duplicate', 'deleted', 'untyped'])('checks staged descendants after a late folder change (%s)', async kind => {
     const file = { id: 'child', name: 'file.md', file: {}, size: 2, eTag: 'v1', parentReference: { path: '/drive/root:/Old' } }
     const cursor = 'https://graph.test/v1.0/next'
+    const acl = ['a', 'b'].map(principal => ({ principal, kind: 'user', permission: 'read' }))
     let changed = false
     const client = {
       validateCursor,
@@ -999,12 +1000,17 @@ describe('SharePoint Graph vocabulary', () => {
         const event = kind === 'untyped' ? { deleted: {} } : { folder: {}, ...(kind === 'deleted' ? { deleted: {} } : {}) }
         return { value: [{ id: 'F', ...event }], deltaLink: cursor }
       },
-      permissions: async () => changed && kind === 'revoked' ? [{ principal: 'new' }] : [],
+      permissions: async () => {
+        if (!changed) return acl
+        if (kind === 'duplicate') return [acl[1], acl[1]]
+        if (kind === 'revoked') return [acl[1], { ...acl[0], permission: 'write' }]
+        return [...acl].reverse()
+      },
       downloadItem: vi.fn(async () => Buffer.from('ok')),
     } as unknown as GraphClient
     const host = { findDocument: async () => undefined,
       ingest: async () => ({ action: 'created', documentId: 'child' }),
-      reconciledFiles: () => [{ id: 'child', path: 'Old/file.md', acl: [] }],
+      reconciledFiles: () => [{ id: 'child', path: 'Old/file.md', acl }],
     } as unknown as SharePointSyncHost
     const options = { client, host, baseId: 'b', maxItems: 1, maxPages: 1 }
     const source = { target: 'drive' as const, driveId: 'd', reconciliation: 'epoch' }
