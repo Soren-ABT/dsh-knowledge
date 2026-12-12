@@ -867,6 +867,12 @@ describe('processing pause (HTTP)', () => {
     const service = await mountService()
     const root = await startServer(service)
     const good = { fileName: 'good.md', contentBase64: 'YWJj' }
+    for (const contentBase64 of ['SGVsbG8=V29ybGQ=', 'a', 'YQ=', 'YQ=X', 'YQ===', 'Y?==', 'YR==', 'YWK=']) {
+      const files = [good, { fileName: 'bad.md', contentBase64 }]
+      expect((await call(root, 'POST', '/import', { body: { files } })).status).toBe(400)
+    }
+    expect((await call(root, 'POST', '/import', { body: { files: [good], parentDirectoryId: 'stale' } })).status).toBe(404)
+    expect(service.getDefaultBaseId()).toBeUndefined()
     for (const files of [[{ fileName: 'missing.md' }], [good, null], [good, {}]]) {
       expect((await call(root, 'POST', '/import', { body: { files } })).status).toBe(400)
     }
@@ -878,6 +884,20 @@ describe('processing pause (HTTP)', () => {
     await service.resumeAllProcessing()
     const detected = await call(root, 'POST', '/import', { body: { files: [{ fileName: 'a.txt' }], conflict: 'detect' } })
     expect(detected.body.value).toMatchObject({ status: 'clean' })
+  })
+
+  it('rejects truncated replacement payloads without changing the publication', async () => {
+    const service = await mountService()
+    const root = await startServer(service)
+    const { id } = await service.createBase({ name: 'uploads' })
+    const original = await service.addFileDocument({ baseId: id, fileName: 'policy.md', contentBase64: 'SGVsbG8=' })
+    await service.waitForIdle()
+    const bad = { fileName: 'policy.md', contentBase64: 'SGVsbG8=V29ybGQ=', conflict: 'replace' }
+    const batch = { files: [{ fileName: 'first.md', contentBase64: 'YQ==' }, bad], conflict: 'replace' }
+    expect((await call(root, 'POST', `/bases/${id}/files-batch`, { body: batch })).status).toBe(400)
+    expect((await call(root, 'POST', `/bases/${id}/documents`, { body: bad })).status).toBe(400)
+    expect(service.listDocuments(id).map(doc => doc.id)).toEqual([original.id])
+    expect(service.listChunks(original.id)[0]?.text).toBe('Hello')
   })
 
   it('requires the panel header for pause/resume mutations in trusted-local mode', async () => {

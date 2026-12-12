@@ -3927,9 +3927,17 @@ export class KnowledgeService extends Service {
     let base: KnowledgeBase
     let baseCreated = false
     if (request.baseId === undefined || request.baseId.trim() === '') {
-      const resolved = await this.ensureDefaultBase(request.files[0]?.fileName)
-      base = resolved.base
-      baseCreated = resolved.created
+      if (request.parentDirectoryId !== undefined) {
+        // A pre-existing parent can never belong to a newly created base.
+        const id = this.getDefaultBaseId()
+        const current = id === undefined ? undefined : store.getBase(id)
+        if (!current) throw new NotFoundError('The upload folder requires an existing default base')
+        base = current
+      } else {
+        const resolved = await this.ensureDefaultBase(request.files[0]?.fileName)
+        base = resolved.base
+        baseCreated = resolved.created
+      }
     } else {
       const existing = store.getBase(request.baseId)
       if (existing === undefined) throw new NotFoundError(`knowledge base not found: ${request.baseId}`)
@@ -10457,7 +10465,24 @@ function withoutBaseOwnership(config: BaseConfig | undefined): BaseConfig | unde
   return rest
 }
 
+// Node silently accepts complete prefixes before interior padding. Check
+// the whole payload before publishing any member of a batch. Avoid a
+// repeated-group regexp or a second full-size buffer for large uploads.
+function validateUploadEncoding(value: string): void {
+  const firstPad = value.indexOf('=')
+  const length = firstPad < 0 ? value.length : firstPad
+  const tail = length % 4
+  if (tail === 1 || /[^A-Za-z0-9+/=]/.test(value)
+    || (firstPad >= 0 && (value.length % 4 !== 0 || value.length - length > 2 ||
+      (value.length - length === 2 && !value.endsWith('=='))))
+    || (tail === 2 && !/[AQgw]/.test(value[length - 1]!))
+    || (tail === 3 && !/[AEIMQUYcgkosw048]/.test(value[length - 1]!))) {
+    throw new InvalidRequestError('contentBase64 must contain one complete Base64 payload')
+  }
+}
+
 function decodeBase64(value: string): Uint8Array {
+  validateUploadEncoding(value)
   if (typeof Buffer !== 'undefined') return Buffer.from(value, 'base64')
   const binary = atob(value)
   const bytes = new Uint8Array(binary.length)
@@ -10492,6 +10517,7 @@ function validateUploadBatch(request: Pick<AddFilesRequest, 'files' | 'conflict'
     if (request.conflict !== 'detect' && typeof file.contentBase64 !== 'string') {
       throw new InvalidRequestError('An upload requires contentBase64 outside conflict detection')
     }
+    if (file.contentBase64 !== undefined) validateUploadEncoding(file.contentBase64)
   }
 }
 
