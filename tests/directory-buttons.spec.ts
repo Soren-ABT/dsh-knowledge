@@ -257,6 +257,13 @@ describe('Ollama model controls', () => {
 })
 
 describe('directory button callbacks (#42)', () => {
+  it.each([[true, 'cacheDirMigrateNone'], [false, 'cacheDirSwitched']] as const)('explains zero moves when samePath is %s', async (samePath, message) => {
+    const { panel, api } = await localFixture({}, apiFixture('D:/new'))
+    api.migrateLocalModels.mockResolvedValue({ moved: 0, from: samePath ? 'd:/NEW' : 'C:/old', to: 'D:/new', samePath })
+    await click(button(panel.render(), 'cacheDirMigrate'))
+    expect(text(panel.render())).toContain(message)
+  })
+
   it('picks a cache path through the DSH 0.2 service without saving or migrating files', async () => {
     const picker = vi.fn(async () => 'D:\\new-cache')
     const actions = createDirectoryActions({ uiWorkspace: { pickDirectory: picker }, workspaces: {} })

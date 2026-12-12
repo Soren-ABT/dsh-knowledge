@@ -8058,14 +8058,14 @@ export class KnowledgeService extends Service {
     if (this.movingModels) throw new ConflictError('Local model cache migration in progress')
   }
 
-  async migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {
+  async migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string; samePath?: boolean }> {
     this.assertCacheAvailable()
     this.movingModels = true
     try { return await this.processingGate.change(() => this.moveModelCache(to)) }
     finally { this.movingModels = false }
   }
 
-  private async moveModelCache(to: string): Promise<{ moved: number; from: string; to: string }> {
+  private async moveModelCache(to: string): Promise<{ moved: number; from: string; to: string; samePath?: boolean }> {
     const store = this.requireStore()
     const target = resolveModelCacheDir(to)
     const from = localModelCacheDir()
@@ -8081,7 +8081,7 @@ export class KnowledgeService extends Service {
     }
     if (samePath) {
       if (this.getConfig().localModelCacheDir !== configured) await switchCache()
-      return { moved: 0, from, to: target }
+      return { moved: 0, from, to: target, samePath: true }
     }
     const managedRoot = (await this.mineruDeployment.status()).root
     if (managedRoot) {

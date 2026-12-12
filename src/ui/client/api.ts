@@ -817,7 +817,7 @@ export class KnowledgeApi {
     return this.call('DELETE', '/local-ocr/remove')
   }
 
-  migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {
+  migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string; samePath?: boolean }> {
     return this.tracked('/local-models/migrate', { to }, 'maintenance')
   }
 

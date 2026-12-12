@@ -235,13 +235,9 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
     try {
       const result = await api.migrateLocalModels(cacheDir.trim())
       setCacheDir(cacheDir.trim() ? result.to : '')
-      if (result.moved > 0) {
-        setNotice(t('cacheDirMigrated').replace('{count}', String(result.moved)).replace('{to}', result.to))
-      } else {
-        // Also silent before: a no-op migration (same dir, or the target
-        // already holds the entries) showed nothing at all.
-        setNotice(t('cacheDirMigrateNone'))
-      }
+      const message = result.moved > 0 ? 'cacheDirMigrated'
+        : result.samePath || result.from === result.to ? 'cacheDirMigrateNone' : 'cacheDirSwitched'
+      setNotice(t(message).replace('{count}', String(result.moved)).replace('{to}', () => result.to))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       const config = await api.getConfig().catch(() => undefined)

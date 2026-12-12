@@ -286,6 +286,7 @@ export type KnowledgeKey =
   | 'cacheDirSaved'
   | 'cacheDirMigrating'
   | 'cacheDirMigrateNone'
+  | 'cacheDirSwitched'
   | 'ollamaTitle'
   | 'ollamaDesc'
   | 'ollamaInstalledTitle'
@@ -787,7 +788,8 @@ export const zh: Record<KnowledgeKey, string> = {
   cacheDirMigrate: '迁移模型到此处',
   cacheDirOpen: '打开目录',
   cacheDirSaved: '已保存缓存目录（仅切换配置，文件未移动；如需移动已有模型请点「迁移模型到此处」）',
-  cacheDirMigrateNone: '没有可迁移的模型目录（源与目标相同，或目标目录已存在同名条目）',
+  cacheDirMigrateNone: '已在使用模型缓存目录 {to}',
+  cacheDirSwitched: '模型缓存已切换到 {to}。原目录中没有可迁移的模型文件。',
   ollamaTitle: 'Ollama 模型',
   ollamaDesc: '通过 Ollama API 下载模型（嵌入、视觉等），下载后可在知识库设置中选用（嵌入提供方选 Ollama）。需先安装并启动 Ollama：https://ollama.com/download',
   ollamaInstalledTitle: '已安装模型（点击名称填入输入框）',
@@ -1294,7 +1296,8 @@ export const en: Record<KnowledgeKey, string> = {
   cacheDirMigrate: 'Migrate models here',
   cacheDirOpen: 'Open folder',
   cacheDirSaved: 'Cache directory saved (config only, files not moved; use "Migrate models here" to move existing models)',
-  cacheDirMigrateNone: 'Nothing to migrate (source equals target, or the target already has the same entries)',
+  cacheDirMigrateNone: 'Already using {to} for the model cache.',
+  cacheDirSwitched: 'Model cache switched to {to}. The old cache had no model files to move.',
   ollamaTitle: 'Ollama models',
   ollamaDesc: 'Pull models through the Ollama API (embeddings, VLMs); pulled models are selectable in the base settings (provider: Ollama). Requires Ollama to be installed and running: https://ollama.com/download',
   ollamaInstalledTitle: 'Installed models (click a name to fill the input)',
