@@ -113,6 +113,23 @@ describe('bound directory rescan (#84)', () => {
     expect(status).toHaveBeenCalledTimes(phase === 'start' ? 0 : 1)
   })
 
+  it('warns when a document repair publishes keyword-only results', async () => {
+    const totals = { documentCount: 1, charCount: 16, chunkCount: 1 }
+    const row = { id: 'd', baseId: 'b', title: 'Manual', sourceType: 'file', status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [row], stats: async () => totals, getIndexingStatus: async () => [],
+      reindexDocument: async () => ({ ...row, embeddingError: 'provider details' }),
+    })
+    doc.querySelector('.kb-card').click()
+    const entry = name => Array.from(doc.querySelectorAll('*')).find(node => (!node.children.length || node.classList.contains('kb-menuitem')) && node.textContent === name)
+    await vi.waitFor(() => expect(entry('Manual')).toBeTruthy())
+    entry('Manual').dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(entry('reindexButton')).toBeTruthy())
+    entry('reindexButton').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('embeddingFailed · lexicalOnly · Manual'))
+    expect(doc.body.textContent).not.toContain('provider details')
+  })
+
   it('reconnects after a lost acknowledgement and reattaches after the panel is closed', async () => {
     const source = { sourceId: 'root-doc', kind: 'directory', text: 'Manuals', sourcePath: '/manuals' }
     const totals = {documentCount: 1, storedDocCount: 1, charCount: 42, tokenCount: 10, chunkCount: 1}

@@ -176,6 +176,17 @@ describe('model-facing knowledge tool contracts', () => {
     }
   })
 
+  it('reports a degraded single-document repair without passing provider details to the model', async () => {
+    const { knowledge, primaryBase, primaryDoc, ctx } = harness
+    const spy = vi.spyOn(knowledge, 'reindexDocument').mockResolvedValueOnce({ ...primaryDoc, embeddingError: 'provider details' })
+    try {
+      const result = await execute(ctx, 'knowledge_reindex_document', { baseId: primaryBase.id, documentId: primaryDoc.id })
+      expect(valueOf(result)).toMatchObject({ lexicalOnlyAfterFailure: true })
+      expect(resultText(result)).toContain('Only lexical search')
+      expect(resultText(result)).not.toContain('provider details')
+    } finally { spy.mockRestore() }
+  })
+
   it('lets an agent discover a bound directory and observes partial sync failures', async () => {
     const path = await mkdtemp(join(tmpdir(), 'kb-tool-sync-'))
     const base = await harness.knowledge.createBase({ name: 'agent wiki' })

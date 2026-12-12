@@ -1103,7 +1103,7 @@ export class KnowledgeApi {
     return this.call('PATCH', `/documents/${encodeURIComponent(documentId)}`, { title })
   }
 
-  reindexDocument(documentId: string, mode?: 'reparse' | 'rechunk'): Promise<{ id: string; chunkCount: number; sync?: DirectorySyncResult }> {
+  reindexDocument(documentId: string, mode?: 'reparse' | 'rechunk'): Promise<{ id: string; chunkCount: number; embeddingError?: string; sync?: DirectorySyncResult }> {
     return this.call('POST', `/documents/${encodeURIComponent(documentId)}/reindex`, mode === undefined ? undefined : { mode }, DOCUMENT_INDEX_TIMEOUT_MS)
   }
 

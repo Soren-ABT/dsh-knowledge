@@ -2000,7 +2000,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 | `knowledge_stats` | `baseId?` | documentCount, chunkCount, charCount, tokenCount, embedded | With no id, aggregates enabled and service-visible bases. |
 | `knowledge_get_document` | `documentId`, `chunkOffset?`, `chunkLimit?`, `anchorChunkId?`, `anchorIndex?`, `before?`, `after?`, `maxTokens?`, `focus?`, `crossHeading?` | `{readMode, id, title, sourceType, charCount, chunkCount, nextChunkOffset?, truncated, processing?, chunks[], contextWindow?}` | Page mode: offset default 0, limit default 20 maximum 50. Context mode: exactly one anchor, before/after 0 to 10, maxTokens 128 to 4096, focus up to 500 chars. Anchors and pagination cannot be mixed. |
 | `knowledge_read_evidence` | `documentId`, `revision?`, `pageIndex?`, `blockId?`, `blockOffset?`, `maxTokens?` | `DocumentEvidence` with blocks, assets, estimatedTokens, truncated, next cursor | `blockOffset` requires `blockId`. A stale revision is rejected. |
-| `knowledge_reindex_document` | `baseId`, `documentId`, `mode?` | `{id, title, chunkCount, sync?}` | Document must belong to the base. A path-bound directory with no mode rescans disk. |
+| `knowledge_reindex_document` | `baseId`, `documentId`, `mode?` | `{id, title, chunkCount, sync?, lexicalOnlyAfterFailure?}` | Document must belong to the base. A path-bound directory with no mode rescans disk. |
 | `knowledge_reindex_base` | `baseId` | `{reindexed, skipped, failed, items[]}` | Synchronous sweep; in-flight documents are skipped, not failed. |
 | `knowledge_read_document` | `documentId`, `charStart?`, `charEnd?`, `pattern?`, `maxMatches?`, `ignoreCase?` | Read slice or grep matches | Read slices cap at 20,000 characters. Grep uses a JavaScript regex over one line at a time, maximum 200 matches, default 50. A disposable worker enforces a 1.5 second deadline. Patterns are limited to 2,048 characters and documents to 64 Mi UTF-16 code units. |
 | `knowledge_omit_results` | `chunkIds[]`, `confirmNone?` | `{omitted, note}` | Per-agent in-memory set. Empty ids without `confirmNone` is an error. |
@@ -2046,7 +2046,13 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
   rescan and returns the sync summary.
 - A directory with a mode, or without a source path, recursively reindexes its
   children.
-- A file document reparses from the live `sourcePath` when set, otherwise from
+- `rechunk` uses stored evidence without rerunning the parser. If the
+  processor cannot be safely retried, the operator must check the submission
+  before using **Reparse** in the panel. If embedding fails on a first
+  publication, `lexicalOnlyAfterFailure: true` means that only keyword search
+  is available for the resulting passages.
+- A normal file reindex with no mode or with `reparse` can incur parser
+  charges. It reparses from the live `sourcePath` when set, otherwise from
   the raw copy, then from persisted text, a matching parsed artifact or a reconstruction verified against the published text digest.
 
 ### 8.4 AD restrictions

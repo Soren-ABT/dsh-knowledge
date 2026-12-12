@@ -243,7 +243,7 @@ export function registerDocumentTools(ctx: Context): void {
     parameters: {
       baseId: { type: 'string', required: true, description: 'Knowledge base id (used for validation).' },
       documentId: { type: 'string', required: true, description: 'Document (or directory) id to reindex.' },
-      mode: { type: 'string', enum: ['reparse', 'rechunk'], description: 'reparse reruns the configured parser; rechunk reuses a compatible stored structured result. Omit for automatic reuse.' },
+      mode: { type: 'string', enum: ['reparse', 'rechunk'], description: 'For a file, reparse or the default can run the configured parser again and incur charges. Use rechunk for stored evidence only. Omit for a disk rescan of a bound directory.' },
     },
     output: {
       schema: {
@@ -254,9 +254,12 @@ export function registerDocumentTools(ctx: Context): void {
           title: { type: 'string', required: true },
           chunkCount: { type: 'number', required: true },
           sync: directorySyncSchema,
+          lexicalOnlyAfterFailure: { type: 'boolean' },
         },
       },
-      render: (_args, value: { title: string; chunkCount: number; sync?: DirectorySyncResult }) => modelText(value.sync === undefined
+      render: (_args, value: { title: string; chunkCount: number; lexicalOnlyAfterFailure?: boolean; sync?: DirectorySyncResult }) => modelText(value.lexicalOnlyAfterFailure
+        ? `Embedding failed for "${value.title}". Only lexical search is available (${value.chunkCount} chunks).`
+        : value.sync === undefined
         ? `reindexed "${value.title}" (${value.chunkCount} chunks)`
         : `directory "${value.title}": ${value.sync.status}; created=${value.sync.created}, updated=${value.sync.updated}, deleted=${value.sync.deleted}, unchanged=${value.sync.unchanged}, failed=${value.sync.failed}`
           + value.sync.items.filter(item => item.action === 'failed').map(item => `\n${item.relativePath}: ${item.error?.message ?? 'sync failed'}`).join('')),
@@ -268,6 +271,7 @@ export function registerDocumentTools(ctx: Context): void {
       }
       const reindexed = await knowledge.reindexDocument(args.documentId, { mode: args.mode })
       return { id: reindexed.id, title: reindexed.title, chunkCount: reindexed.chunkCount,
+        ...(reindexed.embeddingError ? { lexicalOnlyAfterFailure: true } : {}),
         ...(reindexed.sync !== undefined ? { sync: { ...reindexed.sync, items: directoryItemsOutput(reindexed.sync.items) } } : {}) }
     },
   }))

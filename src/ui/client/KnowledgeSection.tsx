@@ -1316,6 +1316,7 @@ function KnowledgeWorkspace(props: {
       // A directory rescan reports per-file outcomes: without them a rescan whose
       // files all failed still showed the green "reindexed" toast (issue #20).
       if (result.sync !== undefined) notifySync(`${t('reindexDone')}: ${doc.title}`, result.sync)
+      else if (result.embeddingError) notify('warning', `${t('embeddingFailed')} · ${t('lexicalOnly')} · ${doc.title}`)
       else notify('success', `${t('reindexDone')}: ${doc.title}`)
       await reloadDocuments()
     })
