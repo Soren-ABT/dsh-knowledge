@@ -307,6 +307,20 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toEqual([])
   })
 
+  it('does not count an exhausted recovery warning as an attempted reindex root', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'exhausted reindex' })
+    const jobId = randomUUID()
+    await records().remember({ kind: 'reindex', jobId, baseId: base.id, path: chunkStorePath,
+      attempts: MAX_RESUME_ATTEMPTS, plan: { mode: 'full', roots: ['pending'] } })
+    await (service as unknown as { queueResumePass(): Promise<void> }).queueResumePass()
+    expect(await service.pipelineSnapshot(base.id)).toMatchObject({ reindex: {
+      total: 1, doneCount: 0, failed: 0, unprocessed: 1, warnings: [expect.stringContaining('retries exhausted')],
+    } })
+    await service.cancelReindexJob(jobId)
+  })
+
   it('cancels saved imports and reindexes during a paused recovery before workers are registered', async () => {
     const { service } = await mountService()
     await waitForBootResumePass()

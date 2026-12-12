@@ -1609,7 +1609,7 @@ export class KnowledgeService extends Service {
       kind: record.kind === 'reindex' ? 'reindex' : 'directory',
       done: true, cancelled: false, suspended: false, partial: true, retainResumeRecord: true,
       current: '', total, unprocessed: total, imported: 0, skipped: 0,
-      errors: [{ file: '.', error }],
+      ...(record.kind === 'reindex' ? { errors: [], warnings: [error] } : { errors: [{ file: '.', error }] }),
     })
   }
 
