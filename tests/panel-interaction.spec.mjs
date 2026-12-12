@@ -95,7 +95,12 @@ describe('bound directory rescan (#84)', () => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
     const totals = { documentCount: 2, charCount: 16, chunkCount: 2, embedded: true, staleEmbeddings }
+    const probeEmbeddingDimensions = vi.fn(async () => 1024)
+    const restoreBase = vi.fn(async () => ({ id: 'copy', name: 'New copy' }))
     Object.assign(page.window.panelApi, {
+      authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, bootstrap: false,
+        user: { id: 'editor', name: 'Editor', permissions: staleEmbeddings ? ['read', 'settings'] : ['read', 'settings', 'models'] } }),
+      probeEmbeddingDimensions, restoreBase,
       listBases: async () => [{ id: 'b', name: 'Handbook', canSyncDrive: true, ...totals }],
       listDocuments: async () => [], stats: async () => totals, getIndexingStatus: async () => [],
     })
@@ -109,6 +114,19 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.querySelector('button[aria-label="settings"]')).toBeTruthy()
     button('rebuildBase').click()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('restoreKeepModel'))
+    const provider = doc.querySelector('option[value="local"]').parentElement
+    provider.value = 'local'
+    provider.dispatchEvent(new page.window.Event('change', { bubbles: true }))
+    const model = () => doc.querySelector('input[list="kb-restore-model-list"]')
+    await vi.waitFor(() => expect(model()).toBeTruthy())
+    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(model(), 'Xenova/gte-small')
+    model().dispatchEvent(new page.window.Event('input', { bubbles: true }))
+    const submit = () => Array.from(doc.querySelectorAll('button.kb-primary')).find(b => b.textContent === 'rebuildBase')
+    await vi.waitFor(() => expect(submit()?.disabled).toBe(false))
+    submit().click()
+    await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
+      expect.objectContaining({ embeddingModel: 'Xenova/gte-small' })))
+    expect(probeEmbeddingDimensions).toHaveBeenCalledTimes(staleEmbeddings ? 0 : 1)
   })
 
   it.each([false, true])('hides administrative controls and honors sync permission with a redacted path (sync=%s)', async sync => {
