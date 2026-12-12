@@ -4,7 +4,7 @@
  * OCR path joined pages into one string and every citation opened page 1.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -14,6 +14,19 @@ import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { disposeOvis, resetOvisInstallCache } from '../src/knowledge/ovis.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
+
+// Keep the real worker pipes, process lifecycle and JSON protocol on all
+// platforms. Only replace the Python interpreter for this fixture.
+const worker = vi.hoisted(() => ({ path: '' }))
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return { ...actual, spawn(command: string, args: string[], options: import('node:child_process').SpawnOptions) {
+    if (command === worker.path && args[1] === 'ovisocr3_pipeline') {
+      return actual.spawn(process.execPath, [command, ...args], options)
+    }
+    return actual.spawn(command, args, options)
+  } }
+})
 
 function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
   const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
@@ -86,7 +99,7 @@ async function installFakeOvis(home: string): Promise<void> {
   await mkdir(join(release, 'venv', 'bin'), { recursive: true })
   await mkdir(join(release, 'package', 'ovisocr3_pipeline'), { recursive: true })
   await mkdir(join(root, 'models', 'm1'), { recursive: true })
-  const script = `#!${process.execPath}
+  const script = `
 const readline = require('node:readline')
 const input = readline.createInterface({ input: process.stdin })
 input.on('line', line => {
@@ -101,7 +114,7 @@ input.on('line', line => {
 `
   const python = join(release, 'venv', 'bin', 'python')
   await writeFile(python, script)
-  await chmod(python, 0o755)
+  worker.path = python
   await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
 }
 
