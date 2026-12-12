@@ -9,6 +9,8 @@ describe('citation text offsets', () => {
     expect(citationFormat('a.pdf', 'mineru', 'application/pdf')).toBe('markdown')
     expect(citationFormat('a.pdf', 'mineru-local')).toBe('markdown')
     expect(citationFormat('a.md')).toBe('markdown')
+    expect(citationFormat('Report.XLS')).toBe('markdown')
+    expect(citationFormat('Report.xlsx')).toBe('text')
     expect(citationFormat('Memo')).toBe('text')
   })
 
@@ -50,6 +52,8 @@ describe('citation text offsets', () => {
     ['Balance 500 €', 'Balance 500'], ['Balance 500€', 'Balance 500'],
     ['Balance 1’500.00', '500.00'], ["1'500", '500'], ['1 ʼ 500', '1'], ['١٬٥٠٠٫٠١', '٥٠٠٫٠١'], ['١٬٥٠٠٫٠١', '١٬٥٠٠'],
     ['Value 1.2 × 10⁻³', '10⁻³'], ['Value 1.2 × 10^{-3}', '10^{-3}'],
+    ['5 +/- 2', '5'], ['5 +/- 2', '2'], ['5 +/- 2', '+/- 2'], ['5 +/- 2', '- 2'], ['5 +/- 2', '5 +/'],
+    ['5 + / − 2', '+ / − 2'], ['5 + / − 2', '5 +'], ['5-/+2', '5'], ['Value 1.2 • 10⁻³', 'Value 1.2'],
     ['5 ± 2', '5'], ['5 ± 2', '± 2'], ['5 ± 2', '2'],
     ['Balance 500-', 'Balance 500'], ['Balance 500 −', 'Balance 500'],
     ['Value 1.2 × 10⁻³', 'Value 1.2'], ['Value 1.2 × 10^{-3}', 'Value 1.2'],

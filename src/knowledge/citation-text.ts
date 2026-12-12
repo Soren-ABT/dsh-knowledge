@@ -26,7 +26,7 @@ export function citationFormat(title: string, provider = 'builtin', mimeType?: s
   if (provider === 'mineru' || provider === 'mineru-local') return 'markdown'
   const mime = mimeType?.split(';')[0]?.trim().toLowerCase()
   if (mime === 'application/pdf' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'text'
-  return /\.(?:md|markdown|mdx|html?|epub|ppt)$/i.test(title) ? 'markdown' : 'text'
+  return /\.(?:md|markdown|mdx|html?|epub|ppt|xls)$/i.test(title) ? 'markdown' : 'text'
 }
 
 const WIDTH = 64 * 1024
@@ -39,6 +39,17 @@ export function normalizeCitationGlyphs(text: string): string {
   // folding would turn 10² into 102 or the subscript in H₂O into a digit.
   const separated = text.replace(/(\p{N})(?=[¼½¾⅐-⅞↉])/gu, '$1 ')
   return separated.replace(/[^¹²³⁰-₟]+/gu, run => run.normalize('NFKC'))
+}
+
+// Test every split within the uncertainty operator, including individual
+// glyphs from different OCR boxes. Keep source offsets in the original text.
+function splitsUncertainty(source: string, left: number, after: string): boolean {
+  const prefix = source.slice(Math.max(0, left - 24), left).normalize('NFKC').replace(/\s/g, '')
+  const value = prefix + after.replace(/\s/g, '')
+  for (const match of value.matchAll(/\p{N}(?:±|∓|\+[/⁄∕][−-]|[−-][/⁄∕]\+)(?=[.,]?\p{N})/gu)) {
+    if (match.index! < prefix.length && match.index! + match[0].length >= prefix.length) return true
+  }
+  return false
 }
 
 // A literal substring can reverse the meaning of a number. Check both
@@ -72,9 +83,9 @@ export function splitsNumber(source: string, at: number): boolean {
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[-−](?=$|[\s.,;:)\]])/u.test(after)) return true
   const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u
   // Check both boundaries, including a quote that starts at the sign.
-  if (/\p{N}$/u.test(before) && (/^±\s*(?:[.,]\s*)?\p{N}/u.test(after)
-    || (/^[×·⋅xX*]/u.test(suffix) && scale.test(suffix.slice(1).trimStart())))) return true
-  if ((/[×·⋅xX*]$/u.test(before) && scale.test(suffix) || before.endsWith('±') && /^(?:[.,]\s*)?\p{N}/u.test(after))
+  if ((/[±∓+/⁄∕−-]$/u.test(before) || /^[±∓+/⁄∕−-]/u.test(after)) && splitsUncertainty(source, left, after)) return true
+  if (/\p{N}$/u.test(before) && /^[×·⋅•xX*]/u.test(suffix) && scale.test(suffix.slice(1).trimStart())) return true
+  if (/[×·⋅•xX*]$/u.test(before) && scale.test(suffix)
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
   // Keep a scientific or caret exponent attached even across PDF runs.
   if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)) return true
