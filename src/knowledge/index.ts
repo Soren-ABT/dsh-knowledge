@@ -2147,7 +2147,9 @@ export class KnowledgeService extends Service {
     try {
       controller.signal.throwIfAborted()
       await this.withProcessingPublication(baseId, controller.signal, () => undefined, () => {
-        if (candidate.sourceType === 'url') this.assertUniqueContent(baseId, next.contentHash!, id)
+        if (candidate.sourceType === 'url' || this.uncheckedUpload(previous, candidate.sourcePath)) {
+          this.assertUniqueContent(baseId, next.contentHash!, id)
+        }
         return this.publishGeneration(store, next, publishedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() })
       })
     } catch (error) {
@@ -5822,7 +5824,7 @@ export class KnowledgeService extends Service {
       }
       await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
-        if ((rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined)
+        if ((this.uncheckedUpload(document, rebuilt.replacementPath ?? document.sourcePath) || rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined)
           && !this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate() } })
       }, grant?.current)
@@ -9452,6 +9454,13 @@ export class KnowledgeService extends Service {
 
   private pathHasOwnAccess(baseId: string, sourcePath?: string): boolean {
     return !!sourcePath && !!this.requireStore().getBase(baseId)?.config?.smb
+  }
+
+  // A failed or interrupted file placeholder has never passed the text
+  // duplicate check. Restores persist the extracted text at insertion.
+  private uncheckedUpload(doc: KnowledgeDocument, sourcePath?: string): boolean {
+    return doc.sourceType === 'file' && !doc.sharePointItemId && doc.rawText === undefined
+      && doc.contentHash === undefined && doc.chunkCount === 0 && !this.pathHasOwnAccess(doc.baseId, sourcePath)
   }
 
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {

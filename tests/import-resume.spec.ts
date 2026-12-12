@@ -438,6 +438,29 @@ describe('directory import resume', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('keeps duplicate extracted text out of the index on both retry and startup', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const { service } = first
+    const { id: baseId } = await service.createBase({ name: 'retry uniqueness' })
+    const content = 'same extracted text in note and file'
+    await service.addTextDocument({ baseId, title: 'note', content })
+    const { id } = await service.addFileDocument({ baseId, fileName: 'copy.txt', contentBase64: Buffer.from(content).toString('base64') })
+    await service.waitForIdle()
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const failed = store.getDocument(id)!
+    expect(failed.errorCode).toBe('parse_failed')
+    await expect(service.reindexDocument(id, { mode: 'reparse' })).rejects.toThrow(/duplicate document/)
+    expect(service.listChunks(id)).toHaveLength(0)
+    await store.putDocument({ ...failed, errorCode: undefined, embeddingError: undefined, incomplete: true })
+    await first.fiber.dispose()
+    const second = await mountService()
+    const restored = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => restored.getDocument(id)?.incomplete === false)
+    expect(restored.getDocument(id)?.errorCode).toBe('parse_failed')
+    expect(second.service.listChunks(id)).toHaveLength(0)
+  })
+
   it.each(['missing', 'stale'])('reparses an interrupted upload when its saved artifact is %s', async mode => {
     const first = await mountService()
     await waitForBootResumePass()
