@@ -1,7 +1,6 @@
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { PdfViewWorkers } from './pdf-view-workers.js'
-export { citationRasterScale } from './citation-raster.mjs'
 /**
  * PDF page rendering and citation-box matching for the original-document
  * viewer. Runs at view time only: ingestion never calls this module, so the

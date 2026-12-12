@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { absoluteSource, disallowedArtifact, portableBundle } from './artifact-paths.mjs'
 
@@ -133,7 +133,18 @@ async function main() {
     for (const path of exported) {
       if (typeof path === 'string' && !files.has(path.replace(/^\.\//, ''))) errors.push(`packed artifact omits declared export ${path}`)
     }
+    // Declaration-only emit does not copy handwritten .d.mts inputs.
+    // Validate every relative dependency against the packed inventory.
+    const { default: ts } = await import('typescript')
     for (const path of files) {
+      if (path.startsWith('lib/types/') && path.endsWith('.d.ts')) {
+        const { importedFiles } = ts.preProcessFile(await readFile(path, 'utf8'))
+        for (const { fileName } of importedFiles) {
+          if (!fileName.startsWith('.')) continue
+          const ref = posix.join(posix.dirname(path), fileName).replace(/\.([mc]?)js$/, '.d.$1ts')
+          if (!files.has(ref)) errors.push(`${path} references missing packed declaration ${ref}`)
+        }
+      }
       if (FORBIDDEN_PREFIXES.some(prefix => path.startsWith(prefix))) errors.push(`packed artifact exposes forbidden path ${path}`)
       if (disallowedArtifact(path, allowed)) errors.push(`packed artifact exposes unexpected output ${path}`)
       if (path.endsWith('.tgz')) errors.push(`packed artifact contains nested tarball ${path}`)
