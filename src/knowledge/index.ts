@@ -7298,7 +7298,7 @@ export class KnowledgeService extends Service {
     const adopting = document.sourcePath === undefined
     const verifyAdoption = (digest: string) => {
       if (adopting && (!storedHash || !matchesPublication || digest !== storedHash)) {
-        throw new DirectorySourceError('source_path_conflict', 'A manual upload has the same name but its original bytes could not be matched. Rename one file and sync again.')
+        throw new DirectorySourceError('source_path_conflict', 'A manual upload has the same name but its original bytes could not be matched. Rename the file on disk and sync again. Editing the upload title does not change its filename.')
       }
     }
     verifyAdoption(info.sourceHash)

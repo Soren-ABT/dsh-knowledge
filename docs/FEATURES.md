@@ -358,7 +358,8 @@ Directory path (`importFromPath` with a directory, `importDirectoryTree`):
 - Leaves user-created or legacy children without `sourcePath` alone until a
   unique name and kind match is found. For files, adoption also requires
   identical original bytes. A mismatch leaves the upload intact and reports
-  `source_path_conflict`. Rename one file before syncing again.
+  `source_path_conflict`. Rename the file on disk before syncing again.
+  Editing the upload’s display title leaves the original filename unchanged.
 - Uses the same `DIRECTORY_MAX_FILES` (60,000) and `DIRECTORY_MAX_DEPTH` (8)
   bounds as `scanDirectory`/`estimatePathImport`: a directory beyond the depth
   cap is reported as `max_depth` and never creates an empty row. The file
