@@ -603,6 +603,7 @@ export class MultiLaneEmbedder {
   private searchHolders = 0
   private cpuReference?: number[]
   private calibrationWorker?: IgpuEmbedder
+  private temporaryReference?: Promise<void>
 
   get hasMainGpu(): boolean { return this.lanes.some(lane => lane.kind === 'main') }
   private lastDevice: string | undefined
@@ -1030,7 +1031,7 @@ export class MultiLaneEmbedder {
     // compete for it instead of yielding to CPU/iGPU while nvidia-smi runs.
     const mainLanes = live.filter(lane => lane.kind === 'main' && lane.qualified)
     if (mainLanes.length && !this.mainParked()) {
-      if (mainLanes.some(lane => lane.cuda)) this.mainAdmission.invalidate()
+      this.mainAdmission.invalidate()
       const admission = await this.mainAdmission.check()
       if (this.interruptedStartup) return
       if (this.disposed) throw new Error('multi-lane embedder disposed')
@@ -1137,18 +1138,7 @@ export class MultiLaneEmbedder {
     if (cpus.length === 0) {
       const needsReference = !this.lanes.some(lane => lane.kind === 'cpu')
         && this.lanes.some(lane => lane.enabled && this.requiresReference(lane))
-      if (needsReference) {
-        const worker = this.calibrationWorker = this.createWorker(cpuDescriptor(1), this.options.modelDir, false, false)
-        try {
-          const [vector] = await worker.embed([CALIBRATION_TEXT])
-          if (worker.status().lastDevice === 'CPU' && validVector(vector)) this.cpuReference = vector
-        } catch (error) {
-          this.options.logger?.warn?.(`knowledge: temporary CPU calibration failed: ${errorMessage(error)}`)
-        } finally {
-          await worker.dispose()
-          this.calibrationWorker = undefined
-        }
-      }
+      if (needsReference) await this.ensureTemporaryReference()
       if (this.interruptedStartup || this.disposed) return
       if (!this.cpuReference) this.disableUnverifiedAlternates()
       else await Promise.all(this.lanes.filter(lane => lane.enabled && lane.qualified).map(lane => this.calibrateLane(lane)))
@@ -1186,6 +1176,25 @@ export class MultiLaneEmbedder {
       .map(lane => this.calibrateLane(lane)))
   }
 
+  // A standard GPU model may only switch to alternate weights after a
+  // memory hold is lifted. Replicas share one temporary CPU calibration.
+  private ensureTemporaryReference(): Promise<void> {
+    return this.temporaryReference ??= this.loadTemporaryReference().finally(() => { this.temporaryReference = undefined })
+  }
+
+  private async loadTemporaryReference(): Promise<void> {
+    const worker = this.calibrationWorker = this.createWorker(cpuDescriptor(1), this.options.modelDir, false, false)
+    try {
+      const [vector] = await worker.embed([CALIBRATION_TEXT])
+      if (worker.status().lastDevice === 'CPU' && validVector(vector)) this.cpuReference = vector
+    } catch (error) {
+      this.options.logger?.warn?.(`knowledge: temporary CPU calibration failed: ${errorMessage(error)}`)
+    } finally {
+      await worker.dispose()
+      this.calibrationWorker = undefined
+    }
+  }
+
   private requiresReference(lane: Lane): boolean {
     // The same configured main lane may serve either backend after a
     // restart, so require the reference even if it fell back to the base IR.
@@ -1202,6 +1211,10 @@ export class MultiLaneEmbedder {
 
   private async calibrateLane(lane: Lane): Promise<void> {
     if (this.disposed || this.interruptedStartup || (lane.kind === 'main' && this.mainParked())) return
+    if (!this.cpuReference && this.requiresReference(lane) && !this.lanes.some(other => other.kind === 'cpu')) {
+      await this.ensureTemporaryReference()
+      if (this.disposed || this.interruptedStartup || !this.current(lane) || (lane.kind === 'main' && this.mainParked())) return
+    }
     if (this.cpuReference === undefined) {
       if (this.requiresReference(lane)) {
         this.disableLane(lane, 'a CPU reference is required for alternate embedding weights')
@@ -1293,7 +1306,13 @@ export class MultiLaneEmbedder {
           if (this.disposed) return
           if (lane.qualified) {
             await this.calibrateLane(lane)
-            if (lane.cuda) this.mainAdmission.invalidate()
+            // Refill immediately, even if another worker drained the queue
+            // during warmup. A fresh decision lets GPU.1 claim the next batch.
+            if (generation === this.mainGeneration && lane.enabled && !this.disposed && !this.mainParked()) {
+              this.mainAdmission.invalidate()
+              const loaded = await this.mainAdmission.check()
+              if (generation === this.mainGeneration && !this.disposed) this.applyMainAdmission(lane, loaded)
+            }
           }
           if (!lane.enabled && !this.lanes.some(other => other.enabled)) {
             this.failQueued(new Error(lane.lastError ?? 'no live embedding lanes'))

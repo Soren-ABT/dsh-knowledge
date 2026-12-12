@@ -385,7 +385,7 @@ describe('MultiLaneEmbedder', () => {
     expect(status.lanes.find(lane => lane.device === 'CPU')?.completed).toBe(1)
   }, 20_000)
 
-  it('retries the main GPU lane with a sibling int8 model when the configured IR cannot compile', async () => {
+  it.each([false, true])('calibrates the sibling int8 model when the main IR cannot compile (deferred %s)', async deferred => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-multilane-fallback-'))
     roots.push(root)
     const configured = join(root, 'model')
@@ -396,11 +396,19 @@ describe('MultiLaneEmbedder', () => {
     for (const file of ['config.json', 'tokenizer_config.json', 'tokenizer.json']) await writeFile(join(int8, file), '{ "fixture": true }')
     await writeFile(join(int8, 'openvino_model.bin'), 'weights')
     const warnings: string[] = []
-    const { pool, log } = await poolFor('main,cpu:1', {
+    let free = 64
+    const { pool, log } = await poolFor(deferred ? 'main' : 'main,cpu:1', {
+      ...(deferred && { mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => free }),
       modelDir: configured,
       warnings,
       env: { FAKE_EMBED_FAIL_MODEL_BASENAME: 'model' },
     })
+    if (deferred) {
+      await expect(pool.embed(['text-1'])).rejects.toThrow('reserve')
+      free = 6144
+      pool.setOcrActive(true)
+      pool.setOcrActive(false)
+    }
     const [vector] = await pool.embed(['text-1'])
     expect(vector?.[0]).toBe(2)
     const status = pool.status()
@@ -408,6 +416,7 @@ describe('MultiLaneEmbedder', () => {
     expect(main?.enabled).toBe(true)
     expect(main?.qualified).toBe(true)
     expect(main?.modelDir).toBe(int8)
+    expect(main?.cosine).toBeGreaterThan(0.99)
     expect(warnings.some(message => message.includes('failed to qualify') && message.includes('retrying with'))).toBe(true)
     expect(batches(log).some(batch => batch.device === 'main' && batch.modelDir === int8)).toBe(true)
   }, 15_000)
@@ -837,7 +846,18 @@ echo "${id}, 8192"
     expect(main?.completed).toBe(1)
     expect(main?.freeMiB).toBe(4096)
     expect(main?.blockedReason).toBeUndefined()
-    expect(calls).toBe(1)
+    expect(calls).toBe(2) // before allocation and after warmup
+  })
+
+  it('holds a fast OpenVINO lane when model allocation consumes the remaining reserve', async () => {
+    let probes = 0
+    const { pool, log } = await poolFor('main', {
+      mainGpuMinFreeMiB: 2048,
+      freeMainGpuMemory: async () => ++probes === 1 ? 2500 : 1200,
+    })
+    await expect(pool.embed(['text-8'])).rejects.toThrow('reserve')
+    expect(probes).toBe(2)
+    expect(recordedTexts(log)).toHaveLength(0)
   })
 
   it('blocks rather than throws when the free-memory probe fails', async () => {
