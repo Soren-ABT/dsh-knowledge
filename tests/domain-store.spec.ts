@@ -1,6 +1,6 @@
 import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
 import { embeddingKey } from '../src/knowledge/embedding-runtime.js'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { FakeTable } from './helpers/memory-kv-table.js'
 import { Context } from '@deepseek-ai/cordis'
@@ -1128,6 +1128,33 @@ describe('local-path import source tracking', () => {
       expect(ledger.usedBytes).toBe(0)
       expect(await usage()).toBe(0)
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('drops retired lexical passages while a hybrid query is waiting for its vector', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    onTestFinished(async () => { await closeStore(service); await rm(dir, { recursive: true, force: true }) })
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const { id: baseId } = await service.createBase({ name: 'revision race', config: { embeddingProvider: 'openai',
+      embeddingBaseUrl: 'https://revision.test', embeddingModel: 'fixture' } })
+    const { id } = await service.addTextDocument({ baseId, title: 'policy', content: 'retired passage with an amount' })
+    const old = service.listChunks(id)[0]!
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    send.mockImplementationOnce(async () => { await pending; return Response.json({ data: [{ embedding: [1, 0] }] }) })
+    const search = service.search({ baseId, mode: 'hybrid', query: 'retired' })
+    try {
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+      const store = (service as unknown as { store: Store }).store
+      const doc = store.getDocument(id)!
+      await store.commitDocumentGeneration({ ...doc, rawText: 'current text', updatedAt: Date.now() + 1 },
+        [{ ...old, id: 'new-chunk', text: 'current text' }])
+    } finally { release() }
+    const hits = (await search).hits
+    expect(hits.map(hit => hit.chunkId)).toEqual(['new-chunk'])
+    expect(hits[0]?.text).toBe('current text')
   })
 
   it('accounts for exempt Graph writes and repairs missing or corrupt originals without rebuilding chunks', async () => {

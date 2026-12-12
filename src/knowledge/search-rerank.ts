@@ -2,7 +2,7 @@ import { estimateContextTokens, serializeContextWindow } from './context-protoco
 import { localRerankChildIsWarm } from './local-rerank.js'
 import { throwIfAborted } from './net.js'
 import { rerankCandidates, rerankErrorDetail, rerankTechnicalMessage } from './rerank.js'
-import { attachContextWindows } from './search-context.js'
+import { attachContextWindows, publishedHits } from './search-context.js'
 import type { Store } from './store.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import type { KnowledgeConfig, RerankErrorDetail, RerankStatus, SearchHit } from './types.js'
@@ -32,11 +32,12 @@ export class SearchReranker {
     allowRerank: boolean,
     signal?: AbortSignal,
     accepts?: (docId: string) => boolean,
+    observed?: string,
   ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
     throwIfAborted(signal)
     const cap = config.rerankCandidates ?? 0
     const limit = cap > 0 ? Math.max(topK, cap) : input.length
-    const original = input.slice(0, limit)
+    const original = input.filter(publishedHits(store, observed)).slice(0, limit)
     const rerankModel = allowRerank ? config.rerankModel.trim() : ''
     if (rerankModel === '') return { hits: original, reranked: false }
     if (original.length <= 1) {
@@ -80,9 +81,10 @@ export class SearchReranker {
           text: rerankEvidenceText(hit),
         })),
         {
-          beforeSend: accepts && (() => {
-            if (!contextual.every(hit => accepts(hit.docId))) throw new Error('Rerank passage access changed')
-          }),
+          beforeSend: () => {
+            const published = publishedHits(store, observed)
+            if (!contextual.every(hit => published(hit) && (!accepts || accepts(hit.docId)))) throw new Error('Rerank passage access changed')
+          },
           topN: topK,
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,

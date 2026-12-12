@@ -5,6 +5,19 @@ import type { RankedHit } from './retrieval.js'
 import type { Store } from './store.js'
 import type { KnowledgeChunk, SearchHit } from './types.js'
 
+/** Make one cheap generation check per synchronous batch. When a write
+ * overlapped retrieval, check just the bounded candidate IDs, without vectors.
+ * A new generation normally has fresh chunk IDs. A retitle retains IDs. */
+export function publishedHits(store: Store, started?: string): (hit: SearchHit) => boolean {
+  if (started !== undefined && store.headerGeneration?.() === started) return () => true
+  return hit => {
+    const live = store.getChunk(hit.chunkId, false)
+    return !!live && live.docId === hit.docId && live.baseId === hit.baseId && live.index === hit.index
+      && live.processingRevision === hit.processingRevision && live.text === hit.text
+      && live.heading === hit.heading && documentHeaderById(store, hit.docId)?.title === hit.documentTitle
+  }
+}
+
 export function searchHitOf(store: Store, chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchHit | undefined {
   if (chunk === undefined) return undefined
   return {
