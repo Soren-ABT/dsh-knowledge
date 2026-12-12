@@ -145,13 +145,21 @@ A folder/directory base opts in by declaring SMB coordinates in its
 paths, and without it the root is derived from the top-level directory
 container (uploads have no share identity and are allowed).
 
-By default each file is authorized by probing its **containing folder** with
-the signed-in user's ticket over SMB3 (signing and encryption required). Set
-`"verifyFiles": true` to additionally open and SHA-256 each file, which
-enforces per-file ACLs and catches changed bytes at the cost of a much slower
-probe. Decisions are cached for about 60 seconds; every failure (missing
-ticket, SMB error, unmappable path, missing digest when verifying files)
-hides the document.
+For a private SMB library, the service checks the configured share prefix
+to decide whether the user can see the library. Directory entries have their
+own check against the directory itself. For a file backed by a share path,
+the choice of check depends on `verifyFiles`.
+
+- By default the service probes the containing folder. Files in the same
+  folder can share a cached decision.
+- With `"verifyFiles": true` the service opens the file instead of probing
+  its parent. It compares the file's SHA-256 digest with the imported digest.
+  This enforces per-file access and detects changed bytes. Budget for reading
+  each file when its cached decision expires.
+
+The checks use the signed-in user's ticket over signed, encrypted SMB3.
+Decisions are cached for about 60 seconds. Missing tickets, SMB errors,
+unmappable paths or missing required digests hide the affected content.
 
 - Retrieval always filters before ranking: the requested scope is resolved,
   every document is checked, and the request filter is intersected before the
