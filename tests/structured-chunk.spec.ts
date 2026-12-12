@@ -71,6 +71,21 @@ describe('structure-aware chunking', () => {
     verifyExact(doc, chunks)
   })
 
+  it('keeps both ends of overlapping mapped windows on character boundaries', () => {
+    const doc = parsed([{ text: 'a'.repeat(223) + '😀' + 'b'.repeat(100), pageIndex: 0 }])
+    const chunks = chunkParsedDocument(doc, 'rev-1', 64, 8)
+    expect(chunks[1]!.sourceSpans![0]!.blockStart).toBe(225)
+    expect(chunks.every(chunk => !/[\uD800-\uDFFF]/u.test(chunk.text))).toBe(true)
+    verifyExact(doc, chunks)
+  })
+
+  it('bounds the overlap on large mapped blocks without rescanning each suffix', () => {
+    const doc = parsed([{ text: 'a'.repeat(400_001), pageIndex: 1 }])
+    const chunks = chunkParsedDocument(doc, 'rev-1', 100_000, 33_000)
+    expect(chunks.map(piece => piece.text.length)).toEqual([400_000, 132_001])
+    verifyExact(doc, chunks)
+  })
+
   it('bounds giant formulas, rows and headers without losing or fabricating source locations', () => {
     for (const type of ['table', 'equation'] as const) {
       const doc = parsed([{ text: `${type === 'equation' ? '$$x=' : ''}${'甲乙丙丁😀'.repeat(150)}-42`, type, pageIndex: 4 }])

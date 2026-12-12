@@ -1,6 +1,7 @@
 import { chunkText, type ChunkPiece } from './chunk.js'
 import { estimateContextTokens } from './context-protocol.js'
 import type { DocumentSourceSpan, ParsedBlock, ParsedDocument } from './processing-types.js'
+import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { sliceSourceSpans } from './source-spans.js'
 
 export interface StructuredChunkPiece extends ChunkPiece {
@@ -128,11 +129,18 @@ function windows(piece: StructuredChunkPiece, budget: number, overlap: number): 
     const part = slicePiece(piece, start, end)
     if (part.text.length > 0) pieces.push(part)
     if (end >= piece.text.length) break
-    let next = end
-    if (overlap > 0) {
-      while (next > start + 1 && estimateContextTokens(piece.text.slice(next - 1, end)) <= overlap) next -= 1
+    // Four UTF-16 units per token is the widest possible suffix. For
+    // mixed scripts find the earliest suffix within budget by bisection.
+    let low = Math.max(start + 1, end - overlap * 4)
+    let high = end
+    if (low < end && estimateContextTokens(piece.text.slice(low, end)) > overlap) {
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if (estimateContextTokens(piece.text.slice(mid, end)) <= overlap) high = mid
+        else low = mid + 1
+      }
     }
-    start = Math.max(start + 1, next)
+    start = snapSliceStart(piece.text, low)
   }
   return pieces
 }
@@ -146,9 +154,7 @@ function boundedEnd(text: string, start: number, budget: number): number {
     if (estimateContextTokens(text.slice(start, mid)) <= budget) { best = mid; low = mid + 1 }
     else high = mid - 1
   }
-  // Never split a surrogate pair. Offsets remain UTF-16, not code-point indices.
-  if (best < text.length && /[\uD800-\uDBFF]/.test(text[best - 1]) && /[\uDC00-\uDFFF]/.test(text[best])) best -= 1
-  return Math.max(start + 1, best)
+  return snapSliceEnd(text, best)
 }
 
 function tablePieces(piece: StructuredChunkPiece, budget: number): StructuredChunkPiece[] {
