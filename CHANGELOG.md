@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Separate Harness and indexing profiles can share one knowledge service. Administrators can switch planning between the indexing model and the active chat model. The research history shows which ran each step.
+- New tracked imports can keep originals at their source. The viewer verifies the indexed digest before showing an external original.
+- Split chat can resolve quotations within overlapping search results. Only the matching words become the highlight.
+
 - Deep research now allows 16 model decisions and five minutes after confirmation. Repeated searches show the attempted query and the reason for retrying.
 
 - Chat uses the model configured in Harness. The plugin no longer bundles, downloads or starts a fallback chat model. Embedding and OCR settings are unchanged.
@@ -8,7 +12,7 @@
 
 - Citation filenames open the highlighted internal copy in Source. The blue original links open the highlighted PDF in Original. Saved replies can recover a quotation on either side of the link. Native PDF highlights now stop mid-line when character positions are available.
 
-- Research omits an uncited draft and sends verified findings to chat for the final answer. Quotation checks still apply.
+- Research sends checked evidence and gaps to chat for independent synthesis. Quotation checks still apply.
 
 - Chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.
 - Chat asks for one credit before starting deep research. Cancel continues the original question with ordinary search. Only completed runs count.
@@ -21,7 +25,7 @@
 - The chat plugin builds Sources from the current turn and separates cited documents from other retrieved evidence. Unverified PDF passages open without a full-page highlight.
 - The research timer follows the Harness text size.
 
-- Ordinary web chat generation stops when the last viewer disconnects. Deep research keeps running after the page closes. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
+- Ordinary web chat generation stops when the last viewer disconnects. Indexer research continues when the page closes. Harness planning pauses after a configurable delay. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
 
 ### Before upgrading
 

@@ -16,14 +16,16 @@ This is the engineering map for the [search guide](search-guide.md) and [IT runb
 
 `src/tool-knowledge/research.ts` implements the knowledge retrieval cycle of
 [RAGFlow DeepResearcher](https://github.com/infiniflow/ragflow/blob/d4fa39b91ce8414016186c85d8ccca5159c809d7/internal/service/deep_researcher.go)
-inside Harness. The workflow retrieves evidence, checks whether it is
+in the knowledge service. The workflow retrieves evidence, checks whether it is
 sufficient, branches into searches for missing facts and merges passages
 by ID. Each model decision combines the assessment and the next action.
 A bounded loop replaces recursive model calls. Up to three searches can
 run together. Results enter the shared evidence list in request order.
 Handles such as `S1` last only for this investigation.
 
-`research-tool.ts` connects that loop to the selected chat model. It offers
+In a combined profile, `research-tool.ts` connects the loop to the configured model. In a split deployment, `src/bridge.ts` registers chat tools without a store. `index-host.ts` runs the same loop on the indexer. Each decision uses either the indexing provider or a bounded request back to Harness. The browser reads originals and rendered pages from the indexer through the shared origin. See the [two-profile deployment](it-runbook.md#separate-the-chat-and-indexing-servers).
+
+The research planner receives only the evidence for the current investigation. It offers
 only search, passage reading and synthesis. The host assistant retains its
 usual authorized tools for separate follow-up, including outside research
 when requested. There is no RAGFlow server dependency, imported canvas or
@@ -47,7 +49,7 @@ During an import, SQLite periodically copies committed log pages into the databa
 
 A knowledge storage directory records its owning SQLite filename and persistent identity. A second new database in the same directory gets separate raw and artifact directories. The domain records the same database identity. Startup stops library operations if that identity changes or any indexed base is absent without an explicit deletion record. An empty or suspicious inventory cannot authorize a mass artifact cleanup.
 
-The domain holds base definitions and profile settings. SQLite holds searchable documents, passages, vectors, and publication journals. The raw store holds copies of original bytes. The artifact store holds parsed revisions. Resume records hold the intent to continue certain jobs. Losing one of those components has different consequences from losing another. Back up the set together. The [durability notes](durability.md) explain the difference between recovering a committed generation and rebuilding from a source.
+The domain holds base definitions and profile settings. SQLite holds searchable documents, passages, vectors, and publication journals. The raw store holds managed copies and temporary inputs. External originals are fetched again and checked against the indexed digest on demand. The artifact store holds parsed revisions. Resume records hold the intent to continue certain jobs. Losing one of those components has different consequences from losing another. Back up the set together. The [durability notes](durability.md) explain the difference between recovering a committed generation and rebuilding from a source.
 
 An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. A delegated file import binds the captured bytes to the account, path and digest. Before processing resumes or a check ages past one minute, the plugin renews the file evidence before dispatching work. It checks the evidence again when publishing. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
 

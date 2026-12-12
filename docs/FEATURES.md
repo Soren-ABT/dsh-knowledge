@@ -2255,8 +2255,7 @@ can run at once per tool registration. The model can request up to two
 extra searches alongside a follow-up and can read up to two passages either
 side of a source per action. The last decision is reserved for synthesis.
 
-If an optional draft summary has no source handles, chat receives the
-checked evidence and gaps without that draft. Each research decision can
+The indexing server plans by default. Administrators can select Harness planning and set a disconnect delay. Only indexing server planning continues unattended. Either way, the final assistant receives checked evidence and gaps without the planner's draft. See the [two-server setup](it-runbook.md#separate-the-chat-and-indexing-servers) for placement and the option to keep originals on a mounted drive or SharePoint. Each research decision can
 use up to 8,192 output tokens. If the response reaches this limit, the tool
 discards it and can spend one remaining decision on a retry. This does not
 extend the deadline or change the final chat response settings.

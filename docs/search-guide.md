@@ -44,7 +44,7 @@ do not guarantee a literal phrase match.
 
 ## Reading citations
 
-Click the citation title to open the document at the cited passage. Scroll normally to read earlier and later pages. The page image and its highlight move together. A text document opens in one scrollable view as well. Long documents load in sections as you scroll. In exceptionally long PDFs the scrollbar can recenter as more pages come into range. The page counter shows your position in the full file. For a PDF over 100,001 pages, the viewer switches to extracted text. Use **Open original** to see the file itself.
+Click a filename in the reply to open the internal text copy at the cited passage. Click the blue **original** link to see the same words on the original PDF. The **Sources** list groups documents the answer cited separately from other documents the search retrieved. An extra result there may be unrelated to the conclusion. Scroll normally to read earlier and later pages. The page image and its highlight move together. A text document opens in one scrollable view as well. Long documents load in sections as you scroll. In exceptionally long PDFs the scrollbar can recenter as more pages come into range. The page counter shows your position in the full file. For a PDF over 100,001 pages, the viewer switches to extracted text. Use **Open original** to see the file itself.
 
 On a scan, an outline can cover a whole detected block. A box indicates where the evidence came from. Its edges do not guarantee the exact shape of each printed word. The viewer uses the indexed revision and the available text or geometry to locate the evidence. For a quote from a later row in a split table, saved row offsets can identify the original occurrence even when the index repeated the header. An ambiguous quote, missing geometry, changed original, or unavailable source can leave the passage unmarked. Inspect the surrounding text or search again.
 
@@ -71,12 +71,15 @@ dependencies, try this in a chat with a model that supports tools.
 > site? Check the handover date, the waiting period and any exceptions.
 > Cite each document, show the date calculation and flag any missing facts.
 
-The assistant can call `knowledge_research`. The selected chat model makes
+You can also follow up with “Can you do some deep research?” The assistant calls `knowledge_research` and asks for confirmation. **Confirm** starts the investigation. **Cancel** continues with ordinary search. One completed investigation counts as one credit in Usage. There is no balance to refill.
+
+The research model makes
 a short checklist, searches the selected bases and reads the results. It can
 follow a reference into a different document, run several searches for missing
 facts together or read the passages next to a match. It can stop early when it
-has enough evidence. Ask for the checklist and search terms if you want to
-see which leads it followed.
+has enough evidence. Expand **Deep research** and then an individual step to see what it asked and found. The chat model writes the final answer using the checked passages.
+
+Your administrator chooses where planning runs. Indexing server research continues if you close the chat. Harness research pauses after a short absence. Return to the same chat before the five-minute deadline to continue. **Stop** cancels a run.
 
 Look for a quote for each step in the answer. The plugin checks that each
 returned quote occurs in its cited passage. You still need to check whether

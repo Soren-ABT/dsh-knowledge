@@ -1728,7 +1728,7 @@ Ask in your own words. You can also follow up on an answer with “Can you do so
 
 Choose your chat model in Harness. For deep research, choose one that supports tool calls. The plugin no longer installs a fallback chat model.
 
-Closing the last page viewing an ordinary web chat stops its active answer after a short reconnection window. Once **Deep research** starts, you can close the page and return to the same chat later. Expand **Called tools** and **Deep research**, then open a step to read its search and results. Use **Stop** to cancel explicitly. The server must stay running.
+Closing the last page viewing an ordinary web chat stops its active answer after a short reconnection window. In the default indexing server mode, **Deep research** continues when you close the page. In Harness mode, planning pauses after the configured delay. Return to the same chat before the five-minute deadline. See [role setup and source storage](it-runbook.md#separate-the-chat-and-indexing-servers). Expand **Called tools** and **Deep research**, then open a step to read its search and results. Use **Stop** to cancel explicitly. The server must stay running.
 
 The model places citations beside claims. If it writes a quote followed by a filename such as “Commissioning.pdf, note 08”, the plugin looks for those words in the passages returned for this answer. A unique match turns the filename into a link to the right page. If the words are missing or ambiguous, the filename stays plain. This applies to new replies. Saved answers are unchanged.
 

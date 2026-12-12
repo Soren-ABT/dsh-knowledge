@@ -19,7 +19,7 @@ A **knowledge base system** as a standalone, open-source bundle plugin for [Deep
 
 </div>
 
-Start with the [plain-English search guide](docs/search-guide.md) or the [IT deployment and audit runbook](docs/it-runbook.md).
+Start with the [plain-English search guide](docs/search-guide.md), the [IT deployment and audit runbook](docs/it-runbook.md) or the [two-server setup](docs/it-runbook.md#separate-the-chat-and-indexing-servers).
 
 
 ---

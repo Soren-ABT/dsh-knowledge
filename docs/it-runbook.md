@@ -134,6 +134,57 @@ service entry defaults to false. To suppress all startup downloads, set
 Explicit setup and indexing may still fetch missing components. Pre-stage
 models and enforce network policy for offline systems.
 
+## Separate the chat and indexing servers
+
+A single profile can run all three standard entries. For separate roles, install the same package version in two DSH profiles. Check the effective profile after applying patches. If the installer added the standard entries to both, remove those entries from the chat profile first. Place the following entries under `- insert:` in the respective profile patch. Preserve the other provider and host settings.
+
+**Indexing profile**
+
+```yaml
+- insert:
+    - id: knowledge
+      name: dsh-knowledge/knowledge
+      config:
+        externalOriginals: true
+        researchPlacement: indexer
+        researchDisconnectSeconds: 15
+    - id: tool-knowledge
+      name: dsh-knowledge/tool-knowledge
+```
+
+Set the indexing account, authentication, storage, directory bindings, embedding provider, OCR and optional reranker here. The example shows only the role settings. Finish access configuration before making it available to users. Restrict the indexer's own DSH interface to its operators.
+
+**Harness profile**
+
+```yaml
+- insert:
+    - id: knowledge-bridge
+      name: dsh-knowledge/bridge
+    - id: ui-knowledge
+      name: dsh-knowledge
+```
+
+Use these service environment variables. The socket transport requires Unix. Windows users can run a combined profile.
+
+| Service | Variable | Example |
+| --- | --- | --- |
+| Both | `DSH_KNOWLEDGE_PUBLIC_ORIGIN` | `https://research.example.org` without a trailing slash. Both sides must agree. |
+| Indexer | `DSH_KNOWLEDGE_INDEX_SOCKET` | `/run/kb-index/index.sock` |
+| Harness | `DSH_KNOWLEDGE_BRIDGE_SOCKET` | `/run/kb-chat/index.sock` |
+| Indexer | `DSH_KNOWLEDGE_RESEARCH_PROVIDER` | Provider ID registered in the indexing profile |
+| Indexer | `DSH_KNOWLEDGE_RESEARCH_MODEL` | Tool-capable model ID registered with that provider |
+
+1. Give each socket a private parent directory owned by its service account with mode `0700`. Use an absolute path of at most 103 bytes. Create the directories before startup. On one host with one service account, use the same path. On separate hosts arrange an authenticated, encrypted tunnel forwarding the Harness socket to the indexing socket. The plugin provides neither a network listener for this link nor the tunnel.
+2. Route `/knowledge/` and its descendants directly from the public origin to the indexing profile. Route the rest, including the chat WebSocket, to Harness. Preserve the configured origin and browser request headers. Support streaming and disconnects. Set timeouts to cover approval and a five-minute investigation. Enforce sign-in at both destinations. Never publish a trusted local profile as a shared service.
+3. Import documents through **Knowledge** on the indexing profile. Ordinary Harness attachments follow the host's own upload path. Configure the host separately if those must be disallowed. Harness receives the question, metadata, selected passages, model output and step history. Its transcripts can contain sensitive material. Chat tools operate as the service identity. Browser sign-in does not delegate AD credentials to the model.
+4. Verify an allowed and a withheld document in both the browser and chat. Check the two citation links in the browser network panel and verify only the indexing service handled document requests. Stop the staging tunnel and verify explicit searches report unavailability. Restore it and start a new turn. Inspect the profile logs if the socket directory, origin or model route fails validation.
+
+### Keep originals at their source
+
+Enable `externalOriginals` in the indexing service config for new tracked file imports and supported SharePoint or OneDrive items. The indexer stages bytes for processing and recovery, then retains the reference, digest, extracted text, vectors and available geometry. Uploads and existing managed copies can still occupy local space. This option does not migrate the archive or remove backups.
+
+Opening an external original requires the source to be online. The indexer checks the retrieved bytes against the indexed digest. A changed or unavailable file can leave the original viewer unavailable while authorized indexed text remains searchable. Check the source binding, run a fresh scan or sync, and cite the new revision. Schedule permission synchronization separately. A matching digest does not establish current directory membership.
+
 ## Enable model-directed research
 
 Install the `tool-knowledge` entry alongside the service. In Harness, choose
@@ -146,8 +197,11 @@ Repeat with a restricted file and confirm the chat cannot read it.
 The chat model provider receives the question, checklist, search terms,
 titles and passage excerpts. Configured embedding and reranking providers
 also participate in search. Use providers approved for the collection.
-Expect up to eight additional model decisions by default, up to twelve on
-request. Provider billing and retention policies apply. The workflow has
+After confirmation allow up to 16 decisions, 12 distinct searches and five minutes. Each decision can generate up to 8,192 tokens. In the global **Deep research** setting, choose the indexing server for background planning or Harness for the current chat model. The foreground assistant writes the answer in either case. A combined profile uses the active model if both indexer model variables are absent. A separate indexer needs its own model for background planning.
+
+Configure the provider and inference engine to agree on their supported context windows. The staging profiles use 65,536 tokens for indexing decisions and 1,048,576 for chat. A declared window does not increase an engine's actual capacity. Harness planning suspends model calls after the last viewer leaves for `researchDisconnectSeconds` (0–300, default 15). Reopening the chat retries the interrupted decision while the deadline still runs. Background planning continues with the page closed. Both services and the private connection must remain available. Explicit Stop cancels the investigation. Only complete investigations count in **Usage**. There is no credit balance.
+
+ Provider billing and retention policies apply. The workflow has
 no separate login or browser ticket. AD visibility is the same as for the
 other read-only chat tools. Enabling a base for chat can expose its content
 to every user of that profile who is allowed to use those tools.
