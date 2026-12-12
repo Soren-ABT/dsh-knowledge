@@ -18,7 +18,7 @@ export type KnowledgeKey =
   | 'stageQueued' | 'stageChecking' | 'stageUploading' | 'stageParsing' | 'stageDownloading'
   | 'stageNormalizing' | 'stageIndexing' | 'stageCompleted' | 'stageFailed' | 'stageCanceled'
   | 'nav'
-  | 'authLoading' | 'signIn' | 'signOut' | 'username' | 'password' | 'setAdminPassword'
+  | 'panelNeedsRead' | 'authLoading' | 'signIn' | 'signOut' | 'username' | 'password' | 'setAdminPassword'
   | 'adminPasswordHint' | 'setupToken' | 'setupTokenHint'
   | 'signInHintSetup' | 'signInHintLocal' | 'signInHintAd' | 'adSignInHint'
   | 'signInFailed' | 'shared' | 'availableToEveryone' | 'sharedHint'
@@ -488,6 +488,7 @@ export const zh: Record<KnowledgeKey, string> = {
   stageQueued: '排队中', stageChecking: '检查服务', stageUploading: '上传至配置服务', stageParsing: '解析中',
   stageDownloading: '下载解析结果', stageNormalizing: '整理结构证据', stageIndexing: '建立索引', stageCompleted: '处理完成', stageFailed: '处理失败', stageCanceled: '已取消',
   nav: '知识库',
+  panelNeedsRead: '已登录。打开知识库面板需要 read 权限。请联系管理员。',
   authLoading: '正在验证登录状态…',
   signIn: '登录',
   signOut: '退出登录',
@@ -990,6 +991,7 @@ export const en: Record<KnowledgeKey, string> = {
   stageQueued: 'Queued', stageChecking: 'Checking service', stageUploading: 'Uploading to configured service', stageParsing: 'Parsing',
   stageDownloading: 'Downloading results', stageNormalizing: 'Normalizing evidence', stageIndexing: 'Indexing', stageCompleted: 'Completed', stageFailed: 'Failed', stageCanceled: 'Canceled',
   nav: 'Knowledge',
+  panelNeedsRead: 'You are signed in. Opening the Knowledge panel requires read permission. Contact your administrator.',
   authLoading: 'Checking sign-in status…',
   signIn: 'Sign in',
   signOut: 'Sign out',

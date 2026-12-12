@@ -1200,6 +1200,15 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.resolveInvocationScope().enabled.some(base => base.id === engineeringBaseId)).toBe(true)
   })
 
+  it('allows a sync-only AD login without granting panel reads', async () => {
+    const { root } = await adFixture()
+    const cookie = await login(root, 'dave', 'dave-pw')
+    expect((await call(root, 'GET', '/auth/status', { cookie })).body.value).toMatchObject({
+      signedIn: true, user: { permissions: ['sync'] },
+    })
+    expect((await call(root, 'GET', '/bases', { cookie })).status).toBe(403)
+  })
+
   it('requires sync on AD source changes and records the initiating administrator', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-ad-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

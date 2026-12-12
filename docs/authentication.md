@@ -85,6 +85,11 @@ backend continues to use fixture account names.
 }
 ```
 
+The Knowledge panel needs `read`. Permissions are independent. For example,
+give a panel operator both `KB-Readers` and `KB-Operators` in this mapping.
+An account with only `sync` can sign in and use authorized sync APIs but
+cannot open the base list. Assign `read` only where that access is intended.
+
 Group values may be sAMAccountName values or SIDs. At sign-in the Samba
 worker checks the authenticated identity and intersects the ticket’s groups
 with the current directory membership, including nested groups, over sealed

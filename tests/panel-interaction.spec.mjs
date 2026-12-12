@@ -131,6 +131,20 @@ describe('bound directory rescan (#84)', () => {
     expect(probeEmbeddingDimensions).toHaveBeenCalledTimes(staleEmbeddings ? 0 : 1)
   })
 
+  it('explains the missing read grant without opening the workspace for a sync-only user', async () => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const listBases = vi.fn()
+    Object.assign(page.window.panelApi, {
+      authStatus: async () => ({ mode: 'ad', signedIn: true, user: { id: 'dave', permissions: ['sync'] } }),
+      listBases,
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('panelNeedsRead'))
+    expect(doc.body.textContent).toContain('signOut')
+    expect(listBases).not.toHaveBeenCalled()
+  })
+
   it.each([[false, false], [true, false], [true, true]])('gates redacted rescans on both sync role (%s) and base eligibility (%s)', async (sync, eligible) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
@@ -140,7 +154,7 @@ describe('bound directory rescan (#84)', () => {
     Object.assign(page.window.panelApi, {
       startDirectoryRescan: async (_, runId) => ({ last: { ...last, status: 'synced', runId } }),
       authStatus: async () => ({mode: 'ad', signedIn: true, canConfigure: false, bootstrap: false,
-        user: {id: 'sam', name: 'Sam', permissions: sync ? ['sync'] : []}}),
+        user: {id: 'sam', name: 'Sam', permissions: sync ? ['read', 'sync'] : ['read']}}),
       listBases: async () => [{id: 'b', name: 'Shared', canImportPath: eligible, sourceInfo: [source], ...totals}],
       listDocuments: async () => [{id: 'root', baseId: 'b', title: 'Manuals', sourceType: 'directory', sourceBound: true,
         status: 'completed', createdAt: 1, updatedAt: 1, ...totals}],

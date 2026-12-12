@@ -35,6 +35,10 @@ git -C ../dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
 
 ```sh
 set -eu
+: "${DSH_HOME:?set an isolated staging home}"
+: "${KB_PROFILE:?set the staging profile}"
+: "${KB_PORT:?set a free staging port}"
+export DSH_HOME KB_PROFILE KB_PORT
 pnpm install --frozen-lockfile
 npx tsc --noEmit
 node build.mjs
@@ -42,8 +46,8 @@ KB_ARCHIVE="$PWD/dsh-knowledge-$(git rev-parse --short HEAD).tgz"
 KB_ARCHIVE_SHA256=$(node scripts/verify-package.mjs --output "$KB_ARCHIVE")
 export KB_ARCHIVE_SHA256
 printf '%s  %s\n' "$KB_ARCHIVE_SHA256" "$KB_ARCHIVE"
-sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "$KB_ARCHIVE"
-dsh --profile "$KB_PROFILE" --port "${KB_PORT:?set a free staging port}" --no-open
+sh scripts/install-plugin.sh "$KB_PROFILE" "$KB_ARCHIVE"
+dsh --profile "$KB_PROFILE" --port "$KB_PORT" --no-open
 ```
 
 4. Open the Harness URL from the staging host log. Open **Knowledge**, check setup status, import a harmless known document, and open one citation. Select a sample with a page image as well if OCR is required. Verify vector searches separately from word searches.
@@ -59,7 +63,7 @@ For AD, start with the [configuration and policy examples](authentication.md). U
 
 | Permission | What it is for |
 | --- | --- |
-| `read` | Open permitted bases, run searches and read citations. A reader can create their own private base and upload to it. |
+| `read` | Required to open the Knowledge panel, including for operators. Open permitted bases, run searches and read citations. A reader can create their own private base and upload to it. |
 | `sync` | Run authorized source imports and rescans. A delegated operator needs a mapped SMB source and access to its files. AD administrators also need `sync` to reindex live paths. A `settings` administrator with document access can use `mode: "rechunk"` to rebuild from saved text without rereading the source. |
 | `settings` | Manage service and base settings, sharing, limits, usage, and processing controls. Private-base ownership and source rules still apply. |
 | `models` | Use permitted model and processor operations. Some installation and infrastructure actions also require administrative or loopback access. |

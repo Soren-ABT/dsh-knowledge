@@ -211,7 +211,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     refresh()
     return () => { cancelled = true; unwatch() }
   }, [api])
-  if (auth === null) {
+  const needsRead = auth?.mode === 'ad' && auth.signedIn && !auth.user?.permissions.includes('read')
+  if (auth === null || needsRead) {
     return (
       <div style={style.panel} className="kb-panel-in" role="dialog" aria-modal="true" aria-label={t('nav')}>
         <div className="kb-titlebar-band" style={style.titlebarBand} aria-hidden="true" />
@@ -220,7 +221,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           <button style={style.closeButton} onClick={onClose} title={t('close')} aria-label={t('close')}>✕</button>
         </div>
         <div style={{ ...style.empty, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-          {error ?? <><span className="kb-spinner" style={style.spinner} />{t('authLoading')}</>}
+          {needsRead ? <>
+            <span role="alert">{t('panelNeedsRead')}</span>
+            <button type="button" onClick={() => void api.logout().catch(failure => setError(String(failure)))}>{t('signOut')}</button>
+            {error && <span role="alert">{error}</span>}
+          </> : error ?? <><span className="kb-spinner" style={style.spinner} />{t('authLoading')}</>}
         </div>
       </div>
     )

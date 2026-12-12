@@ -982,6 +982,11 @@ The policy file maps permissions to AD group names or SIDs:
 }
 ```
 
+The Knowledge panel needs `read`. Permissions are independent. For example,
+give a panel operator both `KB-Readers` and `KB-Operators` in this mapping.
+An account with only `sync` can sign in and use authorized sync APIs but
+cannot open the base list. Assign `read` only where that access is intended.
+
 | Permission | Grants |
 | --- | --- |
 | `read` | Retrieval, document lists, document details, chunk/evidence reads, raw citation downloads |
