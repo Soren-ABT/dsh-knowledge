@@ -3,6 +3,7 @@ import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
 interface Scan {
   totalMatches: number
+  truncated: boolean
   matches: Array<{ line: number; charStart: number; charEnd: number }>
 }
 
@@ -30,10 +31,10 @@ export async function documentGrep(text: string, pattern: string, ignoreCase: bo
     })
     const matches = result.matches.map(match => {
       const start = snapSliceStart(text, Math.max(0, match.charStart - 60))
-      const end = snapSliceEnd(text, Math.min(text.length, match.charEnd + 60))
+      const end = snapSliceEnd(text, Math.min(text.length, match.charEnd + 60, match.charStart + 2060))
       return { ...match, snippet: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}` }
     })
-    return { totalMatches: result.totalMatches, matches }
+    return { ...result, matches }
   } finally {
     if (abort) budget.removeEventListener('abort', abort)
     try { await worker.terminate() } finally { running-- }

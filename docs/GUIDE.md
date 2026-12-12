@@ -855,8 +855,10 @@ is token-bounded; `truncated` means more context exists.
   `totalChars`). When `truncated` is true, continue at `charEnd`.
 - Grep mode: `pattern` (JavaScript regex), `maxMatches` (default 50, max 200),
   `ignoreCase` (default true). Returns `totalMatches` and each match's line,
-  char offsets, and snippet. The regex runs per truncated line; pathological
-  patterns can still be expensive (see review).
+  character offsets and a short preview. The worker scans complete lines and
+  stops after 1.5 seconds with an error if the pattern takes too long. When
+  there are more than 50,000 matches, `truncated` is true and `totalMatches`
+  is a lower bound. Use the offsets to read beyond a preview.
 
 **`knowledge_read_evidence`** — for tables, formulas, images, or page
 provenance:

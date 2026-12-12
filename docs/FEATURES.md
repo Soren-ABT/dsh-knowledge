@@ -273,7 +273,7 @@ only for preview and asset serving.
 | Raw text returned by `getDocument` | caller limit clamped to 5,000,000 characters | `index.ts:207` |
 | Deep read slice | 20,000 characters | `index.ts` |
 | Grep matches | 200 maximum, default 50 | `index.ts` |
-| Grep line length | 2,000 characters | `index.ts` |
+| Grep count | Exact through 50,000 matches across complete lines. Beyond that, `truncated` signals a lower bound. | `grep-worker.mjs` |
 
 The panel splits selections into groups of at most 90 MiB of raw input.
 Base64 takes about 120 MiB, leaving space for metadata within the HTTP limit.
@@ -2102,7 +2102,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 | `knowledge_read_evidence` | `documentId`, `revision?`, `pageIndex?`, `blockId?`, `blockOffset?`, `maxTokens?` | `DocumentEvidence` with blocks, assets, estimatedTokens, truncated, next cursor | `blockOffset` requires `blockId`. A stale revision is rejected. |
 | `knowledge_reindex_document` | `baseId`, `documentId`, `mode?` | `{id, title, chunkCount, sync?, lexicalOnlyAfterFailure?}` | Document must belong to the base. A path-bound directory with no mode rescans disk. |
 | `knowledge_reindex_base` | `baseId` | `{reindexed, skipped, failed, items[]}` | Synchronous sweep. Successful and skipped counts refer to source roots. Failures count individual items. Busy roots are skipped. |
-| `knowledge_read_document` | `documentId`, `charStart?`, `charEnd?`, `pattern?`, `maxMatches?`, `ignoreCase?` | Read slice or grep matches | Read slices cap at 20,000 characters. Grep uses a JavaScript regex over one line at a time, maximum 200 matches, default 50. A disposable worker enforces a 1.5 second deadline. Patterns are limited to 2,048 characters and documents to 64 Mi UTF-16 code units. |
+| `knowledge_read_document` | `documentId`, `charStart?`, `charEnd?`, `pattern?`, `maxMatches?`, `ignoreCase?` | Read slice or grep matches | Read slices cap at 20,000 characters. Grep uses a JavaScript regex over complete lines and returns up to 200 previews (default 50). Above 50,000 matches, `truncated` marks `totalMatches` as a lower bound. A disposable worker enforces a 1.5 second deadline. Patterns are limited to 2,048 characters and documents to 64 Mi UTF-16 code units. |
 | `knowledge_omit_results` | `chunkIds[]`, `confirmNone?` | `{omitted, note}` | Per-agent in-memory set. Empty ids without `confirmNone` is an error. |
 
 ### 8.3 Tool behaviour details

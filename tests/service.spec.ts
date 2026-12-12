@@ -1525,6 +1525,22 @@ describe('KnowledgeService', () => {
     expect((await service.grepDocument(slow.id, 'a', 2)).totalMatches).toBe(800)
   })
 
+  it('checks whole lines, bounds snippets and flags incomplete grep counts', async () => {
+    const { documentGrep } = await import('../src/knowledge/document-grep.js')
+    const { renderKnowledgeReadResult } = await import('../src/tool-knowledge/render.js')
+    const scan = (text: string, pattern: string) => documentGrep(text, pattern, false, 2, new AbortController().signal)
+    const line = 'x'.repeat(5000) + 'invoice\r\n'
+    expect((await scan(line, 'invoice$')).matches[0]).toMatchObject({ line: 1, charStart: 5000, charEnd: 5007 })
+    expect((await scan(line, 'x$')).totalMatches).toBe(0)
+    const wide = (await scan(line, '^.+$')).matches[0]!
+    expect(wide.charEnd).toBe(5007)
+    expect(wide.snippet.length).toBeLessThan(2200)
+    expect(await scan('x\n'.repeat(50000), 'x')).toMatchObject({ totalMatches: 50000, truncated: false })
+    const capped = await scan('x\n'.repeat(50001), 'x')
+    expect(capped).toMatchObject({ totalMatches: 50000, truncated: true })
+    expect(renderKnowledgeReadResult({ title: 'ledger', ...capped })).toContain('at least 50000')
+  })
+
   it('outlines a base tree with depths', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'tree' })

@@ -85,7 +85,9 @@ export function renderKnowledgeReadResult(value: {
     const continuation = value.documentId !== undefined && first?.charStart !== undefined && first.charEnd !== undefined
       ? `\n\n[continue around the first match with knowledge_read_document(documentId=${JSON.stringify(value.documentId)}, charStart=${Math.max(0, first.charStart - 1000)}, charEnd=${first.charEnd + 1000})]`
       : ''
-    return ensureWellFormed(`${value.matches.length} returned match(es) of ${value.totalMatches ?? value.matches.length} total in "${value.title}":\n`
+    const count = value.totalMatches ?? value.matches.length
+    const total = value.truncated ? `at least ${count} (count truncated)` : `${count} total`
+    return ensureWellFormed(`${value.matches.length} returned match(es) of ${total} in "${value.title}":\n`
       + value.matches.map(match => {
         const offsets = match.charStart !== undefined && match.charEnd !== undefined
           ? ` [chars ${match.charStart}-${match.charEnd}]`

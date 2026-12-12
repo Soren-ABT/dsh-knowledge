@@ -303,7 +303,8 @@ export function registerDocumentTools(ctx: Context): void {
     description: 'Read a knowledge-base document by its id (from a knowledge_search hit or knowledge_list_documents). '
       + 'Two modes: omit pattern to read the source text — long documents come back in capped slices, so when '
       + 'truncated is true, call again with charStart set to the returned charEnd; pass a regular-expression pattern '
-      + 'to grep instead for exact text (numbers, code, quotes) — returns each match with line/offset/snippet.',
+      + 'to grep instead for exact text (numbers, code, quotes) — returns line, offsets and a bounded snippet per match. '
+      + 'In grep mode truncated means the count stopped at 50,000 and totalMatches is a lower bound.',
     parameters: {
       documentId: { type: 'string', required: true, description: 'Document id to read.' },
       charStart: { type: 'number', description: 'Start character offset for the read slice (default 0).' },
@@ -351,7 +352,7 @@ export function registerDocumentTools(ctx: Context): void {
         const guard = knowledge.documentReadGuard(args.documentId)
         const result = await knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
         if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
-        return { documentId: result.id, title: result.title, ...(result.approximate && { approximate: true }), totalMatches: result.totalMatches, matches: result.matches }
+        return { documentId: result.id, title: result.title, ...(result.approximate && { approximate: true }), totalMatches: result.totalMatches, truncated: result.truncated, matches: result.matches }
       }
       const guard = knowledge.documentReadGuard(args.documentId)
       const result = await knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
