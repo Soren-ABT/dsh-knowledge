@@ -1844,6 +1844,34 @@ describe('KnowledgeService', () => {
       .rejects.toThrow(/invalid URL/)
   })
 
+  it('releases pending and new renames when a URL refresh pauses', async () => {
+    const fetchMock = vi.fn(async () => new Response('first version', { headers: { 'content-type': 'text/plain' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const service = await mountService()
+    let finish!: () => void
+    const held = new Promise<void>(resolve => { finish = resolve })
+    try {
+      const base = await service.createBase({ name: 'paused URL' })
+      const doc = await service.addUrlDocument({ baseId: base.id, url: 'https://example.com/notes.md' })
+      fetchMock.mockImplementationOnce(async () => {
+        await held
+        return new Response('second version', { headers: { 'content-type': 'text/plain' } })
+      })
+      const refresh = service.refreshUrlDocument(doc.id)
+      const waiting = expect(service.renameDocument(doc.id, 'pending')).rejects.toMatchObject({ code: 'processing_paused' })
+      await service.pauseAllProcessing()
+      await waiting
+      await expect(service.renameDocument(doc.id, 'paused')).rejects.toMatchObject({ code: 'processing_paused' })
+      finish()
+      await service.resumeAllProcessing()
+      await expect(refresh).resolves.toMatchObject({ changed: true })
+      expect((await service.renameDocument(doc.id, 'resumed')).title).toBe('resumed')
+    } finally {
+      finish()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('snapshots a URL and refreshes it when the page changes (public host via mocked fetch)', async () => {
     let page = '<html><head><title>Live Page</title></head><body><p>first version text</p></body></html>'
     const fetchMock = vi.fn(async () => new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } }))

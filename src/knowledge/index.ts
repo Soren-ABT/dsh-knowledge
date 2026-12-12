@@ -79,7 +79,7 @@ import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
 import { originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
-import { Capacity, SharedResources } from './shared-work.js'
+import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { CitationLineIndex, citationQuote, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
@@ -5343,7 +5343,12 @@ export class KnowledgeService extends Service {
     // A refresh publishes the title together with its chunks. Apply a user's
     // rename after that write, including when the refresh rolled back.
     const refreshing = this.urlTasks.get(id)
-    if (refreshing) await refreshing.catch(() => {})
+    if (refreshing) {
+      this.assertProcessingActive()
+      // A pause parks the refresh. Stop just the waiting rename and leave
+      // the original task available to continue when processing resumes.
+      await untilAbort(refreshing.catch(() => {}), AbortSignal.any([this.processingSignal, this.shutdown.signal]))
+    }
     const store = this.requireStore()
     const existing = store.getDocument(id)
     if (!existing) throw new NotFoundError('document not found')
