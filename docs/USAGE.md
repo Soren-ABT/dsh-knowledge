@@ -707,13 +707,15 @@ curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
   -d '{"disabled":true}'
 ```
 
-Semantics:
+Disabling an ordinary account revokes its active sessions immediately.
+Local and Active Directory sign-in check the disabled flag before issuing
+a session. A disabled account receives HTTP 403 `account_disabled`.
+Re-enabling the account allows a fresh sign-in. It does not restore the
+previous sessions.
 
-- A disabled account is rejected on its next authenticated request.
-- AD sign-in returns 403 `account_disabled` with the message `Your account is disabled by an administrator`.
-- Existing sessions are not deleted from the registry, but `authenticate()` returns undefined when the managed user is disabled, so the session stops working.
-- In `authMode: none`, the trusted local administrator bypasses the managed-user check, so disable has no effect.
-- The local password login path does not consult the disabled flag before issuing a session. Treat local-mode disable as a request-time block, not a login-time block.
+You cannot disable your own account or the built-in `local-admin` and
+`public` identities. In `authMode: none`, access relies on the trusted local
+environment.
 
 The endpoint requires `settings`. Every change is logged as `knowledge: user controls changed for <id> by <actor> disabled=... limit=...`.
 
