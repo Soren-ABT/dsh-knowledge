@@ -152,6 +152,10 @@ describe('citation OCR boxes', () => {
     expect(match('500', '-', '500')).toEqual([])
     expect(match('−500', '-', '500')).toHaveLength(1)
     expect(match('-500', '−500')).toHaveLength(1)
+    for (const separator of ["'", '’', 'ʼ', '٬', '٫']) {
+      expect(match('1', '1', separator, '500')).toEqual([])
+      expect(match('1' + separator + '500', '1', separator, '500')).toHaveLength(1)
+    }
     expect(match('500', '500.01')).toEqual([])
     expect(match('500', '500e-3')).toEqual([])
     expect(match('500', '500', 'e', '-', '3')).toEqual([])
