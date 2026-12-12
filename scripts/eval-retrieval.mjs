@@ -23,6 +23,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { request, search } from './eval-client.mjs'
 // The private set lives OUTSIDE the published directory: `scripts/` ships in the
@@ -31,7 +32,7 @@ import { request, search } from './eval-client.mjs'
 const EVAL_SET_CANDIDATES = [
   new URL('../eval/eval-questions.json', import.meta.url),
   new URL('./eval-questions.json', import.meta.url),
-].map(url => url.pathname.replace(/^\/([A-Za-z]:)/, '$1'))
+].map(url => fileURLToPath(url))
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`)

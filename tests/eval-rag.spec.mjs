@@ -1,7 +1,32 @@
+import { execFileSync } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { contextRecall } from '../scripts/eval-rag.mjs'
 
 it('measures partial sentence coverage in English and Chinese and preserves decimals', () => {
   expect(contextRecall('Shipping costs 1.25 dollars. The other fee was waived.', [{ text: 'Shipping costs 1.25 dollars.' }])).toBe(0.5)
   expect(contextRecall('发货需要一天。配送需要两天。', [{ text: '配送需要两天。' }])).toBe(0.5)
+})
+
+it('discovers the private question set under a checkout with spaces and Unicode', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'KB Notes 知识 '))
+  try {
+    const scripts = join(root, 'scripts')
+    await mkdir(scripts)
+    await mkdir(join(root, 'eval'))
+    const cli = join(scripts, 'eval-retrieval.mjs')
+    await copyFile(new URL('../scripts/eval-retrieval.mjs', import.meta.url), cli)
+    await writeFile(join(scripts, 'eval-client.mjs'), `
+      export const request = async () => []
+      export const search = async query => ({ hits: [{ documentTitle: query }] })
+    `)
+    await writeFile(join(root, 'eval', 'eval-questions.json'), JSON.stringify({
+      questions: [{ query: 'example', expect: ['example'] }],
+    }))
+    expect(execFileSync(process.execPath, [cli], { cwd: scripts, encoding: 'utf8' })).toContain('1/1 questions')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
