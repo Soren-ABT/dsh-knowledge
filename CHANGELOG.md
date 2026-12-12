@@ -19,7 +19,7 @@
 
 ### Reading and search
 
-- Show the actual search mode for each evaluation question and stop forced comparisons on fallback.
+- Validate all evaluation questions and expected titles before searching. Show the actual search mode for each question and stop forced comparisons on fallback.
 - Score evaluation sentences inside individual passages. Keep decimal points, signs and units intact when checking evidence.
 - Recall Test distinguishes a search that never ran from one with zero matches. It explains skipped and failed reranking in the panel language.
 - Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.

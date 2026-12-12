@@ -285,8 +285,11 @@ Keep production authentication enabled. For an authenticated installation,
 use the signed-in API example above to exercise search under a test account.
 
 Set `DSH_URL` to the test service origin. Copy `scripts/eval-questions.example.json`
-or `scripts/eval-rag.example.json` outside the package, and supply expected
-document titles. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
+or `scripts/eval-rag.example.json` outside the package. Each question needs
+a nonblank `query` and an `expect` array with at least one nonblank title
+string. Matching uses case-sensitive substrings. Use distinctive titles
+to avoid giving credit to another file with a similar name. Both tools
+validate every row before sending a search. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
 or `node scripts/eval-rag.mjs --file /path/to/rag.json`. Use `--base` to select
 one library. Both accept `--topK` from 1 to 50. It overrides the numeric
 `topK` in the file, which defaults to 5. Both report the actual search mode

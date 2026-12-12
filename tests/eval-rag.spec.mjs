@@ -4,11 +4,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { recallFromText } from '../scripts/evidence-recall.mjs'
+import { titleMetrics } from '../scripts/eval-options.mjs'
 import { contextRecall } from '../scripts/eval-rag.mjs'
 
 it('measures partial sentence coverage in English and Chinese and preserves decimals', () => {
   expect(contextRecall('Shipping costs 1.25 dollars. The other fee was waived.', [{ text: 'Shipping costs 1.25 dollars.' }])).toBe(0.5)
   expect(contextRecall('发货需要一天。配送需要两天。', [{ text: '配送需要两天。' }])).toBe(0.5)
+})
+
+it('uses the first matching hit regardless of title label order and scores misses as zero', () => {
+  const hits = ['A.pdf', 'B.txt', 'C.pdf'].map(documentTitle => ({ documentTitle }))
+  expect(titleMetrics(hits, ['C', 'B', 'D'])).toEqual({ found: ['C', 'B'], firstRank: 2, hit: true, mrr: 0.5 })
+  expect(titleMetrics(hits, ['b'])).toEqual({ found: [], firstRank: 0, hit: false, mrr: 0 })
 })
 
 it('discovers the private question set under a checkout with spaces and Unicode', async () => {
@@ -27,6 +34,7 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     await writeFile(join(scripts, 'eval-client.mjs'), `
       export const request = async () => []
       export const search = async (query, baseId, topK, mode) => {
+        if (query === 'must not run') throw new Error('search called before validation')
         console.log('sent', topK)
         const partial = baseId === 'mixed'
         const actual = partial ? mode : 'lexical'
@@ -51,6 +59,11 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     for (const command of [cli, join(scripts, 'eval-rag.mjs')]) {
       const file = join(root, 'questions.json')
       const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))
+      const valid = { query: 'must not run', expect: ['title'] }
+      for (const expectTitles of [undefined, [], [''], ['title', '  '], [42], 'title']) {
+        await writeFile(file, JSON.stringify({ questions: [valid, { query: 'second', expect: expectTitles }] }))
+        expect(() => run(command, '--file', file)).toThrow('Question 2 needs an expect array')
+      }
       await write(1)
       expect(run(command, '--file', file)).toContain('sent 1')
       expect(run(command, '--file', file, '--topK', '50')).toContain('sent 50')

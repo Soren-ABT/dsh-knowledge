@@ -32,8 +32,8 @@
  *   ]
  * }
  */
-import { readFileSync, existsSync } from 'node:fs'
-import { evaluatedMode, evaluationArgs, evaluationTopK } from './eval-options.mjs'
+import { existsSync } from 'node:fs'
+import { evaluatedMode, evaluationArgs, readEvaluationSet, titleMetrics } from './eval-options.mjs'
 import { resolve } from 'node:path'
 import { isCliEntry } from './cli-entry.mjs'
 
@@ -50,45 +50,34 @@ async function main() {
     console.error(`eval set not found: ${setPath}\nUsage: node scripts/eval-rag.mjs --file rag-set.json --base <baseId>`)
     process.exit(1)
   }
-  const set = JSON.parse(readFileSync(setPath, 'utf8'))
-  const defaultTopK = evaluationTopK(args, set)
+  const { questions, topK: defaultTopK } = readEvaluationSet(setPath, args)
   const forceBase = args.base
 
   const rows = []
-  for (const question of set.questions) {
+  for (const question of questions) {
     const baseId = forceBase ?? question.baseId
     const result = await search(question.query, baseId, defaultTopK)
     const hits = result.hits ?? []
-    const expected = question.expect ?? []
-    const matched = hits.filter(hit => expected.some(title => hit.documentTitle.includes(title)))
-    const hitAtK = matched.length > 0 ? 1 : 0
-    const firstRank = matched.length > 0 ? hits.findIndex(hit => expected.some(title => hit.documentTitle.includes(title))) + 1 : 0
+    const { firstRank, hit, mrr } = titleMetrics(hits, question.expect)
     const recall = question.groundTruth !== undefined && question.groundTruth.trim() !== ''
       ? contextRecall(question.groundTruth, hits)
       : undefined
     rows.push({
       query: question.query.slice(0, 40),
       mode: evaluatedMode(result),
-      hitAtK,
+      hitAtK: Number(hit),
+      mrr,
       firstRank,
       contextRecall: recall,
-      hits: hits.length,
     })
   }
 
-  if (rows.length === 0) {
-    console.error('no questions in eval set — nothing to evaluate')
-    process.exit(1)
-  }
   const hitRate = rows.reduce((sum, row) => sum + row.hitAtK, 0) / rows.length
   const meanRecall = rows.filter(row => row.contextRecall !== undefined)
   const avgRecall = meanRecall.length > 0
     ? meanRecall.reduce((sum, row) => sum + row.contextRecall, 0) / meanRecall.length
     : undefined
-  const ranked = rows.filter(row => row.firstRank > 0)
-  const mrr = ranked.length > 0
-    ? ranked.reduce((sum, row) => sum + 1 / row.firstRank, 0) / rows.length
-    : 0
+  const mrr = rows.reduce((sum, row) => sum + row.mrr, 0) / rows.length
 
   console.log(`\nRAG evaluation — ${rows.length} question(s), topK ${defaultTopK}\n`)
   for (const row of rows) {

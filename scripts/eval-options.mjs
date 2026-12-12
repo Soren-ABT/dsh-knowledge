@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 
 export function evaluationArgs(allowMode = false) {
@@ -31,8 +32,34 @@ export function evaluatedMode(result, requested) {
   return status?.vector?.errorCode || status?.lexical?.errorCode ? actual + ' (degraded)' : actual
 }
 
-export function evaluationTopK(args, set) {
+const nonblank = value => typeof value === 'string' && value.trim().length > 0
+
+// Validate the entire file before opening a connection. An empty substring
+// matches every title and would silently inflate both hit rate and MRR.
+export function readEvaluationSet(path, args) {
+  const set = JSON.parse(readFileSync(path, 'utf8'))
+  if (!Array.isArray(set?.questions) || !set.questions.length) throw new Error('no questions in eval set')
+  if (args.base !== undefined && !nonblank(args.base)) throw new Error('--base must be a nonblank library ID')
+  for (const [index, row] of set.questions.entries()) {
+    const label = `Question ${index + 1}`
+    if (!nonblank(row?.query)) throw new Error(`${label} needs a nonblank query`)
+    if (!Array.isArray(row.expect) || !row.expect.length || !row.expect.every(nonblank)) {
+      throw new Error(`${label} needs an expect array of nonblank title strings`)
+    }
+    if (row.baseId !== undefined && !nonblank(row.baseId)) throw new Error(`${label} has an invalid baseId`)
+    if (row.groundTruth !== undefined && typeof row.groundTruth !== 'string') throw new Error(`${label} has invalid groundTruth`)
+  }
   const limit = args.topK === undefined ? (set.topK === undefined ? 5 : set.topK) : Number(args.topK)
   if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error('topK must be an integer from 1 to 50')
-  return limit
+  return { questions: set.questions, topK: limit }
+}
+
+export function titleMetrics(hits, expected) {
+  let firstRank = 0
+  const found = expected.filter(label => {
+    const rank = hits.findIndex(hit => hit.documentTitle.includes(label)) + 1
+    if (rank && (!firstRank || rank < firstRank)) firstRank = rank
+    return rank > 0
+  })
+  return { found, firstRank, hit: firstRank > 0, mrr: firstRank ? 1 / firstRank : 0 }
 }
