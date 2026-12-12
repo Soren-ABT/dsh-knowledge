@@ -8836,7 +8836,7 @@ export class KnowledgeService extends Service {
   }
 
   async getCitationText(documentId: string, options: {
-    page?: number; chunkId?: string; quote?: string; quoteHint?: string; before?: number; after?: number; revision?: string
+    page?: number; chunkId?: string; quote?: string; quoteHint?: string; excerpt?: string; before?: number; after?: number; revision?: string
   }): Promise<CitationTextWindow> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
@@ -8868,7 +8868,7 @@ export class KnowledgeService extends Service {
     let focus: CitationTextWindow['focus']
     const currentPassage = chunk?.docId === doc.id && matchesCitationRevision(doc, chunk)
     if (currentPassage) {
-      const quote = citationQuote(chunk.text, options.quote, options.quoteHint)
+      const quote = citationQuote(chunk.text, options.quote, options.quoteHint, options.excerpt)
       if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
           const parsed = await getProjection()
@@ -8952,7 +8952,7 @@ export class KnowledgeService extends Service {
    * for the client overlay, or an honest scan/no-match state. Text extraction
    * and matching happen only when a citation is opened.
    */
-  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, exactQuote?: string, signal?: AbortSignal, pageHint?: number, quoteHint?: string): Promise<{
+  async getCitationView(documentId: string, chunkId?: string, pageIndex?: number, exactQuote?: string, signal?: AbortSignal, pageHint?: number, quoteHint?: string, excerpt?: string): Promise<{
     kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
     page: number
     pageCount: number
@@ -8973,7 +8973,7 @@ export class KnowledgeService extends Service {
     // The chat links carry the exact sentence that was quoted when the client
     // can recover it. Matching that sentence is far more precise than matching
     // the page-sized chunk that also contains unrelated table rows.
-    const quote = citationQuote(chunkText, exactQuote, quoteHint)
+    const quote = citationQuote(chunkText, exactQuote, quoteHint, excerpt)
     const explicit = !!quote?.trim()
     const wanted = explicit ? quote!.trim() : chunkText
     const staleMapping = chunk?.docId === documentId && !matchesCitationRevision(document, chunk)

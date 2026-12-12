@@ -1,4 +1,6 @@
 import type { KnowledgeService } from '../knowledge/index.js'
+import { foldCitationWhitespace } from '../../shared/quantity-boundaries.mjs'
+import { withExcerpt } from '../knowledge/citations.js'
 import { locateCitationText } from '../knowledge/citation-text.js'
 import { untilAbort } from '../knowledge/shared-work.js'
 import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
@@ -71,16 +73,20 @@ function object(value: unknown): value is Record<string, unknown> {
 function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
   if (!object(value)) return undefined
   const claim = text(value.claim, 600)
-  const quote = text(value.quote, 600)
+  const proposed = text(value.quote, 600)
   const source = sources.get(text(value.source, 12) ?? '')
-  if (!claim || !quote || !source || !source.excerpt.includes(quote)) return undefined
+  if (!claim || !proposed || !source) return undefined
+  // PDF lines wrap mid-sentence. Match only whitespace differences, keeping
+  // separate numeric rows distinct. Always return the actual stored text.
   const { hit } = source
-  const range = locateCitationText(hit.text, hit.text, () => [], quote)
-  if (!range || hit.text.slice(range.start, range.end) !== quote) return undefined
+  const range = locateCitationText(hit.text, hit.text, () => [], proposed)
+  if (!range || range.end - range.start > 600) return undefined
+  const quote = hit.text.slice(range.start, range.end)
+  if (!source.excerpt.includes(quote) || foldCitationWhitespace(quote) !== foldCitationWhitespace(proposed)) return undefined
   const citation = service.citationFor(hit)
   return { claim, source: source.id, baseId: hit.baseId, documentId: hit.docId, chunkId: hit.chunkId,
     quote, citation: citation
-      ? '[' + citation.label + '](' + citation.href + ')\n' + quote.split('\n').map(line => '> ' + line).join('\n')
+      ? '[' + citation.label + '](' + withExcerpt(citation.href, range) + ')\n' + quote.split('\n').map(line => '> ' + line).join('\n')
       : citationOf({ ...hit, text: quote }) }
 }
 
@@ -108,7 +114,9 @@ export async function runResearch(service: KnowledgeService, input: {
   const seen = new Set<string>()
   const passage = (source: Source, excerpt = source.excerpt) => {
     const { hit } = source
-    const href = service.citationPathFor(hit)
+    const path = service.citationPathFor(hit)
+    const range = path && excerpt !== source.excerpt ? locateCitationText(hit.text, hit.text, () => [], excerpt) : undefined
+    const href = path && range ? withExcerpt(path, range) : path
     return { title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), text: excerpt, ...(href && { href }) }
   }
   const log = (kind: ResearchStep['kind'], request: string, response: string, passages: ResearchStep['passages'] = []) => {

@@ -268,7 +268,8 @@ describe('model-facing knowledge tool contracts', () => {
     const spy = vi.spyOn(knowledge, 'citationOrigin').mockReturnValue(origin)
     onTestFinished(() => { spy.mockRestore() })
     const quote = 'Research fixture subtotal is 32 USD.'
-    const doc = await knowledge.addFileDocument({ baseId: base.id, fileName: 'totals.txt', contentBase64: Buffer.from(quote).toString('base64') })
+    const wrapped = quote.replace('fixture ', 'fixture\n')
+    const doc = await knowledge.addFileDocument({ baseId: base.id, fileName: 'totals.txt', contentBase64: Buffer.from(wrapped).toString('base64') })
     await knowledge.waitForIdle()
     const [chunk] = knowledge.listChunks(doc.id)
     for (const [name, args] of [
@@ -293,9 +294,11 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.gaps.join(' ')).toContain('excluded')
     expect(report.findings).toHaveLength(1)
     const finding = report.findings[0]!
+    expect(finding.quote).toBe(wrapped)
     const href = finding.citation.match(/\]\((https:[^)]+)\)/)?.[1]
     expect(href, finding.citation).toBeDefined()
     expect(parseOriginalSourceUrl(href!, origin)).toMatchObject({ documentId: doc.id, chunkId: finding.chunkId })
+    expect(parseOriginalSourceUrl(href!, origin)?.excerpt).toBe('0-' + quote.length)
     expect(JSON.stringify(report)).not.toContain('not supported')
   })
 

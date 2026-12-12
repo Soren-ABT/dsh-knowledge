@@ -1,4 +1,5 @@
 import { completeCitationRange, foldCitationWhitespace as folded } from '../../shared/quantity-boundaries.mjs'
+import { excerptRange } from './citations.js'
 import { lineBreaks } from './line-breaks.mjs'
 import { isSyntaxOnlyBlock, matchHeading, nextFence, type MarkdownFence } from './markdown-fence.js'
 import type { DocumentSourceSpan, ParsedDocument } from './processing-types.js'
@@ -165,8 +166,16 @@ function locatePassage(
 /** Rendered chat text can lose Markdown punctuation and link destinations.
  * Only a unique literal excerpt can narrow a verified chunk. An explicit
  * quote remains a hard requirement even if the DOM supplied a better hint. */
-export function citationQuote(chunk: string | undefined, exact?: string, hint?: string): string | undefined {
+export function citationQuote(chunk: string | undefined, exact?: string, hint?: string, excerpt?: string): string | undefined {
   if (exact !== undefined) return exact
+  if (chunk && excerpt) {
+    const range = excerptRange(excerpt)
+    if (range && range.end <= chunk.length) {
+      const quote = chunk.slice(range.start, range.end)
+      const located = locateCitationText(chunk, chunk, () => [], quote)
+      if (located?.start === range.start && located.end === range.end) return quote
+    }
+  }
   return chunk && hint?.trim() && locateCitationText(chunk, chunk, () => [], hint) ? hint : undefined
 }
 

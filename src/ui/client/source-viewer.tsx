@@ -90,7 +90,7 @@ function viewerReason(reason: string, t: Translate): string {
 interface TabInfo { tab: { navigation: { params?: { href?: string; title?: string } } } }
 interface SourceProps { useTabInfo: () => TabInfo }
 
-interface CitationTarget { docId: string; processingRevision?: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; href: string }
+interface CitationTarget { docId: string; processingRevision?: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; excerpt?: string; href: string }
 
 function publishedOriginal(target: CitationTarget, publication: string, page?: number): string {
   const url = new URL(target.href)
@@ -123,7 +123,7 @@ function parseTarget(href: string): CitationTarget | undefined {
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
     const page = citationFragmentIndex(url.hash)
     const invalidPage = url.hash.startsWith('#page=') && page === undefined && !chunkId && !quote && !quoteHint
-    return { docId: match[1]!, processingRevision, quoteHint, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
+    return { docId: match[1]!, processingRevision, quoteHint, excerpt: url.searchParams.get('excerpt') ?? undefined, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
   }
@@ -152,7 +152,7 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 function applyCitationHint(url: URL, anchor: HTMLAnchorElement): void {
-  if (url.searchParams.get('quote')?.trim() || url.searchParams.get('quoteHint')?.trim()) return
+  if (url.searchParams.has('excerpt') || url.searchParams.get('quote')?.trim() || url.searchParams.get('quoteHint')?.trim()) return
   const hint = quoteBefore(anchor)
   if (hint) url.searchParams.set('quoteHint', hint)
 }
@@ -329,6 +329,7 @@ function TextDocument({ target, title, revision, reload }: {
     if (target.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
     if (target.page !== undefined) query.set('page', String(target.page))
     if (target.chunkId) query.set('chunkId', target.chunkId)
+    if (target.excerpt) query.set('excerpt', target.excerpt)
     if (target.quote) query.set('quote', target.quote)
     else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
     if (revision) query.set('revision', revision)
@@ -618,6 +619,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
     if (requestedPage !== undefined) query.set(chunkId || target?.quote || target?.quoteHint ? 'hint' : 'page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
+    if (target?.excerpt) query.set('excerpt', target.excerpt)
     if (target?.quote !== undefined) query.set('quote', target.quote)
     else if (target?.quoteHint) query.set('quoteHint', target.quoteHint)
     setView(undefined)
@@ -638,7 +640,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       })
       .catch((failure: unknown) => { if (!request.signal.aborted) setError(citationFailure(failure)) })
     return () => request.abort()
-  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.invalidPage, reload, t])
+  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.excerpt, target?.invalidPage, reload, t])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)
   const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1
@@ -763,7 +765,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const url = new URL(params.href!, window.location.origin)
     if (showText && view.kind !== 'unsupported' && displayPage !== view.page) {
       // A chunk or quote takes precedence over the page in the transcript.
-      for (const key of ['chunk', 'quote', 'quoteHint']) url.searchParams.delete(key)
+      for (const key of ['chunk', 'quote', 'quoteHint', 'excerpt']) url.searchParams.delete(key)
     } else if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
     if (view.kind !== 'unsupported' && (showText || target?.page !== undefined)) {
       url.hash = 'page=' + ((showText ? displayPage : view.page) + 1)

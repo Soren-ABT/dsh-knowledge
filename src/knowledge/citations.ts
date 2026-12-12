@@ -145,7 +145,26 @@ export function originalSourceUrl(
   return new URL(path, base).href
 }
 
+// A short, verified quotation can travel as offsets without putting document
+// contents in a URL. The viewer resolves them within the cited chunk only.
+export function excerptRange(value: string): { start: number; end: number } | undefined {
+  const match = /^(0|[1-9]\d{0,8})-([1-9]\d{0,8})$/.exec(value)
+  if (!match) return
+  const start = Number(match[1]), end = Number(match[2])
+  if (end > start && end - start <= 600) return { start, end }
+}
+
+export function withExcerpt(href: string, range: { start: number; end: number }): string {
+  const value = `${range.start}-${range.end}`
+  if (!excerptRange(value)) return href
+  const url = new URL(href, 'http://dsh.internal')
+  if (!url.searchParams.has('chunk') || !url.searchParams.has('processingRevision')) return href
+  url.searchParams.set('excerpt', value)
+  return href.startsWith('/') ? url.pathname + url.search + url.hash : url.href
+}
+
 export interface ParsedOriginalSourceUrl {
+  readonly excerpt?: string
   readonly documentId: string
   /** Chunk id carried by `?chunk=` (the sidebar's highlighted passage). */
   readonly chunkId?: string
@@ -179,11 +198,11 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
   if (url.username !== '' || url.password !== '') return undefined
-  // `originalSourcePath` emits `inline=1` plus optional chunk and revision fields, reject
+  // `originalSourcePath` emits `inline=1` plus optional chunk, excerpt and revision fields, reject
   // every other parameter so the parser and builder stay exact inverses.
   if (url.searchParams.getAll('inline').length !== 1 || url.searchParams.get('inline') !== '1') return undefined
   for (const key of url.searchParams.keys()) {
-    if (key !== 'inline' && key !== 'chunk' && key !== 'processingRevision') return undefined
+    if (key !== 'inline' && key !== 'chunk' && key !== 'processingRevision' && key !== 'excerpt') return undefined
   }
   const chunkParam = url.searchParams.get('chunk')
   if (chunkParam !== null && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkParam)) return undefined
@@ -192,6 +211,8 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
   const revisions = url.searchParams.getAll('processingRevision')
   if (revisions.length > 1 || (revisions[0] !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(revisions[0]))) return undefined
 
+  const [excerpt, extra] = url.searchParams.getAll('excerpt')
+  if (excerpt !== undefined && (!excerptRange(excerpt) || !chunkParam || !revisions.length || extra !== undefined)) return undefined
   const segments = url.pathname.split('/')
   if (segments.length !== 5 || segments[0] !== '' || segments[1] !== 'knowledge'
     || segments[2] !== 'documents' || segments[4] !== 'raw') return undefined
@@ -208,6 +229,7 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
 
   const target = {
     documentId,
+    ...(excerpt !== undefined ? { excerpt } : {}),
     ...(chunkParam !== null ? { chunkId: chunkParam } : {}),
     ...(revisions[0] !== undefined ? { processingRevision: revisions[0] } : {}),
   }

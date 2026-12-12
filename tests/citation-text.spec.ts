@@ -4,6 +4,18 @@ import { chunkText, mergeSemanticSegments, splitSemanticSegments } from '../src/
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
 import { citationFormat, CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
+it('resolves a verified quote without accepting a cut number, duplicate or stale offset', () => {
+  const page = 'Notes. Approved on May 16, 2026. More notes.'
+  const quote = 'Approved on May 16, 2026.'
+  const range = '7-' + (7 + quote.length)
+  expect(citationQuote(page, undefined, undefined, range)).toBe(quote)
+  expect(citationQuote(page, 'exact', undefined, range)).toBe('exact')
+  for (const invalid of ['7-999', '7-1', '-1-0', '23-24', '7-8-9']) {
+    expect(citationQuote(page, undefined, undefined, invalid)).toBeUndefined()
+  }
+  expect(citationQuote(page + page, undefined, undefined, range)).toBeUndefined()
+})
+
 describe('citation text offsets', () => {
   it('keeps source offsets and line numbers through CR, LF and split CRLF', () => {
     const source = 'first\rsecond\r\nthird\nfourth'
