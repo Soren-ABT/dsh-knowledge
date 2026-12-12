@@ -9701,13 +9701,12 @@ export class KnowledgeService extends Service {
       }
       // A retained raw file, extracted text and row are billable even if
       // parsing or embedding fails, pauses or is interrupted by shutdown.
-      let added = 0
+      let textDelta = 0
       if (input.quota) {
         const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), halfDoc.charCount, 0)
-        const paid = prior && this.quotaCreditOf(prior)
-        added = Math.max(0, actual - (paid?.userId === input.quota.userId ? paid.bytes : 0))
+        textDelta = actual - (prior ? this.chargedBytesFor(input.quota, prior) : 0)
         try {
-          await this.chargeStorageQuota(input.quota, added)
+          await this.chargeStorageQuota(input.quota, textDelta)
         } catch (error) {
           if (prior) await this.discardQuotaRejectedImport(prior)
           if (snapshot && snapshot !== prior?.rawFilePath) await store.raw?.delete(snapshot)
@@ -9719,10 +9718,13 @@ export class KnowledgeService extends Service {
         signal?.throwIfAborted()
         await store.putDocument(halfDoc)
         if (!halfDoc.quotaUserId) await this.reconcileExemptStorage(halfDoc)
-        if (input.quota) this.quotaLedgerOf(input.quota).baseline.delete(docId)
+        if (input.quota) {
+          this.quotaLedgerOf(input.quota).baseline.delete(docId)
+          if (textDelta < 0) await this.creditStorageQuota(input.quota, -textDelta)
+        }
       } catch (error) {
         const live = store.getDocument(docId)
-        if (input.quota && added && live?.updatedAt !== halfDoc.updatedAt) await this.creditStorageQuota(input.quota, added)
+        if (input.quota && textDelta > 0 && live?.updatedAt !== halfDoc.updatedAt) await this.creditStorageQuota(input.quota, textDelta)
         if (snapshot !== undefined && live?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
         throw error
       }
@@ -9760,9 +9762,7 @@ export class KnowledgeService extends Service {
       let publicationCharge = 0
       let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
       if (input.quota !== undefined) {
-        const rawBytes = half.rawFilePath === undefined
-          ? undefined
-          : await store.raw?.size(half.rawFilePath).catch(() => null) ?? undefined
+        const rawBytes = await this.rawBytesOf(half.rawFilePath)
         const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
         const quota = input.quota
         const ledger = this.quotaLedgerOf(quota)
@@ -9770,7 +9770,7 @@ export class KnowledgeService extends Service {
         // document checks the limit. Two partial reservations can otherwise
         // prevent both jobs from fitting when there is room for one.
         const settle = async () => {
-          publicationCharge = actualBytes - (half.quotaUserId === quota.userId ? half.quotaChargedBytes ?? 0 : 0)
+          publicationCharge = actualBytes - this.chargedBytesFor(quota, half)
           try { await this.chargeStorageQuota(quota, publicationCharge) } catch (error) {
             await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
             throw error
@@ -9816,6 +9816,7 @@ export class KnowledgeService extends Service {
             updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
           }
           await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
+          if (input.quota && publicationCharge < 0) await this.creditStorageQuota(input.quota, -publicationCharge)
           return next
         }, () => {
           if (input.current && !input.current()) return false

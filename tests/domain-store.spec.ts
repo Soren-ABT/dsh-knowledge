@@ -1235,6 +1235,31 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it.each(['text', 'chunks'])('credits a smaller %s marker when the sidecar stat stops working', async stage => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const { id: baseId } = await service.createBase({ name: 'quota', config: { ownerId: 'alice' } })
+      const store = storeOf(service)
+      const ledger = (await service.beginStorageQuota('alice'))!
+      const bytes = Buffer.alloc(1024 * 1024, 65)
+      vi.spyOn(service as unknown as { extractDocumentText(): Promise<unknown> }, 'extractDocumentText')
+        .mockImplementationOnce(async () => {
+          const stat = vi.spyOn(store.raw!, 'size').mockResolvedValue(null)
+          if (stage === 'chunks') stat.mockResolvedValueOnce(bytes.length)
+          return { text: 'saved text', parsed: { blocks: [] } }
+        })
+      const { id } = await service.addFileDocument({ baseId, fileName: 'tiny.pdf', contentBase64: bytes.toString('base64') }, ledger)
+      await service.waitForIdle()
+      const doc = store.getDocument(id)!
+      expect(doc.chunkCount, doc.embeddingError).toBe(1)
+      expect(ledger.usedBytes).toBe(doc.quotaChargedBytes)
+      expect(ledger.usedBytes).toBeLessThan(bytes.length)
+      await service.deleteDocument(id)
+      expect(ledger.usedBytes).toBe(0)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('accounts for an exempt folder and retained failed upload through manual recovery and deletion', async () => {
     const dir = await tempDir()
     const service = await mount(dir)
