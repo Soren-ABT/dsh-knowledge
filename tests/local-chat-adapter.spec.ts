@@ -16,7 +16,7 @@ function read(index: number, name: string, content = link(index)) {
     { role: 'tool', toolCallId: id, content: [{ type: 'text', text: content }] },
   ]
 }
-async function run(messages: unknown[], response: string, thinking = true) {
+async function run(messages: unknown[], response: string, thinking = true, purpose?: 'session-title') {
   let payload = ''
   const adapter = new LocalChatAdapter({
     async request(data, _, emit) {
@@ -30,7 +30,8 @@ async function run(messages: unknown[], response: string, thinking = true) {
   let streamed = ''
   for await (const chunk of adapter.stream({
     provider: 'knowledge-local', model: 'lfm3-1.7b', messages: messages as GenerateOptions['messages'],
-    reasoningEffort: ReasoningEffortId(thinking ? 'on' : 'off'),
+    // The host declares session-title through a runtime module augmentation.
+    purpose: purpose as GenerateOptions['purpose'], reasoningEffort: ReasoningEffortId(thinking ? 'on' : 'off'),
   })) {
     assembled.push(chunk)
     if (chunk.type === 'text-delta') streamed += chunk.text
@@ -41,6 +42,12 @@ async function run(messages: unknown[], response: string, thinking = true) {
 }
 
 describe('LFM3 chat', () => {
+  it('keeps the finished title even if the local model emits a split thinking delimiter', async () => {
+    const { payload, streamed } = await run([question], 'draft</think> Aster opening date', true, 'session-title')
+    expect(JSON.parse(payload).chat_template_kwargs.enable_thinking).toBe(false)
+    expect(streamed).toBe('Aster opening date')
+  })
+
   it.each([true, false])('keeps native Thinking separate from answer text when enabled=%s', async enabled => {
     const { payload, content, streamed } = await run([question], 'Hello', enabled)
     expect(JSON.parse(payload).chat_template_kwargs.enable_thinking).toBe(enabled)

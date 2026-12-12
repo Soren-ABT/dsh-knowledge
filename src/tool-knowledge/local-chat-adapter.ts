@@ -106,7 +106,8 @@ function toPrompt(options: GenerateOptions, citations: LocalCitations) {
 }
 
 export class LocalChatAdapter extends LlmAdapter {
-  constructor(private readonly chat: Pick<LocalChat, 'request'>, private readonly origin?: () => string | undefined) { super() }
+  constructor(private readonly chat: Pick<LocalChat, 'request'>, private readonly origin?: () => string | undefined,
+    private readonly auxiliary?: (session: string) => AbortSignal | undefined) { super() }
   override providerInfo(id: string) { return { id, name: 'Knowledge · Local' } }
   override async listModels() { return [model] }
   override async resolveModel(provider: string, id: string) {
@@ -117,6 +118,11 @@ export class LocalChatAdapter extends LlmAdapter {
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     await this.resolveModel(options.provider, options.model)
     options.signal?.throwIfAborted()
+    const title = String(options.purpose) === 'session-title'
+    if (options.sessionId && title) {
+      const abort = this.auxiliary?.(options.sessionId)
+      if (abort) options = { ...options, signal: options.signal ? AbortSignal.any([options.signal, abort]) : abort }
+    }
     const turn = currentTurn(options)
     const research = researchRequest(options)
     if (research && options.tools?.some(t => t.name === 'knowledge_research')) {
@@ -132,12 +138,13 @@ export class LocalChatAdapter extends LlmAdapter {
       model: LOCAL_CHAT_ID, stream: true, stream_options: { include_usage: true },
       temperature: options.temperature ?? 0,
       max_tokens: Math.min(options.maxTokens ?? 4096, 8192),
-      chat_template_kwargs: { enable_thinking: options.reasoningEffort !== 'off' && String(options.purpose) !== 'session-title' },
+      chat_template_kwargs: { enable_thinking: options.reasoningEffort !== 'off' && !title },
       messages: toPrompt(options, citations), ...(tools?.length ? { tools } : {}),
     }
     let index = 0
     let thinking = ''
     let answer = ''
+    let titleBuffer = ''
     const calls = new Map<number, { id?: string; name: string; args: string }>()
     let finish: string | undefined
     let usage: Frame['usage']
@@ -158,7 +165,10 @@ export class LocalChatAdapter extends LlmAdapter {
           yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
           thinking = ''
         }
-        const text = citations.push(delta.content)
+        // Some LFM3 templates still return a reasoning prefix in title mode.
+        // Buffer this short field so a split delimiter never reaches the sidebar.
+        if (title) titleBuffer += delta.content
+        const text = title ? '' : citations.push(delta.content)
         if (text) {
           if (!answer) yield { type: 'block-start', index, blockType: 'text' }
           answer += text
@@ -175,7 +185,7 @@ export class LocalChatAdapter extends LlmAdapter {
     }
     if (!finish) throw new Error('Incomplete LFM3 response')
     if (thinking) yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
-    const tail = citations.push('', true)
+    const tail = title ? titleBuffer.split('</think>').at(-1)!.replace(/<think>[\s\S]*$/, '').trim() : citations.push('', true)
     if (tail) {
       if (!answer) yield { type: 'block-start', index, blockType: 'text' }
       answer += tail
@@ -217,7 +227,7 @@ export function registerLocalChat(ctx: Context): void {
   if (!chat) return
   ctx.inject(['llm'], child => {
     const llm = child.llm
-    const adapter = new LocalChatAdapter(chat, () => knowledge.citationOrigin())
+    const adapter = new LocalChatAdapter(chat, () => knowledge.citationOrigin(), id => knowledge.chatPresence.auxiliarySignal(id))
     llm.registerAdapter([LOCAL_CHAT_PROVIDER], adapter)
     child.on('agent/created', async ({ agent, signal }) => {
       const selection = agent.model.current()

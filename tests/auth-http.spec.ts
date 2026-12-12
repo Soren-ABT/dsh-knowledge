@@ -347,6 +347,26 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit', 'Bearer fixture-base', undefined, undefined])
   })
 
+  it('attributes research to the signed-in submitter and restricts the ledger to settings administrators', async () => {
+    const { root, service } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const admin = await login(root, 'bob', 'bob-pw')
+    const session = 'sample-session'
+    const rpcId = 'sample-request'
+    const body = { session, page: 'sample-tab', action: 'submit', sequence: 1, rpcId, userId: 'bob' }
+    expect((await call(root, 'POST', '/chat-view', { body })).status).toBe(401)
+    expect((await call(root, 'POST', '/chat-view', { body, cookie })).status).toBe(200)
+    service.chatPresence.begin(session, 'message', rpcId, () => {})
+    const run = service.chatPresence.research(session)!
+    service.recordCompletedResearch(run.runId, run.userId())
+    service.recordCompletedResearch(run.runId, run.userId())
+    service.chatPresence.end(session)
+    expect((await call(root, 'GET', '/usage', { cookie })).status).toBe(403)
+    const usage = await call(root, 'GET', '/usage', { cookie: admin })
+    expect(usage.body.value).toMatchObject({ research: { completed: 1, uniqueUsers: 1, unattributed: 0,
+      users: [{ userId: 'alice', runs: 1 }] } })
+  })
+
   it('keeps non-policy directory groups for SharePoint checks', async () => {
     const { root } = await adFixture()
     const res = await call(root, 'POST', '/auth/login', { body: { username: 'alice', password: 'alice-pw' } })

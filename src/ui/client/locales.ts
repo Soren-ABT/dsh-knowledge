@@ -217,6 +217,7 @@ export type KnowledgeKey =
   | 'searchModeHint'
   | 'threshold'
   | 'settings'
+  | 'usageResearch' | 'usageResearchers' | 'usageUnknownResearch' | 'usageResearchHint' | 'usageLastResearch'
   | 'usage' | 'usageHint' | 'usageUsers' | 'usageSearches' | 'usageTokens' | 'usageStorageGb' | 'usageAvgLatency'
   | 'usageUser' | 'usageLastSeen' | 'usageStorageShare' | 'usageActivityByUser' | 'usageDailySearches'
   | 'usageEmpty' | 'usageLoading' | 'usageLoadFailed' | 'usageNoSearches' | 'usageNoStorage' | 'usageOther' | 'usageQuotaScope'
@@ -882,6 +883,8 @@ export const zh: Record<KnowledgeKey, string> = {
   threshold: '相似度阈值',
   settings: '设置',
   usage: '用量', usageHint: '按用户汇总的搜索计量与存储估算（仅管理员可见）。',
+  usageResearch: '深度研究次数', usageResearchers: '研究用户数', usageUnknownResearch: '未关联用户的研究',
+  usageLastResearch: '最近完成时间', usageResearchHint: '每次完成的深度研究计为一次。未完成或取消的研究不计入统计。没有费用或次数限制。',
   usageUsers: '用户', usageSearches: '搜索次数', usageTokens: '令牌数', usageStorageGb: '存储 (GB)', usageAvgLatency: '平均延迟',
   usageUser: '用户', usageLastSeen: '最近活跃', usageStorageShare: '存储占用', usageActivityByUser: '按用户搜索 / 令牌',
   usageDailySearches: '每日搜索（近 30 天）', usageEmpty: '暂无用量记录。', usageLoading: '正在加载用量…',
@@ -1539,6 +1542,8 @@ export const en: Record<KnowledgeKey, string> = {
   threshold: 'Similarity Threshold',
   settings: 'Settings',
   usage: 'Usage', usageHint: 'Search metering and estimated storage per user. Visible to administrators only.',
+  usageResearch: 'Deep research runs', usageResearchers: 'Research users', usageUnknownResearch: 'Unattributed runs',
+  usageLastResearch: 'Last completed', usageResearchHint: 'Each completed investigation counts as one research credit. Partial and canceled runs are excluded. There are no charges or limits.',
   usageUsers: 'Users', usageSearches: 'Searches', usageTokens: 'Tokens', usageStorageGb: 'Storage (GB)', usageAvgLatency: 'Avg latency',
   usageUser: 'User', usageLastSeen: 'Last seen', usageStorageShare: 'Storage share', usageActivityByUser: 'Searches / tokens by user',
   usageDailySearches: 'Daily searches (last 30 days)', usageEmpty: 'No usage recorded yet.', usageLoading: 'Loading usage…',

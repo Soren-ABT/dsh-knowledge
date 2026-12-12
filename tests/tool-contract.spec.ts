@@ -186,10 +186,14 @@ describe('model-facing knowledge tool contracts', () => {
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
       },
     } as never)
+    const beforeRuns = (await harness.knowledge.usageOverview()).research
     const response = await execute(ctx, 'knowledge_research', { question: 'Which invoice?', baseId: primaryBase.id, maxSteps: 5 }, true)
     const report = valueOf<ResearchReport>(response)
     expect(report).toMatchObject({ status: 'complete', plan: ['Find policy', 'Check invoice'], gaps: [],
       findings: [{ documentId: grepDoc.id, baseId: primaryBase.id, quote: 'invoice CODE-42 amount is 120' }] })
+    expect((await harness.knowledge.usageOverview()).research).toMatchObject({
+      completed: beforeRuns.completed + 1, unattributed: beforeRuns.unattributed + 1, uniqueUsers: beforeRuns.uniqueUsers,
+    })
     expect(report.timeline?.map(item => item.kind)).toEqual(['plan', 'search', 'read', 'search', 'retry', 'verify', 'review'])
     expect(report.timeline?.[1]?.request).toBe('needle')
     expect(report.timeline?.[2]?.passages).toMatchObject([{ title: 'primary manual', text: 'alpha continuation evidence' }])
@@ -210,6 +214,7 @@ describe('model-facing knowledge tool contracts', () => {
 
   it('validates the workflow scope, model availability and step budget before research', async () => {
     const { ctx, primaryBase } = harness
+    const beforeRuns = (await harness.knowledge.usageOverview()).research
     const tool = 'knowledge_research'
     const question = 'invoice'
     expectToolError(await execute(ctx, tool, { question, maxSteps: 3.5 }), /maxSteps|integer/)
@@ -217,6 +222,7 @@ describe('model-facing knowledge tool contracts', () => {
     expectToolError(await execute(ctx, tool, { question: ' ' }), /question/)
     expect(valueOf<ResearchReport>(await execute(ctx, tool, { question })).gaps[0]).toMatch(/chat model/)
     expect(valueOf<ResearchReport>(await execute(ctx, tool, { question, baseIds: [] })).gaps[0]).toMatch(/No selected/)
+    expect((await harness.knowledge.usageOverview()).research).toEqual(beforeRuns)
   })
 
   it('bounds invalid decisions and refuses invented findings or hidden neighboring passages', async () => {

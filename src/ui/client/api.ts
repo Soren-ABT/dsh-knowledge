@@ -476,6 +476,7 @@ export interface UsageOverviewTotals {
 }
 
 export interface UsageOverview {
+  research?: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }> }
   users: UsageOverviewUser[]
   totals: UsageOverviewTotals
 }

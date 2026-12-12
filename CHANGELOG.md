@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Ordinary web chat generation stops when the last viewer disconnects. Deep research keeps running after the page closes. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
+
 ### Before upgrading
 
 - On first open of a fresh empty library the installed bundle now starts managed OCR setup on Linux x86-64. Watch the progress bar while required models download and validate. See [startup options](docs/it-runbook.md#plan-first-run-downloads) before staging an offline installation.

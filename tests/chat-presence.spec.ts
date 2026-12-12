@@ -1,0 +1,131 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ChatPresence } from '../src/knowledge/chat-presence.js'
+import { ChunkDatabase } from '../src/knowledge/chunkdb.js'
+
+const session = 'session-123'
+const page = 'browser-page'
+const rpcId = 'request-456'
+const submit = { action: 'submit', page, sequence: 1, session, rpcId }
+const signal = new AbortController().signal
+
+function fixture() {
+  vi.useFakeTimers()
+  const registry = new ChatPresence()
+  const stop = vi.fn()
+  const begin = (rpc: string | undefined) => registry.begin(session, 'message', rpc, stop)
+  const watch = (id = page, sequence = 1, userId: string | null = 'alice') => {
+    const controller = new AbortController()
+    const done = registry.observe({ action: 'watch', session, page: id, sequence }, userId, controller.signal)
+    return { close: () => controller.abort(), done }
+  }
+  return { registry, begin, stop, watch }
+}
+afterEach(() => { vi.useRealTimers() })
+
+describe('chat page lifetime', () => {
+  it('waits for the last page, allows a refresh and ignores delayed connections', () => {
+    const { registry, begin, stop, watch } = fixture()
+    const tab = watch()
+    registry.observe(submit, 'alice', signal)
+    begin(rpcId)
+    const auxiliary = registry.auxiliarySignal(session)!
+    tab.close()
+    vi.advanceTimersByTime(2000)
+    const replacement = watch('replacement', 3)
+    vi.advanceTimersByTime(2000)
+    expect(stop).not.toHaveBeenCalled()
+    replacement.close()
+    watch('replacement', 2)
+    vi.advanceTimersByTime(3100)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(auxiliary.aborted).toBe(true)
+  })
+
+  it('waits for another tab belonging to the submitting user, including after renewal', async () => {
+    const { registry, begin, stop, watch } = fixture()
+    const first = watch()
+    const second = watch('second-page')
+    begin(rpcId)
+    registry.observe(submit, 'alice', signal)
+    first.close()
+    vi.advanceTimersByTime(30_000)
+    await second.done
+    const renewal = watch('second-page', 2)
+    vi.advanceTimersByTime(5000)
+    expect(stop).not.toHaveBeenCalled()
+    watch('third-page', 1, 'bob')
+    renewal.close()
+    vi.advanceTimersByTime(3000)
+    expect(stop).toHaveBeenCalledOnce()
+    registry.dispose()
+  })
+
+  it('keeps deep research and synthesis alive across page closure and counts only the original submitter', () => {
+    const { registry, begin, stop, watch } = fixture()
+    const tab = watch()
+    begin(rpcId)
+    const run = registry.research(session)!
+    registry.observe({ ...submit, userId: 'forged' }, 'alice', signal)
+    tab.close()
+    watch('other-page', 1, 'bob')
+    vi.advanceTimersByTime(200_000)
+    expect(stop).not.toHaveBeenCalled()
+    expect(run.userId()).toBe('alice')
+    registry.end(session)
+    begin(rpcId)
+    expect(registry.research(session)?.runId).toBe(run.runId)
+    begin('new-request')
+    expect(registry.research(session)?.runId).not.toBe(run.runId)
+    expect(registry.research(session)?.userId()).toBeNull()
+  })
+
+  it('never cancels a CLI turn, unrelated prompt or later turn on the same agent', () => {
+    const { registry, begin, stop } = fixture()
+    registry.observe(submit, null, signal)
+    begin(rpcId)
+    begin('another-request')
+    vi.advanceTimersByTime(4000)
+    begin(undefined)
+    vi.advanceTimersByTime(200_000)
+    expect(stop).not.toHaveBeenCalled()
+  })
+
+  it('releases in-flight requests and timers on disposal', async () => {
+    const { registry, begin, stop, watch } = fixture()
+    const tab = watch()
+    registry.observe(submit, 'alice', signal)
+    begin(rpcId)
+    registry.dispose()
+    await tab.done
+    vi.advanceTimersByTime(200_000)
+    expect(stop).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+it('persists one completion per run without billing a replay or creating an account for anonymous chat', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'kb-runs-'))
+  const path = join(directory, 'chunks.db')
+  let db = new ChunkDatabase(path)
+  try {
+    db.recordResearch('run1', 'alice', 100)
+    db.recordResearch('run2', 'alice', 200)
+    db.recordResearch('run3', 'bob', 300)
+    db.close()
+    db = new ChunkDatabase(path)
+    db.recordResearch('run1', 'bob', 400)
+    db.recordResearch('run4', null, 500)
+    expect(db.researchUsage()).toEqual([
+      { userId: null, runs: 1, lastAt: 500 },
+      { userId: 'bob', runs: 1, lastAt: 300 },
+      { userId: 'alice', runs: 2, lastAt: 200 },
+    ])
+    expect(db.usageSummary()).toEqual([])
+  } finally {
+    db.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

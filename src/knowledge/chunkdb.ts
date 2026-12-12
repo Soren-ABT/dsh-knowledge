@@ -582,6 +582,8 @@ export class ChunkDatabase implements RetrievalLane {
     // older build simply rebuilds once. (FTS5's own 'integrity-check' cannot be
     // used here: on an external-content table it accepts an empty index.)
     this.db.exec('CREATE TABLE IF NOT EXISTS chunk_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    this.db.exec('CREATE TABLE IF NOT EXISTS research_usage (run_id TEXT PRIMARY KEY NOT NULL, user_id TEXT, at INTEGER NOT NULL)')
+    this.db.exec('CREATE INDEX IF NOT EXISTS research_usage_user ON research_usage(user_id, at)')
     this.db.exec('CREATE TABLE IF NOT EXISTS usage_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0)')
     this.db.exec('CREATE INDEX IF NOT EXISTS usage_event_user ON usage_event(user_id, at)')
     this.db.exec('CREATE TABLE IF NOT EXISTS notification (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0)')
@@ -636,6 +638,16 @@ export class ChunkDatabase implements RetrievalLane {
       }
       throw error
     }
+  }
+
+  recordResearch(runId: string, userId: string | null, at: number): void {
+    this.db.prepare('INSERT INTO research_usage (run_id, user_id, at) VALUES (?, ?, ?) ON CONFLICT(run_id) DO NOTHING')
+      .run(runId, userId, at)
+  }
+
+  researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }> {
+    return this.db.prepare(`SELECT user_id AS userId, COUNT(*) AS runs, MAX(at) AS lastAt
+      FROM research_usage GROUP BY user_id ORDER BY lastAt DESC, user_id`).all() as Array<{ userId: string | null; runs: number; lastAt: number }>
   }
 
   /** Record one metered request for admin usage reporting. */

@@ -358,6 +358,8 @@ export interface Store {
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]>
   /** Actual chunk count per document, for reconciling stale document metadata. */
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number>
+  recordResearch(runId: string, userId: string | null, at: number): void
+  researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }>
   recordUsage(userId: string, kind: string, tokens: number, ms: number): void
   usageSummary(): Array<{ userId: string; kind: string; count: number; tokens: number; totalMs: number; lastAt: number }>
   managedUser(userId: string): { userId: string; disabled: boolean; storageLimitBytes?: number } | undefined
@@ -1107,6 +1109,12 @@ class DomainStore implements Store {
     return this.chunkDb.listEmbeddingVectorsByHashes(hashes, embeddingModel)
   }
 
+  recordResearch(runId: string, userId: string | null, at: number): void {
+    this.chunkDb.recordResearch(runId, userId, at)
+  }
+
+  researchUsage() { return this.chunkDb.researchUsage() }
+
   recordUsage(userId: string, kind: string, tokens: number, ms: number): void {
     this.chunkDb.recordUsage(userId, kind, tokens, ms)
   }
@@ -1745,6 +1753,23 @@ class MemoryStore implements Store {
       if (wanted.has(hash)) vectors.set(hash, chunk.embedding)
     }
     return vectors
+  }
+
+  private readonly researchRuns = new Map<string, { userId: string | null; at: number }>()
+
+  recordResearch(runId: string, userId: string | null, at: number): void {
+    if (!this.researchRuns.has(runId)) this.researchRuns.set(runId, { userId, at })
+  }
+
+  researchUsage() {
+    const counts = new Map<string | null, { userId: string | null; runs: number; lastAt: number }>()
+    for (const { userId, at } of this.researchRuns.values()) {
+      const row = counts.get(userId) ?? { userId, runs: 0, lastAt: 0 }
+      row.runs++
+      row.lastAt = Math.max(row.lastAt, at)
+      counts.set(userId, row)
+    }
+    return [...counts.values()].sort((a, b) => b.lastAt - a.lastAt)
   }
 
   recordUsage(_userId: string, _kind: string, _tokens: number, _ms: number): void {

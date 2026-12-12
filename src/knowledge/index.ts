@@ -15,6 +15,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { accessPolicy, currentGrantedRows, documentRevision, nextPublicationTime, sameAcl, samePublication, sha256, sha256Bytes } from './publication.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { documentGrep } from './document-grep.js'
+import { ChatPresence } from './chat-presence.js'
 import { LocalChat } from './local-chat.js'
 import { MaintenanceReceipts } from './maintenance-receipts.js'
 import { migrateModelFiles } from './model-migration.js'
@@ -569,6 +570,7 @@ export function isDamageCandidate(document: KnowledgeDocument | DocumentHeader):
 export class KnowledgeService extends Service {
   readonly [nativeOwner]: NativeOwner = new Map()
   static inject = ['webServer']
+  readonly chatPresence = new ChatPresence()
   static Config = Config
 
   private readonly baseConfig: Config
@@ -1364,6 +1366,7 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => clearInterval(checkpointTimer), 'knowledge: checkpoint timer')
     this.ctx.effect(() => async () => {
       this.shutdown.abort()
+      this.chatPresence.dispose()
       await this.localChat?.drain()
       for (const controller of this.processingControllers.values()) controller.abort()
       for (const active of this.indexing.values()) active.controller?.abort()
@@ -9773,8 +9776,14 @@ export class KnowledgeService extends Service {
     return doc.quotaUserId || doc.importedBy || owner || this.requireStore().getBase(doc.baseId)?.config?.ownerId || 'public'
   }
 
+  /** Called only after a successful investigation. No prompt or answer is retained. */
+  recordCompletedResearch(runId: string, userId: string | null): void {
+    this.requireStore().recordResearch(runId, userId, Date.now())
+  }
+
   /** Storage estimates and search usage by account, without document contents. */
   async usageOverview(): Promise<{
+    research: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }> }
     users: Array<{ userId: string; disabled: boolean; storageLimitBytes?: number; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
     totals: { users: number; searches: number; tokens: number; totalMs: number; storageBytes: number; bases: number; documents: number; chunks: number }
   }> {
@@ -9832,7 +9841,14 @@ export class KnowledgeService extends Service {
       documents: acc.documents + user.documents,
       chunks: acc.chunks + user.chunks,
     }), { users: 0, searches: 0, tokens: 0, totalMs: 0, storageBytes: 0, bases: 0, documents: 0, chunks: 0 })
-    return { users, totals }
+    const rows = store.researchUsage()
+    const participants = rows.flatMap(row => row.userId === null ? [] : [{ ...row, userId: row.userId }])
+    return { users, totals, research: {
+      completed: rows.reduce((total, row) => total + row.runs, 0),
+      uniqueUsers: participants.length,
+      unattributed: rows.find(row => row.userId === null)?.runs ?? 0,
+      users: participants,
+    } }
   }
 
   /** Admin view of accounts: metered usage plus explicit enable/disable and quota controls. */

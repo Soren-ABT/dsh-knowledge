@@ -610,7 +610,7 @@ function requiredPermission(method: string, segments: string[]): Permission | un
     'bases', 'documents', 'import-directory', 'reindex', 'local-model-status', 'notifications', 'imports', 'embeddings', 'pipeline',
   ].includes(first)
   if (isReadOnlyGet) return 'read'
-  if (method === 'POST' && first === 'search' && segments.length === 1) return 'read'
+  if (method === 'POST' && (first === 'search' || first === 'chat-view') && segments.length === 1) return 'read'
   // Any signed-in reader may create their own private base; administration of
   // other bases still requires `settings`.
   if (method === 'POST' && first === 'bases' && segments.length === 1) return 'read'
@@ -690,6 +690,10 @@ async function dispatchRoute(
   user: SessionUser,
   disconnect: AbortSignal,
 ): Promise<unknown | undefined> {
+  if (method === 'POST' && segments.length === 1 && segments[0] === 'chat-view') {
+    await service.chatPresence.observe(body, service.authMode === 'none' ? null : user.id, disconnect)
+    return { accepted: true }
+  }
   if (segments[0] === 'processors' && segments[1] === 'managed' && segments.length === 3) {
     const action = segments[2]
     if (action === 'status' && method === 'GET') return service.mineruDeployment.status()

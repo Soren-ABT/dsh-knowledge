@@ -899,6 +899,7 @@ The chunk database is opened with WAL, `synchronous=NORMAL`,
 | `passage_count_base` | `base_id` primary key and `n` published passages. |
 | `passage_count_doc` | `base_id` and `doc_id` form the primary key. `n` counts published passages for that document. |
 | `auth_event` | Auto-incrementing `id`, `user_id`, `kind`, `ok`, `detail` and `at`. The descending time index supports recent sign-in history. |
+| `research_usage` | One row per completed research turn. `run_id` is a digest of the session and submission IDs. `user_id` is nullable. `at` is the completion time. The admin `GET /knowledge/usage` response groups counts by user in `research`. |
 | `usage_event` | `user_id`, `kind`, `at`, `tokens`, `ms`; index on `(user_id, at)`. |
 | `notification` | `id` PK, `user_id`, `kind`, `title`, `body`, `at`, `read`; index on `(user_id, at)`. |
 | `managed_user` | `user_id` PK, `disabled`, `storage_limit_bytes`, `updated_at`. |

@@ -1286,9 +1286,15 @@ function usageSparkline(series: UsageTimeseriesPoint[], t: Translate): JSX.Eleme
 /** Totals, per-user table and the three charts. A plain function (not a
  *  component) so it stays a pure projection of the two admin responses. */
 function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: Translate, onToggleUser: (userId: string, disabled: boolean) => void, busy: boolean, currentUserId?: string): JSX.Element {
-  if (overview.users.length === 0) return <div style={style.empty}>{t('usageEmpty')}</div>
+  const research = overview.research
+  if (overview.users.length === 0 && !research?.completed) return <div style={style.empty}>{t('usageEmpty')}</div>
   const avgMs = overview.totals.searches === 0 ? 0 : Math.round(overview.totals.totalMs / overview.totals.searches)
   const stats: Array<{ label: string; value: string }> = [
+    ...(research ? [
+      { label: t('usageResearch'), value: research.completed.toLocaleString() },
+      { label: t('usageResearchers'), value: research.uniqueUsers.toLocaleString() },
+      { label: t('usageUnknownResearch'), value: research.unattributed.toLocaleString() },
+    ] : []),
     { label: t('usageUsers'), value: String(overview.totals.users) },
     { label: t('usageSearches'), value: formatUsageCount(overview.totals.searches) },
     { label: t('usageTokens'), value: formatUsageCount(overview.totals.tokens) },
@@ -1306,6 +1312,21 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
         ))}
       </div>
 
+      {research && <div style={{ overflowX: 'auto', marginBottom: 14 }}>
+        <p style={{ color: C.muted, fontSize: 12 }}>{t('usageResearchHint')}</p>
+        {research.users.length > 0 && <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+          <thead><tr>
+            <th scope="col" style={usageTableHead}>{t('usageUser')}</th>
+            <th scope="col" style={usageTableHeadRight}>{t('usageResearch')}</th>
+            <th scope="col" style={usageTableHeadRight}>{t('usageLastResearch')}</th>
+          </tr></thead>
+          <tbody>{research.users.map(row => <tr key={row.userId}>
+            <td style={usageTableCell}>{row.userId}</td>
+            <td style={usageTableCellRight}>{row.runs.toLocaleString()}</td>
+            <td style={usageTableCellRight}>{new Date(row.lastAt).toLocaleString()}</td>
+          </tr>)}</tbody>
+        </table>}
+      </div>}
       <div style={{ overflowX: 'auto', marginBottom: 14 }}>
         <table style={{ width: '100%', minWidth: 560, borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
