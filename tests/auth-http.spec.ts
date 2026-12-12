@@ -1151,7 +1151,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
   })
 
-  it.each(['startup', 'manual'])('recovers an administrator path import without a delegated localRoot on %s', async mode => {
+  it.each(['startup', 'manual', 'bulk', 'damaged', 'base'])('recovers an administrator path import without a delegated localRoot on %s', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-admin-restart-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const path = join(dir, 'original.md')
@@ -1176,8 +1176,17 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       expect(recovered.resume).toContain(marker.id)
       await internal.recoverStartupDocuments(recovered.resume)
     } else {
-      const actor = service.auth.userForToken(tokenFromCookie(cookie)!)!
-      await service.withSourceAccess(actor, () => service.reindexDocument(marker.id))
+      const route = mode === 'manual' ? `/documents/${marker.id}/reindex` : mode === 'bulk'
+        ? '/documents/reindex' : `/bases/${base.id}/reindex`
+      const retried = await call(root, 'POST', route, { cookie, body: { ids: [marker.id], damagedOnly: mode === 'damaged' } })
+      expect(retried.status, JSON.stringify(retried.body)).toBe(200)
+      if (mode === 'bulk') expect(retried.body.value).toMatchObject({ reindexed: 1, failed: 0 })
+      if (mode === 'base' || mode === 'damaged') {
+        const { jobId } = retried.body.value as { jobId: string }
+        const status = () => service.reindexJobStatus(jobId)
+        await vi.waitFor(() => expect(status()?.done).toBe(true))
+        expect(status()?.errors).toEqual([])
+      }
     }
     const completed = internal.store.getDocument(marker.id)!
     expect(completed.rawText).toContain('Verified original host path')

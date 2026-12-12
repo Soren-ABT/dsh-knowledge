@@ -1204,7 +1204,7 @@ async function route(
       if (segments[2] === 'reindex' && method === 'POST') {
         if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         const damagedOnly = typeof body === 'object' && body !== null && (body as { damagedOnly?: unknown }).damagedOnly === true
-        return service.startReindexBase(baseId, { damagedOnly, requestedBy: user.id })
+        return service.withSourceAccess(user, () => service.startReindexBase(baseId, { damagedOnly, requestedBy: user.id }))
       }
       if (segments[2] === 'files-batch' && method === 'POST') {
         if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, baseId)) {
@@ -1399,7 +1399,7 @@ async function route(
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
       for (const id of ids) if (!(await canAccessDocument(service, user, id, disconnect))) throw new NotFoundError('document not found')
-      return service.reindexDocuments(ids)
+      return service.withSourceAccess(user, () => service.reindexDocuments(ids))
     }
     const documentId = segments[1]
     // Citations, chunk previews, evidence and the original file all flow
