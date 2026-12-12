@@ -436,6 +436,7 @@ export interface KnowledgeDocument {
   /** A previous publication is unavailable while the drive item is being verified or replaced. */
   readonly sharePointWithheld?: boolean
   readonly sharePointReconciliation?: string
+  readonly sharePointETag?: string
   /** Drive-relative path recorded at the last sync. */
   readonly sharePointPath?: string
   /** Per-item permission snapshot fetched from Graph. Absent on non-graph documents. */

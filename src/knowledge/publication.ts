@@ -49,6 +49,7 @@ export function samePublication(before: KnowledgeDocument, after: KnowledgeDocum
     && (before.relocationRoots === after.relocationRoots || JSON.stringify(before.relocationRoots) === JSON.stringify(after.relocationRoots))
     && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
     && before.sharePointWithheld === after.sharePointWithheld && before.sharePointReconciliation === after.sharePointReconciliation
+    && before.sharePointETag === after.sharePointETag
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId
     && before.processing?.revision === after.processing?.revision && sameAcl(before.acl, after.acl)
 }

@@ -216,7 +216,8 @@ describe('SharePoint Graph ingestion', () => {
     const { id: baseId } = await service.createBase({ name: 'items' })
     await service.renameBase(baseId, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
     const host = (service as unknown as { sharePointHost(baseId: string, drive: string): SharePointSyncHost }).sharePointHost(baseId, 'drive')
-    const ingest = (itemId: string, name: string, principal: string) => host.ingest({
+    const ingest = (itemId: string, name: string, principal: string, eTag = 'v1') => host.ingest({
+      reconciliation: 'scan', eTag,
       baseId, driveId: 'drive', itemId, name, relPath: name, bytes: Buffer.from('identical'),
       acl: [{ kind: 'user', principal, permission: 'read' }],
     })
@@ -234,6 +235,9 @@ describe('SharePoint Graph ingestion', () => {
     const a = await ingest('A', 'private.md', 'alice')
     const b = await ingest('B', 'separate.md', 'bob')
     expect(a.documentId).not.toBe(b.documentId)
+    expect(host.reconciledFiles!('scan')).toContainEqual(expect.objectContaining({ id: 'A', eTag: 'v1' }))
+    await ingest('A', 'private.md', 'alice', 'v2')
+    expect(retry.reconciledFiles!('scan')).toContainEqual(expect.objectContaining({ id: 'A', eTag: 'v2' }))
     expect((await ingest('A', 'renamed.txt', 'bob')).action).toBe('updated')
     const current = service.getDocument(a.documentId)
     expect(current).toMatchObject({ title: 'renamed.txt', fileName: 'renamed.txt', acl: [{ principal: 'bob' }] })
@@ -983,7 +987,7 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.ingest).toHaveBeenCalledOnce()
   })
 
-  it.each(['unchanged', 'moved', 'revoked', 'duplicate', 'deleted', 'untyped'])('checks staged descendants after a late folder change (%s)', async kind => {
+  it.each(['unchanged', 'edited', 'legacy', 'moved', 'revoked', 'duplicate', 'deleted', 'untyped'])('checks staged descendants after a late folder change (%s)', async kind => {
     const file = { id: 'child', name: 'file.md', file: {}, size: 2, eTag: 'v1', parentReference: { path: '/drive/root:/Old' } }
     const cursor = 'https://graph.test/v1.0/next'
     const acl = ['a', 'b'].map(principal => ({ principal, kind: 'user', permission: 'read' }))
@@ -992,6 +996,7 @@ describe('SharePoint Graph vocabulary', () => {
       validateCursor,
       get: async (path: string) => {
         if (path.includes('/items/child')) {
+          if (changed && kind === 'edited') return { ...file, eTag: 'v2' }
           if (changed && kind === 'deleted') throw new Error('child is gone')
           return changed && ['moved', 'untyped'].includes(kind) ? { ...file, parentReference: { path: '/drive/root:/New' } } : file
         }
@@ -1009,8 +1014,11 @@ describe('SharePoint Graph vocabulary', () => {
       downloadItem: vi.fn(async () => Buffer.from('ok')),
     } as unknown as GraphClient
     const host = { findDocument: async () => undefined,
-      ingest: async () => ({ action: 'created', documentId: 'child' }),
-      reconciledFiles: () => [{ id: 'child', path: 'Old/file.md', acl }],
+      ingest: async ({ eTag }: { eTag?: string }) => {
+        expect(eTag).toBe(file.eTag)
+        return { action: 'created', documentId: 'child' }
+      },
+      reconciledFiles: () => [{ id: 'child', path: 'Old/file.md', size: 2, eTag: kind === 'legacy' ? undefined : file.eTag, acl }],
     } as unknown as SharePointSyncHost
     const options = { client, host, baseId: 'b', maxItems: 1, maxPages: 1 }
     const source = { target: 'drive' as const, driveId: 'd', reconciliation: 'epoch' }

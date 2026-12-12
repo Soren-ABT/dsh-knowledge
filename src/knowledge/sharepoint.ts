@@ -120,6 +120,7 @@ export interface SharePointIngestInput {
   /** Drop the bounded download buffer once the original has been parsed. */
   readonly releaseBytes?: () => void
   readonly reconciliation?: string
+  readonly eTag?: string
   /** Renew the version-bound grant after potentially long parsing or a pause. */
   readonly grantEpoch?: AbortSignal
   readonly refreshGrant?: () => Promise<readonly SharePointAclEntry[]>
@@ -131,6 +132,7 @@ export interface SharePointSyncHost {
   reconciledFiles?(epoch: string): Array<{
     id: string
     path: string | undefined
+    eTag?: string
     size?: number
     acl: readonly SharePointAclEntry[] | undefined
   }>
@@ -722,7 +724,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
             baseId, driveId: source.driveId,
             ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
             itemId: item.id, relPath,
-            reconciliation: source.reconciliation, name: current.name, refreshGrant, grantEpoch,
+            reconciliation: source.reconciliation, eTag: current.eTag, name: current.name, refreshGrant, grantEpoch,
             ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
             get bytes() { if (!body) throw new Error('SharePoint download was released'); return body },
             releaseBytes, acl,
@@ -783,7 +785,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       }
       enumeration.items++
       const { checked, acl } = await readGrant(file.id)
-      if (checked.id !== file.id || !graphFacet(checked.file) || !file.path
+      if (!file.eTag || checked.eTag !== file.eTag || checked.id !== file.id || !graphFacet(checked.file) || !file.path
         || (checked.size !== undefined && file.size !== undefined && checked.size !== file.size)
         || sharePointRelPath(checked) !== file.path || !sameAcl(file.acl, acl)) {
         throw new GraphDeltaExpired('A staged file changed after a folder event. Restart synchronization.')
