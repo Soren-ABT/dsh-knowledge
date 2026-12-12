@@ -78,10 +78,14 @@ if (at >= 0) {
     indent = entry[1]
     const name = entry[3]
     seen.add(name)
+    // A package-wide decision can overlap a version-qualified one.
+    // Leave precedence to the operator, regardless of entry order.
+    const separator = name.indexOf('@', 1)
+    if (separator > 0 && policy.has(name.slice(0, separator))) unsupported()
     if (policy.has(name) && String(policy.get(name)) !== entry[4]) unsupported()
-    policy.delete(name)
   }
 }
+for (const name of seen) policy.delete(name)
 if (policy.size) {
   const rows = [...policy].map(([name, approved]) => (indent ?? '  ') + name + ': ' + approved)
   if (at < 0) lines.push('allowBuilds:', ...rows)

@@ -64,6 +64,17 @@ cp "$DSH_HOME/package/"* "$root/"
     expect(install().status).toBe(0)
     expect(readFileSync(workspace, 'utf8')).toBe(text)
   })
+  it.each([
+    '  "onnxruntime-node@1.30.0": false',
+    '  sharp: true\n  sharp@0.34.0: false',
+    '  tesseract.js@6: true\n  tesseract.js: false',
+  ])('leaves overlapping version policies for manual review (%s)', entry => {
+    const original = `allowBuilds:\n${entry}\n`
+    writeFileSync(workspace, original)
+    expect(install().status).not.toBe(0)
+    expect(readFileSync(workspace, 'utf8')).toBe(original)
+    expect(existsSync(join(home, 'invoked'))).toBe(false)
+  })
   it('rejects an explicit denial, a path traversal and symlinked profile', () => {
     const original = 'allowBuilds:\n  onnxruntime-node: false\n'
     writeFileSync(workspace, original)

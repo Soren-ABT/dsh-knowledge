@@ -92,7 +92,9 @@ The shell installer needs `tar` and `mktemp`. It compares the installed files wi
 For a fresh profile the installer sets the required build approvals and adds the
 profile bundles. It preserves existing workspace settings and unrelated build
 decisions. An explicit conflict or unsupported policy syntax stops the installer
-before the plugin is added. In that case review the decisions in section 1.2.
+before the plugin is added. This includes version-specific decisions for
+packages managed by this installer. Review the decisions in section 1.2
+before resolving overlaps manually.
 Use a simple profile name made of letters, digits, underscores, dots or hyphens.
 The installer rejects empty names, names starting with a dot or hyphen,
 and symlinked profiles. Only omitting the profile argument selects
