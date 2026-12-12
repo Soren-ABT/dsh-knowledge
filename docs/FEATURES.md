@@ -200,7 +200,7 @@ The client bundle registers:
 | `shell.overlay` | id `knowledge`, order 10 | `KnowledgePanel` modal. |
 | `settings.section` | id `local-models`, order 60 | `LocalModelsSection`. |
 | `sidebarRightTabs` registration | `dsh-knowledge-original` and `dsh-knowledge-source` | Declares the Original and Source tabs. |
-| `sidebar.right.pane.tab` | `dsh-knowledge-original` and `dsh-knowledge-source` | `KnowledgeOriginal` handles citation clicks and `KnowledgeSource` renders extracted text. |
+| `sidebar.right.pane.tab` | `dsh-knowledge-original` and `dsh-knowledge-source` | `KnowledgeSource` handles filename clicks and `KnowledgeOriginal` handles the blue original links. |
 
 A document-level click handler intercepts citation links. A `MutationObserver`
 adds a missing "original" link beside chunk links. A separate observer
@@ -1449,9 +1449,10 @@ same resolved href, so a model that copied both links does not get a third.
 
 ### 5.5 Sidebar citation viewer
 
-Both a PDF citation and its **↗ original** link open the continuous PDF
-reader at the cited passage. **Extracted text** shows the stored transcript. Built-in PDF and scan transcripts preserve literal signs and spacing. MinerU transcripts render as Markdown.
-Non-PDF citations open the same Original tab in text mode. The reader checks same-origin
+A filename opens the stored transcript in **Source**. The blue **↗ original** link
+opens the continuous PDF reader in **Original**. Both locate the cited passage.
+Built-in PDF and scan transcripts preserve literal signs and spacing. MinerU transcripts render as Markdown.
+For non-PDF files the Original tab falls back to text mode. The reader checks same-origin
 document links. When switching a page link to extracted text, the viewer
 opens at the first mapped text block on that page. If the mapping is missing,
 it opens at the beginning with a notice. A page alone does not highlight a quote.
@@ -1523,10 +1524,12 @@ to four images at a time. Choose **Retry page** to keep the reading position
 or **Reload citation** to open the current revision. A saturated renderer
 returns HTTP 503 (`pdf_busy`) with `Retry-After` for image requests.
 
-Matching runs at view time: mupdf extracts the page's line boxes and joins the
-line text; the plugin finds the chunk text exactly, or falls back to the
-longest run of consecutive lines that appears in the chunk. A result that
-cannot be located shows the page with a `no-match` note. A page with no text
+At view time MuPDF extracts line boxes and text. For pages of up to 65,536
+UTF-16 units with matching character data, glyph coordinates limit the first
+and last boxes to the quoted words. Otherwise the viewer uses line bounds.
+Chat requests quote-only matching and leaves an unverified passage unmarked.
+Saved answers can supply a quote immediately before or after a filename.
+The server checks it against the cited chunk before highlighting it. A page with no text
 layer reports `scan` and shows the page image. Choose **Extracted text** for
 stored OCR text. A non-PDF document reports `unsupported` and opens in text mode. Page text and PNGs are cached per document revision and page;
 text keeps 60 entries/32 MB and images 24 entries/64 MB, both expire after ten

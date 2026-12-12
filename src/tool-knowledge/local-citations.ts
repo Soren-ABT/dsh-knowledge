@@ -130,14 +130,15 @@ export class LocalCitations {
     if (this.firstLine) {
       const start = this.pending.trimStart()
       if (!end && !start.includes('\n') && start.length < 768) return ''
-      if (/^(?:#{1,6} )?(?:\*\*)?(?:based on (?:the |these )?(?:evidence|documents|sources|findings|records)|evidence|findings|analysis|calculation|here(?:'s| is) (?:the |a )?breakdown)\b/i.test(start)) {
+      if (/^(?:#{1,6} )?(?:\*\*)?(?:based on (?:the |these )?(?:evidence|documents|sources|findings|(?:scanned )?records)|evidence|findings|analysis|calculation|here(?:'s| is) (?:the |a )?breakdown)\b/i.test(start)) {
         if (!end && this.pending.length < 16384) return ''
         if (end && !/^(?: {0,3})(?:```|~~~)/m.test(start)) {
           const matches = [...start.matchAll(/^(?:#{1,6} )?(?:\*\*)?((?:direct |final )?answer)(?:\*\*)?:(?:\*\*)?[ \t]*\S.*$/gim)]
-          const lead = matches.find(m => /^direct /i.test(m[1]!)) ?? matches[0]
+          const conclusion = /(?<=\btherefore:\n\n)\*\*[^\n]{10,500}[.!?]\*\*(?=\n|$)/i.exec(start)
+          const lead = matches.find(m => /^direct /i.test(m[1]!)) ?? matches[0] ?? conclusion
           if (lead) {
             const rest = start.slice(lead.index).split(/\n\s*\n/, 1)[0]!
-            const before = start.slice(0, lead.index).trimEnd().replace(/\n---$/, '').trimEnd()
+            const before = start.slice(0, lead.index).trimEnd().replace(/\n---$/, '').replace(/\s+Therefore:$/i, '').trimEnd()
             this.pending = [rest, before, start.slice(lead.index + rest.length).trimStart()].filter(Boolean).join('\n\n')
           }
         }
@@ -184,6 +185,7 @@ export class LocalCitations {
     if (!this.hasBody) line = line.replace(/^\s*\*\*(?:(?:Direct |Final )?answer):(?:\*\*\s*|\s+(?=[^\n]*\*\*))/i,
       prefix => prefix.trimEnd().endsWith('**') ? '' : '**')
     if (!this.hasBody) line = line.replace(/^\s*(?:#{1,6} )?(?:\*\*)?Answer (?:\(bold\)|in (?:one )?bold sentence):(?:\*\*)?\s*/i, '')
+    if (/^Based on /i.test(line)) line = line.replace(/ \(base `[a-f0-9-]{36}`\)/gi, '')
     if (line.trim()) this.hasBody = true
 
     // The local model may wrap a handle in a copied search label, or
@@ -255,7 +257,11 @@ export class LocalCitations {
       line = line.replace(pattern, (label: string, pos: number) => {
         if (line.slice(0, pos).lastIndexOf('[') > line.slice(0, pos).lastIndexOf(']')) return label
         const before = line.slice(0, pos).replace(/[\s(]+$/, '')
-        const after = line.slice(pos + label.length).replace(/^,?\s*p\.\s*\d+/, '')
+        // The copied handle disappears below. Skip it here as well, so
+        // "filename [K1]**: quote" binds to the same words as "[K1]: quote".
+        const tail = line.slice(pos + label.length).replace(/^,?\s*p\.\s*\d+/, '')
+        const after = tail.replace(/^\s*\[K(\d+)\]/i, (full, number) =>
+          this.sources[Number(number) - 1] === source ? '' : full)
         const hit = preciseSource(this.sources, source, before, after)
         if (needsQuote && hit === source) return label
         inline.add(source)
@@ -286,7 +292,11 @@ export class LocalCitations {
       this.used.set(hit.href, hit)
       return markdown(hit)
     })
-    return resolved.replace(/\s*\(p\.\s*\d+,\s*\)/gi, '')
+    const clean = resolved.replace(/\s*\(p\.\s*\d+,\s*\)/gi, '')
+    // Restore the normal quote + inline link layout for a standalone
+    // evidence row. A dropped duplicate handle can leave a closing **.
+    return clean.replace(/^(\s*(?:(?:[-+*>]|\d+[.)])\s+)?)(?:\*\*)?(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\))\s*(?:\*\*)?\s*[:：—–-]\s*(?:\*\*)?\s*("[^"\n]+"|“[^”\n]+”)[ \t]*$/m,
+      '$1$3 $2')
   }
 
   footer(answer: string, chinese: boolean): string {
@@ -297,7 +307,10 @@ export class LocalCitations {
       if (!other.has(source.doc) || source.research) other.set(source.doc, source)
     }
     // Prefer the precise link even when an earlier summary cited the page.
-    for (const s of this.used.values()) if (!cited.has(s.doc) || s.href.includes('excerpt=')) cited.set(s.doc, s)
+    for (const s of this.used.values()) {
+      const current = cited.get(s.doc)
+      if (!current || (!current.quoted && (s.quoted || s.href.includes('excerpt=')))) cited.set(s.doc, s)
+    }
     for (const id of cited.keys()) other.delete(id)
     if (!cited.size && !other.size) return ''
     const lines = [chinese ? '**来源**' : '**Sources**']

@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { Context } from '@deepseek-ai/cordis'
 import { renderMarkdown } from './source-markdown.js'
 import { sourceLists } from './source-list.js'
-import { quoteBefore } from './citation-quote.js'
+import { quoteBefore, savedQuote } from './citation-quote.js'
 import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 import { citationFormat, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
 import { lineBreaks } from '../../knowledge/line-breaks.mjs'
@@ -156,9 +156,9 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return body.value as T
 }
 
-function applyCitationHint(url: URL, anchor: HTMLAnchorElement): void {
+function applyCitationHint(url: URL, anchor: HTMLAnchorElement, opening = false): void {
   if (url.searchParams.has('excerpt') || url.searchParams.get('quote')?.trim() || url.searchParams.get('quoteHint')?.trim()) return
-  const hint = quoteBefore(anchor)
+  const hint = (opening ? savedQuote(anchor) : undefined) ?? quoteBefore(anchor)
   if (hint) url.searchParams.set('quoteHint', hint)
 }
 
@@ -888,10 +888,12 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           const chunkAnchor = previous instanceof HTMLAnchorElement ? previous.closest('a[href*="chunk="]') : null
           const adjacent = chunkAnchor === null ? undefined : parseTarget(chunkAnchor.getAttribute('href') ?? '')
           const chunkTarget = adjacent?.docId === target.docId ? adjacent : undefined
+          const href = new URL(target.href)
+          if (chunkTarget && chunkAnchor instanceof HTMLAnchorElement) applyCitationHint(href, chunkAnchor, true)
           try {
             sidebar.openTab(ORIGINAL_TAB_ID, {
               params: {
-                href: target.href,
+                href: href.href,
                 title: ((chunkTarget && chunkAnchor?.textContent) ?? anchor.textContent ?? t('viewerOriginal')).trim() || t('viewerOriginal'),
                 ...(chunkTarget?.chunkId !== undefined ? { chunkId: chunkTarget.chunkId } : {}),
                 ...(target.page !== undefined ? { page: target.page } : {}),
@@ -906,8 +908,8 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         }
         try {
           const href = new URL(target.href)
-          applyCitationHint(href, anchor as HTMLAnchorElement)
-          sidebar.openTab(ORIGINAL_TAB_ID, { params: { href: href.href, title: anchor.textContent ?? t('viewerKnowledgeSource') } })
+          applyCitationHint(href, anchor as HTMLAnchorElement, true)
+          sidebar.openTab(TAB_ID, { params: { href: href.href, title: anchor.textContent ?? t('viewerKnowledgeSource') } })
         } catch {
           window.open(target.href, '_blank', 'noopener,noreferrer')
         }

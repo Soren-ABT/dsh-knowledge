@@ -560,8 +560,10 @@ The structured citation form is a blockquote followed by the base and chunk iden
 - the title link carries `&chunk=<chunkId>`;
 - the `↗ original` link is the same raw-file URL with `chunk` removed.
 
-Click either the citation title or **↗ original** to open a PDF at the
-highlighted passage. Scroll up or down to read adjacent pages in the same
+Click the **filename** to read the highlighted internal copy in the **Source** tab.
+The viewer renders Markdown when available and preserves the extracted text for plain transcripts.
+Click **↗ original** to see the same passage highlighted on the original PDF in the **Original** tab.
+Scroll up or down to read adjacent pages in the same
 pane. The boxes stay attached to the words, including after a resize. The
 toolbar shows the current page. If several pages fit in the pane, click a page to select it for the toolbar. Choose **Return to citation** to jump back,
 **Extracted text** for the stored transcript, or **Open file** for the original PDF. Both actions use the page currently displayed. Choose **Return to citation** first to revisit the quoted passage.
@@ -1728,7 +1730,7 @@ Closing the last page viewing an ordinary web chat stops its active answer after
 
 The model places citations beside claims. The plugin builds **Sources** at the bottom from the linked evidence gathered for this answer. Each file appears once. **Cited** means the answer linked to it. **Also retrieved** lists other documents the search returned, which may include older drafts or unrelated matches. Files that were only listed in a folder are excluded. If every file was cited, you see a single list.
 
-Click the filename or **↗ original** to open the document in the sidebar. A verified quotation is highlighted. If a quote cannot be matched, the page opens without a highlight. You can scroll through the whole document. On scans, the boxes follow recognized words and can be slightly offset. In saved replies, a plain bracketed filename in the source list can reuse a matching link from the same answer. If several passages match a name, use the inline link beside the claim.
+Click the **filename** for the highlighted internal copy or **↗ original** for the highlighted PDF. Both open in the sidebar, in separate tabs. If a quote cannot be matched, the page opens without a highlight. You can scroll through the whole document. On scans, the boxes follow recognized words and can be slightly offset. In saved replies, a plain bracketed filename in the source list can reuse a matching link from the same answer. If several passages match a name, use the inline link beside the claim.
 
 Each completed investigation counts once per chat turn. A credit is a usage count with no spending limit. Incomplete or stopped investigations do not count. Administrators can open **Usage** to see completed runs, distinct signed-in users, per-user activity and runs without a confirmed user. Anonymous runs never add to the distinct user count.
 

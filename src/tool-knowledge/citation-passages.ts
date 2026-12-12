@@ -1,4 +1,5 @@
 import { locateCitationText } from '../knowledge/citation-text.js'
+import { quoteAfterLabel } from '../knowledge/inline-quote.js'
 import { withExcerpt } from '../knowledge/citations.js'
 
 export interface PassageSource {
@@ -7,6 +8,7 @@ export interface PassageSource {
   doc: string
   chunk: string
   research: boolean
+  quoted?: boolean
   passage?: string
   visible?: string[]
 }
@@ -43,15 +45,14 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
   if (!source.passage) return source
   const related = sources.filter(s => s.doc === source.doc && s.passage && s.research === source.research)
   const block = before.trim().startsWith('>') ? before.trim().slice(1).trim().replaceAll('**', '') : undefined
-  const literal = [...before.matchAll(/["“]([^"”\n]{8,600})["”]/g)].at(-1)?.[1] ??
-    after.match(/^\s*(?:[—–:-]\s*)?["“]([^"”\n]{8,600})["”]/)?.[1] ?? block
+  const literal = quoteAfterLabel(after) ?? [...before.matchAll(/["“]([^"”\n]{8,600})["”]/g)].at(-1)?.[1] ?? block
   if (literal) {
     // An embedded quotation may lowercase a sentence's initial capital.
     // Keep the source spelling and require a unique range across pages.
     const initial = literal[0]!.toUpperCase()
     const variants = initial !== literal[0] && initial.length === 1 ? [literal, initial + literal.slice(1)] : [literal]
     const hits = related.flatMap(s => variants.flatMap(phrase => match(s, phrase) ?? []))
-    return hits.length === 1 ? hits[0]! : source
+    return hits.length === 1 ? { ...hits[0]!, quoted: true } : source
   }
   if (source.research) return source
   const words = fold(before.replaceAll('**', '').replace(/[\s(,.:;-]+$/, '')).split(' ').slice(-36)

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Citation filenames open the highlighted internal copy in Source. The blue original links open the highlighted PDF in Original. Saved replies can recover a quotation on either side of the link. Native PDF highlights now stop mid-line when character positions are available.
+
 - Local research omits an uncited draft and sends verified findings to chat for the final answer. Quotation checks still apply.
 
 - Local chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.

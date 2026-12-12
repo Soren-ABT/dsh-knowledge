@@ -33,7 +33,7 @@ beforeAll(async () => {
         }
         const cleanups = []
         window.setup = lang => installKnowledgeSource({ inject: (_, install) => install({
-          sidebarRightTabs: { register: () => () => {} }, sidebarRight: { openTab: (_, options) => { window.openedHref = options.params.href; window.openedChunk = options.params.chunkId } },
+          sidebarRightTabs: { register: () => () => {} }, sidebarRight: { openTab: (kind, options) => { window.openedKind = kind; window.openedHref = options.params.href; window.openedChunk = options.params.chunkId } },
           slots: { inject: (_, run) => run(), register: ({key}, component) => { views[key] = component } },
           effect: work => cleanups.push(work()),
         }) }, lang ? key => (lang === 'zh' ? zh : en)[key] : undefined)
@@ -231,6 +231,38 @@ describe('continuous source viewer', () => {
         await vi.waitFor(() => expect(doc.querySelector('.kb-original-link')).toBeNull())
       }
     } finally { close() }
+  })
+
+  it('recovers a saved quote after the filename for inline and Cited links, without changing history', async () => {
+    const { window, doc } = browser(() => ({}))
+    try {
+      const answer = doc.createElement('div')
+      const path = '/knowledge/documents/A/raw?inline=1&chunk=c1&processingRevision=v1#page=2'
+      const link = '<a href="' + path + '">Commissioning.pdf, p. 2</a>'
+      const prefix = '<ul><li>' + link + ' **: "Both <em>conditions</em> apply."</li></ul>'
+      answer.innerHTML = prefix + '<p>Sources</p><p><strong>Cited</strong></p><ul><li>' + link +
+        '</li></ul><p>Also retrieved</p><ul><li>' + link + '</li></ul>'
+      const before = answer.innerHTML
+      doc.body.append(answer)
+      window.setup()
+      expect(answer.innerText ?? answer.textContent).not.toContain('**:')
+      const links = answer.querySelectorAll('a')
+      expect(links).toHaveLength(6)
+      for (const [i, anchor] of links.entries()) {
+        anchor.click()
+        expect(window.openedKind).toBe(i % 2 ? 'dsh-knowledge-original' : 'dsh-knowledge-source')
+        expect(new URL(window.openedHref).searchParams.get('quoteHint')).toBe(i < 4 ? 'Both conditions apply.' : null)
+        expect(anchor.href).not.toContain('quoteHint')
+      }
+      const second = doc.createElement('p')
+      second.innerHTML = '“A different passage.” ' + link
+      answer.prepend(second)
+      links[2].click()
+      expect(new URL(window.openedHref).searchParams.has('quoteHint')).toBe(false)
+      second.remove()
+      window.cleanup()
+      expect(answer.innerHTML).toBe(before)
+    } finally { window.close() }
   })
 
   it('repairs a saved Sources list from its own inline links, including cleanup and ambiguous names', async () => {

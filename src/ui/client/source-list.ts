@@ -10,6 +10,30 @@ interface Decoration {
 
 export function sourceLists(parse: (href: string) => { href: string; chunkId?: string; docId: string } | undefined) {
   const owned = new Map<HTMLLIElement, Decoration>()
+  const markers = new Map<Text, { before: string; after: string }>()
+
+  // A few saved local answers have an unmatched Markdown closing marker
+  // between the filename and the quote. Adjust the display only.
+  function cleanMarkers() {
+    const active = new Set<Text>()
+    for (const anchor of document.querySelectorAll<HTMLAnchorElement>('li a[href*="chunk="]')) {
+      if (!parse(anchor.href)?.chunkId) continue
+      const other = anchor.nextElementSibling
+      const node = (other?.matches('a.kb-original-link') ? other : anchor).nextSibling
+      if (!(node instanceof Text)) continue
+      active.add(node)
+      const before = node.data
+      const after = before.replace(/^\s*\*\*:\s*(?=["“])/, ' — ')
+      if (before === after) continue
+      markers.set(node, { before, after })
+      node.data = after
+    }
+    for (const [node, value] of markers) {
+      if (active.has(node) && node.data === value.after) continue
+      if (node.data === value.after) node.data = value.before
+      markers.delete(node)
+    }
+  }
   function restore(item: HTMLLIElement) {
     const row = owned.get(item)
     if (!row) return
@@ -19,6 +43,7 @@ export function sourceLists(parse: (href: string) => { href: string; chunkId?: s
   }
 
   function refresh() {
+    cleanMarkers()
     const keep = new Set<HTMLLIElement>()
     for (const list of document.querySelectorAll('ul,ol')) {
       const heading = list.previousElementSibling
@@ -63,5 +88,9 @@ export function sourceLists(parse: (href: string) => { href: string; chunkId?: s
     for (const item of owned.keys()) if (!keep.has(item)) restore(item)
   }
 
-  return { refresh, dispose() { for (const item of owned.keys()) restore(item) } }
+  return { refresh, dispose() {
+    for (const item of owned.keys()) restore(item)
+    for (const [node, value] of markers) if (node.data === value.after) node.data = value.before
+    markers.clear()
+  } }
 }

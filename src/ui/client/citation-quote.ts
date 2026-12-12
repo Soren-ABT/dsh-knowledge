@@ -1,5 +1,5 @@
 /**
- * Recover the quoted passage that precedes a citation link.
+ * Recover the quoted passage beside a citation link.
  *
  * The tool renders a citation as a blockquote containing the quote, a source
  * line, and both links as descendants. Older chat layouts put the link in a
@@ -8,6 +8,7 @@
  * @module dsh-knowledge/client/citation-quote
  */
 
+import { quoteAfterLabel } from '../../knowledge/inline-quote.js'
 import { foldCitationWhitespace } from '../../../shared/quantity-boundaries.mjs'
 
 /** Source metadata that marks the line after the quote. */
@@ -118,4 +119,47 @@ export function quoteBefore(anchor: HTMLAnchorElement): string | undefined {
     node = node.parentElement
   }
   return undefined
+}
+
+// Legacy replies may put the document first. Read only adjacent inline
+// content, skipping the viewer's own link. Stop at another citation or row.
+function beside(anchor: HTMLAnchorElement, forward: boolean): string {
+  let text = ''
+  const next = (node: Node) => forward ? node.nextSibling : node.previousSibling
+  for (let node = next(anchor); node && text.length < 700; node = next(node)) {
+    if (node.nodeType === 1) {
+      const el = node as Element
+      if (el.matches('a.kb-original-link')) continue
+      if (!el.matches('strong,b,em,i,span,code,small') || el.querySelector('a')) break
+    }
+    const part = node.textContent ?? ''
+    text = forward ? text + part : part + text
+  }
+  return normalized(text)
+}
+
+function adjacentQuote(anchor: HTMLAnchorElement): string | undefined {
+  const following = quoteAfterLabel(beside(anchor, true))
+  if (following) return following
+  const preceding = /(?:"([^"\n]{8,600})"|“([^”\n]{8,600})”)[\s.,;:()—–-]*$/u.exec(beside(anchor, false))
+  return preceding?.[1] ?? preceding?.[2]
+}
+
+// Resolve at click time. Never put a recovered quotation in the displayed
+// link or copy it into another answer. The server rechecks it in the chunk.
+export function savedQuote(anchor: HTMLAnchorElement): string | undefined {
+  const own = adjacentQuote(anchor)
+  if (own) return own
+  const list = anchor.closest('ul,ol')
+  const heading = list?.previousElementSibling
+  if (!heading || !/^(?:cited|sources|已引用|来源)[:：]?$/i.test(heading.textContent?.trim() ?? '')) return
+  const answer = list?.parentElement
+  if (!answer) return
+  const quotes = new Set<string>()
+  for (const other of answer.querySelectorAll<HTMLAnchorElement>('a[href*="chunk="]')) {
+    if (other.href !== anchor.href || !(other.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING)) continue
+    const quote = adjacentQuote(other)
+    if (quote) quotes.add(quote)
+  }
+  if (quotes.size === 1) return [...quotes][0]
 }

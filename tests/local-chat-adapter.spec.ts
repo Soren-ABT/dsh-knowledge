@@ -131,6 +131,21 @@ describe('LFM3 chat', () => {
     expect(streamed).not.toContain('#page=1')
   })
 
+  it.each(['**Notice.pdf [K1]**', '[K1] **', '**[K1]**', 'Notice.pdf [K1]'])(
+    'keeps the exact quote and places its inline link after it for %s', async label => {
+      const quote = 'The site may open three calendar days after handover. Both conditions apply.'
+      const prefix = 'The unrelated opening paragraph.\n'
+      const body = prefix + quote + '\nThe rest of the page.'
+      const content = '"Notice.pdf" (0-200 of 200):\n' + body + '\n\n[complete]\n\nCite each passage with its supplied link.\n'
+        + `[chunk 0; span=0-${body.length}] [Notice.pdf, p. 1](${href(0)})`
+      const draft = `Based on the scanned records:\n\n- ${label}: "${quote}"\n\nTherefore:\n\n**The earliest date is May 16.**\n\nBoth conditions apply [K1].`
+      const { streamed } = await run([question, ...read(1, 'knowledge_read_document', content)], draft)
+      const target = href(0).replace('#page', `&excerpt=${prefix.length}-${prefix.length + quote.length}#page`)
+      expect(streamed).toMatch(/^\*\*The earliest date is May 16\.\*\*/)
+      expect(streamed).toContain(`- "${quote}" [Notice.pdf, p. 1](${target})`)
+      expect(streamed.endsWith(`- [Notice.pdf, p. 1](${target})`)).toBe(true)
+    })
+
   it('repairs placeholder PDF links in the footer only when the document and title agree', async () => {
     const item = `[Notice.pdf, p. 3](${href(2)})`
     const message = [question, ...read(4, 'knowledge_research', '[S2] ' + item)]
@@ -146,7 +161,7 @@ describe('LFM3 chat', () => {
       ...read(0, 'knowledge_read_document'), ...read(2, 'knowledge_read_document')], answer)
     expect(payload).not.toContain(origin)
     expect(streamed.split('\n\n**Sources**\n\n')[1]?.split('\n')).toEqual([1, 0, 2].map(i => '- ' + link(i)))
-    expect(streamed.split('\n').slice(0, 3)).toEqual(files.map((_, i) => `- ${link(i)}: "fact ${i}"`))
+    expect(streamed.split('\n').slice(0, 3)).toEqual(files.map((_, i) => `- "fact ${i}" ${link(i)}`))
   })
 
   it('resolves handles split across frames with the exact revision, chunk and page', async () => {
