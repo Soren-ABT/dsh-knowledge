@@ -1816,6 +1816,20 @@ export class KnowledgeService extends Service {
       await this.forgetResumeJob(record.jobId)
       return
     }
+    // Recovery is bound to a specific container, including its parent.
+    // Check before probing an offline path and again when the queue grants
+    // exclusive ownership. A previous delete or repoint may have won.
+    const matchesTree = () => {
+      const root = record.sourceId && store.getDocument(record.sourceId)
+      return !!root && root.baseId === record.baseId && root.sourceType === 'directory'
+        && root.parentDirectoryId === record.parentDirectoryId && !!root.sourcePath
+        && this.sameSourcePath(root.sourcePath, record.path)
+    }
+    if (record.kind === 'tree' && !matchesTree()) {
+      this.ctx.logger.warn(`knowledge: dropping stale tree resume record ${record.jobId}`)
+      await this.forgetResumeJob(record.jobId)
+      return
+    }
     let recordStat
     try {
       recordStat = await stat(record.path)
@@ -1845,19 +1859,6 @@ export class KnowledgeService extends Service {
       this.ctx.logger.warn(`knowledge: interrupted job ${record.jobId} no longer matches the approved source`)
       await this.forgetResumeJob(record.jobId)
       return
-    }
-    // The tree record carries the root container it was written for. Verify
-    // that identity before re-entering the sync: a deleted container, a
-    // repointed root, or a root that no longer belongs to this base makes the
-    // record stale, and resuming it would silently import into the wrong tree.
-    if (record.kind === 'tree' && record.sourceId !== undefined) {
-      const root = store.getDocument(record.sourceId)
-      if (root === undefined || root.baseId !== record.baseId || root.sourceType !== 'directory'
-        || root.sourcePath === undefined || !this.sameSourcePath(root.sourcePath, canonical)) {
-        this.ctx.logger.warn(`knowledge: dropping a stale tree resume record ${record.jobId}: root ${record.sourceId} no longer matches ${canonical}`)
-        await this.forgetResumeJob(record.jobId)
-        return
-      }
     }
     const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
     if (this.jobs.get(record.jobId)?.explicitCancel) return
@@ -1896,13 +1897,18 @@ export class KnowledgeService extends Service {
       done: false, cancelled: false, current: '', total: 0, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
-      const result = await this.processingGate.withJob(treeJob, () => this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
-        record.baseId,
-        canonical,
-        record.parentDirectoryId,
-        { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
-        record.importedBy,
-      )))
+      const result = await this.processingGate.withJob(treeJob, () => this.withDirectorySyncLock(record.baseId, async () => {
+        if (treeJob.explicitCancel) return
+        if (!matchesTree()) {
+          treeJob.cancelled = true
+          treeJob.warnings = ['The original directory was removed or changed before recovery.']
+          await this.forgetResumeJob(record.jobId)
+          return
+        }
+        return this.importDirectoryTreeUnlocked(record.baseId, canonical, record.parentDirectoryId,
+          { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt }, record.importedBy)
+      }))
+      if (!result) return
       Object.assign(treeJob, treeJobCounts(result.sync))
       treeJob.errors = [...result.errors]
       if (result.sync.failed && !treeJob.explicitCancel) {

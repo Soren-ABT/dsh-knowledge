@@ -1304,6 +1304,38 @@ describe('directory import resume', () => {
     expect(second.service.getDocument(original.id).rawText).toContain('recoverable body')
   }, 60_000)
 
+  it.each(['delete', 'repoint'])('does not recreate an abandoned source after a queued %s', async change => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'queued change' })
+    const source = join(home, 'old')
+    const target = join(home, 'new')
+    await writeSourceFile(source, 'policy.md', 'abandoned')
+    await writeSourceFile(target, 'other.md', 'replacement')
+    const { sourceId } = await service.importDirectoryTree(baseId, source)
+    const jobId = randomUUID()
+    await records().remember({ jobId, baseId, kind: 'tree', path: await realpath(source), sourceId })
+    const internal = service as unknown as {
+      withDirectorySyncLock(baseId: string, task: () => Promise<void>): Promise<void>
+      queueResumePass(): Promise<void>
+    }
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    const lock = internal.withDirectorySyncLock(baseId, () => hold)
+    const mutation = change === 'delete'
+      ? service.deleteDocument(sourceId!, { recursive: true })
+      : service.setBaseSourcePath(baseId, sourceId!, target)
+    const resume = internal.queueResumePass()
+    try {
+      await waitFor(() => service.directoryImportStatus(jobId)?.done === false)
+    } finally { release() }
+    await Promise.all([lock, mutation, resume])
+    const roots = service.listDocuments(baseId).filter(doc => doc.sourceType === 'directory')
+    expect(roots.map(row => row.sourcePath)).toEqual(change === 'delete' ? [] : [await realpath(target)])
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ done: true, cancelled: true, imported: 0 })
+    expect(await pendingRecords()).toEqual([])
+  }, 15_000)
+
   it('drops a tree record whose persisted sourceId no longer matches the root', async () => {
     const source = join(home, 'stale-tree-source')
     await writeSourceFile(source, 'a.md', '# A')
