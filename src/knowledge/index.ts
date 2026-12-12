@@ -2843,7 +2843,6 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (!store.getBase(id)) throw new NotFoundError('knowledge base not found')
     const group = request.group?.trim()
-    if (group && !store.getGroups().includes(group)) await store.setGroups([...store.getGroups(), group])
     const policyBefore = accessPolicy(store.getBase(id))
     const patch = withoutBaseOwnership(request.config)
     const before = this.getConfigFor(id)
@@ -2852,7 +2851,7 @@ export class KnowledgeService extends Service {
     const checking = !!patch && prospective.embeddingProvider === 'local' && runtimeSettings(prospective) !== runtimeSettings(before)
     const identity = checking ? await this.prepareEncoder(prospective, false) : undefined
     const backfill = !!patch && this.checkEmbeddingModelChange(store.getBase(id)!, before, prospective)
-    const save = () => store.patchBase(id, current => {
+    const update = (current: KnowledgeBase): KnowledgeBase => {
       let config = patch && mergeBaseConfig(current.config, patch)
       if (config && patch && 'sharepoint' in patch) {
         const proposed = config.sharepoint
@@ -2899,10 +2898,14 @@ export class KnowledgeService extends Service {
         }
       }
       return updated
-    })
+    }
+    if (group && !store.getGroups().includes(group)) update(store.getBase(id)!)
     return this.saveWithBackfill(backfill ? [id] : [], async () => {
-      const next = await save()
-      if (!next) throw new NotFoundError('knowledge base not found')
+      const next = await this.registerGroupForWrite(store, group, async () => {
+        const saved = await store.patchBase(id, update)
+        if (!saved) throw new NotFoundError('knowledge base not found')
+        return saved
+      })
       if (policyBefore !== accessPolicy(next)) this.endDelegatedWork(id)
       if (patch) this.access.clear()
       if (!eligibleUploadDefault(next) && store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
@@ -3419,12 +3422,27 @@ export class KnowledgeService extends Service {
     return work
   }
 
+  /** Called inside the group queue when assigning a label. A failed or
+   * cancelled write must not leave an empty new group in the sidebar. */
+  private async registerGroupForWrite<T>(store: Store, group: string | undefined, write: () => Promise<T>): Promise<T> {
+    if (!group) return write()
+    const previous = store.getGroups()
+    if (previous.includes(group)) return write()
+    try {
+      await store.setGroups([...previous, group])
+      return await write()
+    } catch (error) {
+      // A lost acknowledgement may follow a committed base write.
+      if (!store.listBases().some(row => row.group === group)) await store.setGroups(previous)
+      throw error
+    }
+  }
+
   private publishGroupedBase(store: Store, base: KnowledgeBase, validate?: () => void): Promise<void> {
-    const publish = async () => {
-      if (base.group && !store.getGroups().includes(base.group)) await store.setGroups([...store.getGroups(), base.group])
+    const publish = () => this.registerGroupForWrite(store, base.group, async () => {
       validate?.()
       await store.putBase(base)
-    }
+    })
     return base.group ? this.withGroupWrite(publish) : publish()
   }
 

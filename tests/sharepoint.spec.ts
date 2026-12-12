@@ -204,7 +204,9 @@ describe('SharePoint Graph ingestion', () => {
     const treeBase = await service.createBase({ name: 'Folder' })
     await service.createDirectory(treeBase.id, 'local')
     for (const base of [fileBase, treeBase]) {
-      await expect(service.renameBase(base.id, { config })).rejects.toThrow(/empty base/)
+      const groups = service.listGroups()
+      await expect(service.renameBase(base.id, { config, group: 'Quarterly' })).rejects.toThrow(/empty base/)
+      expect(service.listGroups()).toEqual(groups)
       expect(service.listDocuments(base.id)).toHaveLength(1)
     }
   })
