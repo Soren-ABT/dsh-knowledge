@@ -100,6 +100,9 @@ export class ProcessingGate {
 
   async nextItem(baseId: string): Promise<void> {
     await this.wait(baseId)
+    // Foreground imports and manual scans can own the directory lock
+    // without a background job. Stop them before dispatching another leaf.
+    if (this.deleting.has(baseId)) throw new DOMException('Processing cancelled.', 'AbortError')
     this.assertJobActive()
   }
 

@@ -752,6 +752,35 @@ describe('processing pause (service)', () => {
     expect(await waitForJob(service, started.jobId)).toMatchObject({ imported: 12, errors: 0, done: true })
   })
 
+  it.each(['import', 'rescan'])('stops a %s at enumeration when base deletion starts', async mode => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'tree deletion' })
+    const path = await makeFiles(0)
+    const source = mode === 'rescan' ? await service.importDirectoryTree(base.id, path) : undefined
+    await writeFile(join(path, 'next.md'), 'No new extraction after deletion.')
+    const started = latch()
+    const release = latch()
+    const internal = service as unknown as {
+      sourceEntries(...args: unknown[]): Promise<unknown>
+      extractDocumentText(input: unknown): Promise<unknown>
+    }
+    const list = internal.sourceEntries.bind(service)
+    vi.spyOn(internal, 'sourceEntries').mockImplementationOnce(async (...args) => {
+      const entries = await list(...args)
+      started.resolve()
+      await release.promise
+      return entries
+    })
+    const extract = vi.spyOn(internal, 'extractDocumentText')
+    const scan = (source ? service.reindexDocument(source.sourceId!) : service.importDirectoryTree(base.id, path)).catch(error => error)
+    await started.promise
+    const deleting = service.deleteBase(base.id)
+    release.resolve()
+    await Promise.all([scan, deleting])
+    expect(extract).not.toHaveBeenCalled()
+    expect(service.listBases()).toHaveLength(0)
+  })
+
   it('allows individual deletion behind a parked tree scan without unpausing other work', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'tree' })
