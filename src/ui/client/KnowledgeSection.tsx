@@ -667,6 +667,13 @@ function KnowledgeWorkspace(props: {
 
   // ── base actions ────────────────────────────────────────────────────────
 
+  const commitGraphSettings = useCallback(async (patch: Partial<KnowledgeConfig>): Promise<void> => {
+    const saved = await api.setConfig(patch)
+    // A refresh started before the save must not reinstate its old baseline.
+    refreshSeq.current++
+    setGlobalConfig(saved)
+  }, [api])
+
   const createBase = useCallback(async (
     name: string,
     description: string,
@@ -677,7 +684,8 @@ function KnowledgeWorkspace(props: {
       // Persist only the Graph fields the operator changed (the secret field
       // is blank unless replaced), then resolve the target and create the base.
       if (sharepoint?.settings !== undefined && Object.keys(sharepoint.settings).length > 0) {
-        await api.setConfig(sharepoint.settings)
+        await commitGraphSettings(sharepoint.settings)
+        sharepoint.onSaved()
       }
       const created = await api.createBase(
         name,
@@ -691,16 +699,15 @@ function KnowledgeWorkspace(props: {
       await refreshBases()
       await selectBase(created.id)
     })
-  }, [api, run, refreshBases, selectBase, notify, t])
+  }, [api, run, refreshBases, selectBase, notify, t, commitGraphSettings])
 
   const saveSharePointSettings = useCallback(async (patch: Partial<KnowledgeConfig>): Promise<void> => {
     await run(async () => {
-      const next = await api.setConfig(patch)
-      setGlobalConfig(next)
+      await commitGraphSettings(patch)
       setDialog(null)
       notify('success', t('sharePointSettingsSaved'))
     })
-  }, [api, run, notify, t])
+  }, [commitGraphSettings, run, notify, t])
 
   const syncSharePointBase = useCallback(async (base: BaseSummary): Promise<void> => {
     setSyncingBaseId(base.id)

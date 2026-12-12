@@ -54,6 +54,14 @@ omits all five Graph connection fields, including `sharepointClientSecret`.
 
 ## Creating a base
 
+Creating a connected library requires both `read` and `settings`. Edits to
+the Graph connection apply to every connected library in this profile.
+**Create** saves those edits before looking up the drive. If the dialog
+reports that the settings were saved but the drive lookup failed, the edits
+are still active. Check the connection before retrying. To reverse an edit,
+enter the earlier value and save it again. A blank secret keeps the latest
+saved secret.
+
 Panel → **New base** → **Source type: SharePoint / OneDrive** → paste one of:
 
 - a SharePoint site URL, e.g. `https://contoso.sharepoint.com/sites/HR`;

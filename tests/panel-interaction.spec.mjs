@@ -95,6 +95,47 @@ it('keeps working details until enabled and ignores a late config read after a n
   expect(rows[1].hasAttribute(hidden)).toBe(false)
 })
 
+it('compares retries to the saved Graph settings when drive creation fails', async () => {
+  doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+  await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+  let config = { hfEndpoint: '', sharepointTenantId: 'A' }
+  const setConfig = vi.fn(async patch => (config = { ...config, ...patch }))
+  const createBase = vi.fn(async () => { throw new Error('Drive unavailable') })
+  Object.assign(page.window.panelApi, {
+    authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, bootstrap: false,
+      user: { id: 'editor', permissions: ['read', 'settings'] } }),
+    getConfig: async () => config, setConfig, createBase,
+  })
+  doc.querySelector('.kb-sidebar-action').click()
+  const button = label => [...doc.querySelectorAll('button')].find(el => el.textContent.trim().startsWith(label))
+  const fill = (input, value) => {
+    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input, value)
+    input.dispatchEvent(new page.window.Event('input', { bubbles: true }))
+  }
+  await vi.waitFor(() => expect(button('newBase')?.disabled).toBe(false))
+  button('newBase').click()
+  const select = () => doc.querySelector('option[value="sharepoint"]')?.closest('select')
+  await vi.waitFor(() => expect(select()).toBeTruthy())
+  fill(select().parentElement.previousElementSibling.querySelector('input'), 'Example')
+  select().value = 'sharepoint'
+  select().dispatchEvent(new page.window.Event('change', { bubbles: true }))
+  await vi.waitFor(() => expect(button('sharePointConnection')).toBeTruthy())
+  fill(doc.querySelector('input[placeholder*="contoso"]'), 'Example drive')
+  button('sharePointConnection').click()
+  const tenant = () => doc.querySelector('input[placeholder="sharePointTenantId"]')
+  await vi.waitFor(() => expect(tenant()?.value).toBe('A'))
+  fill(tenant(), 'B')
+  await vi.waitFor(() => expect(button('create')?.disabled).toBe(false))
+  button('create').click()
+  await vi.waitFor(() => expect(doc.body.textContent).toContain('Drive unavailable'))
+  expect(doc.body.textContent).toContain('sharePointSettingsSaved')
+  expect(setConfig).toHaveBeenCalledWith({ sharepointTenantId: 'B' })
+  fill(tenant(), 'A')
+  button('create').click()
+  await vi.waitFor(() => expect(createBase).toHaveBeenCalledTimes(2))
+  expect(setConfig).toHaveBeenLastCalledWith({ sharepointTenantId: 'A' })
+})
+
 it('limits Graph creation to settings users and closes stale Graph forms', async () => {
   const create = vi.fn(), close = vi.fn()
   const show = allowed => page.window.showCreate(allowed, create, close)

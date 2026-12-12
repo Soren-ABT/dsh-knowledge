@@ -309,8 +309,8 @@ export interface CreateSharePointBaseOptions {
   target: string
   /** Changed Graph connection fields (tenant/client/secret/baseUrl/tokenUrl). */
   settings?: Partial<KnowledgeConfig>
-  /** True when a secret already exists and the blank field must keep it. */
-  secretSaved?: boolean
+  /** Settings persist separately, even if resolving the new drive fails. */
+  onSaved: () => void
 }
 
 export function CreateBaseDialog(props: {
@@ -332,6 +332,7 @@ export function CreateBaseDialog(props: {
   const [source, setSource] = useState<'internal' | 'sharepoint'>('internal')
   const [target, setTarget] = useState('')
   const [connectionOpen, setConnectionOpen] = useState(false)
+  const [saved, setSaved] = useState(false)
   const initial = props.sharepointSettings
   const [tenantId, setTenantId] = useState(initial?.sharepointTenantId ?? '')
   const [clientId, setClientId] = useState(initial?.sharepointClientId ?? '')
@@ -362,7 +363,10 @@ export function CreateBaseDialog(props: {
         ? {
             target: target.trim(),
             ...(Object.keys(settings).length > 0 ? { settings } : {}),
-            ...(secretSaved ? { secretSaved: true } : {}),
+            onSaved: () => {
+              setSaved(true)
+              setClientSecret(current => current === clientSecret ? '' : current)
+            },
           }
         : undefined,
     )
@@ -382,6 +386,7 @@ export function CreateBaseDialog(props: {
           </select>
         </div>
       )}
+      {saved && canConnect && <div role="status" style={style.hint}>{props.t('sharePointSettingsSaved')}</div>}
       {graph && canConnect && (
         <>
           <div style={style.field}>
@@ -401,6 +406,7 @@ export function CreateBaseDialog(props: {
             </button>
             {connectionOpen && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                <div style={style.hint}>{props.t('sharePointSaveScope')}</div>
                 <input style={style.input} value={tenantId} placeholder={props.t('sharePointTenantId')} onChange={(e) => setTenantId(e.target.value)} />
                 <input style={style.input} value={clientId} placeholder={props.t('sharePointClientId')} onChange={(e) => setClientId(e.target.value)} />
                 <input style={style.input} type="password" value={clientSecret} placeholder={props.t('sharePointClientSecret')} onChange={(e) => setClientSecret(e.target.value)} />

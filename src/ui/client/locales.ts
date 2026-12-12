@@ -52,7 +52,7 @@ export type KnowledgeKey =
   | 'sourceKind' | 'sourceInternal' | 'sourceSharePoint' | 'sharePointTarget' | 'sharePointTargetHint'
   | 'sharePointConnection' | 'sharePointConnectionHint' | 'sharePointTenantId' | 'sharePointClientId'
   | 'sharePointClientSecret' | 'sharePointSecretSaved' | 'sharePointBaseUrl' | 'sharePointTokenUrl'
-  | 'sharePointSettingsSaved' | 'syncNow' | 'syncRunning' | 'sharePointNeverSynced'
+  | 'sharePointSaveScope' | 'sharePointSettingsSaved' | 'syncNow' | 'syncRunning' | 'sharePointNeverSynced'
   | 'sharePointLastSync' | 'sharePointSyncSummary' | 'sharePointSyncFailed' | 'sharePointSyncPartial' | 'sharePointSyncReturned' | 'sharePointSource'
   | 'sharePointStatus'
   | 'newBase'
@@ -636,7 +636,8 @@ export const zh: Record<KnowledgeKey, string> = {
   sharePointSecretSaved: '已保存密钥；留空表示不修改。',
   sharePointBaseUrl: 'Graph 根地址（可选）',
   sharePointTokenUrl: '令牌端点（可选）',
-  sharePointSettingsSaved: 'Graph 设置已保存',
+  sharePointSaveScope: '创建前会先保存全局 Graph 连接设置。即使创建知识库失败，这些更改仍然生效。',
+  sharePointSettingsSaved: '已保存全局 Graph 连接设置',
   syncNow: '同步',
   syncRunning: '同步中…',
   sharePointNeverSynced: '尚未同步',
@@ -1231,7 +1232,8 @@ export const en: Record<KnowledgeKey, string> = {
   sharePointSecretSaved: 'A secret is already saved; leave blank to keep it.',
   sharePointBaseUrl: 'Graph root (optional)',
   sharePointTokenUrl: 'Token endpoint (optional)',
-  sharePointSettingsSaved: 'Graph settings saved',
+  sharePointSaveScope: 'Create saves connection changes for all Graph libraries first. Those changes persist even if library creation fails.',
+  sharePointSettingsSaved: 'Global Graph connection settings saved',
   syncNow: 'Sync',
   syncRunning: 'Syncing…',
   sharePointNeverSynced: 'Never synced',
