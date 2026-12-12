@@ -1440,6 +1440,14 @@ class MemoryStore implements Store {
     return baseId === undefined ? documents : documents.filter(doc => doc.baseId === baseId)
   }
 
+  listDocumentHeaders(baseId?: string): DocumentHeader[] {
+    const result: DocumentHeader[] = []
+    for (const doc of this.documents.values()) {
+      if (baseId === undefined || doc.baseId === baseId) result.push(this.getDocumentHeader(doc.id)!)
+    }
+    return result
+  }
+
   private readonly headers = new WeakMap<KnowledgeDocument, DocumentHeader>()
   getDocumentHeader(id: string): DocumentHeader | undefined {
     const doc = this.documents.get(id)
