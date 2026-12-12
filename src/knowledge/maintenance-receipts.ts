@@ -4,10 +4,13 @@ import { pruneBoundedCache } from './bounded-cache.js'
 
 type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
 
-type Summary = 'document' | 'path' | undefined
+type Summary = 'document' | 'path' | 'drive' | undefined
 
 function receiptResult(value: unknown, summary: Summary): unknown {
   if (!value || typeof value !== 'object') return value
+  // A long drive report can exceed the entire receipt cache. Retain the
+  // totals without paths. Owners without settings receive only { completed }.
+  if (summary === 'drive' && 'items' in value) return { ...value, items: [] }
   if (summary === 'document') {
     const { id, title, chunkCount, skipped } = value as Record<string, unknown>
     return { id, title, chunkCount, skipped }

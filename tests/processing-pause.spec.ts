@@ -1026,6 +1026,23 @@ describe('processing pause (HTTP)', () => {
     expect(service.listChunks(original.id)[0]?.text).toBe('Hello')
   })
 
+  it('keeps drive counts when the original listing exceeds the receipt budget', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'drive' })
+    const root = await startServer(service)
+    const operationId = 'large-drive-receipt'
+    const items = Array.from({ length: 2000 }, () => ({ action: 'created' as const, path: 'a'.repeat(300) }))
+    vi.spyOn(service, 'syncSharePointBase').mockResolvedValue({
+      baseId, status: 'synced', startedAt: 10, finishedAt: 11, items, created: items.length, unchanged: 0,
+      updated: 0, deleted: 0, failed: 0, deltaCommitted: true, truncated: false,
+    })
+    const sync = await call(root, 'POST', `/bases/${baseId}/sharepoint/sync`, { body: { operationId } })
+    expect(sync.body.value).toMatchObject({ items: expect.any(Array) })
+    expect((sync.body.value as { items: unknown[] }).items).toHaveLength(items.length)
+    expect((await call(root, 'GET', `/operations/${operationId}`)).body.value)
+      .toMatchObject({ state: 'completed', result: { created: 2000, items: [], deltaCommitted: true } })
+  })
+
   it('requires the panel header for pause/resume mutations in trusted-local mode', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'http' })
@@ -1039,9 +1056,17 @@ describe('processing pause (HTTP)', () => {
     expect(guarded.status).toBe(200)
     expect(guarded.body.value).toMatchObject({ paused: true })
 
-    const upload = await call(root, 'POST', `/bases/${base.id}/documents`, { body: { title: 'blocked', content: 'blocked' } })
+    const operationId = 'paused-document-at-admission'
+    const upload = await call(root, 'POST', `/bases/${base.id}/documents`, { body: { operationId, title: 'blocked', content: 'blocked' } })
     expect(upload.status).toBe(409)
     expect(upload.body.error?.code).toBe('processing_paused')
+    expect((await call(root, 'GET', `/operations/${operationId}`)).body.value).toEqual({ state: 'unknown' })
+
+    const tracked = 'paused-after-operation-tracking'
+    const folder = await call(root, 'POST', `/bases/${base.id}/directories`, { body: { operationId: tracked, title: 'blocked' } })
+    expect(folder.status).toBe(409)
+    expect((await call(root, 'GET', `/operations/${tracked}`)).body.value)
+      .toMatchObject({ state: 'failed', status: 409, code: 'processing_paused' })
 
     const resumed = await call(root, 'POST', '/processing/resume')
     expect(resumed.status).toBe(200)

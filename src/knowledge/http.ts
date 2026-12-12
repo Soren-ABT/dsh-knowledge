@@ -663,7 +663,7 @@ async function route(
   // Single-document results can include an entire extracted book. Keep
   // only the acknowledgement the panel consumes, never the source text.
   const summary = first !== 'bases' ? undefined : third === 'import-path' ? 'path'
-    : third === 'documents' || third === 'directories' ? 'document' : undefined
+    : third === 'sharepoint' ? 'drive' : third === 'documents' || third === 'directories' ? 'document' : undefined
   return service.maintenance.run(key, id, execute, summary)
 }
 

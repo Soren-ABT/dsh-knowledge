@@ -115,13 +115,18 @@ and grants and query `GET /knowledge/operations/{operationId}`. The status
 and retention rules below apply. A single document receipt includes only
 its ID, title, chunk count and any skip flag. A path receipt includes
 the outcome and counts, up to one diagnostic and one failed item.
-The full listing is only in the original response. Use the counts for
-totals. A completed upload can still
-have background indexing pending. Allow a running operation to finish
-after resume. A tracked request declined during a pause returns a failed
-receipt with `status` 409 and `code` `processing_paused`. The browser keeps
-the current folder item for continuation after resume. If the result is unknown, inspect the document list or last
-drive sync before submitting more work.
+An administrator's drive receipt includes the totals with an empty `items`
+array. The original response carries the full listing. An owner without
+`settings` receives only the completion flag. A completed upload can still
+have background indexing pending. Allow a running operation to finish after resume.
+
+If the server is already paused, it can return HTTP 409 before reading
+the body of `/import` or a base's `documents`, `files-batch`, `import-path` or
+`source-path` request. The server never saw the operation ID, so a lookup
+returns `unknown`. If tracking started before the pause rejection, the failed
+receipt includes `status` 409 and `code` `processing_paused`. The browser keeps
+the current folder item for continuation after resume. If a response was lost
+and the result is unknown, inspect the document list or last drive sync before retrying.
 
 ### Move receipts
 
