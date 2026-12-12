@@ -102,6 +102,15 @@ their cause and retry those documents explicitly.
 
 The first database in a storage directory keeps the existing `knowledge-raw` and `knowledge-artifacts` paths. A `knowledge-store-owner.json` receipt binds them to that database’s filename and persistent identity. Additional new databases in the same directory use private material directories under `knowledge-stores`. Keep those directories and their receipts in the backup. If older populated databases previously shared a directory, restore each database with its own originals and parsed evidence in a separate directory. Keep its filename. A mismatched receipt or ambiguous legacy inventory stops opening the store. Removing a receipt is unsafe while ownership is uncertain.
 
+The legacy `storages/knowledge-resume.json` from 0.9.21 has no database
+or account identity. Startup can adopt it only for an existing base in the
+sole primary knowledge database under the profile’s storage directory,
+outside AD mode. Otherwise the log reports manual recovery. Keep the file
+and check its `baseId` and `path` against the original profile and backup.
+With the service stopped, archive the file outside `storages` before starting
+the same folder import manually under the correct account. Keep the archive
+until you have verified the results.
+
 If the domain omits any indexed base without a recorded deletion, the library reports storage unavailable until the matching metadata is restored. It preserves the default and job records. An empty document inventory for a base also suspends artifact orphan cleanup. With a positive inventory, the plugin checks seven-day-old candidates twice, skips a base if its eligible count exceeds its allowance, and removes at most 1,000 trees per startup. Live and staged references remain protected. A newly approved rescan of an edited SMB source independently verifies the current named file before processing it.
 
 ## Backup

@@ -19,6 +19,7 @@
 
 import { constants } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { soleProfileStore } from './storage-owner.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises'
 import type { Dirent, Stats } from 'node:fs'
@@ -302,7 +303,6 @@ export class DirectoryImportResumeStore {
   async list(): Promise<ResumeRecord[]> {
     await this.ensureDirectory()
     await this.cleanupTemps()
-    await this.migrateLegacy()
     let entries: Dirent[]
     try {
       entries = await readdir(this.directory, { withFileTypes: true })
@@ -678,10 +678,10 @@ export class DirectoryImportResumeStore {
 
   /**
    * Adopt the single `knowledge-resume.json` written by 0.9.21. It has no store
-   * identity or kind, so it is treated as a flat job for this store; a corrupt
-   * legacy file is quarantined and the boot continues.
+   * identity or kind. Only the boot pass holding the recovery lock may
+   * claim it. A read-only listing must never change database ownership.
    */
-  private async migrateLegacy(): Promise<void> {
+  async migrateLegacy(material: string | undefined, hasBase: (id: string) => boolean): Promise<void> {
     const legacy = join(this.identity.home, 'storages', LEGACY_RESUME_FILE)
     let text: string
     try {
@@ -702,6 +702,15 @@ export class DirectoryImportResumeStore {
     if (old === undefined || typeof old.baseId !== 'string' || old.baseId.trim() === ''
       || typeof old.path !== 'string' || !isAbsolute(old.path)) {
       await this.quarantine(legacy, 'invalid legacy resume record')
+      return
+    }
+    try {
+      if (!hasBase(old.baseId) || !await soleProfileStore(this.identity.home, this.identity.chunkStorePath, material)) {
+        this.log('Legacy knowledge-resume.json has no confirmed database owner. Saved for manual recovery.')
+        return
+      }
+    } catch (error) {
+      this.log(`Could not verify legacy import ownership. Saved for manual recovery: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
     const jobId = randomUUID()

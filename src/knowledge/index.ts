@@ -1732,6 +1732,10 @@ export class KnowledgeService extends Service {
       // An early sign-in can run before boot lists the journal. Keep tracking
       // new intent until startup finishes. Only a matching, explicit sign-in
       // wait (checked below) can readmit a job created by this process.
+      if (!account) {
+        const store = this.requireStore()
+        await this.resumeStore.migrateLegacy(store.materialDirectory, id => this.authMode !== 'ad' && !!store.getBase(id))
+      }
       const records = (await this.resumeStore.list()).filter(record =>
         account ? record.importedBy === account : !this.newJobsDuringRecovery?.has(record.jobId))
       if (records.length === 0) return

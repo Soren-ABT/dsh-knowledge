@@ -35,6 +35,16 @@ async function hasMaterial(root: string): Promise<boolean> {
   }
   return false
 }
+// A pre-journal directory job has no database identity. Only the primary
+// store in the profile's storage directory may adopt it, and only if there
+// is no competing knowledge database alongside it.
+export async function soleProfileStore(home: string, database: string, material?: string): Promise<boolean> {
+  if (!material) return false
+  const dir = await realpath(join(home, 'storages'))
+  const path = await realpath(database)
+  return material === dir && dirname(path) === dir && !await otherKnowledgeFile(dir, basename(path))
+}
+
 async function otherKnowledgeFile(dir: string, own: string): Promise<boolean> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isFile() || entry.name === own || /-(shm|wal|journal)$/.test(entry.name)) continue

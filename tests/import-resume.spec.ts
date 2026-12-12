@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { basename, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -201,6 +202,33 @@ describe('directory import resume', () => {
     expect(recovered.processing?.revision).toBe(doc.processing!.revision)
     expect(parse).not.toHaveBeenCalled()
     expect(await internal.store.raw!.digest!(recovered.rawFilePath!)).toBe(doc.sourceHash)
+  })
+
+  it('leaves a legacy job for its original database until the base and storage owner are verified', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const source = join(home, 'legacy-files')
+    await writeSourceFile(source, 'source.md', 'saved original document')
+    const { id: baseId } = await service.createBase({ name: 'legacy owner' })
+    const path = join(home, 'storages', 'knowledge-resume.json')
+    const old = JSON.stringify({ baseId, path: source })
+    await writeFile(path, old)
+    const secondary = join(home, 'storages', 'secondary.sqlite')
+    const db = new DatabaseSync(secondary)
+    try { db.exec('CREATE TABLE chunk(id TEXT)') } finally { db.close() }
+    const other = new DirectoryImportResumeStore({ home, chunkStorePath: secondary }, () => {})
+    expect(await other.list()).toEqual([])
+    const material = (service as unknown as { store: { materialDirectory: string } }).store.materialDirectory
+    await other.migrateLegacy(join(material, 'knowledge-stores', 'secondary'), () => true)
+    await records().migrateLegacy(material, () => true)
+    expect(await readFile(path, 'utf8')).toBe(old)
+    await rm(secondary)
+    await records().migrateLegacy(material, () => false)
+    expect(await readFile(path, 'utf8')).toBe(old)
+    const internal = service as unknown as { queueResumePass(): Promise<void> }
+    await internal.queueResumePass()
+    await waitFor(() => service.listDocuments(baseId).length === 1)
+    expect(existsSync(path)).toBe(false)
   })
 
   it('suspends an AD reindex outside AD without consuming a retry or publishing a revision', async () => {
