@@ -6692,10 +6692,21 @@ export class KnowledgeService extends Service {
     rebuildTree = false,
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
-    const record = (run: DirectorySyncRun): Promise<void> => this.withBaseWriteLock(root.baseId, async () => {
-      const current = this.requireStore().getDocument(root.id)
-      if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
-    })
+    // The timestamp and history describe one scan. Publish them together so
+    // pause cannot acknowledge a half-recorded scan or a pending failure.
+    const record = (run: DirectorySyncRun): Promise<void> => this.withProcessingPublication(
+      root.baseId, this.shutdown.signal, () => undefined, async () => {
+        const store = this.requireStore()
+        const current = store.getDocument(root.id)
+        if (!current) return
+        const completed = run.status !== 'failed'
+        await store.putDocument({
+          ...current,
+          ...(completed ? { updatedAt: nextPublicationTime(current.updatedAt) } : {}),
+          lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) },
+        })
+        if (completed) await this.touchBase(root.baseId)
+      })
     try {
       // A manual tree import and the scheduled resync share this entry point.
       // Seed one actual-storage reservation per pass; an existing guard from a
@@ -6783,11 +6794,6 @@ export class KnowledgeService extends Service {
           ? undefined : store.docChunkStatus(root.baseId).missingEmbedding,
         ...(importedBy !== undefined ? { importedBy } : {}),
         ...(quota !== undefined ? { quota } : {}),
-      })
-      await this.withProcessingPublication(root.baseId, this.shutdown.signal, () => undefined, async () => {
-        const current = store.getDocument(root.id)
-        if (current !== undefined) await store.putDocument({ ...current, updatedAt: nextPublicationTime(current.updatedAt) })
-        await this.touchBase(root.baseId)
       })
     } finally {
       this.indexing.delete(root.id)

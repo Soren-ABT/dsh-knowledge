@@ -232,6 +232,41 @@ describe('processing pause (service)', () => {
     await service.resumeAllProcessing()
   })
 
+  it.each(['unchanged', 'failed'])('drains a pending %s scan record before releasing pause', async status => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'scan history' })
+    const dir = await makeFiles(1)
+    const { sourceId } = await service.importDirectoryTree(base.id, dir)
+    if (status === 'failed') await rm(dir, { recursive: true })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const original = store.putDocument.bind(store)
+    const queued = latch(), release = latch()
+    const put = vi.spyOn(store, 'putDocument').mockImplementation(async (...args) => {
+      if (args[0].id === sourceId && args[0].lastDirectorySync?.status === status) {
+        queued.resolve()
+        await release.promise
+      }
+      return original(...args)
+    })
+    const scan = service.reindexDocument(sourceId).catch(error => error)
+    await queued.promise
+    const pause = service.pauseAllProcessing()
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      expect(service.processingStatus().phase).toBe('draining')
+    } finally {
+      release.resolve()
+      await pause
+      put.mockRestore()
+    }
+    expect(service.processingStatus().phase).toBe('released')
+    expect(service.getDocument(sourceId).lastDirectorySync?.status).toBe(status)
+    await service.resumeAllProcessing()
+    const result = await scan
+    if (status === 'failed') expect(result).toBeInstanceOf(Error)
+    else expect(result.sync).toMatchObject({ status })
+  })
+
   it('rejects folder upload containers while paused without mutating the base', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'paused' })
