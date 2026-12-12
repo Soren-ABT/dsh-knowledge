@@ -342,6 +342,32 @@ describe('model-facing knowledge tool contracts', () => {
     await expect(pending).rejects.toThrow('user cancelled')
   })
 
+  it('retains mounted originals and document tool links across a library rebuild', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-rebuild-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const { ctx, knowledge } = await mountHarness({ externalOriginals: true, chunkStorePath: join(dir, 'chunks.sqlite') })
+    onTestFinished(() => ctx.fiber.dispose())
+    const origin = 'https://library.test'
+    const spy = vi.spyOn(knowledge, 'citationOrigin').mockReturnValue(origin)
+    onTestFinished(() => { spy.mockRestore() })
+    const file = join(dir, 'notice.txt')
+    await writeFile(file, 'A notice from a mounted directory.')
+    const source = await knowledge.createBase({ name: 'Originals' })
+    await knowledge.importFileFromPath(source.id, file)
+    await knowledge.waitForIdle()
+    const rebuilt = await knowledge.restoreBase(source.id, 'Rebuilt')
+    for (const base of [source, rebuilt]) {
+      const doc = knowledge.listDocuments(base.id)[0]!
+      expect(knowledge.getDocumentHeader(doc.id).externalOriginal).toBe(true)
+      const raw = await knowledge.openRawDownload(doc.id)
+      try { expect(raw?.fileName).toBe('notice.txt') } finally { await raw?.release() }
+      for (const name of ['knowledge_get_document', 'knowledge_read_document']) {
+        const result = await execute(ctx, name, { documentId: doc.id })
+        expect(resultText(result)).toContain('[notice.txt](' + origin + '/knowledge/documents/' + doc.id)
+      }
+    }
+  })
+
   it('keeps verified findings and intact uploaded-file links on a mixed final step', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-research-'))
     onTestFinished(() => rm(dir, { recursive: true, force: true }))

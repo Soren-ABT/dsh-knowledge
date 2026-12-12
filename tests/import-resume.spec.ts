@@ -184,6 +184,38 @@ describe('directory import resume', () => {
     }
   })
 
+  it.each(['parsing', 'embedding', 'retry'] as const)('recovers tracked files interrupted during %s without retaining originals', async phase => {
+    const { service } = await mountService({ externalOriginals: true })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'tracked' })
+    const source = await writeSourceFile(home, 'report.md', 'An immutable fact.')
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store;
+      resumeInterruptedDocuments(ids: string[]): Promise<void>; buildChunks(): Promise<never>; extractDocumentText(): Promise<never> }
+    const raw = internal.store.raw!
+    const write = vi.spyOn(raw, 'write')
+    vi.spyOn(internal, phase === 'embedding' ? 'buildChunks' : 'extractDocumentText')
+      .mockRejectedValueOnce(new MetadataWriteError(new Error('interrupted')))
+    await expect(service.importFromPath(base.id, source)).rejects.toThrow(/interrupted/)
+    await service.waitForIdle()
+    const doc = internal.store.getDocument(service.listDocuments(base.id)[0]!.id)!
+    expect(doc).toMatchObject({ incomplete: true, externalOriginal: true })
+    const staging = await write.mock.results[0]!.value
+    if (phase === 'embedding') {
+      expect(await raw.size(staging)).toBeNull()
+      await internal.store.putDocument({ ...doc, processing: { ...doc.processing!, optionsFingerprint: 'outdated' } })
+    } else expect(doc.rawFilePath).toBe(staging)
+    if (phase === 'retry') {
+      await internal.store.putDocument({ ...doc, incomplete: false, errorCode: 'parse_failed' })
+      await service.reindexDocument(doc.id, { mode: 'reparse' })
+    } else await internal.resumeInterruptedDocuments([doc.id])
+    const recovered = service.getDocument(doc.id)
+    expect(recovered.rawText).toContain('An immutable fact.')
+    expect(recovered.rawFilePath).toBeUndefined()
+    expect(recovered.externalOriginal).toBe(true)
+    expect(await raw.size(staging)).toBeNull()
+    expect((await service.getRawFile(doc.id))?.fileName).toBe('report.md')
+  })
+
   it('restores missing raw bytes after parsing without repeating the parser or changing the ID', async () => {
     const { service } = await mountService()
     await waitForBootResumePass()

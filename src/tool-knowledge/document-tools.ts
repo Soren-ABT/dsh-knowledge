@@ -56,7 +56,7 @@ const citationsSchema = { type: 'array', items: { type: 'string' } } as const
 /** Bind links to the exact revision returned by the tool, before any later reindex. */
 function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt)[], content?: string) {
   const origin = knowledge.citationOrigin()
-  if (!origin || !doc.rawFilePath) return {}
+  if (!origin || (!doc.rawFilePath && !doc.externalOriginal)) return {}
   const citations: string[] = []
   for (const chunk of chunks) {
     const source = originalCitationFor({
@@ -397,7 +397,7 @@ export function registerDocumentTools(ctx: Context): void {
       if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
       // A character slice does not necessarily start on a chunk boundary.
       // Never guess a page or highlight a passage outside the returned text.
-      const chunks = doc.rawFilePath && result.content.trim()
+      const chunks = (doc.rawFilePath || doc.externalOriginal) && result.content.trim()
         ? knowledge.listChunks(doc.id, 50, 0, undefined, false).filter(chunk =>
           chunk.text.trim() && (result.content.includes(chunk.text) || chunk.text.includes(result.content)))
         : []

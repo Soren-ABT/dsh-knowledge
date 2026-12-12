@@ -216,6 +216,11 @@ describe('SharePoint Graph ingestion', () => {
       fetch.mockResolvedValueOnce(bytes)
       expect((await service.getRawFile(documentId))?.bytes).toEqual(bytes)
       expect(fetch.mock.calls[0]?.slice(0, 2)).toEqual(['drive', 'item'])
+      fetch.mockResolvedValueOnce(bytes)
+      await service.reindexDocument(documentId, { mode: 'reparse' })
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(service.getDocumentHeader(documentId).externalOriginal).toBe(true)
+      expect(service.getDocumentHeader(documentId).rawFilePath).toBeUndefined()
       fetch.mockResolvedValueOnce(Buffer.from('Modified drive item.'))
       await expect(service.getRawFile(documentId)).rejects.toThrow(/changed/)
       fetch.mockRejectedValueOnce(new Error('offline'))
@@ -235,9 +240,23 @@ describe('SharePoint Graph ingestion', () => {
     const doc = service.listDocuments(baseId)[0]!
     const header = service.getDocumentHeader(doc.id)
     expect(header.externalOriginal).toBe(true)
+    expect(service.getDocument(doc.id).externalOriginal).toBe(true)
     expect(header.rawFilePath).toBeUndefined()
     const raw = await service.openRawDownload(doc.id)
     try { expect(raw?.fileName).toBe('notice.txt') } finally { await raw?.release() }
+    // Exercise admission for a large original without allocating 150 MiB.
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const savedDoc = store.getDocument(doc.id)!
+    const size = 150 * 1024 * 1024
+    await store.putDocument({ ...savedDoc, fileSize: size })
+    const read = vi.spyOn(service, 'getRawFile').mockResolvedValueOnce(undefined)
+    try {
+      expect(await service.openRawDownload(doc.id)).toBeUndefined()
+      expect(read).toHaveBeenCalledWith(doc.id, undefined, size)
+    } finally {
+      read.mockRestore()
+      await store.putDocument(savedDoc)
+    }
     await writeFile(file, 'Keep this reference in error.')
     await expect(service.openRawDownload(doc.id)).rejects.toThrow(/changed/)
     await rm(file)
