@@ -323,6 +323,7 @@ interface DocumentReindexOptions {
   quota?: ImportQuota
   replacementPath?: string
   rebuildTree?: boolean
+  onRebuildScan?: (items: readonly DirectorySyncItem[]) => void
   scheduleCurrent?: () => boolean
 }
 
@@ -6027,7 +6028,9 @@ export class KnowledgeService extends Service {
       // everything else is re-chunked/re-embedded. Legacy containers without
       // a source path fall back to re-indexing the existing children only.
       if (document.sourcePath !== undefined && options.mode === undefined) {
-        return this.rescanDirectory(document, undefined, options.rebuildTree, options.scheduleCurrent).result
+        const result = await this.rescanDirectory(document, undefined, options.rebuildTree, options.scheduleCurrent).result
+        if (result.sync) options.onRebuildScan?.(result.sync.items)
+        return result
       }
       // One bad leaf must not abort the rest of the subtree (Cherry's
       // reindex-subtree job keeps going; failing leaves are surfaced, not
@@ -7730,11 +7733,15 @@ export class KnowledgeService extends Service {
       let parent = row?.sourcePath === undefined && (row?.sourceType === 'file' || row?.sourceType === 'directory')
         ? row.parentDirectoryId : undefined
       const seen = new Set<string>()
+      // A selected manual folder can contain the disk root that adopts
+      // this upload, even if the disk root was folded into its parent.
+      let beneathMount = false
       while (parent && !seen.has(parent)) {
         seen.add(parent)
         const dir = documentHeaderById(store, parent)
         if (dir?.sourceType !== 'directory' || dir.baseId !== row?.baseId) break
-        if (dir.sourcePath && selected.has(parent)) { deferred.add(id); break }
+        if (dir.sourcePath) beneathMount = true
+        if (beneathMount && selected.has(parent)) { deferred.add(id); break }
         parent = dir.parentDirectoryId
       }
       if (!deferred.has(id)) first.push(id)
@@ -7772,11 +7779,10 @@ export class KnowledgeService extends Service {
       try {
         // The parent absorbed explicitly selected leaves. Even byte-identical
         // descendants need the current chunking and embedding settings.
-        const result = await this.continueReindex(id, { rebuildTree: true })
+        const result = await this.continueReindex(id, { rebuildTree: true, onRebuildScan: order.adopted })
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {
-          order.adopted(result.sync.items)
           items.push(...result.sync.items)
           failed += result.sync.failed
         }
