@@ -769,6 +769,7 @@ export class KnowledgeService extends Service {
   }
 
   private binding?: EmbeddingRuntime
+  private cpuFallbackSettings?: string
   private readonly encoderClaims = new Map<string, { width: number; users: number }>()
 
   private readonly cpuBindings = new Map<string, EmbeddingRuntime>()
@@ -1022,7 +1023,15 @@ export class KnowledgeService extends Service {
   }
 
   private async configureLocalEmbedding(): Promise<void> {
-    await this.bindAcceleration(await this.prepareAcceleration(this.getConfig()))
+    const config = this.getConfig()
+    const prepared = await this.prepareAcceleration(config).catch(error => {
+      // An unresolved inventory already accepted at boot must not trap
+      // unrelated jobs behind a pause. A previously bound pool must restart.
+      if (this.binding || this.cpuFallbackSettings !== runtimeSettings(config)) throw error
+      this.ctx.logger.warn('knowledge: accelerator inventory still unavailable, resuming with the existing CPU fallback')
+      return undefined
+    })
+    await this.bindAcceleration(prepared)
   }
 
   /** No workers are started during validation. Keep the live pool intact if
@@ -1087,6 +1096,7 @@ export class KnowledgeService extends Service {
       this.binding = undefined
       return
     }
+    this.cpuFallbackSettings = undefined
     const { embedder, identity, multi, lanes, device } = prepared
     if (identity.legacyIdentity && this.store) {
       const prefix = `local:${DEFAULT_LOCAL_MODEL}@`
@@ -1278,6 +1288,7 @@ export class KnowledgeService extends Service {
     this.applyModelSettings(resolved)
     if (store) {
       try { await this.configureLocalEmbedding() } catch (error) {
+        if (!this.binding) this.cpuFallbackSettings = runtimeSettings(resolved)
         this.ctx.logger.warn(`knowledge: accelerator inventory unavailable, local CPU fallback enabled: ${error instanceof Error ? error.message : String(error)}`)
       }
       // Status and retrieval both use persisted CPU fingerprints immediately

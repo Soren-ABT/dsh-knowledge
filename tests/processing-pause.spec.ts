@@ -612,6 +612,20 @@ describe('processing pause (service)', () => {
     expect(attempts).toBe(2)
   })
 
+  it('resumes the CPU fallback when an explicitly missing accelerator inventory is unchanged', async () => {
+    const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    const cache = await cpuCache(model)
+    const service = await mountService({ embeddingProvider: 'local', embeddingModel: model, localModelCacheDir: cache,
+      localEmbeddingDevice: 'auto', ovModelDir: join(cache, 'missing-ov') })
+    expect(service.embeddingStatus().backend).toBe('onnx')
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await service.pauseAllProcessing()
+      await service.resumeAllProcessing()
+      expect(service.processingStatus()).toMatchObject({ paused: false, phase: 'running' })
+      expect(service.embeddingStatus().backend).toBe('onnx')
+    }
+  })
+
   it('retries a failed stop and rolls back a partial restart without reopening admission', async () => {
     const service = await mountService()
     const state = service as unknown as { localEmbedder: unknown; mineruDeployment: {
