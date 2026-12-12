@@ -1642,6 +1642,38 @@ describe('local-path import source tracking', () => {
     }
   })
 
+  it('rolls back the marker when a newer candidate cannot replace the staged source', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const base = await service.createBase({ name: 'atomic rebuild' })
+      const source = join(dir, 'original.md')
+      await writeFile(source, 'original file')
+      await service.importFromPath(base.id, source)
+      const store = storeOf(service)
+      const doc = store.listDocuments(base.id)[0]!
+      const candidate = (name: string) => ({ ...doc, sourcePath: join(dir, name), fileName: name, rawText: name })
+      const marker = { ...doc, incomplete: true, updatedAt: 100 }
+      await store.putDocument(marker, candidate('B.md'))
+      const { DatabaseSync } = await import('node:sqlite')
+      const disk = new DatabaseSync(join(dir, 'chunks.sqlite'))
+      try {
+        disk.exec("CREATE TRIGGER interrupt_stage BEFORE INSERT ON document_generation_stage BEGIN SELECT RAISE(ABORT, 'stage interrupted'); END")
+        const next = { ...marker, updatedAt: 200 }
+        await expect(store.putDocument(next, candidate('C.md'))).rejects.toThrow(/stage interrupted/)
+        expect(store.getDocument(doc.id)?.updatedAt).toBe(100)
+        expect(store.getStagedDocument(doc.id)?.fileName).toBe('B.md')
+        disk.exec('DROP TRIGGER interrupt_stage')
+        await store.putDocument(next, candidate('C.md'))
+        expect(store.getDocument(doc.id)?.updatedAt).toBe(200)
+        expect(store.getStagedDocument(doc.id)?.fileName).toBe('C.md')
+      } finally { disk.close() }
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.each(['cancel', 'metadata'] as const)('preserves the previous generation when %s interrupts a rebuild before staging', async failure => {
     const dir = await tempDir()
     const service = await mount(dir)

@@ -302,6 +302,13 @@ export interface PendingDocumentGeneration {
   readonly previousCreatedAt: number
 }
 
+export function validateRebuildTarget(marker: KnowledgeDocument, candidate: KnowledgeDocument): void {
+  if (!marker.incomplete || marker.id !== candidate.id || marker.baseId !== candidate.baseId
+    || marker.createdAt !== candidate.createdAt || marker.sourceType !== candidate.sourceType) {
+    throw new Error('invalid_rebuild_candidate')
+  }
+}
+
 export function validateDocumentGeneration(doc: KnowledgeDocument, chunks: readonly KnowledgeChunk[]): void {
   const ids = new Set<string>()
   const indices = new Set<number>()
@@ -924,16 +931,22 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Insert/replace one document row (single O(1) SQLite statement). */
-  putDocumentRow(doc: KnowledgeDocument, acknowledge = false): void {
+  putDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument): void {
     this.syncDocumentCache()
-    if (acknowledge) {
+    if (acknowledge || candidate) {
       this.db.exec('BEGIN IMMEDIATE')
       try {
-        const pending = this.pendingDocumentHeader(doc.id)
-        if (!pending || pending.document.baseId !== doc.baseId || pending.previousCreatedAt !== doc.createdAt
-          || pending.document.processing?.revision !== doc.processing?.revision) throw new Error('stale_document_generation')
+        if (acknowledge) {
+          const pending = this.pendingDocumentHeader(doc.id)
+          if (!pending || pending.document.baseId !== doc.baseId || pending.previousCreatedAt !== doc.createdAt
+            || pending.document.processing?.revision !== doc.processing?.revision) throw new Error('stale_document_generation')
+          this.acknowledgeDocumentGeneration(doc.id)
+        }
         this.runDocumentUpsert(doc)
-        this.acknowledgeDocumentGeneration(doc.id)
+        if (candidate) {
+          validateRebuildTarget(doc, candidate)
+          this.stageDocumentGenerationRows(candidate, [])
+        }
         this.db.exec('COMMIT')
       } catch (error) { this.db.exec('ROLLBACK'); throw error }
     } else this.runDocumentUpsert(doc)

@@ -5842,7 +5842,7 @@ export class KnowledgeService extends Service {
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
       const provenance = document.sourcePath ? this.sourceProvenance() : {}
-      const current = await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
+      const candidate = await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
         const current = store.getDocument(id)
         if (current === undefined || current.baseId !== document.baseId) throw new Error('document_generation_target_missing')
@@ -5856,24 +5856,25 @@ export class KnowledgeService extends Service {
         // have zero chunks. Keep the difference durable across a crash.
         const reindexPrior = current.reindexPrior ?? (hasCompletedEmptyIndex(current) ? 'empty'
           : current.errorCode === 'parse_failed' ? 'failed' : 'indexed')
+        // A restart must never pair a new marker with a prior attempt's
+        // staged source. Persist both in the same transaction.
+        const candidate: KnowledgeDocument = { ...current, ...provenance, rawText: rebuilt.text,
+          ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
+          sourceHash: current.sourceType === 'url' ? sha256(rebuilt.text) : rebuilt.processed?.processing.sourceHash ?? current.sourceHash,
+          ...(rebuilt.fileSize !== undefined ? { fileSize: rebuilt.fileSize, fileMtime: rebuilt.fileMtime } : {}),
+          ...(rebuilt.title !== undefined ? { title: rebuilt.title } : {}),
+          ...(rebuilt.urlCheckedAt !== undefined ? { urlCheckedAt: rebuilt.urlCheckedAt } : {}),
+          ...(rebuilt.rawFilePath !== undefined ? { rawFilePath: rebuilt.rawFilePath } : {}),
+          processing: rebuilt.processed?.processing,
+        }
         await store.putDocument({ ...current, ...provenance, reindexPrior, processingQuotaEnforced: !bypassCeiling,
           processingRechunk: rechunk || undefined,
           ...(current.errorCode === 'parse_failed' ? { errorCode: undefined } : {}),
-          incomplete: true, updatedAt: markerAt })
-        return current
+          incomplete: true, updatedAt: markerAt }, candidate)
+        return candidate
       }, grant?.current)
       generationStarted = true
-      const candidate: KnowledgeDocument = { ...current, ...provenance, rawText: rebuilt.text,
-        ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
-        sourceHash: current.sourceType === 'url' ? sha256(rebuilt.text) : rebuilt.processed?.processing.sourceHash ?? current.sourceHash,
-        ...(rebuilt.fileSize !== undefined ? { fileSize: rebuilt.fileSize, fileMtime: rebuilt.fileMtime } : {}),
-        ...(rebuilt.title !== undefined ? { title: rebuilt.title } : {}),
-        ...(rebuilt.urlCheckedAt !== undefined ? { urlCheckedAt: rebuilt.urlCheckedAt } : {}),
-        ...(rebuilt.rawFilePath !== undefined ? { rawFilePath: rebuilt.rawFilePath } : {}),
-        processing: rebuilt.processed?.processing,
-      }
       const pieces = this.processingChunks(rebuilt.processed, config)
-      await this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, []))
       const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision, grant?.authorize)
       signal.throwIfAborted()
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })

@@ -528,7 +528,7 @@ describe('directory import resume', () => {
     expect(recovered.rawText).toContain('recover this')
   })
 
-  it.each(['stageDocumentGeneration', 'commitDocumentGeneration'] as const)('preserves upload rechunk mode across a crash at %s and a processor change', async boundary => {
+  it.each(['buildChunks', 'commitDocumentGeneration'] as const)('preserves upload rechunk mode across a crash at %s and a processor change', async boundary => {
     const first = await mountService()
     await waitForBootResumePass()
     const { id: baseId } = await first.service.createBase({ name: 'saved text only' })
@@ -537,7 +537,12 @@ describe('directory import resume', () => {
     const store = (first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
     const revision = store.getDocument(id)?.processing?.revision
     expect(revision).toBeTruthy()
-    vi.spyOn(store, boundary).mockRejectedValueOnce(new MetadataWriteError(new Error('disk busy')))
+    // The empty candidate and marker now commit together. Simulate a
+    // crash immediately afterwards, before the first batch lands.
+    const failure = new MetadataWriteError(new Error('disk busy'))
+    if (boundary === 'buildChunks') {
+      vi.spyOn(first.service as unknown as { buildChunks(): Promise<never> }, boundary).mockRejectedValueOnce(failure)
+    } else vi.spyOn(store, boundary).mockRejectedValueOnce(failure)
     await expect(first.service.reindexDocument(id, { mode: 'rechunk' })).rejects.toThrow(/disk busy/)
     expect(store.getDocument(id)).toMatchObject({ incomplete: true, processingRechunk: true })
     await first.fiber.dispose()

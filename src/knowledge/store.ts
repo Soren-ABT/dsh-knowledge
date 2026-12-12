@@ -27,7 +27,7 @@ import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { isMetadataWriteFailure, MetadataWriteError, MetadataWriter } from './metadata-write.js'
-import { ChunkDatabase, hashEmbeddingText, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath, searchTextOf, validateDocumentGeneration } from './chunkdb.js'
+import { ChunkDatabase, validateRebuildTarget, hashEmbeddingText, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath, searchTextOf, validateDocumentGeneration } from './chunkdb.js'
 import type { RetrievalLane, StagedDocumentGeneration, UsageTimeseriesPoint } from './chunkdb.js'
 import type {
   KnowledgeBase,
@@ -312,7 +312,7 @@ export interface Store {
   findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined
   findDocumentByFileName(baseId: string, fileName: string, parentDirectoryId?: string): KnowledgeDocument | undefined
   listDocumentFileNames(baseId: string): string[]
-  putDocument(doc: KnowledgeDocument): Promise<void>
+  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument): Promise<void>
   deleteDocument(id: string): Promise<void>
   /** Delete every document row of one base (chunk rows are swept separately). */
   deleteDocumentsByBase(baseId: string): Promise<void>
@@ -857,9 +857,9 @@ class DomainStore implements Store {
    * retried, and the caller sees a {@link MetadataWriteError} that means
    * "previous metadata retained".
    */
-  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false): Promise<void> {
+  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument): Promise<void> {
     try {
-      await this.metadata.run(() => this.chunkDb.putDocumentRow(doc, acknowledge))
+      await this.metadata.run(() => this.chunkDb.putDocumentRow(doc, acknowledge, candidate))
     } catch (error) {
       if (isMetadataWriteFailure(error)) throw error
       throw new MetadataWriteError(error)
@@ -900,13 +900,13 @@ class DomainStore implements Store {
     }
   }
 
-  putDocument(doc: KnowledgeDocument): Promise<void> {
+  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument): Promise<void> {
     return this.writeDocuments(async () => {
       const pending = this.chunkDb.pendingDocumentGeneration(doc.id)
       if (pending !== undefined && doc.processing?.revision !== pending.document.processing?.revision) {
         throw new Error('stale_document_generation')
       }
-      await this.writeDocumentRow(doc, pending !== undefined)
+      await this.writeDocumentRow(doc, pending !== undefined, candidate)
     })
   }
 
@@ -1553,7 +1553,11 @@ class MemoryStore implements Store {
       .map(doc => doc.fileName as string)
   }
 
-  async putDocument(doc: KnowledgeDocument): Promise<void> {
+  async putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument): Promise<void> {
+    if (candidate) {
+      validateRebuildTarget(doc, candidate)
+      this.stageRows(candidate, [])
+    }
     this.documents.set(doc.id, doc)
   }
 
@@ -1564,6 +1568,10 @@ class MemoryStore implements Store {
   }
 
   async stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+    this.stageRows(doc, chunks)
+  }
+
+  private stageRows(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): void {
     this.assertGenerationTarget(doc)
     validateDocumentGeneration(doc, chunks)
     const previous = this.staged.get(doc.id)
