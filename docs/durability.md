@@ -33,7 +33,7 @@ skips any document that a live import or reindex already owns.
 Before recovery, the plugin checks the SQLite identity saved in the domain and verifies that the catalog covers every indexed, staged and pending base. Older profiles acquire the identity on their first successful pairing. A missing base, even in a nonempty catalog, stops library startup. If a base retains passages or recovery records but has no document rows after migration, startup stops even when other bases are healthy. Restore the matching catalog and database together. The exception is an explicit base deletion recorded in the paired database. When its base row is gone, startup finishes that deletion. If the row survived, startup cancels the deletion record.
 
 1. `recoverDocumentGenerations` replays pending publication acknowledgements. A missing document or replaced target can invalidate a generation. An empty document inventory suspends destructive replay.
-2. `recoverInterruptedImports` removes old placeholders that never persisted a source or index. Each pass is capped at `max(50, 10% of documents)`.
+2. `recoverInterruptedImports` removes old placeholders that never persisted a source or index, even if they carry an incomplete marker. It preserves staged work, external source references, processing records and failed imports. Each pass is capped at `max(50, 10% of documents)`.
 3. `reconcileOrphanChunks` skips cleanup if the document inventory is empty or the number of unmatched chunk sets exceeds the same limit.
 
 ## Observed checklist

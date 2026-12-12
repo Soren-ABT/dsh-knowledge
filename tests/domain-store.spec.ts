@@ -482,14 +482,17 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
       // Seed a crashed state: an incomplete document with rawText + one landed
       // chunk batch, an incomplete document with no chunks yet, and a pure
       // placeholder with neither text nor chunks.
+      const domain = fakeDomain()
       {
-        const domain = fakeDomain()
         const bases = domain.table('bases') as unknown as FakeTable<string, unknown>
         const documents = domain.table('documents') as unknown as FakeTable<string, unknown>
         await bases.put('b1', { id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
         await documents.put('partial', { id: 'partial', baseId: 'b1', title: 'mid-embed', sourceType: 'file', rawText: 'full source text', charCount: 15, chunkCount: 0, incomplete: true, createdAt: 100, updatedAt: 100 })
         await documents.put('rawonly', { id: 'rawonly', baseId: 'b1', title: 'text-ok', sourceType: 'file', rawText: 'text but no chunks yet', charCount: 23, chunkCount: 0, incomplete: true, createdAt: 200, updatedAt: 200 })
         await documents.put('pure', { id: 'pure', baseId: 'b1', title: 'placeholder', sourceType: 'file', charCount: 0, chunkCount: 0, createdAt: 300, updatedAt: 300 })
+        const pending = { baseId: 'b1', title: 'unfinished', sourceType: 'file', incomplete: true, charCount: 0, chunkCount: 0, createdAt: 300 }
+        await documents.put('empty', { ...pending, id: 'empty' })
+        await documents.put('bound', { ...pending, id: 'bound', sourcePath: join(dir, 'external.txt') })
         const store = await openStore({ open: async () => domain } as unknown as StorageDomainFacility, {
           chunkStorePath: join(dir, 'chunks.sqlite'),
           legacyJsonPath: join(dir, 'missing.json'),
@@ -501,17 +504,12 @@ describe('ChunkDatabase (per-chunk SQL layout)', () => {
       // for resume (kept, not dropped); the pure placeholder was already
       // removed by openStore's own recovery pass (so a second pass reports
       // zero removed and the same resume list).
-      const domain = fakeDomain()
-      const bases = domain.table('bases') as unknown as FakeTable<string, unknown>
-      const documents = domain.table('documents') as unknown as FakeTable<string, unknown>
-      await bases.put('b1', { id: 'b1', name: 'b1', description: '', createdAt: 1, updatedAt: 1 })
-      await documents.put('partial', { id: 'partial', baseId: 'b1', title: 'mid-embed', sourceType: 'file', rawText: 'full source text', charCount: 15, chunkCount: 0, incomplete: true, createdAt: 100, updatedAt: 100 })
-      await documents.put('rawonly', { id: 'rawonly', baseId: 'b1', title: 'text-ok', sourceType: 'file', rawText: 'text but no chunks yet', charCount: 23, chunkCount: 0, incomplete: true, createdAt: 200, updatedAt: 200 })
-      await documents.put('pure', { id: 'pure', baseId: 'b1', title: 'placeholder', sourceType: 'file', charCount: 0, chunkCount: 0, createdAt: 300, updatedAt: 300 })
       const store = await openStore({ open: async () => domain } as unknown as StorageDomainFacility, {
         chunkStorePath: join(dir, 'chunks.sqlite'),
         legacyJsonPath: join(dir, 'missing.json'),
       })
+      expect(store.getDocument('empty')).toBeUndefined()
+      expect(store.getDocument('bound')?.sourcePath).toBe(join(dir, 'external.txt'))
       // openStore's recovery pass already dropped the pure placeholder.
       expect(store.getDocument('pure')).toBeUndefined()
       const recovery = await store.recoverInterruptedImports(Date.now())

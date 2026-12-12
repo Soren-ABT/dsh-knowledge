@@ -52,6 +52,26 @@ export function hasCompletedEmptyIndex(doc: KnowledgeDocument | DocumentHeader):
     && doc.embeddingError === undefined && doc.errorCode === undefined
 }
 
+// One recovery decision for both stores. The incomplete marker describes
+// intent, not evidence that a source survived. Keep external bindings and
+// staged work for the owner that can actually resume them.
+function interruptedAction(store: Store, doc: KnowledgeDocument | DocumentHeader, chunks: number,
+  startedAt: number): 'resume' | 'keep' | 'remove' {
+  if (doc.sourceType === 'directory' || hasCompletedEmptyIndex(doc)) return 'keep'
+  if (doc.sharePointWithheld && doc.sharePointItemId && !doc.sourceHash) return 'keep'
+  if (doc.errorCode === 'parse_failed' && !(doc.incomplete && store.getStagedHeader(doc.id)?.revision)) return 'keep'
+  const interrupted = resumableGeneration(doc)
+  if (!interrupted && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) return 'keep'
+  const source = doc.rawFilePath !== undefined || ('hasRawText' in doc ? doc.hasRawText : doc.rawText !== undefined)
+  if (interrupted && source) return 'resume'
+  if (chunks > 0) return chunks < doc.chunkCount && source ? 'resume' : 'keep'
+  if ((doc.updatedAt ?? doc.createdAt) >= startedAt) return 'keep'
+  if (source) return 'resume'
+  if (doc.sourcePath || doc.url || doc.sharePointItemId || doc.sharePointDriveId || doc.processing
+    || doc.reindexPrior || doc.errorCode || doc.embeddingError || store.getStagedHeader(doc.id)) return 'keep'
+  return 'remove'
+}
+
 /** True only when a document has a settled, fully usable index.
  *
  * "Unchanged" shortcuts compare a source file with the stored copy, but bytes
@@ -1136,44 +1156,9 @@ class DomainStore implements Store {
       // Only a live base can retain a published generation awaiting metadata.
       const pending = published.get(id)
       if (pending !== undefined && pending.previousCreatedAt === doc.createdAt && pending.document.baseId === doc.baseId) continue
-      if (doc.sourceType === 'directory') continue
-      // A first Graph sync keeps its job under this ID. Only the drive can
-      // refetch its bytes and validate the grant before resuming the job.
-      if (doc.sharePointWithheld && doc.sharePointItemId && !doc.sourceHash) continue
-      // Parsing failed in a completed import. Keep its raw source for an
-      // explicit retry, but never re-run a potentially paid processor at boot.
-      // Older builds kept the terminal code during an explicit retry. Only
-      // resume one if the successful parse was already checkpointed.
-      if (doc.errorCode === 'parse_failed' && !(doc.incomplete && this.getStagedHeader(id)?.revision)) continue
-      // A settled failure (embedding provider down, dimension mismatch,
-      // interrupted recovery) is terminal until the user retries explicitly:
-      // resuming it on every boot would re-run the failing work forever.
-      if (!resumableGeneration(doc) && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
-      // An `incomplete` document holds persisted rawText and (probably) some
-      // embedded batches — a crash mid-ingest. Recovery re-runs the embed:
-      // hash reuse (decision A4) re-embeds only the missing batches, so the
-      // resume is cheap. Distinguish it from a stale metadata count: the
-      // reconciliation pass that runs after this one would otherwise make the
-      // chunk count agree and hide the interrupted document forever.
-      if (resumableGeneration(doc)) {
-        if (doc.hasRawText || doc.rawFilePath !== undefined) resume.push(id)
-        continue
-      }
-      if (hasCompletedEmptyIndex(doc)) continue
-      if (counts.has(id)) {
-        if (counts.get(id)! < doc.chunkCount && (doc.hasRawText || doc.rawFilePath !== undefined)) resume.push(id)
-        continue
-      }
-      // No chunks at all and no incomplete marker: a placeholder whose source
-      // was never persisted (crash before the raw write or before rawText
-      // landed) is unrecoverable; one that already holds rawText or a raw
-      // source file was interrupted mid-import — resume it.
-      if (doc.hasRawText || doc.rawFilePath !== undefined) {
-        if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
-        continue
-      }
-      // A stale placeholder without a source or committed index is unrecoverable.
-      if (removed >= removalCap || (doc.updatedAt ?? doc.createdAt) >= startedAt) continue
+      const action = interruptedAction(this, doc, counts.get(id) ?? 0, startedAt)
+      if (action === 'resume') resume.push(id)
+      if (action !== 'remove' || removed >= removalCap) continue
       await this.chunkDb.deleteChunks(id)
       await this.writeDocumentRowDeletion(id)
       await this.finishDocumentRemovals(id)
@@ -1786,6 +1771,7 @@ class MemoryStore implements Store {
     for (const chunk of this.chunks.values()) counts.set(chunk.docId, (counts.get(chunk.docId) ?? 0) + 1)
     let removed = 0
     const resume: string[] = []
+    const removalCap = Math.max(50, Math.floor(this.documents.size * 0.1))
     for (const [id, doc] of [...this.documents.entries()]) {
       if (!this.getBase(doc.baseId)) {
         await this.deleteChunks(id)
@@ -1793,32 +1779,13 @@ class MemoryStore implements Store {
         removed += 1
         continue
       }
-      if (doc.sourceType === 'directory') continue
-      // A first Graph sync keeps its job under this ID. Only the drive can
-      // refetch its bytes and validate the grant before resuming the job.
-      if (doc.sharePointWithheld && doc.sharePointItemId && !doc.sourceHash) continue
-      // Older builds kept the terminal code during an explicit retry. Only
-      // resume one if the successful parse was already checkpointed.
-      if (doc.errorCode === 'parse_failed' && !(doc.incomplete && this.getStagedHeader(id)?.revision)) continue
-      if (!resumableGeneration(doc) && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
-      if (resumableGeneration(doc)) {
-        if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
-        continue
-      }
-      if (hasCompletedEmptyIndex(doc)) continue
       const count = counts.get(id) ?? 0
-      if (count > 0) {
-        if (count < doc.chunkCount) {
-          this.documents.set(id, { ...doc, chunkCount: count, incomplete: true })
-          if (doc.rawText || doc.rawFilePath) resume.push(id)
-        }
-        continue
+      const action = interruptedAction(this, doc, count, startedAt)
+      if (action === 'resume') resume.push(id)
+      if (count > 0 && count < doc.chunkCount && !resumableGeneration(doc) && action === 'resume') {
+        this.documents.set(id, { ...doc, chunkCount: count, incomplete: true })
       }
-      if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
-        if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
-        continue
-      }
-      if ((doc.updatedAt ?? doc.createdAt) >= startedAt) continue
+      if (action !== 'remove' || removed >= removalCap) continue
       this.documents.delete(id)
       removed += 1
     }

@@ -884,7 +884,8 @@ actual chunk counts.
 | `incomplete: true` with rawText or rawFilePath | Resume. |
 | Chunk count matches actual chunks, or completed empty index | Skip. |
 | No chunks, no incomplete marker, but rawText or rawFilePath exists and row predates startup | Resume. |
-| No chunks, no source, row predates startup | Delete row. |
+| No chunks or stored source, but a linked path, URL, Graph identity, staged work, processing record, prior index marker or failure remains | Keep the row for its owning sync or manual recovery. |
+| Empty placeholder without any of those records that predates startup | Remove within the cleanup limit, even if marked incomplete. |
 | Row created after process start | Leave alone; it is part of the current run. |
 
 After removals, `reconcileChunkCounts` writes the actual chunk count onto any
