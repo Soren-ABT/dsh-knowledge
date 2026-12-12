@@ -28,19 +28,38 @@ function currentTurn(options: GenerateOptions) {
 
 const followUp = /^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct)\s+(?:some\s+)?deep research(?:\s+(?:on|into) (?:this|that|it))?(?:\s+please)?\s*[?!.]*$/i
 
-export function researchQuestion(options: GenerateOptions): string | undefined {
+function researchRequest(options: GenerateOptions) {
   const turn = currentTurn(options)
   if (!turn.length || turn.some(m => m.role === 'assistant' || m.role === 'tool')) return
   const request = textOf(turn[0]!).trim()
   const direct = /^Deep research:\s+([\s\S]+)$/i.exec(request)?.[1]
-  const accepted = /^(yes|yes please|please do|go ahead|sure)[.!, ]*$/i.test(request)
-  if (!accepted && !followUp.test(direct ?? request)) return direct
+  const accepted = /^(?:(?:yes|yeah|yep|sure|ok(?:ay)?)(?:[, ]+(?:please|do it|go ahead|please do))?|please do|go ahead|do it)[.!, ]*$/i.test(request)
+  if (!accepted && !followUp.test(direct ?? request)) return direct ? { question: direct } : undefined
   const previous = currentTurn({ ...options, messages: options.messages.slice(0, -turn.length) })
   if (accepted) {
     const reply = [...previous].reverse().find(m => m.role === 'assistant')
-    if (!reply || !/deep research/i.test(textOf(reply)) || !/research credit/i.test(textOf(reply))) return
+    const offer = reply && textOf(reply).trim().split('\n').at(-1)
+    if (!offer || !/deep research/i.test(offer) || !/research credit/i.test(offer) || !offer.endsWith('?')) return
   }
-  if (previous[0]) return textOf(previous[0]).trim().replace(/^Deep research:\s+/i, '')
+  if (!previous[0]) return
+  const question = textOf(previous[0]).trim().replace(/^Deep research:\s+/i, '')
+  if (!question) return
+  const ids = new Set<string>()
+  let restricted = false
+  for (const message of previous) {
+    if (message.role !== 'assistant') continue
+    for (const block of message.content) {
+      if (block.type !== 'tool-call' || !['knowledge_search', 'knowledge_list_documents', 'knowledge_research'].includes(block.name)) continue
+      if (!previous.some(r => r.role === 'tool' && r.toolCallId === block.id && !r.isError)) continue
+      let args: { baseId?: string; baseIds?: string[] }
+      try { args = JSON.parse(block.arguments) } catch { return }
+      if (!args || typeof args !== 'object' || (args.baseIds !== undefined && !Array.isArray(args.baseIds))) return
+      if (args.baseId !== undefined || args.baseIds !== undefined) restricted = true
+      if (args.baseId) ids.add(args.baseId)
+      for (const id of args.baseIds ?? []) ids.add(id)
+    }
+  }
+  return restricted ? { question, baseIds: [...ids] } : { question }
 }
 
 function textOf(m: GenerateOptions['messages'][number]) {
@@ -99,9 +118,9 @@ export class LocalChatAdapter extends LlmAdapter {
     await this.resolveModel(options.provider, options.model)
     options.signal?.throwIfAborted()
     const turn = currentTurn(options)
-    const question = researchQuestion(options)
-    if (question && options.tools?.some(t => t.name === 'knowledge_research')) {
-      yield* emitCall(0, 'knowledge_research', JSON.stringify({ question }))
+    const research = researchRequest(options)
+    if (research && options.tools?.some(t => t.name === 'knowledge_research')) {
+      yield* emitCall(0, 'knowledge_research', JSON.stringify(research))
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
       return
     }
@@ -113,7 +132,7 @@ export class LocalChatAdapter extends LlmAdapter {
       model: LOCAL_CHAT_ID, stream: true, stream_options: { include_usage: true },
       temperature: options.temperature ?? 0,
       max_tokens: Math.min(options.maxTokens ?? 4096, 8192),
-      chat_template_kwargs: { enable_thinking: options.reasoningEffort !== 'off' },
+      chat_template_kwargs: { enable_thinking: options.reasoningEffort !== 'off' && String(options.purpose) !== 'session-title' },
       messages: toPrompt(options, citations), ...(tools?.length ? { tools } : {}),
     }
     let index = 0

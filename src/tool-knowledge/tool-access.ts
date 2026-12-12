@@ -90,7 +90,7 @@ export function registerToolAccess(ctx: Context): void {
         + 'For explicit deep research or acceptance of your last offer, call knowledge_research once with the actual question from the conversation. '
         + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
         + 'After an ordinary knowledge answer, offer deep research for one research credit unless declined. One completed investigation counts as one credit, with no charge or limit. '
-        + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer. '
+        + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer or claim credits were used. '
         + 'If a gap remains, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
         + 'Selected internal knowledge bases: ' + names + '. '
         + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '

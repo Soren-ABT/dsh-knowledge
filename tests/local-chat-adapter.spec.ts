@@ -48,6 +48,23 @@ describe('LFM3 chat', () => {
     expect(streamed).toBe('Hello')
   })
 
+  it.each(['yeah do it', 'Can you do some deep research?'])('preserves the base and question on %s', async response => {
+    const id = ToolCallId('call')
+    const messages = [question, { role: 'assistant', content: [
+      { type: 'tool-call', name: 'knowledge_search', arguments: '{"baseId":"aster"}', id },
+    ] }, { role: 'tool', toolCallId: id, content: [{ type: 'text', text: link(0) }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Would you like me to do deep research for one research credit?' }] },
+    user(response)]
+    const adapter = new LocalChatAdapter({ async request() { throw new Error('Expected a direct follow-up') } })
+    const assembled = new BlockAssembler()
+    for await (const chunk of adapter.stream({
+      provider: 'knowledge-local', model: 'lfm3-1.7b', messages: messages as GenerateOptions['messages'],
+      tools: [{ name: 'knowledge_research', description: 'Research', parameters: {} }],
+    })) assembled.push(chunk)
+    expect(assembled.blocks()).toMatchObject([{ type: 'tool-call', name: 'knowledge_research',
+      arguments: JSON.stringify({ question: question.content[0].text, baseIds: ['aster'] }) }])
+  })
+
   it('links each of three quoted file names even after direct reads without a search', async () => {
     const answer = files.map((file, i) => `- **${file}** (${i === 1 ? 'docId' : 'id'} \`doc-${i}\`): "fact ${i}"`).join('\n')
     const { payload, streamed } = await run([question, ...read(1, 'knowledge_get_document'),
@@ -67,6 +84,16 @@ describe('LFM3 chat', () => {
     const { streamed } = await run([question, ...read(0, 'knowledge_search'), user(link(0)),
       call, { ...result, isError: true }, ...read(2, 'some_other_tool')], files.join(', '))
     expect(streamed).toBe(files.join(', '))
+  })
+
+  it('turns copied source metadata and nested labels into one canonical link per reference', async () => {
+    const { streamed } = await run([question, ...read(0, 'knowledge_search')], [
+      '[source: Handover.txt [K1], docId=doc-0]',
+      '[Handover.txt [K1]]',
+      '[Handover.txt](baseId=demo; docId=doc-0; chunkId=passage-0)',
+      '[K1] [docId=doc-0]',
+    ].join('\n'))
+    expect(streamed.split('\n')).toEqual(Array(4).fill(link(0)))
   })
 
   it('requires a handle to disambiguate matching filenames', async () => {

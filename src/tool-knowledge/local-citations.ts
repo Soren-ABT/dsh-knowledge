@@ -6,6 +6,7 @@ interface Source {
   href: string
   label: string
   doc: string
+  chunk: string
   research: boolean
 }
 
@@ -43,7 +44,7 @@ export class LocalCitations {
       let index = this.sources.findIndex(item => item.href === href)
       if (index < 0) {
         index = this.sources.length
-        this.sources.push({ href, label, doc: target.documentId, research: false })
+        this.sources.push({ href, label, doc: target.documentId, chunk: target.chunkId, research: false })
       }
       if (kind === 'knowledge_research') this.sources[index]!.research = true
       return `${label} [K${index + 1}]`
@@ -55,7 +56,6 @@ export class LocalCitations {
       ? 'Use the supplied [K1], [K2] style references after supported claims. The interface turns them into links. Omit raw document IDs and URLs.'
       : ''
   }
-
 
   // Resolve a whole source label before emitting Markdown. Bound the delay on
   // long, unbroken paragraphs and keep the ordinary chat stream untouched.
@@ -78,6 +78,18 @@ export class LocalCitations {
   }
 
   private resolve(line: string): string {
+    // The local model may wrap a handle in a copied search label, or
+    // use the source metadata as a Markdown URL. Require exact agreement.
+    line = line.replace(/\[(?:source:\s*)?([^\[\]\n]{1,200}?)\s+(\[K(\d+)\])(?:,\s*docId=([\w-]+))?\]/gi,
+      (full, title, handle, n, id) => {
+        const source = this.sources[Number(n) - 1]
+        return source && title === source.label && (!id || source.doc === id) ? handle : full
+      })
+    line = line.replace(/\[([^\[\]\n]{1,200})\]\((?:baseId=[\w-]+;\s*)?docId=([\w-]+);\s*chunkId=([\w-]+)\)/gi,
+      (full, title, doc, chunk) => {
+        const index = this.sources.findIndex(item => item.doc === doc && item.chunk === chunk && item.label === title)
+        return index < 0 ? full : '[K' + (index + 1) + ']'
+      })
     const explicit = new Set<Source>()
     const handles = /\[K([1-9]\d{0,5})\]/gi
     for (const match of line.matchAll(handles)) {
@@ -106,6 +118,9 @@ export class LocalCitations {
           line = line.replace(' ' + suffix, '')
         }
       }
+    }
+    for (const source of new Set([...inline, ...explicit])) {
+      line = line.replace(' [docId=' + source.doc + ']', '')
     }
     return line.replace(handles, (_, number: string) => {
       const source = this.sources[Number(number) - 1]
