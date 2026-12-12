@@ -1078,6 +1078,42 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it('accounts for exempt Graph writes and repairs missing or corrupt originals without rebuilding chunks', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    const store = storeOf(service)
+    try {
+      const { id: baseId } = await service.createBase({ name: 'drive', config: { ownerId: 'alice' } })
+      await service.renameBase(baseId, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
+      service.setUserControls('alice', { storageLimitBytes: 1 })
+      const ledger = (await service.beginStorageQuota('alice'))!
+      const host = (service as unknown as { sharePointHost(id: string, drive: string): import('../src/knowledge/sharepoint.js').SharePointSyncHost }).sharePointHost(baseId, 'drive')
+      const ingest = (text = 'original') => host.ingest({
+        baseId, driveId: 'drive', itemId: 'A', name: 'manual.txt', relPath: 'manual.txt', bytes: Buffer.from(text),
+        acl: [{ kind: 'user', principal: 'alice', permission: 'read' }],
+      })
+      const { documentId } = await ingest()
+      const usage = async () => (await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes
+      expect(ledger.usedBytes).toBeGreaterThan(1)
+      expect(ledger.usedBytes).toBe(await usage())
+      const chunks = service.listChunks(documentId)
+      for (const mode of ['missing', 'corrupt']) {
+        const path = store.getDocument(documentId)!.rawFilePath!
+        if (mode === 'missing') await store.raw!.delete(path)
+        else await store.raw!.write(baseId, path.slice(baseId.length + 1, -4), '.txt', Buffer.from('bad'))
+        expect((await ingest()).action).toBe('unchanged')
+        expect(decode((await service.getRawFile(documentId))!.bytes)).toBe('original')
+        expect(service.listChunks(documentId)).toEqual(chunks)
+        expect(await store.raw!.read(path)).toBeNull()
+      }
+      await ingest('updated longer document')
+      expect(ledger.usedBytes).toBe(await usage())
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps URL snapshots and chunks together across concurrent refresh, duplicate content, and a write failure', async () => {
     const dir = await tempDir()
     const service = await mount(dir)

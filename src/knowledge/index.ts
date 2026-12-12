@@ -3032,6 +3032,12 @@ export class KnowledgeService extends Service {
     let candidatePath: string | undefined
     let placeholder = false
     try {
+      // A Graph delta may resend an intact item whose local original was
+      // lost. Repair the pointer without touching its chunks or rerunning OCR.
+      const repair = store.raw && existing?.sourceHash === sourceHash && existing.fileName === input.name
+        && existing.mimeType === mimeType && hasCompleteIndex(existing)
+        && await this.savedSourceDigest(existing) !== sourceHash
+      if (repair) candidatePath = await store.raw!.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
       const marker = await this.withProcessingPublication(input.baseId, signal,
         () => input.grantEpoch?.aborted && input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
         this.requireCurrentDrive(input.baseId, input.driveId)
@@ -3041,10 +3047,11 @@ export class KnowledgeService extends Service {
           throw new Error('document_generation_target_missing')
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
-          if (current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
-            await store.putDocument({ ...current, sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
+          if (repair || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
+            await store.putDocument({ ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
               updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
           }
+          if (repair) await this.reconcileExemptStorage(store.getDocument(documentId)!)
           return undefined
         }
         // Revoke access before parsing changed bytes. Keep the old revision
@@ -3058,13 +3065,17 @@ export class KnowledgeService extends Service {
         }
         await store.putDocument(guarded)
         placeholder = current === undefined
+        if (placeholder) await this.reconcileExemptStorage(guarded)
         return guarded
       })
-      if (!marker) return { documentId, action: 'unchanged' }
+      if (!marker) {
+        if (repair && existing?.rawFilePath) await store.raw?.delete(existing.rawFilePath).catch(() => {})
+        return { documentId, action: 'unchanged' }
+      }
       signal.throwIfAborted()
       // A versioned path lets the database pointer change atomically with
       // the ACL and chunks. Never overwrite a file held by an older reader.
-      candidatePath = await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
+      candidatePath ??= await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
       const extracted = await this.extractDocumentText({
         baseId: input.baseId, documentId, fileName: input.name, mimeType, bytes: input.bytes, signal,
       })
@@ -3094,7 +3105,11 @@ export class KnowledgeService extends Service {
     } catch (error) {
       const current = store.getDocument(documentId)
       if (candidatePath && current?.rawFilePath !== candidatePath) await store.raw?.delete(candidatePath).catch(() => {})
-      if (placeholder && current && !current.sourceHash) await store.deleteDocument(documentId)
+      if (placeholder && current && !current.sourceHash) await this.withBaseWriteLock(input.baseId, async () => {
+        if (!store.getDocument(documentId)) return
+        await store.deleteDocument(documentId)
+        await this.reconcileExemptStorage(current, true)
+      })
       if (placeholder) await this.deleteOrphanArtifacts(input.baseId, documentId)
       throw error
     } finally {
@@ -6330,6 +6345,17 @@ export class KnowledgeService extends Service {
     } finally { this.indexing.delete(documentId); this.processingProgress.delete(documentId) }
   }
 
+  private savedSourceDigest(document: KnowledgeDocument): Promise<string | null> {
+    const store = this.requireStore()
+    return this.processingGate.parse(document.baseId, undefined, async attempt => {
+      if (!store.raw) return document.sourceHash ?? null
+      if (!document.rawFilePath) return null
+      if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)
+      const bytes = await store.raw.read(document.rawFilePath, attempt)
+      return bytes ? createHash('sha256').update(bytes).digest('hex') : null
+    })
+  }
+
   /** Returns unchanged only when the live bytes exactly match the stored raw
    * snapshot. A changed source is parsed once up front so an invalid on-disk
    * replacement cannot be silently treated as a successful old-snapshot
@@ -6354,13 +6380,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const [info, storedHash] = await Promise.all([
       prefetched ?? this.importDigest(document.baseId, sourcePath),
-      this.processingGate.parse(document.baseId, undefined, async attempt => {
-        if (!store.raw) return document.sourceHash ?? null
-        if (!document.rawFilePath) return null
-        if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)
-        const bytes = await store.raw.read(document.rawFilePath, attempt)
-        return bytes ? createHash('sha256').update(bytes).digest('hex') : null
-      }),
+      this.savedSourceDigest(document),
     ])
     const moved = document.sourcePath !== sourcePath
     const unchanged = !moved && info.fileSize > 0 && info.sourceHash === storedHash
@@ -9229,7 +9249,29 @@ export class KnowledgeService extends Service {
     })
   }
 
-  private publishGeneration(store: Store, document: KnowledgeDocument, chunks: KnowledgeChunk[],
+  /** An exempt write can change what is left for future quota-bound jobs.
+   * Reconcile only a previously opened ledger. A later first seed reads the
+   * new row directly. Caller holds the base publication lock. */
+  private async reconcileExemptStorage(doc: KnowledgeDocument, removed = false): Promise<void> {
+    if (doc.quotaUserId) return
+    const owner = doc.importedBy || this.requireStore().getBase(doc.baseId)?.config?.ownerId || 'public'
+    const ledger = this.storageQuotaLedgers.get(owner)
+    if (!ledger) return
+    await this.withStorageQuotaLock(ledger, async () => {
+      await this.seedStorageQuotaLedger(ledger, owner)
+      const bytes = removed ? 0 : storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
+      ledger.usedBytes = Math.max(0, ledger.usedBytes + bytes - (ledger.baseline.get(doc.id) ?? 0))
+      if (removed) ledger.baseline.delete(doc.id)
+      else ledger.baseline.set(doc.id, bytes)
+    }).catch(() => {
+      // The generation is already committed. Never unwind it or delete the
+      // published source if a concurrent usage scan failed.
+      ledger.revision++
+      this.ctx.logger.warn('knowledge: storage usage reconciliation deferred')
+    })
+  }
+
+  private async publishGeneration(store: Store, document: KnowledgeDocument, chunks: KnowledgeChunk[],
     options?: Parameters<Store['commitDocumentGeneration']>[2]): Promise<void> {
     const validate = () => {
       options?.validate?.()
@@ -9239,13 +9281,14 @@ export class KnowledgeService extends Service {
       const key = embeddingKey(config, this.runtimeFor(config))
       if (!key || chunks.some(chunk => chunk.embedding && chunk.embeddingModel !== key)) throw new EmbeddingChangedError()
     }
-    return store.commitDocumentGeneration(document, chunks, { ...options, validate }).catch(error => {
+    await store.commitDocumentGeneration(document, chunks, { ...options, validate }).catch(error => {
       // SQLite already committed both the row and the chunks. Complete all
       // normal post-publication bookkeeping, including baseline retirement
       // and any shrink credit, exactly once. Startup can finish the journal.
       if (!(error instanceof DocumentGenerationCommitError)) throw error
       this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
     })
+    await this.reconcileExemptStorage(document)
   }
 
   private async buildChunks(
