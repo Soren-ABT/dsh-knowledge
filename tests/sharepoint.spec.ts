@@ -451,7 +451,8 @@ describe('SharePoint Graph ingestion', () => {
     const old = service.listDocuments(id)[0]!
     expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
     disappeared = true
-    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true,
+      items: [expect.objectContaining({ action: 'deleted', documentId: old.id })] })
     expect(service.listDocuments(id)).toEqual([])
   })
 
@@ -829,7 +830,8 @@ describe('SharePoint Graph vocabulary', () => {
   it('resumes within a page and across pages without committing a partial or failed delta', async () => {
     const seen: string[] = []
     const source = { target: 'drive', driveId: 'drive', deltaToken: 'old' }
-    const item = (id: string) => ({ id, deleted: {} })
+    let reorder = false
+    const item = (id: string) => reorder ? { deleted: {}, transient: 2, id } : { id, deleted: {}, transient: 1 }
     const client = { validateCursor, get: async (path: string) => path === '/next'
       ? { value: [item('4')], deltaLink: 'https://graph.test/end?token=new' }
       : { value: [item('1'), item('2'), item('3')], nextLink: '/next' } } as unknown as GraphClient
@@ -841,6 +843,7 @@ describe('SharePoint Graph vocabulary', () => {
     const run = async () => {
       const first = await syncSharePoint(options)
       expect(first.continuation).toMatchObject({ offset: 2 })
+      reorder = !reorder
       expect(first.deltaCommitted).toBe(false)
       const second = await syncSharePoint({ ...options, source: { ...source, continuation: first.continuation } })
       expect(second.continuation).toMatchObject({ path: '/next', offset: 0 })

@@ -2980,16 +2980,18 @@ export class KnowledgeService extends Service {
           outcome = await run(source)
         }
         if (source.reconciliation && outcome.deltaCommitted) {
-          let removed = 0
+          const removed = []
           for (const doc of documentHeaders(store, baseId)) {
             if (doc.sharePointDriveId !== driveId || doc.sharePointReconciliation === source.reconciliation) continue
             await this.processingGate.wait(baseId, this.shutdown.signal)
             await this.removeSharePointDocument(baseId, doc.id, driveId)
-            removed++
+            removed.push({ path: doc.sharePointPath ?? doc.fileName ?? doc.title, action: 'deleted' as const, documentId: doc.id })
             counts.deleted++
           }
-          if (removed) outcome = { ...outcome, deleted: outcome.deleted + removed, status: 'synced' as const }
+          if (removed.length) outcome = { ...outcome, items: [...outcome.items, ...removed],
+            deleted: outcome.deleted + removed.length, status: 'synced' as const }
         }
+        outcome = { ...outcome, startedAt, finishedAt: Date.now() }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         // Keep the previous cursor: the next sync re-reads the same window.

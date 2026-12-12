@@ -1105,8 +1105,8 @@ The status response contains `configured`, `documentCount`, the stored `source` 
 - The delta cursor advances only after a full pass without item failures.
   A partial pass records a separate continuation. The next sync checks
   subsequent changes, including revocations, before retrying a failed pass.
-- The ceiling is 100 pages or 2,000 delta items per run. Reaching either returns `partial` with `truncated: true` and does not commit the cursor.
-- Each file is capped at 50 MiB.
+- The ceiling is 100 pages or 2,000 delta items per run. If changes remain at either limit, the run returns `partial` with `truncated: true` and keeps the previous cursor. A complete final page can commit at the limit.
+- Files over 50 MiB are skipped and any previous copy is withdrawn. Oversize alone does not block the cursor.
 - Supported extensions are the same as the knowledge parser: `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`, `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub`.
 - A changed item reuses its document id. Identical bytes refresh the permission snapshot. A deleted delta item removes chunks, the raw copy, and the document row.
 - A parse, OCR, or embedding failure is counted per item and the document is not published.

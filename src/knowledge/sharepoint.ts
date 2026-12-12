@@ -51,6 +51,7 @@ export interface GraphDriveItem {
   readonly name?: string
   readonly size?: number
   readonly eTag?: string
+  readonly cTag?: string
   readonly file?: { readonly mimeType?: string }
   readonly folder?: unknown
   readonly deleted?: unknown
@@ -505,7 +506,12 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   let offset = resume?.offset ?? 0
   let prefixHash = resume?.prefixHash
   if (resume) path = resume.path
-  const digest = (items: readonly GraphDriveItem[]) => createHash('sha256').update(JSON.stringify(items)).digest('hex')
+  // Graph may reorder properties or rotate unrelated response annotations
+  // between requests. Compare the ordered events and their stable revisions.
+  const digest = (items: readonly GraphDriveItem[]) => createHash('sha256').update(JSON.stringify(items.map(item => [
+    item.id, item.name, item.parentReference?.path, item.eTag, item.cTag, item.lastModifiedDateTime,
+    item.size, !!item.file, item.file?.mimeType, item.folder !== undefined, item.deleted !== undefined,
+  ]))).digest('hex')
 
   while (path !== undefined && path !== '') {
     if (enumeration.pages >= maxPages || enumeration.items >= maxItems) {

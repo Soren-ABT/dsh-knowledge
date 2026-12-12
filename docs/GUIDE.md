@@ -1236,13 +1236,15 @@ populated base's embedding model is rejected until the base is rebuilt.
 - App-only Graph client credentials; `Sites.Read.All` or `Sites.Selected`.
 - Base target: site URL, OneDrive UPN, personal-site URL, or explicit drive id.
 - Delta sync pages `/root/delta`; 100 pages / 2,000 items / 50 MiB per file
-  ceilings. A run is `partial` if any item fails or a ceiling is hit; the delta
-  cursor is committed only for a complete, failure-free run. A failed/oversized
-  item therefore keeps the cursor and is retried on the next sync.
+  limits. A complete final page can commit exactly at the limit. Remaining
+  pages or unresolved failures leave the run partial. Oversized files are
+  skipped and any older indexed copy is withdrawn. Reduce the file size
+  and update the source to include it in a later sync.
 - Per-item permissions are fetched before ingest and stored on the document.
   Roles map read/write/owner/full to read/write/full; every role grants read.
-  A reader matches a user entry by account id or a group entry by one of their
-  group ids (case-insensitive). An absent/empty snapshot fails closed.
+  The mock directory compares account and group IDs case-insensitively.
+  Samba resolves supported directory grants to SIDs and compares them with
+  the reader's directory SIDs. An empty snapshot grants no access on a restricted base.
 - No live tenant or throttling/backoff is implemented/tested; see
   `docs/sharepoint.md`.
 
@@ -1865,7 +1867,7 @@ summary.
 | "file exceeds 22MB" | Panel client cap (not the server 128 MiB). | Use a smaller file, or a server-side path import; see review. |
 | "source unavailable" | Original deleted; text/URL doc has no original; stale citation id. | Re-import/reindex; search again; open the document in the panel. |
 | Citation opens top of document | Source changed or passage not located. | Check the extracted text and refresh the index if the source changed. |
-| SharePoint sync always partial | One failed/oversized item or page/item ceiling; cursor not committed. | Fix/remove the item; split large files; check Graph permissions; retry. |
+| SharePoint sync always partial | Unresolved item failure or remaining pages after a bounded run. | Fix/remove the item; split large files; check Graph permissions; retry. |
 | AD documents all hidden | No ticket in tool context; `localRoot` wrong; SMB error; shared flag off. | Use the panel; check `localRoot`; run the worker manually; consider `shared` only if public. |
 | AD sign-in 503/403 | Backend init, policy file, Python/Samba, LDAP, group membership. | See §7.10. |
 | A base is absent from chat | Disabled invocation, selection or service visibility. | Check the panel selection and run `knowledge_list_bases` again. |
@@ -1911,16 +1913,17 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/knowledge-toggle` | GET/PUT | read / settings | invocation switch and base scope. |
 | `/groups` | GET/POST/PATCH/DELETE | read / settings | group CRUD. |
 | `/stats` | GET | read (AD: settings) | global stats. |
-| `/bases` | GET/POST | read / settings | list/create. |
-| `/bases/:id` | PATCH/DELETE | settings | update/delete. |
+| `/bases` | GET/POST | read | list visible bases or create a private base. Advanced settings require administrator access. |
+| `/bases/:id` | PATCH/DELETE | read and ownership or settings | rename or delete. Advanced changes require settings. |
 | `/bases/:id/documents` | GET/POST | read / settings | list; add text/file/URL. |
-| `/bases/:id/files-batch` | POST | settings | batch add with conflict strategy. |
+| `/bases/:id/files-batch` | POST | read and ownership or settings | batch add with conflict strategy. |
 | `/bases/:id/import-directory[-tree]`, `/import-path` | POST | sync | path imports. |
 | `/bases/:id/source-path` | POST | settings | repoint a source. |
 | `/bases/:id/directories` | POST | settings | create a directory container. |
 | `/bases/:id/reindex` | POST | settings | background base reindex. |
 | `/bases/:id/restore` | POST | settings | Rebuild into a new base. A `config` override merges over the source config, preserving SMB/Graph ACL coordinates. |
-| `/bases/:id/import-directory/:jobId` | GET/cancel | read/settings | job status/cancel. |
+| `/import-directory/:jobId` | GET | read | job status. |
+| `/import-directory/:jobId/cancel` | POST | sync | cancel an authorized import. |
 | `/bases/:id/sharepoint/status` | GET | read | Graph sync status. |
 | `/bases/:id/sharepoint/sync` | POST | sync + settings/owner | delta sync. |
 | `/documents/:id` | GET/PATCH/DELETE | read/settings | detail/rename/delete. |
@@ -1932,7 +1935,8 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/documents` | DELETE/POST reindex | settings | bulk delete/reindex. |
 | `/search` | POST | read | search. |
 | `/local-models*`, `/local-ocr*`, `/local-ollama*`, `/processors*` | mixed | models | Managed MinerU and cache directory operations require `settings`. |
-| `/import`, `/default-base*` | POST/GET/PUT | settings | base-less import/default. |
+| `/import` | POST | settings | import without selecting a base. |
+| `/default-base` | GET/PUT | read / settings | read or change the default. |
 
 The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 

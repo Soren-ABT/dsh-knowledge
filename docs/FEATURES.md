@@ -1637,15 +1637,19 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 
 ### 6.9 HTTP permission map
 
-`requiredPermission(method, segments)` (`src/knowledge/http.ts:304`):
+The initial route checks come from `requiredPermission` in `src/knowledge/http.ts`. Routes also check access to the requested resource.
 
 | Route group | Permission |
 |---|---|
-| GET `config`, `groups`, `stats`, `indexing-status`, `knowledge-toggle`, `default-base`, `setup-status`, `bases`, `documents`, `import-directory`, `reindex`, `local-model-status`, `notifications`, `imports`, `pipeline` | `read` |
+| GET `config`, `groups`, `stats`, `indexing-status`, `knowledge-toggle`, `default-base`, `setup-status`, `bases`, `documents`, `import-directory`, `reindex`, `local-model-status`, `notifications`, `imports`, `embeddings`, `pipeline` | `read` |
 | POST `search` | `read` |
 | POST `bases` (create) | `read` |
 | POST `bases/:id/files-batch` | `read` |
-| Any `local-models`, `local-ocr`, `local-ollama`, `processors`, `model-suggestions`, `probe-embedding-dimensions` route | `models` |
+| PATCH or DELETE `bases/:id` | `read` and ownership, or `settings`. Owners can rename or delete their private bases. |
+| POST `notifications/:id/read` | `read` for the caller's notices |
+| POST `import-directory/:jobId/cancel` | `sync` |
+| `processors/managed`, `local-models/cache-directory` and `local-models/migrate` | `settings` |
+| Other `local-models`, `local-ocr`, `local-ollama`, `processors`, `model-suggestions`, `probe-embedding-dimensions` route | `models` |
 | Any `ocr` route | `settings` |
 | POST `bases/:id/import-directory`, `import-directory-tree`, `import-path` | `sync` |
 | POST `bases/:id/sharepoint/sync` | `sync` + settings or base owner |

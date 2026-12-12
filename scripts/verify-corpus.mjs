@@ -8,12 +8,12 @@ import { join, resolve, relative, isAbsolute, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const [directory, baseId, explicitDatabase, width = '1024', encoder = process.env.DSH_KNOWLEDGE_EXPECTED_ENCODER] = process.argv.slice(2)
-if (!encoder?.trim()) throw new Error('Supply the expected encoder key after the vector width or set DSH_KNOWLEDGE_EXPECTED_ENCODER')
 const dimensions = Number(width)
 if (!Number.isSafeInteger(dimensions) || dimensions <= 0) throw new Error('Invalid vector width')
 const home = process.env.DSH_HOME?.trim()
-if (!directory || !baseId || (!explicitDatabase && !home)) {
-  console.error('usage: node scripts/verify-corpus.mjs <directory> <baseId> <database> (or set DSH_HOME)')
+if (!directory || !baseId || (!explicitDatabase && !home) || !encoder?.trim()) {
+  console.error('usage: node scripts/verify-corpus.mjs <directory> <baseId> <database> <width> <expected-encoder>')
+  console.error('With DSH_HOME and DSH_KNOWLEDGE_EXPECTED_ENCODER set, omit the last three arguments to use the default database and width 1024.')
   process.exit(2)
 }
 const database = resolve(explicitDatabase || join(home, 'storages', 'knowledge-chunks.sqlite'))
