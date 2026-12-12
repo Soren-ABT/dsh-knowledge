@@ -24,6 +24,8 @@ const sharePointSyncRunSchema = z.object({
   unchanged: z.number().int().gte(0),
   deleted: z.number().int().gte(0),
   failed: z.number().int().gte(0),
+  pendingRetries: z.number().int().gte(0).optional(),
+  pendingRetriesLowerBound: z.boolean().optional(),
   error: z.string().optional(),
 })
 

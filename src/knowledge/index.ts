@@ -3334,6 +3334,8 @@ export class KnowledgeService extends Service {
         unchanged: outcome.unchanged,
         deleted: outcome.deleted,
         failed: outcome.failed,
+        pendingRetries: outcome.pendingRetries,
+        pendingRetriesLowerBound: outcome.pendingRetriesLowerBound,
       }, outcome.deltaCommitted ? outcome.deltaToken : undefined, outcome.continuation, outcome.deltaCommitted ? outcome.deltaLink : undefined)
       const { deltaToken: _cursor, deltaLink: _link, continuation: _paging, ...result } = outcome
       return result

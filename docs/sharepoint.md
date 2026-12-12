@@ -117,8 +117,14 @@ HTTP surface:
 - If a folder change or expired cursor restarts a sync, the report includes
   completed actions from both passes. One item may appear twice, for example
   once when created and again when verified unchanged.
-- Parsing/OCR/embedding failures are reported per item and counted in
-  `failed`. The plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync. Restoring a base also requires access to every source revision, including in local authentication modes. A paused sync waits before publishing an item or saving its cursor and renews a permission check interrupted by the pause.
+- `failed` counts failed items in this run’s report. `pendingRetries` counts
+  unresolved items across the current set of delta pages. A later change
+  can resolve an earlier failure. Even when this run has zero failures,
+  earlier items can keep the sync partial. The plugin saves up to 2,048
+  unresolved IDs. If the list cannot be retained, `pendingRetriesLowerBound`
+  is true. The count then covers known items only and can be zero. Run sync
+  again until `deltaCommitted` is true.
+- When parsing, OCR or embedding fails, the plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync. Restoring a base also requires access to every source revision, including in local authentication modes. A paused sync waits before publishing an item or saving its cursor and renews a permission check interrupted by the pause.
   File bytes, passages and permissions become visible together on success.
 - If a MinerU submission loses its response, check the provider before
   retrying. The plugin blocks automatic resubmission of the same bytes for

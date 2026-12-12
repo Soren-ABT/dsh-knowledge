@@ -80,6 +80,9 @@ export interface SharePointSyncRun {
   readonly unchanged: number
   readonly deleted: number
   readonly failed: number
+  /** Unresolved items in this delta window, including earlier pages. */
+  readonly pendingRetries?: number
+  readonly pendingRetriesLowerBound?: boolean
   readonly error?: string
 }
 
@@ -138,20 +141,13 @@ export interface SharePointSyncItem {
 }
 
 /** Truthful aggregate result for one SharePoint delta sync. */
-export interface SharePointSyncResult {
+export interface SharePointSyncResult extends Omit<SharePointSyncRun, 'status' | 'error'> {
   readonly baseId: string
   readonly status: 'synced' | 'unchanged' | 'partial'
-  readonly created: number
-  readonly updated: number
-  readonly unchanged: number
-  readonly deleted: number
-  readonly failed: number
   /** True when the next delta cursor was persisted (no failures/truncation). */
   readonly deltaCommitted: boolean
   /** True when the per-run page/item ceiling stopped the sync early. */
   readonly truncated: boolean
-  readonly startedAt: number
-  readonly finishedAt: number
   readonly items: readonly SharePointSyncItem[]
 }
 

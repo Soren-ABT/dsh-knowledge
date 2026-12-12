@@ -96,6 +96,7 @@ export type KnowledgeKey =
   | 'sharePointConnection' | 'sharePointConnectionHint' | 'sharePointTenantId' | 'sharePointClientId'
   | 'sharePointClientSecret' | 'sharePointSecretSaved' | 'sharePointBaseUrl' | 'sharePointTokenUrl'
   | 'sharePointSaveScope' | 'sharePointSettingsSaved' | 'syncNow' | 'syncRunning' | 'sharePointNeverSynced'
+  | 'sharePointPending' | 'sharePointReplay'
   | 'sharePointLastSync' | 'sharePointSyncSummary' | 'sharePointSyncFailed' | 'sharePointSyncPartial' | 'sharePointSyncReturned' | 'sharePointSource'
   | 'sharePointStatus'
   | 'newBase'
@@ -755,6 +756,7 @@ export const zh: Record<KnowledgeKey, string> = {
   sharePointSettingsSaved: '已保存全局 Graph 连接设置',
   syncNow: '同步',
   syncRunning: '同步中…',
+  sharePointPending: '待重试 {count} 项', sharePointReplay: '需重新检查变更，待重试总数未知',
   sharePointNeverSynced: '尚未同步',
   sharePointLastSync: '上次同步',
   sharePointSyncSummary: '新增 {created}，更新 {updated}，删除 {deleted}，失败 {failed}',
@@ -1406,6 +1408,7 @@ export const en: Record<KnowledgeKey, string> = {
   sharePointSettingsSaved: 'Global Graph connection settings saved',
   syncNow: 'Sync',
   syncRunning: 'Syncing…',
+  sharePointPending: '{count} pending retry', sharePointReplay: 'Changes need replay. Retry total unknown.',
   sharePointNeverSynced: 'Never synced',
   sharePointLastSync: 'Last sync',
   sharePointSyncSummary: '{created} created, {updated} updated, {deleted} deleted, {failed} failed',

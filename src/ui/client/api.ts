@@ -45,18 +45,8 @@ export interface SmbCoordinates {
   verifyFiles?: boolean
 }
 
-/** Last completed Microsoft Graph delta reconciliation. */
-export interface SharePointSyncRun {
-  startedAt: number
-  finishedAt: number
-  status: 'synced' | 'unchanged' | 'partial' | 'failed'
-  created: number
-  updated: number
-  unchanged: number
-  deleted: number
-  failed: number
-  error?: string
-}
+import type { SharePointSyncResult, SharePointSyncRun } from '../../knowledge/types.js'
+export type { SharePointSyncItem, SharePointSyncResult, SharePointSyncRun } from '../../knowledge/types.js'
 
 /** Microsoft Graph drive identity attached to a SharePoint/OneDrive base. */
 export interface SharePointSource {
@@ -66,29 +56,6 @@ export interface SharePointSource {
   oneDrive?: boolean
   deltaToken?: string
   lastSync?: SharePointSyncRun
-}
-
-export interface SharePointSyncItem {
-  path: string
-  action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'skipped' | 'failed'
-  readonly reason?: string
-  documentId?: string
-  error?: string
-}
-
-export interface SharePointSyncResult {
-  baseId: string
-  status: 'synced' | 'unchanged' | 'partial'
-  created: number
-  updated: number
-  unchanged: number
-  deleted: number
-  failed: number
-  deltaCommitted: boolean
-  truncated: boolean
-  startedAt: number
-  finishedAt: number
-  items: SharePointSyncItem[]
 }
 
 export interface SharePointStatus {

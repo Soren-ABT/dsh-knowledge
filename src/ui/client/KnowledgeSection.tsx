@@ -37,6 +37,7 @@ import type {
   LocalModelStatus,
   SearchHit,
   SearchResult,
+  SharePointSyncRun,
 } from './api.js'
 import { C, PANEL_CSS, avatarColor, formatRelativeTime, formatSize, style } from './theme.js'
 import {
@@ -704,11 +705,7 @@ function KnowledgeWorkspace(props: {
           if ('completed' in result) {
             notify('info', t('sharePointSyncReturned'))
           } else {
-            const summary = t('sharePointSyncSummary')
-              .replace('{created}', String(result.created))
-              .replace('{updated}', String(result.updated))
-              .replace('{deleted}', String(result.deleted))
-              .replace('{failed}', String(result.failed))
+            const summary = graphSummary(result, t)
             const partial = result.status === 'partial' || !result.deltaCommitted || result.failed > 0 || result.truncated
             notify(partial ? 'warning' : 'success', `${t(partial ? 'sharePointSyncPartial' : 'syncNow')}: ${summary}`)
           }
@@ -1874,11 +1871,7 @@ function KnowledgeWorkspace(props: {
                     <span>·</span>
                     <span>{last === undefined ? t('sharePointNeverSynced') : `${t('sharePointLastSync')} ${formatRelativeTime(last.finishedAt, t)}`}</span>
                     {last !== undefined && (
-                      <span>· {t('sharePointSyncSummary')
-                        .replace('{created}', String(last.created))
-                        .replace('{updated}', String(last.updated))
-                        .replace('{deleted}', String(last.deleted))
-                        .replace('{failed}', String(last.failed))}</span>
+                      <span>· {graphSummary(last, t)}</span>
                     )}
                     {last?.status === 'partial' && <span>· {t('sharePointSyncPartial')}</span>}
                     {last?.status === 'failed' && <span style={{ color: C.danger }}>· {last.error ?? t('sharePointSyncFailed')}</span>}
@@ -2592,6 +2585,17 @@ function KnowledgeWorkspace(props: {
       )}
     </div>
   )
+}
+
+function graphSummary(run: SharePointSyncRun, t: Translate): string {
+  const summary = t('sharePointSyncSummary')
+    .replace('{created}', String(run.created))
+    .replace('{updated}', String(run.updated))
+    .replace('{deleted}', String(run.deleted))
+    .replace('{failed}', String(run.failed))
+  if (run.pendingRetriesLowerBound) return summary + ' · ' + t('sharePointReplay')
+  if (!run.pendingRetries) return summary
+  return summary + ' · ' + t('sharePointPending').replace('{count}', String(run.pendingRetries))
 }
 
 function accentSoftText(): string {

@@ -540,15 +540,15 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const unresolved = new Map((resume?.unresolved ?? []).map(entry => [entry.id, entry.file] as const))
   let unknownRetry = resume?.retry === true && resume.unresolved === undefined
   const failedRows = new Map<string, number>()
-  const refreshFailures = () => { counts.failed = unresolved.size + (unknownRetry ? 1 : 0) }
-  refreshFailures()
+  // Keep this run's report separate from retry state carried by a continuation.
+  counts.failed = 0
   const clearItem = (id: string) => {
     unresolved.delete(id)
-    refreshFailures()
     const row = failedRows.get(id)
     if (row !== undefined) {
       report[row] = { path: report[row]!.path, action: 'skipped', reason: 'Superseded by a later change to the same item' }
       failedRows.delete(id)
+      counts.failed = failedRows.size
     }
   }
   const failItem = (item: GraphDriveItem, path: string, error: unknown) => {
@@ -556,8 +556,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     clearItem(item.id)
     if (!item.id || item.id.length > 512 || unresolved.size >= 2048) unknownRetry = true
     else unresolved.set(item.id, file)
-    refreshFailures()
     failedRows.set(item.id, report.length)
+    counts.failed = failedRows.size
     report.push({ path, action: 'failed', error: errorMessage(error) })
   }
   let offset = resume?.offset ?? 0
@@ -757,7 +757,10 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   }
 
   const { created, updated, unchanged, deleted, failed } = counts
-  const retry = failed > 0
+  const retry = unknownRetry || unresolved.size > 0
+  // Current report IDs still count when the continuation reached its limit.
+  const pendingRetries = unknownRetry
+    ? new Set([...unresolved.keys(), ...failedRows.keys()]).size : unresolved.size
   // Delta URLs are opaque. Some valid Graph cursors use an OData expression
   // without a token query parameter. Preserve the exact URL for the next run.
   const validLink = typeof deltaLink === 'string' && /^https?:\/\//i.test(deltaLink) ? client.validateCursor(deltaLink) : undefined
@@ -801,6 +804,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     unchanged,
     deleted,
     failed,
+    pendingRetries,
+    ...(unknownRetry && { pendingRetriesLowerBound: true }),
     deltaCommitted: !retry && !truncated && validLink !== undefined,
     ...(continuation ? { continuation } : {}),
     truncated,

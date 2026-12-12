@@ -1062,6 +1062,34 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)
   })
 
+  it.each([1, 2048])('counts failures on this page separately from %i earlier retries', async earlier => {
+    const deltaLink = 'https://graph.microsoft.com/v1.0/drives/d/root/delta?token=after'
+    const source = { target: 'drive', driveId: 'd', deltaToken: 'before' }
+    const unresolved = Array.from({ length: earlier }, (_, i) => ({ id: 'earlier-' + i, file: true }))
+    const client = {
+      get: async (path: string) => {
+        if (path === '/page-two') return {
+          value: [{ id: 'later', name: 'later.md', file: {}, size: 1, eTag: 'v1', parentReference: { path: '/drive/root:' } }],
+          nextLink: '/page-three',
+        }
+        if (path === '/page-three') return { value: [], deltaLink }
+        throw new Error('Temporary Graph failure')
+      },
+      validateCursor: (url: string) => url,
+      downloadItem: async () => { throw new Error('Temporary Graph failure') },
+    } as unknown as GraphClient
+    const host = { findDocument: async () => undefined, restrict: vi.fn() } as unknown as SharePointSyncHost
+    const options = { baseId: 'base', maxPages: 1, host, client }
+    const continuation = { path: '/page-two', offset: 0, retry: true, directorySids: false, unresolved }
+    const second = await syncSharePoint({ ...options, source: { ...source, continuation } })
+    expect(second).toMatchObject({ failed: 1, pendingRetries: earlier + 1, truncated: true, deltaCommitted: false })
+    expect(second.items.filter(row => row.action === 'failed')).toHaveLength(second.failed)
+    const final = await syncSharePoint({ ...options, source: { ...source, continuation: second.continuation } })
+    expect(final).toMatchObject({ status: 'partial', failed: 0, items: [], deltaCommitted: false, truncated: false })
+    if (earlier === 1) expect(final.pendingRetries).toBe(2)
+    else expect(final.pendingRetriesLowerBound).toBe(true)
+  })
+
   it.each([1, 4])('settles an obsolete update when a later delta page deletes the file (page limit %s)', async maxPages => {
     const cursor = 'https://graph.microsoft.com/v1.0/drives/d/root/delta?token=after'
     const live = { id: 'kept', name: 'kept.md', file: {}, size: 2, eTag: 'v1', parentReference: { path: '/drive/root:' } }
