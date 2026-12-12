@@ -1405,8 +1405,13 @@ The `↗ original` link opens `dsh-knowledge-original`. For a PDF, the tab rende
 the cited page as a PNG and overlays the cited text with normalized amber boxes.
 The page image comes from `GET /knowledge/documents/:id/page-image?page=N&revision=R`
 (`image/png`). The geometry comes from
-`GET /knowledge/documents/:id/citation-view?chunkId=<id>&page=N`, which returns
-`{kind, page, pageCount, width, height, boxes, reason?, imageUrl?, revision?}`. Both routes
+`GET /knowledge/documents/:id/citation-view?chunkId=<id>&hint=N`, which returns
+`{kind, page, pageCount, width, height, boxes, reason?, imageUrl?, revision?}`.
+Both `hint` and `page` count from zero. With a chunk or quote the sidebar
+sends `hint` when it has a page number. Verified source spans take precedence.
+Without a chunk or quote it sends `page` for a specific page. An explicit
+`page` request cannot highlight a passage mapped only to a different page.
+Both routes
 use the same document read-access check as `/documents/:id`. The viewer
 displays boxes only after a successful image load. The panel requests up
 to four images at a time. Choose **Retry page** to keep the reading position

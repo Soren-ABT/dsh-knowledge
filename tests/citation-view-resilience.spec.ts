@@ -381,6 +381,24 @@ describe('citation view resilience', () => {
     } finally { finish(); ocrState.hold = undefined; raw.mockRestore() }
   })
 
+  it('does not reuse page geometry from an older processing revision', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const store = (knowledge as unknown as { store: Store }).store
+    const chunk = knowledge.listChunks(docId)[0]!
+    const text = 'repeated passage in two versions'
+    const read = store.getChunk.bind(store)
+    const legacy = vi.spyOn(store, 'getChunk').mockImplementation((id, vectors) =>
+      id !== chunk.id ? read(id, vectors) : { ...chunk, text, processingRevision: 'old',
+        sourceSpans: [{ blockId: 'body', blockType: 'text', pageIndex: 1, revision: 'old',
+          blockStart: 0, blockEnd: text.length, chunkStart: 0, chunkEnd: text.length }] })
+    pdfState.lines = [text, text]
+    try {
+      const view = await knowledge.getCitationView(docId, chunk.id, undefined, text)
+      expect(view).toMatchObject({ kind: 'no-match', page: 0, boxes: [] })
+      expect(view.reason).toContain('earlier revision')
+    } finally { pdfState.lines = undefined; legacy.mockRestore() }
+  })
+
   it.each([0.4, 0.2])('checks even sole native and OCR matches against the cited region at %s', async y => {
     const { knowledge, docId } = await serviceFixture()
     const chunk = knowledge.listChunks(docId)[0]!

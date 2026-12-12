@@ -8396,7 +8396,11 @@ export class KnowledgeService extends Service {
     const quote = citationQuote(chunkText, exactQuote, quoteHint)
     const explicit = !!quote?.trim()
     const wanted = explicit ? quote!.trim() : chunkText
-    const spans = chunk?.docId === documentId ? chunk.sourceSpans ?? [] : []
+    const currentRevision = document.processing?.revision
+    const staleMapping = chunk?.docId === documentId && (
+      (chunk.processingRevision !== undefined && chunk.processingRevision !== currentRevision)
+      || chunk.sourceSpans?.some(span => span.revision !== currentRevision))
+    const spans = chunk?.docId === documentId && !staleMapping ? chunk.sourceSpans ?? [] : []
     const range = explicit && wanted && chunkText ? locateCitationText(chunkText, chunkText, () => [], wanted) : undefined
     const relevant = range ? spans.filter(span => span.chunkStart < range.end && span.chunkEnd > range.start) : []
     const anchored = explicit ? relevant : spans
@@ -8479,6 +8483,7 @@ export class KnowledgeService extends Service {
           ...(boxes.length ? { source: 'text' as const } : {}),
           imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
       }
+      if (staleMapping) return show(page, first, [], 'The passage belongs to an earlier revision. Search the current document again.')
       if (chunkId !== undefined && (!chunkText || (explicit && !range))) {
         return show(page, first, [], 'The quoted passage could not be verified in the cited chunk.')
       }
