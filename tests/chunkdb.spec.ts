@@ -385,6 +385,8 @@ describe('bounded legacy upgrades', () => {
         for (let n = 0; n < 80; n++) {
           const docId = 'legacy' + String(n).padStart(2, '0')
           const chunks = Array.from({ length: 8 }, (_, k) => ({ id: docId + '-' + k, docId, baseId: 'base', index: k,
+            processingRevision: 'r1', sourceSpans: [{ blockId: 'b', revision: 'r1', blockType: 'text',
+              chunkStart: 0, chunkEnd: 6, blockStart: 0, blockEnd: 6, pageIndex: 4 }],
             text: 'legacy reference ' + n + ' ' + k, embedding: [0, 1], embeddingModel: 'fixture' }))
           add.run(docId, 'base', JSON.stringify(chunks))
         }
@@ -403,7 +405,9 @@ describe('bounded legacy upgrades', () => {
       const upgraded = new ChunkDatabase(path)
       try {
         expect(upgraded.size).toBe(1340)
-        expect(upgraded.getChunk('legacy79-7')?.embedding).toEqual([0, 1])
+        expect(upgraded.getChunk('legacy79-7')).toMatchObject({
+          embedding: [0, 1], processingRevision: 'r1', sourceSpans: [{ revision: 'r1', pageIndex: 4 }],
+        })
         expect(upgraded.vectorProgress('base', ['seed'])).toEqual({ chunks: 700, vectors: 700 })
       } finally { upgraded.close() }
       edit(db => {

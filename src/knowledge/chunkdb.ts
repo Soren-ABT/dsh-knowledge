@@ -24,7 +24,7 @@
 import { WalCheckpoint } from './wal-checkpoint.js'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { closeSync, mkdirSync, openSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -37,6 +37,17 @@ import { validSourceSpan } from './source-spans.js'
 import { normalizeBm25, searchTextOf } from './retrieval.js'
 
 export { searchTextOf } from './retrieval.js'
+
+// Publication, recovery and legacy migration must persist the same evidence.
+const INSERT_CHUNK = 'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+
+function writeChunk(statement: StatementSync, chunk: KnowledgeChunk): void {
+  const text = searchTextOf(chunk)
+  statement.run(chunk.id, chunk.docId, chunk.baseId, chunk.index, chunk.text, text,
+    chunk.heading ?? null, chunk.context ?? null, chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
+    chunk.embeddingModel ?? null, chunk.embedding !== undefined ? hashEmbeddingText(text) : null,
+    chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null)
+}
 
 /** Resolve the chunk database path: explicit config, else `<DSH_HOME>/storages/`. */
 export function resolveChunkStorePath(explicit: string | undefined): string {
@@ -791,9 +802,7 @@ export class ChunkDatabase implements RetrievalLane {
   private migrateFromBundleLayout(): void {
     const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_bundles'")
     if (!legacy.get()) return
-    const insert = this.db.prepare(
-      'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
+    const insert = this.db.prepare(INSERT_CHUNK)
     const current = this.db.prepare('SELECT 1 FROM chunk WHERE doc_id = ? LIMIT 1')
     for (;;) {
       this.db.exec('BEGIN IMMEDIATE')
@@ -811,10 +820,7 @@ export class ChunkDatabase implements RetrievalLane {
             for (const row of entries.iterate(doc_id)) {
               const chunk = JSON.parse(String(row.value)) as KnowledgeChunk
               if (chunk.docId !== doc_id || chunk.baseId !== base_id) throw new Error('Legacy passage does not belong to its document')
-              const searchText = searchTextOf(chunk)
-              insert.run(chunk.id, doc_id, base_id, chunk.index, chunk.text, searchText,
-                chunk.heading ?? null, chunk.context ?? null, chunk.embedding === undefined ? null : encodeEmbedding(chunk.embedding),
-                chunk.embeddingModel ?? null, chunk.embedding === undefined ? null : hashEmbeddingText(searchText))
+              writeChunk(insert, chunk)
             }
           }
           retire.run(doc_id)
@@ -1339,30 +1345,11 @@ export class ChunkDatabase implements RetrievalLane {
     // practice), but an un-scoped delete would silently wipe another base's
     // rows if that invariant ever broke.
     const deleteOld = this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?')
-    const insert = this.db.prepare(
-      'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
+    const insert = this.db.prepare(INSERT_CHUNK)
     this.db.exec('BEGIN IMMEDIATE')
     try {
       deleteOld.run(docId, baseId)
-      for (const chunk of chunks) {
-        const searchText = searchTextOf(chunk)
-        insert.run(
-          chunk.id,
-          chunk.docId,
-          chunk.baseId,
-          chunk.index,
-          chunk.text,
-          searchText,
-          chunk.heading ?? null,
-          chunk.context ?? null,
-          chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-          chunk.embeddingModel ?? null,
-          chunk.embedding !== undefined ? hashEmbeddingText(searchText) : null,
-          chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null,
-          chunk.processingRevision ?? null,
-        )
-      }
+      for (const chunk of chunks) writeChunk(insert, chunk)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -1387,7 +1374,7 @@ export class ChunkDatabase implements RetrievalLane {
   putChunkBatch(chunks: KnowledgeChunk[]): void {
     if (chunks.length === 0) return
     const upsert = this.db.prepare(
-      `INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `${INSERT_CHUNK}
        ON CONFLICT(chunk_id) DO UPDATE SET
          doc_id = excluded.doc_id, base_id = excluded.base_id, idx = excluded.idx,
          text = excluded.text, search_text = excluded.search_text, heading = excluded.heading,
@@ -1397,24 +1384,7 @@ export class ChunkDatabase implements RetrievalLane {
     )
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      for (const chunk of chunks) {
-        const searchText = searchTextOf(chunk)
-        upsert.run(
-          chunk.id,
-          chunk.docId,
-          chunk.baseId,
-          chunk.index,
-          chunk.text,
-          searchText,
-          chunk.heading ?? null,
-          chunk.context ?? null,
-          chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-          chunk.embeddingModel ?? null,
-          chunk.embedding !== undefined ? hashEmbeddingText(searchText) : null,
-          chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null,
-          chunk.processingRevision ?? null,
-        )
-      }
+      for (const chunk of chunks) writeChunk(upsert, chunk)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -1519,13 +1489,8 @@ export class ChunkDatabase implements RetrievalLane {
         this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(replaceId)
       }
       this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?').run(doc.id, doc.baseId)
-      const insert = this.db.prepare(`INSERT INTO chunk
-        (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      for (const chunk of chunks) insert.run(chunk.id, chunk.docId, chunk.baseId, chunk.index, chunk.text, searchTextOf(chunk),
-        chunk.heading ?? null, chunk.context ?? null, chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-        chunk.embeddingModel ?? null, chunk.embedding !== undefined ? hashEmbeddingText(searchTextOf(chunk)) : null,
-        chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null)
+      const insert = this.db.prepare(INSERT_CHUNK)
+      for (const chunk of chunks) writeChunk(insert, chunk)
       this.db.prepare(`INSERT INTO document_generation_commit(doc_id, base_id, previous_created_at, next_document) VALUES (?, ?, ?, ?)
         ON CONFLICT(doc_id) DO UPDATE SET base_id = excluded.base_id, previous_created_at = excluded.previous_created_at, next_document = excluded.next_document`)
         .run(doc.id, doc.baseId, previousCreatedAt, JSON.stringify(doc))
