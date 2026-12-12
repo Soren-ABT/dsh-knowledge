@@ -384,6 +384,7 @@ export class GraphClient {
     if (driveId === '') throw new Error('Enter a SharePoint site URL, OneDrive account, or drive id')
     const drive = await this.get<GraphDrive>(`/drives/${encodeURIComponent(driveId)}?$select=id,driveType,sharePointIds`)
     const resolved = graphId(drive?.id, 'drive')
+    if (resolved !== driveId) throw new Error('Graph returned a different drive ID than requested')
     return {
       target: trimmed,
       siteId: graphId(drive.sharePointIds?.siteId ?? `drive:${resolved}`, 'site'),

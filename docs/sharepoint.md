@@ -60,7 +60,7 @@ Panel → **New base** → **Source type: SharePoint / OneDrive** → paste one 
 - a OneDrive account (UPN), e.g. `alice@contoso.com`;
 - a OneDrive personal-site URL, e.g.
   `https://contoso-my.sharepoint.com/personal/alice_contoso_com`;
-- an explicit Graph drive id (`b!...` or `drive:b!...`).
+- an explicit Graph drive id (`b!...` or `drive:b!...`). The returned ID must match exactly.
 
 The service resolves the site and default drive through Graph before the base
 row is written, then stores `config.sharepoint = { target, siteId, driveId,

@@ -1308,6 +1308,14 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(client.resolveDrive('alice@contoso.com')).rejects.toThrow('invalid site ID')
   })
 
+  it.each(['drive:b!A', 'b!A'])('requires an exact match for explicit drive %s', async target => {
+    const client = new GraphClient({ tenantId: 'test', clientId: 'client', clientSecret: 'fixture' })
+    const get = vi.spyOn(client, 'get').mockResolvedValueOnce({ id: 'b!B' }).mockResolvedValue({ id: 'b!A' })
+    await expect(client.resolveDrive(target)).rejects.toThrow('different drive ID')
+    expect(await client.resolveDrive(target)).toMatchObject({ target, driveId: 'b!A' })
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
   it('resolves site, OneDrive UPN, root-site and drive-id targets', async () => {
     const { server } = startFakeGraph()
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
