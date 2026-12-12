@@ -5,7 +5,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -31,6 +31,22 @@ async function fixture(): Promise<{ home: string; identity: ResumeStoreIdentity;
 }
 
 describe('resume lock reclamation', () => {
+  it('recovers immediately after an interrupted private lease write and leaves no extra links', async () => {
+    const { home, store, lockPath } = await fixture()
+    const directory = join(home, 'storages', 'knowledge-resume')
+    await mkdir(directory, { recursive: true })
+    const interrupted = `${lockPath}.42.${randomUUID()}.tmp`
+    await writeFile(interrupted, '{"token":')
+    const lock = await store.acquireLock()
+    expect(lock).toBeDefined()
+    expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid)
+    expect((await stat(lockPath)).nlink).toBe(1)
+    expect(await store.acquireLock()).toBeUndefined()
+    await lock!.release()
+    expect(await readdir(directory)).toHaveLength(1)
+    expect(existsSync(interrupted)).toBe(true)
+  })
+
   it('reads the start identity from field 22 of /proc/<pid>/stat', async () => {
     if (process.platform !== 'linux') return
     const raw = await readFile(`/proc/${process.pid}/stat`, 'utf8')

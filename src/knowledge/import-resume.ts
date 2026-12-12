@@ -374,9 +374,13 @@ export class DirectoryImportResumeStore {
     const startId = await processStartIdentity(process.pid)
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const token = randomUUID()
+      // Prepare a private inode before claiming the public name. A crash
+      // during the write leaves only a disposable temp, never an unreadable
+      // lease blocking the next process's only recovery pass.
+      const temporary = `${file}.${process.pid}.${token}.tmp`
       let handle: FileHandle | undefined
       try {
-        handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+        handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
         await handle.writeFile(JSON.stringify({
           token,
           pid: process.pid,
@@ -386,23 +390,26 @@ export class DirectoryImportResumeStore {
           store: this.identity,
         }), 'utf8')
         await handle.chmod(0o600)
+        await handle.sync()
+        await handle.close()
+        await link(temporary, file)
       } catch (error) {
-        if (handle !== undefined) {
-          await handle.close().catch(() => undefined)
-          await rm(file, { force: true }).catch(() => undefined)
-        }
         if (!isErrno(error, 'EEXIST')) {
           this.log(`could not acquire the import resume lock: ${error instanceof Error ? error.message : String(error)}`)
           return undefined
         }
         if (attempt >= 2) return undefined
         const snapshot = await this.snapshotLock(file)
-        if (snapshot === undefined) continue // vanished; retry the O_EXCL create
+        if (snapshot === undefined) continue // vanished; retry the exclusive link
         if (!(await this.snapshotIsStale(snapshot))) return undefined
         if (!(await this.reclaimStaleLock(file, snapshot))) return undefined
         continue
+      } finally {
+        if (handle !== undefined) {
+          await handle.close().catch(() => undefined)
+          await unlink(temporary).catch(() => undefined)
+        }
       }
-      await handle.close()
       return {
         release: async () => {
           try {
@@ -491,7 +498,7 @@ export class DirectoryImportResumeStore {
     try {
       await rename(file, tombstone)
     } catch (error) {
-      // Someone else already reclaimed it; the next O_EXCL attempt decides.
+      // Someone else already reclaimed it; the next exclusive link decides.
       return isErrno(error, 'ENOENT')
     }
     let moved: Stats
