@@ -638,7 +638,7 @@ export class KnowledgeService extends Service {
   /** Startup recovery may still be listing records when the first HTTP
    * import starts. Never adopt a live job as a crashed one on this boot. */
   private newJobsDuringRecovery: Set<string> | undefined = new Set()
-  private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController }>()
+  private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
    * list keeps showing the final percentage until the poll observes the
@@ -3667,7 +3667,6 @@ export class KnowledgeService extends Service {
     // in-flight MinerU batch and embedding requests (Cherry's job cancel).
     const taskController = new AbortController()
     this.indexingFailures.delete(docId)
-    this.indexing.set(docId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController })
     // Queue the background parse+ingest. The task re-reads the persisted raw
     // copy instead of holding the payload in memory, so a large batch never
     // accumulates file contents in the queue; only a deployment without a raw
@@ -3675,7 +3674,9 @@ export class KnowledgeService extends Service {
     // failed import KEEPS its row (marked failed with the reason — Cherry
     // shows failed rows in the list, reindexable from the raw copy) instead of
     // vanishing from the list.
-    this.enqueueIngest(baseId, async () => {
+    const queued = async () => {
+      const task = this.indexing.get(docId)
+      if (task?.queued === queued) delete task.queued
       try {
         await this.processingGate.wait(baseId, taskController.signal)
         // Reserve source bytes before reading from disk or joining the parser
@@ -3735,7 +3736,9 @@ export class KnowledgeService extends Service {
         this.processingProgress.delete(docId)
         this.indexing.delete(docId)
       }
-    })
+    }
+    this.indexing.set(docId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController, queued })
+    this.enqueueIngest(baseId, queued)
   }
 
   /** Replacement IDs remain distinct. Neither a bad upload nor a rejected
@@ -7569,13 +7572,28 @@ export class KnowledgeService extends Service {
     })
   }
 
-  cancelProcessing(id: string): { cancelled: boolean } {
-    if (this.requireStore().getDocument(id) === undefined) throw new NotFoundError('document not found')
+  async cancelProcessing(id: string): Promise<{ cancelled: boolean }> {
+    const doc = this.requireStore().getDocument(id)
+    if (!doc) throw new NotFoundError('document not found')
     const parsing = this.processingControllers.get(id)
-    const indexing = this.indexing.get(id)?.controller
+    const task = this.indexing.get(id)
     parsing?.abort(userCancellation)
-    indexing?.abort(userCancellation)
-    return { cancelled: parsing !== undefined || indexing !== undefined }
+    task?.controller?.abort(userCancellation)
+    if (task?.queued) {
+      // A paused worker pool may not claim another task for hours. Detach
+      // synchronously and share the durable write between concurrent callers.
+      if (!task.cancelling) {
+        const queue = this.ingestQueues.get(task.baseId)
+        const index = queue?.pending.indexOf(task.queued) ?? -1
+        if (queue && index >= 0) queue.pending.splice(index, 1)
+        task.cancelling = this.settleCancellation(doc).finally(() => {
+          if (this.indexing.get(id) === task) this.indexing.delete(id)
+        })
+        this.runBackground('cancel queued upload', task.cancelling)
+      }
+      await task.cancelling
+    }
+    return { cancelled: parsing !== undefined || task?.controller !== undefined }
   }
 
   async readDocumentEvidence(id: string, options: { revision?: string; pageIndex?: number; blockId?: string; blockOffset?: number; maxTokens?: number } = {}): Promise<DocumentEvidence> {

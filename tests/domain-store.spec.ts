@@ -1360,7 +1360,7 @@ describe('local-path import source tracking', () => {
         const write = raw.write.bind(raw)
         vi.spyOn(raw, 'write').mockImplementationOnce(async (...args) => {
           const path = await write(...args)
-          service.cancelProcessing(doc.id)
+          await service.cancelProcessing(doc.id)
           return path
         })
       } else {

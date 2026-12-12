@@ -340,6 +340,30 @@ describe('directory import resume', () => {
     expect(service.listDocuments(base.id)).toEqual([])
   })
 
+  it('settles a queued cancellation before acknowledging it even while paused', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const { service } = first
+    const base = await service.createBase({ name: 'queued cancellation' })
+    const internal = service as unknown as { ingestConcurrency(): number
+      ingestQueues: Map<string, { pending: unknown[] }>; store: import('../src/knowledge/store.js').Store }
+    // Simulate all slots occupied without depending on parser timing.
+    vi.spyOn(internal, 'ingestConcurrency').mockReturnValue(0)
+    const { id } = await service.addFileDocument({ baseId: base.id, fileName: 'queued.md',
+      contentBase64: Buffer.from('cancel before processing').toString('base64') })
+    await service.pauseAllProcessing()
+    expect(internal.ingestQueues.get(base.id)?.pending).toHaveLength(1)
+    expect(await Promise.all([service.cancelProcessing(id), service.cancelProcessing(id)]))
+      .toEqual([{ cancelled: true }, { cancelled: true }])
+    expect(internal.ingestQueues.get(base.id)?.pending).toHaveLength(0)
+    expect(internal.store.getDocument(id)).toMatchObject({ incomplete: false, errorCode: 'interrupted' })
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitForBootResumePass()
+    expect(second.service.listChunks(id)).toHaveLength(0)
+    expect((second.service as unknown as typeof internal).store.getDocument(id)?.errorCode).toBe('interrupted')
+  })
+
   it('drains paused uploads during shutdown without turning them into settled parser failures', async () => {
     const first = await mountService({ importConcurrency: 1 })
     await waitForBootResumePass()
@@ -590,7 +614,7 @@ describe('directory import resume', () => {
       id = doc.id
       expect(chunks.length).toBeGreaterThan(1)
       await store.stageDocumentGeneration(doc, chunks.slice(0, 1))
-      expect(first.service.cancelProcessing(id)).toEqual({ cancelled: true })
+      expect(await first.service.cancelProcessing(id)).toEqual({ cancelled: true })
       await commit(doc, chunks, options)
     })
     if (kind === 'file') {

@@ -617,7 +617,10 @@ restart releases any workers it already opened.
 - Cancelling a directory import or reindex job sets a flag. The worker loop
   checks it before claiming the next unit; in-flight files finish and commit.
 - `POST /documents/:id/cancel` aborts the parse controller and the indexing
-  controller. It returns whether any controller existed.
+  controller. For queued uploads it removes the pending task and saves the
+  cancellation before responding, even during a pause. For active work the
+  response acknowledges the abort request. The result reports whether a
+  controller existed.
 - Deleting a document aborts its indexing and processing, removes it from the
   scheduler, then deletes raw bytes, chunks, artifacts, and the row.
 - URL refresh tasks share the indexing controller, so deleting the document
