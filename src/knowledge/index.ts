@@ -5432,7 +5432,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     const source = store.getDocument(sourceId)
-    if (source?.baseId !== baseId) throw new NotFoundError(`source document not found: ${sourceId}`)
+    if (source?.baseId !== baseId) throw new NotFoundError('The requested source does not belong to this base.')
     if (source.parentDirectoryId !== undefined) throw new InvalidRequestError('source path can only be changed for a top-level source')
     if (source.sourceType !== 'file' && source.sourceType !== 'directory') {
       throw new InvalidRequestError('source path can only be changed for a file or directory source')
