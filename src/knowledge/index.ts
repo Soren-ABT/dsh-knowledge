@@ -3079,7 +3079,7 @@ export class KnowledgeService extends Service {
         const initial = !source.deltaLink && !source.deltaToken
         if (unusableCursor || (initial && (!source.reconciliation || !continuing))
           || (source.reconciliation && !continuing)
-          || (this.authService.usesDirectorySids && !source.directorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
+          || ((source.directorySids ?? false) !== this.authService.usesDirectorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
           source = await resetEnumeration()
         }
         // Consume a saved full-scan slice before publishing any of its rows.
