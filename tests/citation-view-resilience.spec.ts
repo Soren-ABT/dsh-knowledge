@@ -25,6 +25,7 @@ vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-pdf.js')>()
   return {
     ...actual,
+    pdfPageCount: async () => pdfState.lines?.length ?? pdfState.pages,
     readPdfPagesText: async (_bytes: Uint8Array, pages: readonly number[]) => {
       if (pdfState.fail) throw new Error('internal mupdf batch failure')
       if (pdfState.lines) return pages.map(i => ({ width: 100, height: 100, pageCount: pdfState.lines!.length,
@@ -187,7 +188,8 @@ describe('citation view resilience', () => {
     const quote = 'the exact amount'
     pdfState.lines = [quote + ' remains disputed', quote + ' was paid on June 18']
     try {
-      for (const hint of [undefined, 0, 1]) {
+      await expect(knowledge.getCitationView(docId, undefined, 99, quote)).rejects.toThrow(/outside this PDF/)
+      for (const hint of [undefined, 0, 1, 99]) {
         expect(await knowledge.getCitationView(docId, undefined, undefined, quote, undefined, hint))
           .toMatchObject({ kind: 'no-match', boxes: [] })
       }

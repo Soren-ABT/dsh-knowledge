@@ -7874,12 +7874,16 @@ export class KnowledgeService extends Service {
         }
         return results
       }
-      const requested = pageIndex !== undefined || validPageIndex(initialPage, raw.pageCount) ? initialPage : 0
+      if (pageIndex !== undefined && !validPageIndex(pageIndex, raw.pageCount)) {
+        throw new NotFoundError('The requested page is outside this PDF.')
+      }
+      const requested = validPageIndex(initialPage, raw.pageCount) ? initialPage : 0
       const first = (await loadMany([requested]))[0]
       if (first === undefined) {
         return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
       }
-      const page = Math.max(0, Math.min(first.pageCount - 1, requested))
+      if (!validPageIndex(requested, first.pageCount)) throw new NotFoundError('The requested page is outside this PDF.')
+      const page = requested
       const show = (index: number, text: PdfPageText, boxes: readonly CitationRect[], reason?: string) => {
         this.assertCitationRevision(documentId, revision)
         return { kind: boxes.length ? 'pdf' as const : 'no-match' as const, page: index,
@@ -7889,6 +7893,9 @@ export class KnowledgeService extends Service {
       }
       if (chunkId !== undefined && (!chunkText || (explicit && !range))) {
         return show(page, first, [], 'The quoted passage could not be verified in the cited chunk.')
+      }
+      if (spanPage !== undefined && !validPageIndex(spanPage, raw.pageCount) && pageIndex === undefined) {
+        return show(page, first, [], 'The stored citation points outside this PDF.')
       }
       if (pageIndex !== undefined && spanPage !== undefined && !anchored.some(span => span.pageIndex === pageIndex)) {
         return show(page, first, [], 'The cited passage belongs to a different page.')
