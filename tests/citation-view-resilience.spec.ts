@@ -289,6 +289,26 @@ describe('citation view resilience', () => {
     } finally { finish(); ocrState.hold = undefined; raw.mockRestore() }
   })
 
+  it.each([0.4, 0.2])('checks even sole native and OCR matches against the cited region at %s', async y => {
+    const { knowledge, docId } = await serviceFixture()
+    const chunk = knowledge.listChunks(docId)[0]!
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const text = 'exact passage evidence'
+    await store.putChunkBatch([{ ...chunk, text, sourceSpans: [{ blockId: 'body', blockType: 'text', pageIndex: 0,
+      revision: chunk.processingRevision ?? 'test', blockStart: 0, blockEnd: text.length, chunkStart: 0, chunkEnd: text.length,
+      bbox: { coordinateSpace: 'normalized', x0: 0, y0: 0.35, x1: 1, y1: 0.6 } }] }])
+    pdfState.lines = [text]
+    ocrState.page = { width: 100, height: 100, words: text.split(' ').map((word, i) =>
+      ({ text: word, line: 1, x: 0.1 + 0.2 * i, y, w: 0.15, h: 0.05 })) }
+    try {
+      const view = await knowledge.getCitationView(docId, chunk.id, undefined, text)
+      if (y === 0.4) {
+        expect(view.source).toBe('ocr')
+        expect(view.boxes.length).toBeGreaterThan(0)
+      } else expect(view.boxes).toEqual([])
+    } finally { pdfState.lines = undefined; ocrState.page = undefined }
+  })
+
   it('locates a scanned quote on a page with an unrelated native footer', async () => {
     pdfState.footer = true
     const { knowledge, docId } = await serviceFixture()

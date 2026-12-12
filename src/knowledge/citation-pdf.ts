@@ -118,13 +118,16 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
       for (let i = lo; i < lines.length && lines[i]!.start < range.end; i++) if (lines[i]!.rect) boxes.push(lines[i]!.rect!)
       return boxes
     }
-    const pick = matches.length > 128 ? undefined : chooseOccurrence(pageText, normalized(evidence.context ?? ''), matches.map(m => ({
-      ...m, inside: !!evidence.regions?.length && boxesAt(m).some(box => inRegion(box, evidence.regions)),
-    })))
+    // A native header or footer can repeat a quote in a scanned body.
+    // Leave OCR eligible when no native occurrence is in the cited block.
+    const eligible = evidence.regions?.length && matches.length <= 128
+      ? matches.filter(m => boxesAt(m).some(box => inRegion(box, evidence.regions))) : matches
+    if (!eligible.length) return { kind: 'no-match', boxes: [], reason: 'No native match in the cited region.' }
+    const pick = eligible.length > 128 ? undefined : chooseOccurrence(pageText, normalized(evidence.context ?? ''), eligible)
     if (pick === undefined) return { kind: 'no-match', boxes: [], ambiguous: true, reason: 'The passage occurs more than once here. Its exact location could not be verified.' }
-    const boxes = boxesAt(matches[pick]!)
+    const boxes = boxesAt(eligible[pick]!)
     if (boxes.length) {
-      const { start, end } = matches[pick]!
+      const { start, end } = eligible[pick]!
       return { kind: 'match', boxes, ...(evidence.rankPages ? {
         rank: (end - start) * 512 + occurrenceContextScore(pageText, normalized(evidence.context ?? ''), start, end),
       } : {}) }

@@ -1,18 +1,15 @@
 import type { SourceBox } from './processing-types.js'
 
 export interface CitationEvidence { explicit?: boolean; rankPages?: boolean; context?: string; regions?: readonly SourceBox[] }
-export interface Occurrence { start: number; end: number; inside?: boolean }
+export interface Occurrence { start: number; end: number }
 
 /** Coordinates refer to the caller's normalized page and context. A repeated
  * phrase needs a unique region or a unique match to the surrounding words. */
 export function chooseOccurrence(page: string, context: string, options: readonly Occurrence[]): number | undefined {
   if (options.length === 0) return undefined
   if (options.length === 1) return 0
-  const inside = options.some(option => option.inside)
-  const eligible = options.flatMap((option, index) => !inside || option.inside ? [index] : [])
-  if (eligible.length === 1) return eligible[0]
   let best = -1, score = 0, tie = false
-  for (const index of eligible) {
+  for (let index = 0; index < options.length; index++) {
     const { start, end } = options[index]!
     const evidence = occurrenceContextScore(page, context, start, end)
     if (evidence > score) { score = evidence; best = index; tie = false }

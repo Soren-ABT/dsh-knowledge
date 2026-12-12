@@ -263,7 +263,7 @@ function longestRun(wanted: readonly string[], boxes: readonly TokenBox[], selec
     if (matched > length) { length = matched; starts.length = 0 }
     if (matched === length && starts.length <= 128) starts.push(i - matched + 1)
   }
-  const start = starts.length === 1 ? starts[0] : starts.length > 128 || !starts.length ? undefined : select(starts, length)
+  const start = starts.length > 128 || !starts.length ? undefined : select(starts, length)
   return { start: start ?? -1, length, ambiguous: starts.length > 1 && start === undefined }
 }
 
@@ -338,6 +338,10 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
   const separator = characterMode ? '' : ' '
   let pageText: string | undefined, starts: number[] = [], context = ''
   const select = (indices: number[], length: number) => {
+    if (evidence.regions?.length) {
+      indices = indices.filter(i => boxes.slice(i, i + length).some(b => inRegion(b.rect, evidence.regions)))
+    }
+    if (indices.length < 2) return indices[0]
     if (pageText === undefined) {
       let at = 0
       starts = boxes.map(box => { const start = at; at += box.token.length + separator.length; return start })
@@ -346,8 +350,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     }
     const candidates = indices.map(index => {
       const last = index + length - 1
-      return { start: starts[index]!, end: starts[last]! + boxes[last]!.token.length,
-        inside: !!evidence.regions?.length && boxes.slice(index, last + 1).some(b => inRegion(b.rect, evidence.regions)) }
+      return { start: starts[index]!, end: starts[last]! + boxes[last]!.token.length }
     })
     const pos = chooseOccurrence(pageText, context, candidates)
     return pos === undefined ? undefined : indices[pos]
