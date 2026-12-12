@@ -792,7 +792,9 @@ export class KnowledgeService extends Service {
   }
 
   private binding?: EmbeddingRuntime
-  private cpuFallbackSettings?: string
+  // The expected encoder survives failed stops and retries. No identity
+  // means the paused service was already on its CPU fallback.
+  private pausedAcceleration?: { identity?: string }
   private readonly encoderClaims = new Map<string, { width: number; users: number }>()
 
   private readonly cpuBindings = new Map<string, EmbeddingRuntime>()
@@ -924,7 +926,10 @@ export class KnowledgeService extends Service {
   /** A failed shutdown blocks admission, but must remain retryable. */
   pauseAllProcessing() {
     return this.processingGate.change(async () => {
-      if (!this.processingGate.paused) this.processingGate.pause()
+      if (!this.processingGate.paused) {
+        this.pausedAcceleration = { identity: this.binding?.identity }
+        this.processingGate.pause()
+      }
       const disposedEmbedder = this.processingPhase === 'released' ? false : await this.releaseProcessing()
       this.ctx.logger.info('knowledge: processing paused and inference workers released')
       return { paused: true, disposedEmbedder }
@@ -952,6 +957,7 @@ export class KnowledgeService extends Service {
           if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.attemptStartedAt ?? job.startedAt, since))
         }
         this.processingPhase = 'running'
+        this.pausedAcceleration = undefined
         this.processingGate.resume()
         this.ctx.logger.info('knowledge: processing resumed')
       }
@@ -1047,13 +1053,13 @@ export class KnowledgeService extends Service {
 
   private async configureLocalEmbedding(): Promise<void> {
     const config = this.getConfig()
-    const prepared = await this.prepareAcceleration(config).catch(error => {
-      // An unresolved inventory already accepted at boot must not trap
-      // unrelated jobs behind a pause. A previously bound pool must restart.
-      if (this.binding || this.cpuFallbackSettings !== runtimeSettings(config)) throw error
-      this.ctx.logger.warn('knowledge: accelerator inventory still unavailable, resuming with the existing CPU fallback')
-      return undefined
-    })
+    const expected = this.pausedAcceleration
+    // Do not switch from CPU to a newly installed accelerator underneath
+    // a paused batch, or clear a binding when its managed files vanish.
+    const prepared = expected && !expected.identity ? undefined : await this.prepareAcceleration(config)
+    if (expected && expected.identity !== prepared?.identity.identity) {
+      throw new ConflictError('The paused embedding encoder is missing or changed. Restore the original model, tokenizer and interpreter before resuming.')
+    }
     await this.bindAcceleration(prepared)
   }
 
@@ -1119,7 +1125,6 @@ export class KnowledgeService extends Service {
       this.binding = undefined
       return
     }
-    this.cpuFallbackSettings = undefined
     const { embedder, identity, multi, lanes, device } = prepared
     if (identity.legacyIdentity && this.store) {
       const prefix = `local:${DEFAULT_LOCAL_MODEL}@`
@@ -1311,7 +1316,6 @@ export class KnowledgeService extends Service {
     this.applyModelSettings(resolved)
     if (store) {
       try { await this.configureLocalEmbedding() } catch (error) {
-        if (!this.binding) this.cpuFallbackSettings = runtimeSettings(resolved)
         this.ctx.logger.warn(`knowledge: accelerator inventory unavailable, local CPU fallback enabled: ${error instanceof Error ? error.message : String(error)}`)
       }
       // Status and retrieval both use persisted CPU fingerprints immediately
@@ -2402,7 +2406,12 @@ export class KnowledgeService extends Service {
     try {
       await this.saveWithBackfill(backfill, () => store.setConfigOverrides(overrides), async () => {
         this.applyModelSettings(this.getConfig())
-        if (changing && !this.processingGate.paused) await this.bindAcceleration(prepared)
+        if (changing) {
+          // A deliberate change has already passed the active-job and
+          // published-vector checks. Keep that exact choice until resume.
+          if (this.processingGate.paused) this.pausedAcceleration = { identity: prepared?.identity.identity }
+          else await this.bindAcceleration(prepared)
+        }
       })
       return this.getConfig()
     } finally { releaseOcr?.() }

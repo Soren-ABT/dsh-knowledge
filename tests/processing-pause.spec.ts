@@ -9,7 +9,7 @@ import { cpuCache } from './helpers/cpu-cache.js'
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -807,14 +807,19 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
-  it('abandons a multi-batch generation if local weights changed while paused', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'kb-pinned-'))
-    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  it('keeps a multi-batch generation paused until its original accelerator is restored', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kb-pinned-'))
+    vi.stubEnv('DSH_HOME', home)
+    cleanups.push(() => rm(home, { recursive: true, force: true }))
+    const dir = join(home, 'storages', 'knowledge-igpu', 'model')
+    const python = join(home, 'worker')
+    await mkdir(dir, { recursive: true })
+    await writeFile(python, 'fixture')
     await writeFile(join(dir, 'openvino_model.xml'), '<net/>')
     for (const file of ['config.json', 'tokenizer_config.json', 'tokenizer.json']) await writeFile(join(dir, file), '{ "fixture": true }')
     await writeFile(join(dir, 'openvino_model.bin'), 'first')
     const service = await mountService({ embeddingProvider: 'local', localEmbeddingDevice: 'auto',
-      localEmbeddingLanes: 'cpu:1', ovModelDir: dir, ovPython: process.execPath, embeddingBatchSize: 2, chunkSize: 128 })
+      localEmbeddingLanes: 'cpu:1', ovModelDir: '', ovPython: python, embeddingBatchSize: 2, chunkSize: 128 })
     const base = await service.createBase({ name: 'same-width' })
     const started = latch()
     const target = service as unknown as { embedTextsOnce(config: unknown, texts: string[], signal: AbortSignal): Promise<number[][]> }
@@ -828,16 +833,25 @@ describe('processing pause (service)', () => {
     })
     const pending = service.addTextDocument({ baseId: base.id, title: 'pinned',
       content: Array.from({ length: 90 }, (_, i) => 'Distinct paragraph ' + i + ' testing local embeddings.').join('\n\n') })
-    const rejected = expect(pending).rejects.toThrow(/embedding files changed/i)
     await started.promise
     await service.pauseAllProcessing()
     const dispatchedBeforeResume = calls
     expect(dispatchedBeforeResume).toBeGreaterThanOrEqual(2)
-    await writeFile(join(dir, 'openvino_model.bin'), 'other')
+    const weights = join(dir, 'openvino_model.bin')
+    for (const change of [() => rm(weights), () => writeFile(weights, 'other'), async () => {
+      await writeFile(weights, 'first')
+      await rm(python)
+    }]) {
+      await change()
+      await expect(service.resumeAllProcessing()).rejects.toThrow(/paused embedding encoder/)
+      expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'released', embedding: { workers: false } })
+      expect(calls).toBe(dispatchedBeforeResume)
+      expect(service.stats(base.id).chunkCount).toBe(0)
+    }
+    await writeFile(python, 'fixture')
     await service.resumeAllProcessing()
-    await rejected
-    expect(calls).toBe(dispatchedBeforeResume)
-    expect(service.stats(base.id).chunkCount).toBe(0)
+    expect((await pending).chunkCount).toBeGreaterThan(2)
+    expect(calls).toBeGreaterThan(dispatchedBeforeResume)
   })
 
   it.each([true, false])('retains overlapping turns before a pool binds and releases each on idle (paused=%s)', async paused => {
@@ -932,9 +946,11 @@ describe('processing pause (service)', () => {
     expect(binding.unchanged()).toBe(false)
     await service.pauseAllProcessing()
     expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'paused' })
+    await expect(service.resumeAllProcessing()).rejects.toThrow(/paused embedding encoder/)
+    await writeFile(join(dir, 'openvino_model.bin'), 'a')
     await service.resumeAllProcessing()
     const weights = owner.runtimeFor(service.getConfig())!
-    expect(weights.identity).not.toEqual(binding.identity)
+    expect(weights.identity).toEqual(binding.identity)
     await writeFile(join(dir, 'tokenizer.json'), '{}')
     expect(weights.unchanged()).toBe(false)
     await service.setConfig({ localEmbeddingLanes: 'cpu:2' })
