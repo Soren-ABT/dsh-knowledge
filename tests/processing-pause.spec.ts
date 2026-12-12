@@ -710,10 +710,10 @@ describe('processing pause (service)', () => {
     expect(service.stats(base.id).chunkCount).toBe(0)
   })
 
-  it('releases repeated requests on one idle event per agent', async () => {
+  it.each([true, false])('retains overlapping turns before a pool binds and releases each on idle (paused=%s)', async paused => {
     const service = await mountService()
-    await service.pauseAllProcessing()
-    service.beginInteractiveEmbedding('a')
+    if (paused) await service.pauseAllProcessing()
+    expect(service.beginInteractiveEmbedding('a')).toEqual({ paused })
     service.beginInteractiveEmbedding('a')
     service.beginInteractiveEmbedding('b')
     service.endInteractiveEmbedding('a')

@@ -1022,10 +1022,10 @@ export class KnowledgeService extends Service {
   private readonly activeInteractiveAgents = new Set<string>()
 
   beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
-    if (!(this.localEmbedder instanceof MultiLaneEmbedder) && !this.processingGate.paused) return { paused: false }
+    // Remember turns already in progress when a pool binds or is replaced.
     if (!this.activeInteractiveAgents.size && this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.preemptForInteractive()
     this.activeInteractiveAgents.add(agentId)
-    return { paused: true }
+    return { paused: this.processingGate.paused || this.localEmbedder instanceof MultiLaneEmbedder }
   }
 
   endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
