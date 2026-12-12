@@ -274,7 +274,7 @@ only for preview and asset serving.
 | Panel files per selection | 20 | `dialogs.tsx` |
 | URL document | 8 MiB, 30 s total, 5 redirects | `url-document.ts` |
 | SharePoint file | 50 MiB | `sharepoint.ts` |
-| Directory scans | 60,000 files, depth 8 | Applied to flat scans, path estimates and tree sync |
+| Directory scans | 60,000 files, depth 8 | Flat discovery and estimates count supported files. Tree sync counts new and changed files. |
 | Legacy OCR raster path | 100 pages, 200 images, 64 MiB page raster target, 512 MiB total raster, 32 megapixels per image | `ocr.ts`; these checks belong to the legacy embedded-raster helpers and are not applied to the Ovis request |
 | OCR request | 15 minutes | `ovis.ts` per-request timer |
 | Provider JSON body | 8 MiB | `response-body.ts` for OpenAI/Ollama embeddings and image captions |
@@ -378,7 +378,7 @@ Flat directory job (`importDirectory` via `POST /bases/:id/import-directory`):
 - Processes files with `importConcurrency` workers (default 2, clamp 1 to 8).
 - Cancelling stops new files. Running files can finish unless processing
   is paused. See [Cancellation](#210-cancellation) for details.
-- Skips a complete tracked file after verifying its source digest against the stored original. A changed or incomplete document goes through indexing again.
+- Skips a complete tracked file after verifying its source digest against the stored original. A changed or incomplete document goes through indexing again. If another job is still indexing a tracked file during recovery, the scan reports a partial result and retains the saved job for retry.
 - Counts a duplicate-content error as skipped rather than failed.
 - Records per-file errors in file order, up to the 50 shown in the pipeline
   snapshot.

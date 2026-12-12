@@ -256,8 +256,8 @@ Key ingestion properties:
 - File uploads can run five at once per base. Directory imports and
   background reindexes allow one to eight documents per job. All bases
   share the global parser limit.
-- Server scans support eight directory levels and up to 60,000 files per
-  pass. A flat scan reports `partial` and a limit error if it omits content.
+- Server scans support eight directory levels. Flat discovery and path
+  estimates count up to 60,000 supported files per pass. A flat scan reports `partial` and a limit error if it omits content.
   Tree sync counts only changed or added files. Browser uploads use a separate
   per-file path.
 
