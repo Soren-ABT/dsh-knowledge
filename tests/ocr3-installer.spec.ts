@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { lstat, mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -173,6 +173,19 @@ describe('managed OvisOCR3 installer state machine', () => {
     expect(finished.state).toBe('error')
     expect(finished.message).toMatch(/not owned by this plugin/)
     expect(await readdir(root)).toContain('important.txt')
+  })
+
+  it('leaves an unrelated old staging folder in an unmarked destination intact', async () => {
+    const { root } = await fixture()
+    const staging = join(root, '.staging-backup')
+    await mkdir(staging, { recursive: true })
+    await writeFile(join(staging, 'keep.txt'), 'original')
+    await utimes(staging, new Date(0), new Date(0))
+    const installer = new Ocr3Installer({ root: () => root, deps: fakeDeps(manifestFixture(), []) })
+    installer.install()
+    expect(await settled(installer)).toMatchObject({ state: 'error', message: expect.stringMatching(/not owned/) })
+    expect(await readdir(root)).toEqual(['.staging-backup'])
+    expect(await readdir(staging)).toEqual(['keep.txt'])
   })
 
   it('links a hash-verified local model cache instead of downloading it again', async () => {

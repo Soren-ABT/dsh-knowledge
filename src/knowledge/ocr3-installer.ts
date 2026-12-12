@@ -17,7 +17,7 @@
 
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   assertManagedOcr3Root,
@@ -278,6 +278,7 @@ export class Ocr3Installer {
     const stagingPackage = join(stagingRelease, 'package')
     let releaseLock: (() => void) | undefined
     let resume: (() => void) | undefined
+    let ownsStaging = false
     let committed = false
     try {
       await mkdir(dirname(root), { recursive: true, mode: 0o700 })
@@ -288,21 +289,22 @@ export class Ocr3Installer {
       // the whole root, so only a fresh directory or one carrying our marker is
       // installable.
       const entries = await readdir(root)
-      if (!entries.includes(basename(paths.marker))) {
-        const foreign = entries.filter(name => name !== '.install.lock' && !name.startsWith('.staging-'))
-        if (foreign.length > 0) {
-          throw new OcrInstallError(
-            'foreign_root',
-            'The configured OCR install directory is not empty and is not owned by this plugin; refusing to write into it.',
-            409,
-          )
-        }
+      const managed = entries.includes(basename(paths.marker))
+      if (entries.length && (!managed || !(await lstat(paths.marker)).isFile())) {
+        throw new OcrInstallError(
+          'foreign_root',
+          'The configured OCR install directory is not empty and is not owned by this plugin. Choose an empty directory.',
+          409,
+        )
       }
       await this.ensureMarker(paths)
       signal.throwIfAborted()
       resume = await this.beginChange?.()
       signal.throwIfAborted()
-      await this.cleanStaging(root, staging)
+      if (managed) await this.cleanStaging(root)
+      await mkdir(staging, { mode: 0o700 })
+      ownsStaging = true
+      await writeJsonAtomic(join(staging, 'owner.json'), { owner: OWNER, root, name: basename(staging) })
       await mkdir(stagingPackage, { recursive: true, mode: 0o700 })
 
       const release = await this.download(paths, signal)
@@ -392,7 +394,7 @@ export class Ocr3Installer {
     } finally {
       // No staging directory survives: committed releases were renamed out,
       // partial model data lives under models/<revision> and is not registered.
-      await rm(staging, { recursive: true, force: true }).catch(() => undefined)
+      if (ownsStaging) await rm(staging, { recursive: true, force: true }).catch(() => undefined)
       resume?.()
       releaseLock?.()
       this.update({})
@@ -577,13 +579,15 @@ export class Ocr3Installer {
     })
   }
 
-  private async cleanStaging(root: string, current: string): Promise<void> {
+  private async cleanStaging(root: string): Promise<void> {
     try {
       for (const name of await readdir(root)) {
-        if (!name.startsWith('.staging-') || join(root, name) === current) continue
+        if (!/^\.staging-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(name)) continue
         const path = join(root, name)
-        const info = await stat(path).catch(() => undefined)
-        if (info !== undefined && Date.now() - info.mtimeMs > STALE_MS) await rm(path, { recursive: true, force: true })
+        const info = await lstat(path).catch(() => undefined)
+        if (!info?.isDirectory() || Date.now() - info.mtimeMs <= STALE_MS) continue
+        const marker = await readFile(join(path, 'owner.json'), 'utf8').then(value => JSON.parse(value)).catch(() => undefined)
+        if (marker?.owner === OWNER && marker.root === root && marker.name === name) await rm(path, { recursive: true, force: true })
       }
     } catch {
       // Root was just created.
@@ -614,7 +618,7 @@ export class Ocr3Installer {
         if (!Number.isSafeInteger(pid) || pid <= 0) throw busy()
         try { process.kill(pid, 0); throw busy() }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw busy() }
-        await rm(old)
+        // A stale legacy lock alone cannot prove ownership of the root.
       }
       return () => db.close()
     } catch {
