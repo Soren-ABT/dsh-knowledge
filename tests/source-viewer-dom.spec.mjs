@@ -382,9 +382,10 @@ describe('continuous source viewer', () => {
     })
     try {
       window.show(false)
-      await vi.waitFor(() => expect(calls).toHaveLength(5))
+      // React may commit the fifth response after the fifth fetch starts.
       const panel = doc.querySelector('[role=region]')
       const nodes = () => [...panel.querySelectorAll('[data-text-start]')]
+      await vi.waitFor(() => expect(nodes()).toHaveLength(5))
       const height = parseFloat(nodes()[0].style.minHeight) / 100 * panel.clientHeight
       expect(height * nodes().length).toBeGreaterThan(panel.clientHeight)
       Object.defineProperty(panel, 'scrollHeight', { get: () => height * nodes().length })
@@ -415,9 +416,9 @@ describe('continuous source viewer', () => {
     })
     try {
       window.show(false)
-      await vi.waitFor(() => expect(calls).toHaveLength(5))
       const panel = doc.querySelector('[role=region]')
       const nodes = () => [...panel.querySelectorAll('[data-text-start]')]
+      await vi.waitFor(() => expect(nodes()).toHaveLength(5))
       Object.defineProperty(panel, 'scrollHeight', { get: () => 700 * nodes().length })
       window.HTMLElement.prototype.getBoundingClientRect = function () {
         const i = nodes().indexOf(this)
