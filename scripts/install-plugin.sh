@@ -74,14 +74,14 @@ JS
 dsh plugin --profile "$PROFILE" add "$TARBALL"
 
 # The plugin needs the web bundle to render its sidebar panel.
-if [ -f "$PROFILE_DIR/package.json" ]; then
-  node - "$PROFILE_DIR/package.json" <<'JS'
+node - "$PROFILE_DIR/package.json" <<'JS'
 const fs = require('node:fs')
 const file = process.argv[2]
-if (!fs.lstatSync(file).isFile()) throw new Error('Expected a regular profile manifest')
+if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new Error('Expected a regular profile manifest')
 const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))
 pkg.dsh = pkg.dsh || {}
 pkg.dsh.profile = pkg.dsh.profile || {}
+if (pkg.dsh.profile.bundles !== undefined && !Array.isArray(pkg.dsh.profile.bundles)) throw new Error('Invalid profile bundles')
 const bundles = new Set(pkg.dsh.profile.bundles || [])
 bundles.add('@deepseek-ai/dsh-base')
 bundles.add('@deepseek-ai/dsh-web-app')
@@ -95,8 +95,9 @@ try {
   finally { fs.closeSync(fd) }
   fs.renameSync(temp, file)
 } finally { fs.rmSync(temp, { force: true }) }
+const installed = JSON.parse(fs.readFileSync(file, 'utf8')).dsh?.profile?.bundles
+if (!Array.isArray(installed) || [...bundles].some(name => !installed.includes(name))) throw new Error('Profile bundles were not saved')
 JS
-fi
 
 echo "installed dsh-knowledge into profile '$PROFILE'"
 echo "start it with: dsh $PROFILE"
