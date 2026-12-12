@@ -236,8 +236,8 @@ The default-base API receives imports with no explicit `baseId`:
   simultaneous drops create one base, not two.
 - The name is derived from the first dropped file name, cleaned and capped at
   120 characters; the fallback is `Knowledge`.
-- The first base a user creates becomes the default.
-- On startup, if no default is stored and exactly one base exists, that base is
+- The first local base becomes the default. Connected drives cannot receive uploads or be selected as the default.
+- On startup, if no default is stored and exactly one local base exists, that base is
   adopted as the default. A default pointing at a deleted base is cleared.
 - `PUT /knowledge/default-base` changes or clears it; `POST
   /knowledge/default-base/ensure` resolves or creates it.

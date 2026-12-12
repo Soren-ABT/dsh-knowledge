@@ -1362,16 +1362,16 @@ export class KnowledgeService extends Service {
     this.artifacts = store.artifactRepository ?? new ArtifactRepository(store.raw !== undefined
       ? join(store.materialDirectory ?? dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
       : undefined)
-    // Legacy libraries predate the default-import flag. Adopt the only base so
+    // Legacy libraries predate the default-import flag. Adopt the only local base so
     // a base-less drop keeps working after an upgrade; a stale default (base
     // deleted outside the service) is cleared instead of silently targeting a
     // nonexistent library.
     try {
       const configuredDefault = store.getDefaultBaseId()
-      if (configuredDefault !== undefined && store.getBase(configuredDefault) === undefined) {
+      if (configuredDefault !== undefined && this.getDefaultBaseId() === undefined) {
         await store.setDefaultBaseId(undefined)
       } else if (configuredDefault === undefined) {
-        const bases = store.listBases()
+        const bases = store.listBases().filter(base => !base.config?.sharepoint)
         if (bases.length === 1 && bases[0] !== undefined) await store.setDefaultBaseId(bases[0].id)
       }
     } catch (error) {
@@ -2489,10 +2489,10 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const base = await this.prepareBase(request)
     await this.publishGroupedBase(store, base)
-    // The first base a user ever creates becomes the drop target: a later
+    // The first local base a user creates becomes the drop target: a later
     // import with no explicit selection lands here instead of silently
     // creating another library.
-    if (store.getDefaultBaseId() === undefined) await store.setDefaultBaseId(base.id)
+    if (!base.config?.sharepoint && this.getDefaultBaseId() === undefined) await store.setDefaultBaseId(base.id)
     return base
   }
 
@@ -2500,7 +2500,8 @@ export class KnowledgeService extends Service {
   getDefaultBaseId(): string | undefined {
     const store = this.requireStore()
     const id = store.getDefaultBaseId()
-    return id !== undefined && store.getBase(id) !== undefined ? id : undefined
+    const base = id === undefined ? undefined : store.getBase(id)
+    return base && !base.config?.sharepoint ? id : undefined
   }
 
   /** Set (or clear, with `undefined`) the default import base. */
@@ -2512,6 +2513,7 @@ export class KnowledgeService extends Service {
     }
     const base = store.getBase(baseId)
     if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    this.requireLocalUpload(baseId)
     await store.setDefaultBaseId(baseId)
     return base
   }
@@ -2529,7 +2531,7 @@ export class KnowledgeService extends Service {
       const store = this.requireStore()
       const configuredId = store.getDefaultBaseId()
       const configured = configuredId === undefined ? undefined : store.getBase(configuredId)
-      if (configured !== undefined) return { base: configured, created: false }
+      if (configured && !configured.config?.sharepoint) return { base: configured, created: false }
       // Heal a default pointing at a deleted base before creating the successor.
       if (configuredId !== undefined) await store.setDefaultBaseId(undefined)
       const base = await this.createBase({ name: autoBaseName(nameHint) })
@@ -2878,6 +2880,7 @@ export class KnowledgeService extends Service {
       if (!next) throw new NotFoundError('knowledge base not found')
       if (policyBefore !== accessPolicy(next)) this.endDelegatedWork(id)
       if (patch) this.access.clear()
+      if (next.config?.sharepoint && store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
       return next
     })
   }
@@ -2937,7 +2940,7 @@ export class KnowledgeService extends Service {
     const allowed = baseIds === undefined ? undefined : new Set(baseIds)
     const bases = store.listBases().filter(base => (allowed === undefined || allowed.has(base.id)) && (!forTools || this.baseVisibleToService(base.id)))
     if (bases.length === 0) return []
-    const defaultBaseId = store.getDefaultBaseId()
+    const defaultBaseId = this.getDefaultBaseId()
     const byBase = new Map(bases.map(base => [base.id, [] as KnowledgeDocument[]]))
     for (const doc of documentHeaders(store)) {
       if (!forTools || !graphPublicationPending(store.getBase(doc.baseId), doc)) byBase.get(doc.baseId)?.push(doc)
@@ -9288,7 +9291,7 @@ export class KnowledgeService extends Service {
     }
     // Publish in one synchronous turn. A later probe can outlive revocation
     // or deletion of a base that was admitted earlier in this same request.
-    const defaultId = store.getDefaultBaseId()
+    const defaultId = this.getDefaultBaseId()
     return admitted.flatMap(({ id, policy }) => {
       const live = store.getBase(id)
       return live && this.ownerAllows(user, live) && accessPolicy(live) === policy

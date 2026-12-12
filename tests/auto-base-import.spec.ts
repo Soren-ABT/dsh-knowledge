@@ -364,6 +364,24 @@ describe('ready only after embeddings commit', () => {
 })
 
 describe('default base management', () => {
+  it('reserves the default for local uploads even when the first base is a connected drive', async () => {
+    const service = await mountService()
+    const config = { sharepoint: { target: 'drive', driveId: 'drive' } }
+    const drive = await service.createBase({ name: 'Drive', config })
+    expect(service.getDefaultBaseId()).toBeUndefined()
+    const local = await service.createBase({ name: 'Local' })
+    await expect(service.setDefaultBase(drive.id)).rejects.toThrow(/connected drive/)
+    expect(service.getDefaultBaseId()).toBe(local.id)
+    const imported = await service.addFilesToDefault({ files: [fileItem('policy.md', 'policy')] })
+    expect(imported.baseId).toBe(local.id)
+    await service.waitForIdle()
+    const next = await service.createBase({ name: 'Next' })
+    await service.setDefaultBase(next.id)
+    await service.renameBase(next.id, { config })
+    expect(service.getDefaultBaseId()).toBeUndefined()
+    expect((await service.ensureDefaultBase()).created).toBe(true)
+  })
+
   it('persists the default across a service restart', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-auto-base-'))
     onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })

@@ -330,7 +330,7 @@ Create a base with New base:
 - Group is optional. Groups are for display and do not affect retrieval.
 - Source type is either Regular (files, text, web) or SharePoint/OneDrive (Microsoft Graph).
 
-Only one base can be the default import target. The first base you create becomes the default. The default is marked with a star, and a base-less file drop goes there.
+The star marks the default destination for API imports without a base ID. The first local base becomes the default. Connected drives accept files through drive sync only. Dropping files in the panel follows the selection rules below.
 
 A reader-created base is private in `authMode: local` and `authMode: ad`. An administrator-created base is an unowned catalog entry. See [Private and shared bases](#410-private-and-shared-bases).
 
