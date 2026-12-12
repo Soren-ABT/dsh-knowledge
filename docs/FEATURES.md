@@ -654,6 +654,12 @@ replacement, the published original stays in place. Supply the same new
 bytes and select **Replace** again to resume polling the replacement job.
 See [MinerU recovery](mineru-self-hosted.md).
 
+If a replacement finishes extraction but embedding or publication fails,
+correct the error and choose **Replace** with the same file and processor
+settings. The plugin reuses the saved result without another provider
+request. The old document remains searchable until publication. Deleting
+the old document also removes its saved replacement attempts.
+
 After MinerU returns a result, transient storage errors retry only the
 local write. If it still fails, `result_not_saved` means the result was
 received but could not be saved. Check available space and result size.

@@ -1922,6 +1922,32 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).not.toContain(jobId + '.json')
   })
 
+  it('retries publication of an extracted replacement without another cloud job', async () => {
+    const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockResolvedValueOnce('First publication').mockResolvedValueOnce('Updated publication')
+    try {
+      const { service } = await mountService({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
+      await waitForBootResumePass()
+      const { id: baseId } = await service.createBase({ name: 'replacements' })
+      const upload = (version: string) => service.addFileDocument({
+        baseId, fileName: 'policy.pdf', conflict: 'replace', contentBase64: Buffer.from('%PDF-1.7 ' + version).toString('base64'),
+      })
+      const old = await upload('v1')
+      await service.waitForIdle()
+      const internals = service as unknown as { buildChunks(...args: unknown[]): Promise<unknown> }
+      const fail = vi.spyOn(internals, 'buildChunks').mockRejectedValueOnce(new Error('embedding offline'))
+      try {
+        await expect(upload('v2')).rejects.toThrow('embedding offline')
+        expect(service.getDocument(old.id).rawText).toBe('First publication')
+      } finally { fail.mockRestore() }
+      const published = await upload('v2')
+      expect(published.id).not.toBe(old.id)
+      expect(published.rawText).toBe('Updated publication')
+      expect(published.processing?.reused).toBe(true)
+      expect(submit).toHaveBeenCalledTimes(2)
+    } finally { submit.mockRestore() }
+  })
+
   it('counts a retained failed submission against the directory file limit', async () => {
     const source = join(home, 'capped-reply')
     await writeSourceFile(source, 'a.pdf', '%PDF-1.7')

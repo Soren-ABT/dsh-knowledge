@@ -110,6 +110,21 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     : artifacts.saveJob(record)
   const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
   const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
+  const save = input.retryStorage ?? (<T>(work: () => Promise<T>) => work())
+  if (target && prior?.state === 'completed') {
+    const info = prior.artifact
+    if (!info || info.sourceHash !== sourceHash || info.optionsFingerprint !== fingerprint || prior.fingerprint !== fingerprint) {
+      throw Object.assign(new Error('Restore the original processor settings to reuse the saved replacement.'), { code: 'result_not_saved' })
+    }
+    // Never expose staged evidence through the original document. Rebind
+    // the verified output to the fresh candidate, without another submission.
+    const copy = await save(() => artifacts.copyRevision(baseId, target, info, baseId, documentId))
+    if (copy.parsed.optionsFingerprint !== fingerprint) throw new Error('Invalid replacement artifact settings')
+    input.signal?.throwIfAborted()
+    const processing = { ...copy.processing, reused: true }
+    await save(() => artifacts.saveJob({ ...prior, documentId, artifact: processing, updatedAt: Date.now() }))
+    return { ...copy, processing }
+  }
   const pending = prior?.errorCode === 'result_not_saved' || prior?.errorCode === 'poll_interrupted'
   const accepted = remote && prior?.progress.jobId &&
     (prior.state === 'running' || pending || prior.errorCode === 'recovery_limit_reached') ? prior : undefined
@@ -174,7 +189,6 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   }
   const warnings: ProcessingWarning[] = []
   let receivedResult = false
-  const save = input.retryStorage ?? (<T>(work: () => Promise<T>) => work())
   try {
     let output: ProcessingOutput | undefined
     let remoteFailure: unknown
@@ -272,13 +286,21 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     await progressWrite
     await input.gate?.wait(baseId, input.signal)
     const result = output
-    const processing = await save(() => artifacts.save(baseId, documentId, result))
+    // A failed replacement discards its candidate ID. Finish the receipt
+    // beside the published target first so a retry can recover the result.
+    const artifact = await save(() => artifacts.save(baseId, target ?? documentId, result))
+    const completed: ProcessingJobRecord = { ...job, state: 'completed', errorCode: undefined,
+      artifact, progress: { stage: 'completed' }, updatedAt: Date.now() }
+    await save(() => checkpoint(completed))
+    job = completed
     input.signal?.throwIfAborted()
-    await save(() => artifacts.saveJob({ ...job, state: 'completed', errorCode: undefined, artifact: processing, progress: { stage: 'completed' }, updatedAt: Date.now() }))
+    const processing = target ? await save(() => artifacts.save(baseId, documentId, result)) : artifact
+    if (target) await save(() => artifacts.saveJob({ ...completed, artifact: processing }))
     await settleSubmission()
     return { text: output.document.text, parsed: output.document, processing }
   } catch (error) {
     await progressWrite.catch(() => {})
+    if (job.state === 'completed') throw error
     const canceled = input.signal?.aborted === true
     if (canceled && input.shutdown?.aborted && (job.progress.jobId || job.errorCode === 'submission_unknown')) {
       // Keep the known job (or unknown submission barrier) even if the last

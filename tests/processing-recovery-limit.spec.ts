@@ -102,6 +102,35 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { post.mockRestore() }
   })
 
+  it('reuses a completed cloud replacement after the unpublished candidate is discarded', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-replacement-result-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const input = await interrupted(0)
+    const config = { ...input.config, documentProcessorProvider: 'mineru' as const, mineruApiKey: 'fixture' }
+    const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru').mockResolvedValue('cloud result')
+    const target = 'original'
+    const replace = (documentId: string, artifacts: ArtifactRepository, settings = config) =>
+      processDocumentFile({ ...input, config: settings, documentId, artifacts, replacementTarget: target })
+    try {
+      const repo = new ArtifactRepository(dir)
+      const first = await replace('candidate1', repo)
+      await repo.deleteDocument(input.baseId, 'candidate1')
+      const reopened = new ArtifactRepository(dir)
+      const digest = first.processing.sourceHash
+      expect(await reopened.getJob(input.baseId, target, digest)).toMatchObject({ state: 'completed' })
+      expect(await reopened.getJob(input.baseId, target)).toBeUndefined()
+      await reopened.collectDocument(input.baseId, target, [], Date.now() + 8 * 86_400_000)
+      await expect(replace('changed', reopened, { ...config, mineruApiHost: 'different' }))
+        .rejects.toMatchObject({ code: 'result_not_saved' })
+      const next = await replace('candidate2', reopened)
+      expect(next.processing.reused).toBe(true)
+      expect(submit).toHaveBeenCalledOnce()
+      await reopened.deleteDocument(input.baseId, target)
+      expect(await reopened.getJob(input.baseId, target, digest)).toBeUndefined()
+      expect((await reopened.load(input.baseId, 'candidate2', next.processing)).text).toBe('cloud result')
+    } finally { submit.mockRestore() }
+  })
+
   it.each(['upload', 'poll', 'download', 'failed', 'inflate'])('guards accepted cloud jobs through %s', async stage => {
     const input = await interrupted(0)
     const host = 'http://127.0.0.1'

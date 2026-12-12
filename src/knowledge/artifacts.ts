@@ -318,6 +318,14 @@ export class ArtifactRepository {
     let entries
     try { entries = await readdir(this.path(key), { withFileTypes: true }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error }
+    const replacements = new Set<string>()
+    for (const entry of entries) {
+      if (signal?.aborted) return 0
+      const hash = /^replace-([a-f0-9]{64})\.json$/.exec(entry.name)?.[1]
+      if (!hash || !entry.isFile()) continue
+      const job = await this.getJob(baseId, documentId, hash)
+      if (job?.artifact) replacements.add(job.artifact.revision)
+    }
     let removed = 0
     for (const entry of entries) {
       if (signal?.aborted) break
@@ -330,7 +338,7 @@ export class ArtifactRepository {
       if (signal?.aborted) break
       const protectedRevisions = typeof pinned === 'function' ? pinned() : pinned
       if (protectedRevisions === undefined) return removed // ownership changed while checking the directory
-      if (protectedRevisions.includes(entry.name) || job?.artifact?.revision === entry.name) continue
+      if (replacements.has(entry.name) || protectedRevisions.includes(entry.name) || job?.artifact?.revision === entry.name) continue
       await rm(path, { recursive: true, force: true })
       removed++
     }
