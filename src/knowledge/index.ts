@@ -72,7 +72,7 @@ import { disposeOcrWorker, type OcrModelStatus } from './ocr.js'
 import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
-import { knowledgeRoute } from './http.js'
+import { InvalidRequestError, knowledgeRoute } from './http.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
@@ -3869,11 +3869,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     this.requireLocalUpload(request.baseId, request.parentDirectoryId)
-    for (const file of request.files) {
-      if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
-        throw new Error(`Unsupported knowledge file type: ${file.fileName}`)
-      }
-    }
+    validateUploadBatch(request)
     if (request.conflict === 'detect') {
       const seen = new Set<string>()
       const conflicts = new Set<string>()
@@ -3926,7 +3922,8 @@ export class KnowledgeService extends Service {
   async addFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota, actor?: SessionUser): Promise<DefaultImportResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
-    if (request.files.length === 0) throw new Error('import requires at least one file')
+    if (request.files.length === 0) throw new InvalidRequestError('import requires at least one file')
+    validateUploadBatch(request)
     let base: KnowledgeBase
     let baseCreated = false
     if (request.baseId === undefined || request.baseId.trim() === '') {
@@ -10471,6 +10468,17 @@ function rawExtensionOf(relativePath: string): string {
 
 /** Lowercased extensions accepted by addFileDocument (defensive gate; the UI filters first). */
 const SUPPORTED_DOCUMENT_EXTENSION_SET = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
+
+function validateUploadBatch(request: Pick<AddFilesRequest, 'files' | 'conflict'>): void {
+  for (const file of request.files) {
+    if (typeof file.fileName !== 'string' || !SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
+      throw new InvalidRequestError(`Unsupported knowledge file type: ${file.fileName}`)
+    }
+    if (request.conflict !== 'detect' && typeof file.contentBase64 !== 'string') {
+      throw new InvalidRequestError('An upload requires contentBase64 outside conflict detection')
+    }
+  }
+}
 
 /** Dot-prefixed forms for the host-side directory scan (Cherry's directory import has no cap). */
 const DIRECTORY_EXTENSIONS = new Set(SUPPORTED_DOCUMENT_EXTENSIONS.map(ext => `.${ext}`))

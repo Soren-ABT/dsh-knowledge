@@ -453,6 +453,13 @@ describe('default base management', () => {
     const origin = `http://127.0.0.1:${address.port}`
     const headers = { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }
 
+    const invalid = await fetch(`${origin}/knowledge/import`, {
+      method: 'POST', headers, body: JSON.stringify({ files: [fileItem('good.md', 'valid'), fileItem('bad.xyz', 'invalid')] }),
+    })
+    expect(invalid.status).toBe(400)
+    expect(service.listBases()).toEqual([])
+    expect(service.getDefaultBaseId()).toBeUndefined()
+
     const imported = await fetch(`${origin}/knowledge/import`, {
       method: 'POST',
       headers,
