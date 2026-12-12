@@ -2801,6 +2801,18 @@ export class KnowledgeService extends Service {
           || (this.authService.usesDirectorySids && !source.directorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
           source = await resetEnumeration()
         }
+        // Consume a saved full-scan slice before publishing any of its rows.
+        // Keep its cursor only in memory. If the process dies before the next
+        // checkpoint, a fresh epoch must sweep even the rows in this slice.
+        if (source.reconciliation && source.continuation) {
+          const epoch = source.reconciliation
+          const updated = await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, () => store.patchBase(baseId, current => {
+            const live = current.config?.sharepoint
+            if (live?.driveId !== driveId || live.reconciliation !== epoch) throw new ConflictError('Graph source changed during synchronization')
+            return { ...current, config: { ...current.config, sharepoint: { ...live, continuation: undefined } }, updatedAt: Date.now() }
+          }))
+          if (!updated) throw new NotFoundError('Graph base no longer exists')
+        }
         try { outcome = await run(source) } catch (error) {
           if (!(error instanceof GraphDeltaExpired) || !(source.deltaLink || source.deltaToken || source.continuation)) throw error
           source = await resetEnumeration()

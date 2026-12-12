@@ -342,6 +342,36 @@ describe('SharePoint Graph ingestion', () => {
     expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
   })
 
+  it('discards uncheckpointed marks when a resumed full scan cannot save its cursor', async () => {
+    let disappeared = false
+    const { server } = startFakeGraph((url, res) => {
+      const next = `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=`
+      const file = { id: 'item1', name: 'policy.md', file: {} }
+      const folders = Array.from({ length: 2000 }, (_, i) => ({ id: 'dir-' + i, folder: {} }))
+      res.end(JSON.stringify(disappeared ? { value: [], deltaLink: next + 'after' }
+        : url.searchParams.has('token') ? { value: [file], deltaLink: next + 'complete' }
+        : { value: folders, '@odata.nextLink': next + 'next' }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'First listing', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ truncated: true, deltaCommitted: false })
+    const internal = service as unknown as { recordSharePointSync(): Promise<void> }
+    vi.spyOn(internal, 'recordSharePointSync').mockRejectedValueOnce(new Error('checkpoint failed'))
+    await expect(service.syncSharePointBase(id)).rejects.toThrow('checkpoint failed')
+    const old = service.listDocuments(id)[0]!
+    expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
+    disappeared = true
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
+    expect(service.listDocuments(id)).toEqual([])
+  })
+
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
     let stage = 0
     let reached!: (send: () => void) => void
