@@ -329,7 +329,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         const next = await api.setConfig(patch as Partial<KnowledgeConfig>)
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
           window.dispatchEvent(new CustomEvent(WORKING_CONFIG_EVENT, {
-            detail: { collapseWorking: next.collapseWorking !== false },
+            detail: { collapseWorking: next.collapseWorking === true },
           }))
         }
         setEdits(current => current === edits ? {} : current)
@@ -966,7 +966,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   <input
                     type="checkbox"
                     aria-label={t('collapseWorking')}
-                    checked={values.collapseWorking !== false}
+                    checked={values.collapseWorking === true}
                     onChange={(e) => patch({ collapseWorking: e.target.checked })}
                   />
                 </FieldRow>

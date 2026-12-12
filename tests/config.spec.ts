@@ -136,6 +136,14 @@ describe('resolveConfig', () => {
     expect(baseConfigSchema.parse({ collapseWorking: false })).toEqual({})
     expect(() => configOverridesSchema.parse({ collapseWorking: 'false' })).toThrow()
   })
+  it('keeps base-only and global-only settings out of the other scope', () => {
+    const shared = { rerankCandidates: 0, chunkSize: 1024, localEmbeddingMainGpu: false }
+    const library = { shared: true, ownerId: 'reader', smb: { server: 'files', share: 'docs' } }
+    const host = { sharepointClientSecret: 'fixture', collapseWorking: true, localModelCacheDir: 'models' }
+    const mixed = { ...shared, ...library, ...host }
+    expect(baseConfigSchema.parse(mixed)).toEqual({ ...shared, ...library })
+    expect(configOverridesSchema.parse(mixed)).toEqual({ ...shared, ...host })
+  })
   it('persists and resolves the citation switch independently of auto-retrieval', () => {
     expect(configOverridesSchema.parse({ autoRetrieveCitation: false })).toEqual({ autoRetrieveCitation: false })
     // Global overrides must persist every field resolveConfig reads: a field

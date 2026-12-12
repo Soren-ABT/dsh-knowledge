@@ -427,7 +427,7 @@ export interface KnowledgeConfig {
   injectUsagePrompt?: boolean
   /**
    * Fold each turn's context injections, thinking, tool calls and progress
-   * lines into one small non-expandable `Working` row (default true).
+   * lines into one small non-expandable `Working` row (default false).
    */
   collapseWorking?: boolean
   autoRetrieveWeight: number

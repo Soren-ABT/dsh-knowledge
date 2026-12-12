@@ -33,10 +33,10 @@ const sharePointAclEntrySchema = z.object({
   permission: z.enum(['read', 'write', 'full']),
 })
 
-/** Per-base config overrides, validated at the durable boundary. Unknown keys
- *  are stripped on read (never rejected), so a store written by an older release
- *  with a removed switch still opens. */
-export const baseConfigSchema = z.object({
+// Keep the durable validation for every shared setting identical across
+// scopes. Ownership and source bindings belong only to a base. Host paths,
+// tenant credentials and conversation settings are global.
+const sharedSettings = {
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
   embeddingModel: z.string().optional(),
@@ -98,6 +98,13 @@ export const baseConfigSchema = z.object({
   acknowledgeFirst: z.boolean().optional(),
   notificationWebhookUrl: z.string().optional(),
   injectUsagePrompt: z.boolean().optional(),
+}
+
+/** Per-base config overrides, validated at the durable boundary. Unknown keys
+ *  are stripped on read (never rejected), so a store written by an older release
+ *  with a removed switch still opens. */
+export const baseConfigSchema = z.object({
+  ...sharedSettings,
   /** Every authenticated reader may search this base (admin-managed). */
   shared: z.boolean().optional(),
   ownerId: z.string().min(1).max(320).optional(),
@@ -223,68 +230,11 @@ const documentSchema = z.object({
 /** Runtime overrides merged over the plugin Config defaults (user-editable).
  *  Like {@link baseConfigSchema}, unknown keys are stripped on read. */
 export const configOverridesSchema = z.object({
-  embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
-  embeddingBaseUrl: z.string().optional(),
-  embeddingModel: z.string().optional(),
-  embeddingApiKey: z.string().optional(),
-  rerankModel: z.string().optional(),
-  /** Candidate-pool cap for the configured reranker (0 = every candidate). */
-  rerankCandidates: z.number().int().gte(0).optional(),
-  rerankBaseUrl: z.string().optional(),
-  rerankApiKey: z.string().optional(),
-  localEmbeddingDevice: z.enum(['auto', 'npu', 'igpu', 'cpu']).optional(),
-  localEmbeddingLanes: z.string().optional(),
-  localEmbeddingCpuInstances: z.number().int().gte(1).lte(8).optional(),
-  localEmbeddingCpuThreads: z.number().int().gte(2).lte(64).optional(),
-  localEmbeddingCpuReserve: z.number().int().gte(0).lte(64).optional(),
-  localEmbeddingMainGpu: z.boolean().optional(),
-  localEmbeddingMainGpuMinFreeMiB: z.number().int().gte(0).lte(65_536).optional(),
-  ovModelDir: z.string().optional(),
-  ovPython: z.string().optional(),
-  localRerankTimeoutMs: z.number().int().gte(10_000).lte(300_000).optional(),
-  smartChunk: z.boolean().optional(),
-  chunkSeparator: z.string().optional(),
-  chunkSize: z.number().int().gt(0).optional(),
-  chunkOverlap: z.number().int().gte(0).optional(),
-  topK: z.number().int().gt(0).optional(),
-  searchMode: z.enum(['auto', 'hybrid', 'vector', 'lexical']).optional(),
-  similarityThreshold: z.number().gte(0).lte(1).optional(),
-  mmrDiversity: z.number().gte(0).lte(1).optional(),
-  rrfVectorWeight: z.number().gte(0.1).lte(5).optional(),
-  embeddingBatchSize: z.number().int().gt(0).optional(),
-  siblingChunks: z.number().int().gte(0).lte(3).optional(),
+  ...sharedSettings,
   hfEndpoint: z.string().optional(),
   mineruPythonIndexUrl: z.string().optional(),
-  documentProcessorProvider: z.enum(['builtin', 'mineru', 'mineru-local']).optional(),
-  mineruApiKey: z.string().optional(),
-  mineruApiHost: z.string().optional(),
-  mineruLocalUrl: z.string().optional(),
-  mineruLocalApiKey: z.string().optional(),
-  mineruTier: z.enum(['flash', 'basic', 'standard', 'advanced']).optional(),
-  documentProcessingTimeoutMs: z.number().int().gte(10_000).lte(7_200_000).optional(),
-  structuredChunking: z.boolean().optional(),
-  semanticChunk: z.boolean().optional(),
-  semanticChunkThreshold: z.number().gte(0).lte(1).optional(),
-  chunkTokenLimit: z.number().int().gte(0).optional(),
-  conflictStrategy: z.enum(['keep', 'replace', 'rename']).optional(),
-  /** Documents one directory import processes at once (1–8 at runtime; legacy overrides above 8 are clamped). */
-  importConcurrency: z.number().int().gte(1).lte(64).optional(),
-  urlRefreshHours: z.number().int().gte(0).optional(),
-  imageCaptionProvider: z.enum(['off', 'openai', 'ollama']).optional(),
-  imageCaptionModel: z.string().optional(),
-  imageCaptionBaseUrl: z.string().optional(),
-  imageCaptionApiKey: z.string().optional(),
-  resumeInterruptedOnStartup: z.boolean().optional(),
-  autoRepairMaxDocuments: z.number().int().min(0).optional(),
-  autoRetrieve: z.boolean().optional(),
-  autoRetrieveMode: z.enum(['first', 'every', 'manual']).optional(),
-  acknowledgeFirst: z.boolean().optional(),
-  notificationWebhookUrl: z.string().optional(),
   autoRetrieveCitation: z.boolean().optional(),
-  injectUsagePrompt: z.boolean().optional(),
-  /** Collapse per-turn working rows into one non-expandable `Working` row. */
   collapseWorking: z.boolean().optional(),
-  autoRetrieveWeight: z.number().int().gte(0).lte(5).optional(),
   localModelCacheDir: z.string().optional(),
   ocrInstallDir: z.string().optional(),
   localWorkerIdleTimeoutMs: z.number().int().gte(0).optional(),
