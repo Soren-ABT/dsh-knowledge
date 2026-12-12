@@ -46,6 +46,7 @@ import {
   isChunkExpanded,
   toggleChunkExpansion,
 } from './chunk-expansion.js'
+import { collectSubtreeIds } from './document-tree.js'
 import {
   IconBook,
   IconCheck,
@@ -1206,22 +1207,6 @@ function KnowledgeWorkspace(props: {
     })
   }, [api, run, reloadDocuments, notify, selectedDocId, t])
 
-  // All descendants of a directory row (every nesting level), for the
-  // optimistic processing marks — a reindex touches the whole subtree.
-  const collectSubtreeIds = useCallback((rootId: string): string[] => {
-    const ids: string[] = []
-    const walk = (parentId: string): void => {
-      for (const doc of documents) {
-        if (doc.parentDirectoryId === parentId) {
-          ids.push(doc.id)
-          walk(doc.id)
-        }
-      }
-    }
-    walk(rootId)
-    return [rootId, ...ids]
-  }, [documents])
-
   // Impact lines for the cascading-delete confirmation, summed over the roots
   // the host reported so the dialog names the exact scope being destroyed.
   const cascadeImpactDetails = useCallback((impacts: readonly DeleteImpact[]): string[] => {
@@ -1243,7 +1228,7 @@ function KnowledgeWorkspace(props: {
     // Optimistic: mark the folder and its WHOLE subtree (all nesting levels)
     // as processing immediately — a fast reindex would otherwise finish
     // before any poll observes it, leaving deep folders/files on 'ready'.
-    const optimisticIds = collectSubtreeIds(doc.id)
+    const optimisticIds = collectSubtreeIds(documents, [doc.id])
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     // Kick the poll BEFORE the request: the host reindexes synchronously and
     // rows flip parsing → embedding NN% server-side while the request is in
@@ -1264,7 +1249,7 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
+  }, [api, run, reloadDocuments, notify, notifySync, t, documents, requestDirectoryRescan])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
     if (pausedRef.current) return
@@ -1335,7 +1320,7 @@ function KnowledgeWorkspace(props: {
     // Bulk Reindex must apply new settings even to unchanged files in
     // bound folders. The standalone Rescan action only imports changes.
     const ids = reindexable.map(doc => doc.id)
-    const optimisticIds = ids.flatMap(id => collectSubtreeIds(id))
+    const optimisticIds = collectSubtreeIds(documents, ids)
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     setPollKick(kick => kick + 1)
     await run(async () => {
@@ -1358,7 +1343,7 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, optimisticProcessing, canReindexSource])
+  }, [api, run, reloadDocuments, notify, checkedDocs, t, documents, optimisticProcessing, canReindexSource])
 
   const bulkDelete = useCallback(async (ids: string[], confirmed?: DeleteImpact[]): Promise<void> => {
     await run(async () => {
