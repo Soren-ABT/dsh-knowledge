@@ -636,7 +636,10 @@ export class KnowledgeService extends Service {
   private readonly shutdown = new AbortController()
   /** Preserve processor checkpoints through nested reparses and queued file
    * work on every automatic recovery path, including renewed AD sessions. */
-  private readonly reindexSlots = new AsyncLocalStorage<Capacity>()
+  private readonly reindexContext = new AsyncLocalStorage<{
+    slots: Capacity
+    recovered?: ReadonlyMap<string, string>
+  }>()
   private readonly recovery = new AsyncLocalStorage<true>()
   get serviceSignal(): AbortSignal { return this.shutdown.signal }
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
@@ -6557,7 +6560,7 @@ export class KnowledgeService extends Service {
       children.push(document)
       childrenByParent.set(document.parentDirectoryId, children)
     }
-    const slots = this.reindexSlots.getStore() ?? new Capacity(clampInt(this.getConfigFor(root.baseId).importConcurrency, 1, 8, 2))
+    const slots = this.reindexContext.getStore()?.slots ?? new Capacity(clampInt(this.getConfigFor(root.baseId).importConcurrency, 1, 8, 2))
     const budget: DirectorySyncBudget = { slots, files: 0, pendingFiles: 0, capReached: false }
     this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'scanning', total: 0, progress: 0 })
     try {
@@ -6666,6 +6669,15 @@ export class KnowledgeService extends Service {
       if (matches === undefined) return {}
       return matches.length === 1 ? { document: matches[0] } : { ambiguous: matches }
     }
+  }
+
+  // Called only after the disk and stored source digests matched. Recovery
+  // already published this file during this startup or sign-in pass.
+  private recoveredDuringScan(scanned: KnowledgeDocument): boolean {
+    const revision = this.reindexContext.getStore()?.recovered?.get(scanned.id)
+    if (!revision) return false
+    const live = this.requireStore().getDocument(scanned.id)
+    return !!live && samePublication(scanned, live) && revision === documentRevision(live)
   }
 
   private async syncDirectoryNode(args: {
@@ -6807,7 +6819,7 @@ export class KnowledgeService extends Service {
           action = entry.action
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot, args.missingVectors?.has(document.id))
-          if (action === 'unchanged' && args.rebuildTree) {
+          if (action === 'unchanged' && args.rebuildTree && !this.recoveredDuringScan(document)) {
             // Replay the stored evidence on byte-identical leaves without
             // repeating OCR or consuming the changed-file scan budget.
             await this.processingGate.nextItem(directory.baseId)
@@ -7489,7 +7501,7 @@ export class KnowledgeService extends Service {
       let cursor = 0
       const claim = () => batch[cursor++]
       const workers = Array.from({ length: Math.min(concurrency, batch.length) }, async () => {
-        try { await this.reindexSlots.run(slots, () => this.processingGate.withJob(job, () => worker(claim))) } catch (error) {
+        try { await this.reindexContext.run({ slots, recovered }, () => this.processingGate.withJob(job, () => worker(claim))) } catch (error) {
           stopped = true
           throw error
         }

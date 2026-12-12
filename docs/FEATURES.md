@@ -402,8 +402,11 @@ Interrupted import resume (`import-resume.ts`):
 - The processing status for settings users includes `waitingForSignIn.jobs` and
   `waitingForSignIn.documents`. An AD reindex requested by a user waits for
   that account's settings and base access. Live file reads also require sync.
-  The service counts a matching document recovered during the same sign-in
-  once. Automatic embedding backfill has no user sign-in requirement.
+  A resumed rebuild reuses a document recovered during the same startup or
+  sign-in. A folder scan checks both the live file and the recovered revision
+  before skipping a second publication. A hard stop can still replay other
+  work since the last root checkpoint. Automatic embedding backfill has no
+  user sign-in requirement.
   New user jobs record whether they began in AD. Switching between AD and
   another sign-in mode suspends these jobs without using a retry. Older jobs
   without this information follow the current profile’s recovery rules.

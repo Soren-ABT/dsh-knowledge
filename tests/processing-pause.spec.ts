@@ -13,6 +13,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { documentRevision } from '../src/knowledge/publication.js'
 import { processingBudget } from '../src/knowledge/processor-transport.js'
 import { MultiLaneEmbedder, resolveEmbeddingCpuTopology } from '../src/knowledge/multilane-embed.js'
 import { ProcessingGate } from '../src/knowledge/processing-gate.js'
@@ -556,6 +557,29 @@ describe('processing pause (service)', () => {
     }
     expect(rebuild.mock.calls.filter(([id]) => id === upload.id)).toHaveLength(1)
     expect(service.getDocumentHeader(upload.id).sourcePath).toBe(file)
+  })
+
+  it.each(['same', 'new source', 'new revision'])('checks recovered children during full tree replay (%s)', async change => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'tree replay' })
+    const dir = await makeFiles(1)
+    const { sourceId } = await service.importDirectoryTree(base.id, dir)
+    const id = service.listDocuments(base.id).find(doc => doc.sourceType === 'file')!.id
+    const internal = service as unknown as {
+      store: import('../src/knowledge/store.js').Store
+      launchReindex(baseId: string, plan: unknown, record: unknown, recovered: Map<string, string>): Promise<void>
+    }
+    const revision = documentRevision(internal.store.getDocument(id)!)
+    if (change === 'new source') await writeFile(join(dir, 'document-0.md'), 'updated content')
+    if (change === 'new revision') await service.renameDocument(id, 'revised title')
+    const chunk = service.listChunks(id)[0]!.id
+    const rebuild = vi.spyOn(service, 'reindexDocument')
+    const jobId = 'recovered-tree'
+    await internal.launchReindex(base.id, { roots: [sourceId], mode: 'full' },
+      { jobId, startedAt: Date.now(), attempts: 1 }, new Map([[id, revision]]))
+    expect(service.reindexJobStatus(jobId)).toMatchObject({ done: true, imported: 1, errors: [] })
+    expect(rebuild.mock.calls.filter(([leaf]) => leaf === id)).toHaveLength(change === 'same' ? 0 : 1)
+    if (change === 'same') expect(service.listChunks(id)[0]!.id).toBe(chunk)
   })
 
   it('stops dispatching leaves inside a running tree immediately after reindex cancellation', async () => {
