@@ -1,20 +1,16 @@
-import { materialRoot } from './storage-owner.js'
-import type { StagedHeader } from './chunkdb.js'
 /**
- * Store abstraction over the knowledge data. The service reads and writes
- * plain data through one interface; implementations back it:
- * - a durable `DomainStore` — bases and runtime config over
- *   `ctx.storageDomain`, documents and chunks in a dedicated SQLite file
- *   (`ChunkDatabase`) so writes stay O(1) no matter how much data grows;
- * - an in-memory `MemoryStore` used when the storage backend is unavailable
- *   (e.g. a headless profile without a configured storage route, or tests).
+ * DomainStore keeps bases and settings in the host domain. ChunkDatabase
+ * stores documents, passages and vectors in SQLite. At startup the store
+ * verifies legacy document IDs before clearing migrated domain rows.
  *
- * Documents used to live in the storage-domain JSON unit, which is rewritten
- * in full on every put (O(n²) across an import). They now share the chunk
- * database; `openStore` copies any rows left in the domain unit once, records
- * `documents-migrated=1`, and thereafter only reads SQLite.
+ * MemoryStore requires both an absent host facility and explicit allowMemory
+ * for tests or headless development. Failures opening or migrating durable
+ * storage surface as errors so writes cannot silently become temporary.
  * @module dsh-knowledge/knowledge/store
  */
+
+import { materialRoot } from './storage-owner.js'
+import type { StagedHeader } from './chunkdb.js'
 
 import { createHash } from 'node:crypto'
 import { openOriginalStream, openStoredOriginal, type OriginalStream } from './original-stream.js'

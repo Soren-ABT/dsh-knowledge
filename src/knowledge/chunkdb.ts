@@ -1,23 +1,10 @@
 /**
- * Chunk storage for dsh-knowledge: a plugin-owned SQLite file (Cherry Studio's
- * "derived index" idea — the durable domain keeps business state, chunks live
- * in a dedicated engine where each write is O(1)).
- *
- * Layout (one row per chunk, not per document):
- * - `chunk` holds every retrieval field; `embedding` is a plain little-endian
- *   float32 BLOB (Cherry's A1), so the DB stays engine-portable.
- * - `chunk_fts` is an external-content FTS5 table (trigram tokenizer) over the
- *   search text (context + body), kept in sync by AFTER INSERT/DELETE/UPDATE
- *   triggers — the lexical lane.
- * - `document` holds whole-document metadata as JSON, one row per document.
- *   Documents used to live in the storage-domain JSON unit, which rewrites the
- *   entire unit on every put — O(n²) across an import. Per-row SQLite writes
- *   are O(1) and `listDocuments` becomes a bounded ordered query.
- * - The vector lane brute-force scans the scope's BLOBs at query time (no ANN
- *   index yet — the same posture as Cherry's first version).
- *
- * Nothing is loaded into memory at open: every read is a bounded SQL query, so
- * resident memory no longer scales with the corpus.
+ * SQLite stores document payloads and published passages alongside staged
+ * generations. The host domain holds the base definitions and settings.
+ * The external-content FTS5 trigram index covers context and body text.
+ * Embeddings are little-endian float32 blobs. Search scans cached vectors
+ * or shortlists by sign bits and reads the original vectors for cosine
+ * scoring. Cache memory grows with the loaded scope.
  * @module dsh-knowledge/knowledge/chunkdb
  */
 
@@ -275,7 +262,7 @@ export interface RetrievalDocumentFilter {
 export interface RetrievalLane {
   /** FTS5 BM25 hits over the scope (score normalized into [0, 1)). */
   lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult>
-  /** Brute-force cosine hits over the scope's stored vectors. */
+  /** Cosine hits from the full scan or compact shortlist. */
   vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult>
 }
 
@@ -330,25 +317,14 @@ export class ChunkDatabase implements RetrievalLane {
   private readonly db: DatabaseSync
   private readonly reader: LexicalReader
 
-  /**
-   * Per-base vector cache for the brute-force lane: vectors load lazily on
-   * the first vector query for a base and stay in sync with every write
-   * path, so repeated searches never re-fetch/re-decode the BLOBs. Float32
-   * storage keeps the cosine loop on typed arrays. Invalidation stays
-   * exact (per doc / per base), never a whole-store flush.
-   */
+  /** Track writes overlapping a scan so readers can discard stale scores.
+   * The lazy cache holds full vectors or compact signs per base. */
   private readonly vectorScans = new Set<{ scope: ReadonlySet<string>; changed: boolean }>()
   private readonly vectorCache = new Map<string, VectorCache>()
   /** Prepared upsert reused by single-row and bulk document writes. */
   private documentUpsertStatement: ReturnType<DatabaseSync['prepare']> | undefined
-  /**
-   * Decoded document payloads keyed by id. Reading a base's whole document
-   * list is on the import hot path (duplicate/name checks), and decoding a
-   * 135 MB JSON column per call would reintroduce quadratic work even though
-   * writes are now O(1). The cache is process-local; `PRAGMA data_version`
-   * clears it when ANOTHER connection commits, so a second profile cannot
-   * leave stale metadata behind. Our own writes update it in place.
-   */
+  /** Cache decoded rows to avoid repeatedly parsing the same documents.
+   * Local writes update entries. PRAGMA data_version detects external commits. */
   private readonly documentCache = new Map<string, KnowledgeDocument>()
   // A complete Wikipedia-sized metadata scan fits without retaining the
   // source bodies. Bound this cache independently of the full-row LRU.
@@ -935,7 +911,7 @@ export class ChunkDatabase implements RetrievalLane {
     )
   }
 
-  /** Insert/replace one document row (single O(1) SQLite statement). */
+  /** Publish one document row with any accompanying recovery changes. */
   putDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument | null): void {
     this.syncDocumentCache()
     if (acknowledge || candidate !== undefined) {

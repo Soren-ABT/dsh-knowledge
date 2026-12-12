@@ -1,8 +1,8 @@
 /**
- * The single durable domain for the knowledge store: `bases`, `documents`,
- * and `chunks` tables plus a global slot holding runtime config overrides.
- * Record schemas are zod (validated at the durable boundary by
- * `@deepseek-ai/dsh-storage-domain`); plugin Config stays schemastery.
+ * The host domain stores bases and profile settings. Its documents table
+ * accepts older records for one-time migration into the plugin's SQLite
+ * database, which owns both published documents and retrieval chunks.
+ * The domain validates records with Zod. Plugin Config uses schemastery.
  * @module dsh-knowledge/knowledge/domain
  */
 
@@ -362,5 +362,6 @@ export const knowledgeDomainSpec = defineDomain({
 export const TABLES = {
   bases: 'bases',
   documents: 'documents',
+  /** @deprecated Legacy JSON unit name. There is no active domain chunks table. */
   chunks: 'chunks',
 } as const
