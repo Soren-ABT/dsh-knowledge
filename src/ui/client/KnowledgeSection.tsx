@@ -539,9 +539,11 @@ function KnowledgeWorkspace(props: {
   // switching used to end up showing A's documents under B's selection).
   const navSeq = useRef(0)
   const refreshSeq = useRef(0)
+  const reloadSequence = useRef(0)
 
   const selectBase = useCallback(async (id: string): Promise<void> => {
     const seq = ++navSeq.current
+    const rows = ++reloadSequence.current
     selectedBaseRef.current = id
     setDirectoryScans([])
     setSelectedBaseId(id)
@@ -562,7 +564,7 @@ function KnowledgeWorkspace(props: {
     setDocLimit(100)
     await run(async () => {
       const [docs, stats] = await Promise.all([api.listDocuments(id), api.stats(id)])
-      if (seq !== navSeq.current) return
+      if (seq !== navSeq.current || rows !== reloadSequence.current) return
       setDocuments(docs)
       if (docs.some(doc => doc.status === 'processing' || doc.indexingPhase)) setPollKick(n => n + 1)
       for (const doc of docs) if (doc.directoryScan) watchScan(doc.directoryScan)
@@ -627,7 +629,6 @@ function KnowledgeWorkspace(props: {
     setDocLimit(100)
   }, [currentDirectoryId, documents])
 
-  const reloadSequence = useRef(0)
   const reloadDocuments = useCallback(async (kickPoll = true): Promise<void> => {
     if (selectedBaseId === null || selectedBaseRef.current !== selectedBaseId) return
     const sequence = ++reloadSequence.current
@@ -1490,22 +1491,15 @@ function KnowledgeWorkspace(props: {
   useEffect(() => {
     if (!hasScheduledSources || selectedBaseId === null) return
     let inFlight = false
-    let disposed = false
     const timer = window.setInterval(() => {
       if (inFlight) return
       inFlight = true
-      void Promise.all([api.listDocuments(selectedBaseId), api.stats(selectedBaseId), api.listBases()])
-        .then(([nextDocuments, nextStats, nextBases]) => {
-          if (disposed) return
-          setDocuments(nextDocuments)
-          for (const doc of nextDocuments) if (doc.directoryScan) watchScan(doc.directoryScan)
-          setStats(nextStats)
-          setBases(nextBases)
-          if (nextDocuments.some(doc => doc.indexingPhase !== undefined || doc.status === 'processing')) setPollKick(kick => kick + 1)
-        }).catch(() => {}).finally(() => { inFlight = false })
+      // Share the mutation refresh guards. Older scheduled snapshots must
+      // not overwrite newer rows or base totals after an upload or delete.
+      void reloadDocuments().catch(() => {}).finally(() => { inFlight = false })
     }, 15_000)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [api, hasScheduledSources, selectedBaseId, watchScan])
+    return () => window.clearInterval(timer)
+  }, [hasScheduledSources, selectedBaseId, reloadDocuments])
 
   const setSyncInterval = (sourceId: string, minutes: number): void => {
     void run(async () => {

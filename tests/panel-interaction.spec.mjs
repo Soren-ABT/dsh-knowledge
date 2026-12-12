@@ -530,6 +530,36 @@ describe('desktop knowledge panel (#83)', () => {
     await vi.waitFor(() => expect(doc.body.textContent).toContain('conflict count 1'))
   })
 
+  it('does not let an old scheduled refresh undo a completed upload', async () => {
+    const timers = vi.spyOn(page.window, 'setInterval')
+    const root = { id: 'dir', title: 'Manuals', sourceType: 'directory', baseId: 'b', status: 'completed', syncIntervalMinutes: 5 }
+    let docs = [root], finishOld
+    const listBases = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+      finishOld = () => resolve([{ id: 'b', name: 'Stale selection', documentCount: 1, charCount: 0 }])
+    })).mockResolvedValue([{ id: 'b', name: 'After upload', documentCount: 2, charCount: 1 }])
+    Object.assign(page.window.panelApi, {
+      listBases, listDocuments: async () => docs, stats: async () => ({}), getIndexingStatus: async () => [],
+      addFiles: async (_, files, strategy) => {
+        if (strategy === 'detect') return { status: 'clean' }
+        docs = [root, { ...root, id: 'new', title: 'New upload', sourceType: 'file' }]
+        return { status: 'added', accepted: files }
+      },
+    })
+    doc.querySelector('.kb-card').click()
+    const poll = () => timers.mock.calls.find(([, delay]) => delay === 15_000)?.[0]
+    await vi.waitFor(() => expect(poll()).toBeTruthy())
+    poll()()
+    await vi.waitFor(() => expect(finishOld).toBeTruthy())
+    const input = doc.querySelector('input[type="file"]:not([webkitdirectory])')
+    Object.defineProperty(input, 'files', { value: [new page.window.File(['new'], 'new.txt')] })
+    input.dispatchEvent(new page.window.Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('After upload'))
+    finishOld()
+    await new Promise(resolve => page.window.requestAnimationFrame(resolve))
+    expect(doc.body.textContent).not.toContain('Stale selection')
+    expect(doc.body.textContent).toContain('New upload')
+  })
+
   it('detects all conflicts together and bounds each encoded upload without reordering', async () => {
     const calls = []
     Object.assign(page.window.panelApi, {
