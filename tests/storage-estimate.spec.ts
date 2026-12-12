@@ -237,6 +237,25 @@ describe('storage estimate', () => {
     } finally { order.mockRestore() }
   })
 
+  it('credits the original payer for a failed index on both file and directory retry', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-estimate-repair-'))
+    dirs.push(dir)
+    const path = join(dir, 'memo.md')
+    await writeFile(path, 'first text')
+    const base = await service.createBase({ name: 'repair' })
+    await service.importFileFromPath(base.id, path, 'dave')
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const doc = store.findDocumentBySourcePath(base.id, path)!
+    await store.putDocument({ ...doc, embeddingError: 'failed', errorCode: 'embedding_provider' })
+    for (const target of [path, dir]) {
+      const estimate = await service.estimatePathImport(target, base.id, 'dave')
+      expect(estimate.files).toBe(1)
+      expect(estimate.replacementCredit).toBe(estimateFileStorageBytes(10, service.getConfigFor(base.id).chunkSize))
+      expect((await service.estimatePathImport(target, base.id, 'other')).files).toBe(0)
+    }
+  })
+
   it('estimates the change in owned source storage without crediting another account', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-estimate-replace-'))

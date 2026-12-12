@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Keep the original AD path permissions on interrupted directory work. Serialize concurrent startup recovery and save queued cancellations during pause.
+- Repair missing vectors on rescans. Check for duplicate text on upload retries and credit already charged storage when retrying failed indexes.
+- Show scan warnings, suspended rebuilds and repair permissions in the pipeline panel.
+
 - Keep exact lexical hits in place during diversity ranking. Prepare all distinct local encoder routes after a model cache restore.
 - Show keyword-only warnings after failed embedding repairs. Respect separate model and settings permissions when displaying controls and polling.
 - Keep clause numbers as written and avoid highlighting fragments of grouped amounts and scientific notation.

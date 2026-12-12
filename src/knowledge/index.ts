@@ -5063,7 +5063,9 @@ export class KnowledgeService extends Service {
     }
     const replacementCredit = async (file: string, bytes: number): Promise<number> => {
       const doc = existing.get(this.sourcePathKey(file))
-      if (!userId || !doc || doc.sourceType !== 'file' || !hasCompleteIndex(doc)
+      // A failed embedding can still have a fully charged generation.
+      // The final publication checks the actual delta against the ledger.
+      if (!userId || !doc || doc.sourceType !== 'file'
         || (doc.quotaUserId || doc.importedBy || baseOwner || 'public') !== userId) return 0
       const oldRaw = await this.rawBytesOf(doc.rawFilePath)
       const actual = storedDocumentBytes(oldRaw, doc.charCount, doc.chunkCount)
