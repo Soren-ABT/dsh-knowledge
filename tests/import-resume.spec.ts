@@ -1244,6 +1244,22 @@ describe('directory import resume', () => {
     expect(await records().list()).toEqual([])
   })
 
+  it('enforces the leaf payer ceiling during explicit directory reparse', async () => {
+    const source = join(home, 'reparse-limit')
+    const file = await writeSourceFile(source, 'a.md', 'small original')
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'directory quota' })
+    const { sourceId } = await service.importDirectoryTree(baseId, source, undefined, 'payer')
+    const leaf = service.listDocuments(baseId).find(doc => doc.sourceType === 'file')!
+    service.setUserControls('payer', { storageLimitBytes: 1024 })
+    await writeFile(file, 'much larger '.repeat(1000))
+    await expect(service.reindexDocument(sourceId, { mode: 'reparse' })).rejects.toThrow(/quota|limit|配额|容量/i)
+    expect(service.getDocument(leaf.id).rawText).toContain('small original')
+    await service.reindexDocument(leaf.id, { mode: 'reparse' })
+    expect(service.getDocument(leaf.id).rawText).toContain('much larger')
+  })
+
   it.each(['flat', 'tree'])('protects a running %s import when a mount is replaced during pause', async kind => {
     const source = join(home, 'active-mount')
     for (const name of ['a.md', 'b.md']) await writeSourceFile(source, name, 'original volume ' + name)

@@ -2138,7 +2138,7 @@ export class KnowledgeService extends Service {
         const expected = candidate.sourceHash ?? candidate.processing?.sourceHash
         let source: PathSnapshot | undefined
         if (candidate.sourcePath && expected && /^[a-f0-9]{64}$/.test(expected)) {
-          try { source = await this.importSnapshot(doc.baseId, candidate.sourcePath, controller.signal) }
+          try { source = await this.importSnapshot(doc.baseId, candidate.sourcePath, controller.signal, candidate) }
           catch (error) {
             controller.signal.throwIfAborted()
             this.shutdown.signal.throwIfAborted()
@@ -5202,7 +5202,31 @@ export class KnowledgeService extends Service {
     if (accessPolicy(base) !== accessPolicy(this.requireStore().getBase(baseId))) throw new AuthError(403, 'forbidden', 'The import source changed')
   }
 
-  private async importSnapshot(baseId: string, path: string, signal?: AbortSignal): Promise<PathSnapshot> {
+  /** A direct reparse has no scan context. Recover all containing mounts
+   * from the catalog. A separately bound folder outside that tree is its
+   * own source, even if the panel displays it under another folder. */
+  private bindingForPath(path: string, document?: KnowledgeDocument): DirectoryBinding | undefined {
+    let binding = this.directoryBinding.getStore()
+    if (!document?.parentDirectoryId) return binding
+    const store = this.requireStore()
+    const seen = new Set<string>()
+    let id: string | undefined = document.parentDirectoryId
+    while (id) {
+      const parent = documentHeaderById(store, id)
+      if (!parent || parent.baseId !== document.baseId || seen.has(id)) throw new DirectoryChangedError('Missing or cyclic source parent')
+      seen.add(id)
+      if (parent.sourcePath) {
+        if (!withinLocalRoot(parent.sourcePath, path)) break
+        if (parent.directoryIdentity && !binding?.covers(parent.sourcePath, parent.directoryIdentity)) {
+          binding = new DirectoryBinding(parent.sourcePath, parent.directoryIdentity, binding)
+        }
+      }
+      id = parent.parentDirectoryId
+    }
+    return binding
+  }
+
+  private async importSnapshot(baseId: string, path: string, signal?: AbortSignal, document?: KnowledgeDocument): Promise<PathSnapshot> {
     const actor = this.sourceActor.getStore()
     if (actor) signal = this.delegatedLifetime(baseId, signal)
     let owned: PathSnapshot | undefined
@@ -5211,7 +5235,7 @@ export class KnowledgeService extends Service {
         owned?.release()
         owned = undefined
         if (actor) await this.checkImportPath(actor, baseId, path, attempt)
-        const binding = this.directoryBinding.getStore()
+        const binding = this.bindingForPath(path, document)
         const read = async () => { owned = await readPathSnapshot(path, attempt); return owned }
         owned = await (binding ? binding.capture(read) : read())
         await this.verifyImportDigest(baseId, path, owned.sourceHash, attempt, true)
@@ -5225,12 +5249,12 @@ export class KnowledgeService extends Service {
     } catch (error) { owned?.release(); throw error }
   }
 
-  private async importDigest(baseId: string, path: string, signal?: AbortSignal) {
+  private async importDigest(baseId: string, path: string, document: KnowledgeDocument, signal?: AbortSignal) {
     const actor = this.sourceActor.getStore()
     if (actor) signal = this.delegatedLifetime(baseId, signal)
     return this.processingGate.parse(baseId, signal, async attempt => {
       if (actor) await this.checkImportPath(actor, baseId, path, attempt)
-      const binding = this.directoryBinding.getStore()
+      const binding = this.bindingForPath(path, document)
       const read = () => readPathDigest(path, attempt)
       const info = await (binding ? binding.capture(read) : read())
       await this.verifyImportDigest(baseId, path, info.sourceHash, attempt)
@@ -5971,7 +5995,10 @@ export class KnowledgeService extends Service {
         await this.processingGate.wait(document.baseId)
         if (this.indexing.has(child.id)) continue
         try {
-          const result = await this.continueReindex(child.id, options)
+          const payer = this.storagePayer(child)
+          const quota = child.sourceType === 'directory' || options.quota?.userId === payer
+            ? options.quota : await this.beginStorageQuota(payer)
+          const result = await this.continueReindex(child.id, { ...options, quota })
           if (result.embeddingError || result.sync?.failed) throw new Error(result.embeddingError ?? 'directory sync failed')
         } catch (error) {
           failed += 1
@@ -6372,7 +6399,7 @@ export class KnowledgeService extends Service {
     if (document.sourceType === 'file' && document.sourcePath !== undefined) {
       let owned: PathSnapshot | undefined
       try {
-        const source = snapshot ?? (owned = await this.importSnapshot(document.baseId, document.sourcePath, signal))
+        const source = snapshot ?? (owned = await this.importSnapshot(document.baseId, document.sourcePath, signal, document))
         const grant = this.namedSource(document.baseId, document.sourcePath, source.sourceHash,
           this.delegatedLifetime(document.baseId, signal, source), source)
         if (grant) signal = grant.signal
@@ -6416,7 +6443,7 @@ export class KnowledgeService extends Service {
         }
       } catch (error) {
         signal?.throwIfAborted()
-        if (strictSource || this.sourceActor.getStore() || requiresProcessorRecovery(error)) throw error
+        if (error instanceof DirectoryChangedError || strictSource || this.sourceActor.getStore() || requiresProcessorRecovery(error)) throw error
         const reason = error instanceof Error ? error.message : String(error)
         sourceFailures.push(`source path: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
@@ -7272,7 +7299,7 @@ export class KnowledgeService extends Service {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const [info, storedHash] = await Promise.all([
-      prefetched ?? this.importDigest(document.baseId, sourcePath),
+      prefetched ?? this.importDigest(document.baseId, sourcePath, document),
       this.savedSourceDigest(document),
     ])
     const publishedHash = document.sourceHash ?? document.processing?.sourceHash
@@ -7311,7 +7338,7 @@ export class KnowledgeService extends Service {
     await this.processingGate.wait(document.baseId)
     const owner = this.storagePayer(document)
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
-    const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath)
+    const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath, undefined, document)
     try {
       verifyAdoption(snapshot.sourceHash)
       const result = await this.continueReindex(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })

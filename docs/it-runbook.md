@@ -136,7 +136,9 @@ release needs its own confirmation.
 
 If a scan reports a replacement or unmounted directory, stop scheduled imports
 and verify the volume, canonical path and expected files on the server.
-Reconnect the original volume and retry first. A matching path alone cannot
+Reconnect the original volume and retry first. Reparse checks the saved
+mount even when you select only one child file. A directory-wide reparse
+also checks the storage limit of each file’s payer. A matching path alone cannot
 prove a drive is online. For older bindings and intentional replacements,
 back up the base and confirm the directory source again, even when the path
 has stayed the same. In AD, use an account with both `settings` and `sync`. Send

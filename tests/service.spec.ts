@@ -1623,6 +1623,12 @@ describe('KnowledgeService', () => {
       await rename(root, join(parent, 'offline'))
       await mkdir(root)
       await expect(service.importDirectoryTree(base.id, root)).rejects.toThrow(/replaced or unmounted/)
+      await writeFile(join(root, 'policy.md'), 'Different volume')
+      for (const id of [original.id, sourceId]) {
+        await expect(service.reindexDocument(id, { mode: 'reparse' })).rejects.toThrow(/replaced or unmounted/)
+        expect(service.getDocument(original.id).rawText).toContain('Keep this original')
+      }
+      await rm(join(root, 'policy.md'))
       expect(service.getDocument(original.id).rawText).toContain('Keep this original')
       await service.setBaseSourcePath(base.id, sourceId, root)
       expect(service.listDocuments(base.id).some(doc => doc.id === original.id)).toBe(false)

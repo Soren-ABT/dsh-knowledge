@@ -82,6 +82,10 @@ export class DirectoryBinding {
 
   constructor(private readonly path: string, private readonly identity: string, private readonly root?: DirectoryBinding) {}
 
+  covers(path: string, identity: string): boolean {
+    return (this.path === path && this.identity === identity) || !!this.root?.covers(path, identity)
+  }
+
   get changed(): boolean { return !!this.failure || !!this.root?.changed }
 
   async verify(): Promise<void> {
