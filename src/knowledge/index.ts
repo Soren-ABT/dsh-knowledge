@@ -4259,6 +4259,14 @@ export class KnowledgeService extends Service {
           flushCursor += 1
         }
       }
+      const failFile = (index: number, error: unknown): void => {
+        failedByIndex[index] = error instanceof Error ? error.message : String(error)
+        if (options.resumed) {
+          job.retainResumeRecord = true
+          job.partial = true
+        }
+        if (error instanceof AuthError && error.code === 'storage_quota_exceeded') job.quotaExhausted = true
+      }
       // One shared cursor per pool: each worker claims the next unstarted file.
       // JavaScript's single-threaded turn order makes the claim atomic, so two
       // workers can never import the same path.
@@ -4323,8 +4331,7 @@ export class KnowledgeService extends Service {
                     job.imported += 1
                     failedByIndex[index] = undefined
                   } catch (error) {
-                    job.retainResumeRecord = true
-                    failedByIndex[index] = error instanceof Error ? error.message : String(error)
+                    failFile(index, error)
                   }
                   flushErrors()
                   continue
@@ -4360,16 +4367,7 @@ export class KnowledgeService extends Service {
               if (/already contains identical content|duplicate document/i.test(message)) {
                 job.skipped += 1
                 failedByIndex[index] = undefined
-              } else {
-                failedByIndex[index] = message
-                if (options.resumed) {
-                  // A failed first read has no document for startup repair.
-                  // Retain the bounded job journal for tracked and new paths.
-                  job.retainResumeRecord = true
-                  job.partial = true
-                }
-                if (error instanceof AuthError && error.code === 'storage_quota_exceeded') job.quotaExhausted = true
-              }
+              } else failFile(index, error)
             }
             flushErrors()
           } finally { prefetched?.release() }
@@ -6678,8 +6676,12 @@ export class KnowledgeService extends Service {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
       if (!this.shutdown.signal.aborted && !isMetadataWriteFailure(error) && (error as { published?: boolean }).published !== true) {
-        if (store.getDocument(documentId) !== undefined) await this.deleteDocumentRecursive(documentId)
-        else if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath)
+        // The delete which interrupted this parser may already own the
+        // placeholder's quota credit. Read its marker under the same lock.
+        await this.withBaseWriteLock(baseId, async () => {
+          if (store.getDocument(documentId) !== undefined) await this.deleteDocumentRecursive(documentId)
+          else if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath)
+        })
       }
       throw error
     } finally { this.indexing.delete(documentId); this.processingProgress.delete(documentId) }

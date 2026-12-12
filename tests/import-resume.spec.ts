@@ -13,6 +13,7 @@ import { basename, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AuthError } from '../src/knowledge/auth/service.js'
 import { MetadataWriteError } from '../src/knowledge/metadata-write.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
@@ -1181,6 +1182,51 @@ describe('directory import resume', () => {
     expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, done: true })
     await service.cancelDirectoryImport(jobId)
     expect(await pendingRecords()).not.toContain(jobId + '.json')
+  })
+
+  it('stops a resumed flat job on quota failure repairing an untracked duplicate', async () => {
+    const source = join(home, 'same-content')
+    await writeSourceFile(source, 'a.md', 'duplicate content')
+    await writeSourceFile(source, 'b.md', 'second file')
+    const { service } = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'repair budget' })
+    const { id } = await service.addFileDocument({ baseId: base.id, fileName: 'uploaded.md',
+      contentBase64: Buffer.from('duplicate content').toString('base64') })
+    await service.waitForIdle()
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store; queueResumePass(): Promise<void> }
+    await internal.store.putDocument({ ...internal.store.getDocument(id)!, embeddingError: 'interrupted' })
+    const repair = vi.spyOn(service, 'reindexDocument').mockRejectedValueOnce(new AuthError(403, 'storage_quota_exceeded', 'Quota exceeded'))
+    const jobId = randomUUID()
+    await records().remember({ jobId, kind: 'flat', baseId: base.id, path: await realpath(source), importedBy: 'importer' })
+    await internal.queueResumePass()
+    expect(repair).toHaveBeenCalledTimes(1)
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, unprocessed: 1, quotaExhausted: true, imported: 0 })
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+  })
+
+  it('credits one placeholder once when deleting it while a path parser is running', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'delete race' })
+    const file = await writeSourceFile(home, 'being-read.md', 'unpublished')
+    const internal = service as unknown as {
+      extractDocumentText(input: { signal: AbortSignal }): Promise<never>
+      captureQuotaCredits(docs: KnowledgeDocument[]): Promise<unknown>
+    }
+    const capture = vi.spyOn(internal, 'captureQuotaCredits')
+    let started!: () => void
+    const parsing = new Promise<void>(resolve => { started = resolve })
+    vi.spyOn(internal, 'extractDocumentText').mockImplementation(({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      started()
+    }))
+    const failed = service.importFileFromPath(base.id, file, 'importer').catch(error => error)
+    await parsing
+    await service.deleteDocument(service.listDocuments(base.id)[0]!.id)
+    expect(await failed).toMatchObject({ name: 'AbortError' })
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(service.listDocuments(base.id)).toEqual([])
   })
 
   it('refuses to start a flat import once a base delete has begun', async () => {
