@@ -5862,7 +5862,7 @@ export class KnowledgeService extends Service {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
-      const provenance = document.sourcePath ? this.sourceProvenance() : {}
+      const provenance = document.sourcePath || rebuilt.replacementPath ? this.sourceProvenance() : {}
       const candidate = await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
         const current = store.getDocument(id)

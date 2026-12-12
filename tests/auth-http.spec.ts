@@ -1234,6 +1234,36 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(marker).toMatchObject({ processingAccountId: 'bob', processingAsAdmin: true })
   })
 
+  it('defers an interrupted first folder binding until the initiating administrator returns', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-first-bind-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'match.md')
+    const text = 'previously uploaded content'
+    await writeFile(path, text)
+    const { root, service, engineeringBaseId: baseId } = await adFixture(dir)
+    const folder = await service.createDirectory(baseId, 'published')
+    const old = await service.addFileDocument({ baseId, parentDirectoryId: folder.id, fileName: 'match.md',
+      contentBase64: Buffer.from(text).toString('base64') })
+    await service.waitForIdle()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const binding = await call(root, 'POST', `/bases/${baseId}/source-path`, { cookie, body: { sourceId: folder.id, path: dir } })
+    expect(binding.status, JSON.stringify(binding.body)).toBe(200)
+    const internal = service as unknown as { store: Store; recoverStartupDocuments(ids: string[]): Promise<void> }
+    const writes = vi.spyOn(internal.store, 'putDocument')
+    const sync = await call(root, 'POST', `/documents/${folder.id}/reindex`, { cookie, body: {} })
+    expect(sync.status, JSON.stringify(sync.body)).toBe(200)
+    const [marker, candidate] = writes.mock.calls.find(([doc]) => doc.id === old.id && doc.incomplete) ?? []
+    expect(marker).toMatchObject({ processingAccountId: 'bob', processingAsAdmin: true })
+    expect(marker!.sourcePath).toBeUndefined()
+    expect(candidate?.sourcePath).toBe(path)
+    await call(root, 'POST', '/auth/logout', { cookie })
+    await rm(path)
+    await internal.store.putDocument(marker!, candidate)
+    await internal.recoverStartupDocuments([old.id])
+    expect(internal.store.getDocument(old.id)).toMatchObject({ incomplete: true, processingAccountId: 'bob' })
+    expect(internal.store.getDocument(old.id)?.sourcePath).toBeUndefined()
+  })
+
   it.each(['startup', 'manual'])('resumes stored rechunk without granting the settings operator sync on %s', async mode => {
     const { root, service, pubId } = await adFixture()
     const cookie = await login(root, 'editor', 'editor-pw')
