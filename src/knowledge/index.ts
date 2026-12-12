@@ -3806,8 +3806,9 @@ export class KnowledgeService extends Service {
       let suffix = ''
       if (existing && conflictStrategyNow === 'rename') {
         const dot = request.fileName.lastIndexOf('.')
-        const base = dot > 0 ? request.fileName.slice(0, dot) : request.fileName
-        const ext = dot > 0 ? request.fileName.slice(dot) : ''
+        // A supported name may consist solely of its suffix, e.g. .xlsx.
+        const base = dot >= 0 ? request.fileName.slice(0, dot) : request.fileName
+        const ext = dot >= 0 ? request.fileName.slice(dot) : ''
         let counter = 0
         do {
           suffix = `_${++counter}`

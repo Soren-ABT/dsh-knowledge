@@ -1,4 +1,3 @@
-import { extname } from 'node:path'
 import { InvalidRequestError } from './service-errors.js'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
 import type { AddFilesRequest } from './types.js'
@@ -34,7 +33,7 @@ export function encodeUtf8(text: string): Uint8Array {
 
 /** A safe file extension (leading dot, alphanumeric) for the raw store, from an upload name. */
 export function safeRawExtension(fileName: string): string {
-  const ext = extname(fileName).toLowerCase()
+  const ext = '.' + extensionOf(fileName)
   return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '.bin'
 }
 

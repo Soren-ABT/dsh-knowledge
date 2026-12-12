@@ -1,5 +1,6 @@
 import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
 import { embeddingKey, runtimeSettings } from '../src/knowledge/embedding-runtime.js'
+import JSZip from 'jszip'
 import { createHash } from 'node:crypto'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -805,6 +806,24 @@ describe('KnowledgeService', () => {
     const other = await service.addTextDocument({ baseId: base.id, title: 'other', content: 'unrelated' })
     const otherChunk = service.listChunks(other.id)[0]
     expect(() => service.getDocumentContext(doc.id, { anchorChunkId: otherChunk.id })).toThrow(/does not belong/)
+  })
+
+  it('preserves the workbook parser when renaming a suffix-only upload', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'workbooks' })
+    const upload = async (value: string) => {
+      const book = new JSZip()
+      book.file('xl/workbook.xml', '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet r:id="s"/></sheets></workbook>')
+      book.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="s" Target="worksheets/sheet1.xml"/></Relationships>')
+      book.file('xl/worksheets/sheet1.xml', `<worksheet><row><c t="inlineStr"><is><t>${value}</t></is></c></row></worksheet>`)
+      return service.addFileDocument({ baseId, fileName: '.xlsx', conflict: 'rename',
+        contentBase64: await book.generateAsync({ type: 'base64', compression: 'DEFLATE' }) })
+    }
+    const first = await upload('Oranges')
+    const second = await upload('Apples')
+    await service.waitForIdle()
+    expect(service.getDocument(first.id)).toMatchObject({ fileName: '.xlsx', rawText: expect.stringContaining('Oranges') })
+    expect(service.getDocument(second.id)).toMatchObject({ fileName: '_1.xlsx', rawText: expect.stringContaining('Apples') })
   })
 
   it('uses the renamed filename when the supplied title is blank', async () => {
