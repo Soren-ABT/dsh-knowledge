@@ -196,6 +196,33 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each(['status', 'ensure'])('clears open views on expired setup %s and leaves permission denials local', async action => {
+    const { window, doc, close } = browser(() => {})
+    const events = []
+    window.addEventListener('dsh-knowledge-session', event => events.push(event.detail))
+    const model = { ready: false, canStart: true, steps: [{ label: 'Model', state: 'pending' }] }
+    const banner = () => doc.querySelector('.kb-setup-banner')
+    let tick
+    window.setInterval = work => { tick = work; return 1 }
+    window.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, value: model }) }))
+    try {
+      window.setup()
+      for (const status of [403, 401]) {
+        await vi.waitFor(() => expect(banner()?.querySelector('button')).toBeTruthy())
+        window.fetch.mockResolvedValueOnce({ status })
+        if (action === 'status') tick()
+        else banner().querySelector('button').click()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        if (status === 403) {
+          expect(events).toEqual([])
+          if (action === 'status') tick()
+        }
+      }
+      expect(events).toEqual(['clear'])
+      expect(banner()).toBeNull()
+    } finally { close() }
+  })
+
   it('starts onboarding after sign-in, retries temporary failures and clears pending renders on logout', async () => {
     const { window, doc, close } = browser(() => {})
     let tick

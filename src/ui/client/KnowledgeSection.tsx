@@ -1,4 +1,4 @@
-import { watchSession } from './session-events.js'
+import { checkSession, watchSession } from './session-events.js'
 /**
  * Cherry Studio-style knowledge base UI: a sidebar-foot nav action plus a
  * frame-wide floating panel. Left navigator holds search + base cards; the
@@ -3034,6 +3034,8 @@ function DocumentDetailPanel(props: {
     const timeout = setTimeout(() => controller.abort(), 30_000)
     void fetch(originalPdf, { signal: controller.signal })
       .then(async (response) => {
+        if (disposed || controller.signal.aborted) return
+        checkSession(response)
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         let blob = await readPreviewBlob(response, PDF_PREVIEW_MAX_BYTES)
         if (disposed) return

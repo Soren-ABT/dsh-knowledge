@@ -658,6 +658,7 @@ export class KnowledgeApi {
       // not cut short while the server is still working.
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     })
+    signal?.throwIfAborted()
     if (!path.startsWith('/auth/')) checkSession(response)
     let envelope: Envelope<T>
     try {

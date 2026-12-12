@@ -361,7 +361,7 @@ describe('bound directory rescan (#84)', () => {
     expect(legacyCalls).toBe(0)
   })
 
-  it('offers a direct download when the original exceeds the panel preview limit', async () => {
+  it.each([200, 401])('handles oversized or expired original PDF requests (%s)', async status => {
     const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 1 }
     const pdf = { id: 'large', title: 'Manual', fileName: 'manual.pdf', sourceType: 'file', baseId: 'b',
       status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
@@ -369,10 +369,16 @@ describe('bound directory rescan (#84)', () => {
       listDocuments: async () => [pdf], stats: async () => totals, getIndexingStatus: async () => [],
       getDocument: async () => pdf, listChunks: async () => [],
     })
-    page.window.fetch = vi.fn(async () => new Response(null, { headers: { 'content-length': String(100 * 1024 * 1024 + 1) } }))
+    const cleared = vi.fn()
+    page.window.addEventListener('dsh-knowledge-session', event => cleared(event.detail))
+    page.window.fetch = vi.fn(async () => new Response(null, { status, headers: { 'content-length': String(100 * 1024 * 1024 + 1) } }))
     doc.querySelector('.kb-card').click()
     await vi.waitFor(() => expect(doc.querySelector('[aria-label="Manual"]')).toBeTruthy())
     doc.querySelector('[aria-label="Manual"]').closest('.kb-row').click()
+    if (status === 401) {
+      await vi.waitFor(() => expect(cleared).toHaveBeenCalledWith('clear'))
+      return
+    }
     await vi.waitFor(() => expect(doc.querySelector('a[download]')).toBeTruthy())
     const link = doc.querySelector('a[download]')
     expect(link.getAttribute('href')).toBe('/knowledge/documents/large/raw')

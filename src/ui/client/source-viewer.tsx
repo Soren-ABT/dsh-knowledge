@@ -66,6 +66,7 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     credentials: 'same-origin',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
+  signal?.throwIfAborted()
   checkSession(response)
   const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string } }
   if (!response.ok || body.ok !== true) throw new Error(body.error?.message ?? `HTTP ${response.status}`)
@@ -903,7 +904,8 @@ export function installKnowledgeSource(ctx: Context): void {
               headers: { 'x-dsh-knowledge-management': '1' },
             })
             if (owner.signal.aborted) return
-            if (response.status === 401 || response.status === 403) feedback = 'Sign in with settings permission.'
+            if (response.status === 401) return checkSession(response)
+            if (response.status === 403) feedback = 'Sign in with settings permission.'
             else if (response.status === 409) feedback = 'Processing is paused. Resume processing and try again.'
             else if (!response.ok) feedback = 'Could not start setup. Please retry.'
           } catch {
@@ -938,10 +940,8 @@ export function installKnowledgeSource(ctx: Context): void {
         try {
           const response = await fetch('/knowledge/setup-status', { credentials: 'same-origin', signal: owner.signal })
           if (owner.signal.aborted) return
-          if (response.status === 401 || response.status === 403) {
-            resetSetup()
-            return
-          }
+          checkSession(response)
+          if (response.status === 403) resetSetup()
           if (!response.ok) return
           const body = await response.json() as { ok?: boolean; value?: Parameters<typeof renderSetup>[0] }
           if (!owner.signal.aborted && body.ok === true && body.value !== undefined) renderSetup(latest = body.value)
