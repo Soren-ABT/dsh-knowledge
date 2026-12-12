@@ -528,21 +528,36 @@ function callQueryWorker(operation: 'load' | 'embed' | 'release', payload: { mod
   })
 }
 
+// Caller holds querySlots. Keep one warm runner across interactive requests.
+// If native release stalls, retire the child before loading another model.
+async function releaseQueryModel(modelId: string): Promise<void> {
+  const state = nativeState(EmbeddingWorkers)
+  if (!state.queryWorker || state.queryWorkerModel?.modelId !== modelId) return
+  state.queryWorkerModel = null
+  await withTimeout(callQueryWorker('release', { modelId }), LOCAL_RELEASE_ACK_TIMEOUT_MS)
+    .catch(() => disposeQueryWorker())
+}
+
 /** Embed a search query on a dedicated worker (never queued behind indexing). */
 export async function embedQueryTexts(modelId: string, texts: readonly string[], source?: { cacheDir: string; revision: string }, signal?: AbortSignal): Promise<number[][]> {
   const ownerState = nativeState(EmbeddingWorkers)
   const release = await ownerState.querySlots.acquire(1, signal)
   try {
     signal?.throwIfAborted()
+    const selected = JSON.stringify([modelId, source?.cacheDir, source?.revision])
+    const previous = ownerState.queryWorkerModel
+    if (previous && previous.key !== selected) {
+      await releaseQueryModel(previous.modelId)
+      signal?.throwIfAborted()
+    }
     const child = ensureQueryWorker()
     const abandon = keepNativeOwner(() => { if (ownerState.queryWorker === child) void disposeQueryWorker().catch(reportStopError) })
     signal?.addEventListener('abort', abandon, { once: true })
     try {
-      const selected = JSON.stringify([modelId, source?.cacheDir, source?.revision])
-      if (ownerState.queryWorkerModel !== selected) {
+      if (ownerState.queryWorkerModel?.key !== selected) {
         await callQueryWorker('load', { modelId, ...source })
         signal?.throwIfAborted()
-        ownerState.queryWorkerModel = selected
+        ownerState.queryWorkerModel = { modelId, key: selected }
       }
       return await callQueryWorker('embed', { modelId, ...source, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
     } catch (error) { signal?.throwIfAborted(); throw error }
@@ -804,11 +819,7 @@ export async function removeLocalModel(modelId: string): Promise<void> {
   try {
     // Serialize with model selection so a query cannot reopen deleted files
     // between the worker acknowledgement and removal from the cache.
-    if (ownerState.queryWorker) {
-      ownerState.queryWorkerModel = null
-      await withTimeout(callQueryWorker('release', { modelId }), LOCAL_RELEASE_ACK_TIMEOUT_MS)
-        .catch(() => disposeQueryWorker())
-    }
+    await releaseQueryModel(modelId)
     if (ownerState.localWorker) {
       await withTimeout(callWorker('release', { modelId }), LOCAL_RELEASE_ACK_TIMEOUT_MS)
         .catch(error => terminateLocalWorker(error))
@@ -1054,7 +1065,7 @@ class EmbeddingWorkers {
   }>()
   readonly querySlots = new Capacity(1, LOCAL_PROCESS_MAX_PENDING)
   queryWorker: ChildProcess | null = null
-  queryWorkerModel: string | null = null
+  queryWorkerModel: { modelId: string; key: string } | null = null
   readonly queryPending = new Map<number, { operation: 'embed' | 'load' | 'release'; count: number; resolve: (value: unknown) => void; reject: (error: Error) => void }>()
   querySeq = 0
   readonly retiring = new Set<ChildProcess>()

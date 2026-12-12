@@ -291,6 +291,22 @@ describe('local embedding process lifecycle', () => {
     expect(processState.instances[0]?.killed).toBe(true)
   })
 
+  it('keeps one warm query runner and releases it before a model switch', async () => {
+    await embedQueryTexts('test/model', ['first'])
+    await embedQueryTexts('test/model', ['warm'])
+    await embedQueryTexts('test/second', ['another base'])
+    await embedQueryTexts('test/model', ['return'])
+    expect(processState.instances).toHaveLength(1)
+    expect(processState.instances[0]!.messages.map(item => {
+      const request = item as { operation: string; modelId: string }
+      return `${request.operation} ${request.modelId}`
+    })).toEqual([
+      'load test/model', 'embed test/model', 'embed test/model', 'release test/model',
+      'load test/second', 'embed test/second', 'release test/second',
+      'load test/model', 'embed test/model',
+    ])
+  })
+
   it('disposes the dedicated interactive-query process with the model worker', async () => {
     await expect(embedQueryTexts('test/model', ['query'])).resolves.toEqual([[1, 0]])
     expect(processState.instances).toHaveLength(1)
