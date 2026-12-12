@@ -781,6 +781,34 @@ describe('directory import resume', () => {
     expect(service.getDocument(id).rawText).toContain('version C')
   })
 
+  it.each(['full', 'backfill'] as const)('publishes a recovered local root only once for a pending %s plan', async mode => {
+    const { service } = await mountService(mode === 'backfill' ? { embeddingProvider: 'openai', embeddingModel: 'fixture' } : {})
+    await waitForBootResumePass()
+    vi.spyOn(service as unknown as { embedTextsOnce(config: Config, texts: string[]): Promise<number[][]> }, 'embedTextsOnce')
+      .mockImplementation(async (_, texts) => texts.map(() => [1, 0]))
+    const { id: baseId } = await service.createBase({ name: 'single recovery' })
+    const { id } = await service.addFileDocument({ baseId, fileName: 'doc.txt', contentBase64: Buffer.from('saved words').toString('base64') })
+    await service.waitForIdle()
+    const internal = service as unknown as {
+      store: import('../src/knowledge/store.js').Store
+      recoverStartupDocuments(ids: string[]): Promise<void>
+      queueResumePass(): Promise<void>
+    }
+    const doc = internal.store.getDocument(id)!
+    await internal.store.putDocument({ ...doc, incomplete: true, reindexPrior: 'indexed', processingRechunk: mode === 'backfill' })
+    await internal.store.stageDocumentGeneration(doc, [])
+    const jobId = 'local-' + mode
+    await records().remember({ jobId, baseId, kind: 'reindex', path: chunkStorePath, plan: { mode, roots: [id] } })
+    const commit = vi.spyOn(internal.store, 'commitDocumentGeneration')
+    await internal.recoverStartupDocuments([id])
+    expect(commit).toHaveBeenCalledTimes(1)
+    const anchor = service.listChunks(id)[0]!.id
+    await internal.queueResumePass()
+    expect(service.reindexJobStatus(jobId)).toMatchObject({ imported: 1, done: true, errors: [] })
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(service.listChunks(id)[0]!.id).toEqual(anchor)
+  })
+
   it('rejects a staged repoint to duplicate content after restart', async () => {
     const first = await mountService()
     await waitForBootResumePass()

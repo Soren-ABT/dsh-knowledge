@@ -1729,7 +1729,7 @@ export class KnowledgeService extends Service {
               }
             })
           } else {
-            await this.resumeDirectoryImport(record)
+            await this.resumeDirectoryImport(record, recovered)
           }
         } catch (error) {
           // One malformed target must not stop the other records on boot.
@@ -2016,7 +2016,8 @@ export class KnowledgeService extends Service {
         controller.signal.throwIfAborted()
         this.indexing.delete(id)
         reserved = false
-        await this.continueReindex(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
+        const result = await this.continueReindex(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
+        if (!result.incomplete) recovered?.set(id, documentRevision(result))
         return
       }
       let processed: ProcessedFile | undefined
@@ -2050,7 +2051,8 @@ export class KnowledgeService extends Service {
             if (source && source.sourceHash === doc.sourceHash) {
               this.indexing.delete(id)
               reserved = false
-              await this.continueReindex(id, { mode: 'reparse', strictSource: true, snapshot: source, quota: admission })
+              const result = await this.continueReindex(id, { mode: 'reparse', strictSource: true, snapshot: source, quota: admission })
+              if (!result.incomplete) recovered?.set(id, documentRevision(result))
               return
             }
             // A missing mount, or changed live bytes, is not evidence that the
@@ -2067,7 +2069,8 @@ export class KnowledgeService extends Service {
             mimeType: doc.mimeType, bytes, resume: true, signal: controller.signal }), doc.sourceHash)
       }
       controller.signal.throwIfAborted()
-      await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
+      const revision = await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
+      recovered?.set(id, revision)
     } catch (error) {
       if (claimed && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
         this.deferredDocuments.delete(id)
@@ -2135,7 +2138,7 @@ export class KnowledgeService extends Service {
 
   /** Resume the persisted candidate without paying for a second parse. */
   private async finishRecoveredGeneration(previous: KnowledgeDocument, candidate: KnowledgeDocument,
-    processed: ProcessedFile | undefined, controller: AbortController, quota?: ImportQuota): Promise<void> {
+    processed: ProcessedFile | undefined, controller: AbortController, quota?: ImportQuota): Promise<string> {
     const store = this.requireStore()
     const text = processed?.text ?? candidate.rawText
     if (!text?.trim()) throw new Error('parsed document is empty')
@@ -2200,6 +2203,7 @@ export class KnowledgeService extends Service {
     if (quota) this.quotaLedgerOf(quota).baseline.delete(id)
     if (quota && delta < 0) await this.creditStorageQuota(quota, -delta)
     if (previous.rawFilePath && previous.rawFilePath !== rawFilePath) await store.raw?.delete(previous.rawFilePath).catch(() => {})
+    return documentRevision(next)
   }
 
   /** Wait until the durable store is ready; the HTTP route awaits this. */
