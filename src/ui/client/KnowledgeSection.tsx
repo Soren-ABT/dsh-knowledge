@@ -408,10 +408,6 @@ function KnowledgeWorkspace(props: {
   // while Cherry's asynchronous job keeps its preparing state visible. The
   // marks clear when the request settles.
   const [optimisticProcessing, setOptimisticProcessing] = useState<Set<string>>(new Set())
-  // Cherry's empty-state guidance: when the global embedding provider is the
-  // local model and it is not downloaded yet, the empty base explains what to
-  // do instead of silently importing vectors-less content.
-  const [localEmbeddingDownloaded, setLocalEmbeddingDownloaded] = useState<boolean | null>(null)
   // Live status of the SELECTED base's local embedding model (Cherry's
   // DataSourcePanel full-list state view): downloading progress, not-downloaded
   // and error states get a progress ring / guidance + a "go to settings" button
@@ -552,16 +548,6 @@ function KnowledgeWorkspace(props: {
   }, [sidePanelWidth])
 
   const canModels = auth.mode === 'none' || auth.user?.permissions.includes('models') === true
-  // Local embedding readiness, for the empty-state guidance.
-  useEffect(() => {
-    let cancelled = false
-    if (!canModels) { setLocalEmbeddingDownloaded(true); return }
-    void api.listLocalModels().then(list => {
-      if (!cancelled) setLocalEmbeddingDownloaded(list.some(m => m.kind === 'embedding' && m.status === 'ready'))
-    }).catch(() => { if (!cancelled) setLocalEmbeddingDownloaded(true) })
-    return () => { cancelled = true }
-  }, [api, canModels])
-
   const selectBase = useCallback(async (id: string): Promise<void> => {
     const { seq, rows } = resetSelection(id)
     await run(async () => {
@@ -2134,14 +2120,6 @@ function KnowledgeWorkspace(props: {
                                   <button style={{ ...style.button, marginTop: 4 }} onClick={() => setRagOpen(true)}>
                                     {t('goToSettings')}
                                   </button>
-                                </div>
-                              )}
-                              {selectedBaseLocalModel === null
-                                && globalConfig !== null
-                                && globalConfig.embeddingProvider === 'local'
-                                && localEmbeddingDownloaded === false && (
-                                <div style={{ ...style.warningHint, marginTop: 14, maxWidth: 420, marginLeft: 'auto', marginRight: 'auto', textAlign: 'center' }}>
-                                  {t('embeddingModelMissingHint')}
                                 </div>
                               )}
                             </div>

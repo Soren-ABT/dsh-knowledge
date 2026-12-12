@@ -220,6 +220,25 @@ describe('model settings permissions', () => {
 })
 
 describe('bound directory rescan (#84)', () => {
+  it('uses the remote base override for empty library guidance when local weights are missing', async () => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const totals = { documentCount: 0, charCount: 0, chunkCount: 0 }
+    Object.assign(page.window.panelApi, {
+      authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, bootstrap: false,
+        user: { id: 'editor', permissions: ['read', 'settings', 'models'] } }),
+      getConfig: async () => ({ hfEndpoint: '', embeddingProvider: 'local', embeddingModel: 'missing' }),
+      listBases: async () => [{ id: 'b', name: 'Handbook', ...totals,
+        config: { embeddingProvider: 'openai', embeddingModel: 'remote' } }],
+      listDocuments: async () => [], stats: async () => totals, getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('noDocuments'))
+    expect(doc.body.textContent).not.toMatch(/embeddingModelMissingHint|localModelNotReadyTitle/)
+  })
+
   it.each([[false, 'local'], [true, 'local'], [false, 'openai']])('offers model migration alongside normal base controls (stale=%s, %s)', async (staleEmbeddings, kind) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
