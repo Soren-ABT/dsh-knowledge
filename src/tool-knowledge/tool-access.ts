@@ -98,7 +98,7 @@ export function registerToolAccess(ctx: Context): void {
         + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
         + 'Quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
         + CITATION_GUIDANCE + ' '
-        + 'Cite each source supporting a claim. A single citation can cover several bullets based on one passage. '
+        + 'Link sources inline beside the claims they support. Repeat each cited link once in a Sources list at the bottom. '
         + 'A linked title opens the passage. The optional ↗ original link opens the stored file. '
         + 'Use fenced code blocks for code and tables for comparisons. '
         + 'Exception: when the user asks for help producing, editing, converting or formatting a file/dataset rather than a factual '

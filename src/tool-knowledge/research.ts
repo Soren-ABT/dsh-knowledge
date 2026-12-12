@@ -77,7 +77,9 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
   if (!range || hit.text.slice(range.start, range.end) !== quote) return undefined
   const citation = service.citationFor(hit)
   return { claim, source: source.id, baseId: hit.baseId, documentId: hit.docId, chunkId: hit.chunkId,
-    quote, citation: citationOf({ ...hit, text: quote }, citation) }
+    quote, citation: citation
+      ? '[' + citation.label + '](' + citation.href + ')\n' + quote.split('\n').map(line => '> ' + line).join('\n')
+      : citationOf({ ...hit, text: quote }) }
 }
 
 /** Native adaptation of the RAGFlow DeepResearcher retrieval cycle (see docs/architecture.md).

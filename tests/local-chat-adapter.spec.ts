@@ -77,13 +77,14 @@ describe('LFM3 chat', () => {
     const { payload, streamed } = await run([question, ...read(1, 'knowledge_get_document'),
       ...read(0, 'knowledge_read_document'), ...read(2, 'knowledge_read_document')], answer)
     expect(payload).not.toContain(origin)
-    expect(streamed.split('\n')).toEqual(files.map((_, i) => `- ${link(i)}: "fact ${i}"`))
+    expect(streamed.split('\n\n**Sources**\n\n')[1]?.split('\n')).toEqual([1, 0, 2].map(i => '- ' + link(i)))
+    expect(streamed.split('\n').slice(0, 3)).toEqual(files.map((_, i) => `- ${link(i)}: "fact ${i}"`))
   })
 
   it('resolves handles split across frames with the exact revision, chunk and page', async () => {
     const { payload, streamed } = await run([question, ...read(2, 'knowledge_search')], 'May 16 [K1].')
     expect(payload).toContain('Clearance.txt [K1]')
-    expect(streamed).toBe('May 16 ' + link(2) + '.')
+    expect(streamed).toBe('May 16 ' + link(2) + '.\n\n**Sources**\n\n- ' + link(2))
   })
 
   it('does not promote conversation history, user links, failed calls or other tools into sources', async () => {
@@ -100,12 +101,35 @@ describe('LFM3 chat', () => {
       '[Handover.txt](baseId=demo; docId=doc-0; chunkId=passage-0)',
       '[K1] [docId=doc-0]',
     ].join('\n'))
-    expect(streamed.split('\n')).toEqual(Array(4).fill(link(0)))
+    expect(streamed.split('\n\n')).toEqual([Array(4).fill(link(0)).join('\n'), '**Sources**', '- ' + link(0)])
+  })
+
+  it('links every research claim even when source numbers skip and differ from result order', async () => {
+    const refs = ['S2', 'S1', 'S5']
+    const evidence = [1, 0, 2].map(i => '[' + refs[i] + '] ' + link(i) + '\n> fact ' + i).join('\n\n')
+    const { payload, streamed } = await run([question, ...read(4, 'knowledge_research', evidence)],
+      '**[S2]** Signed May 10.\n[S1] Wait three days.\nMay 16 [S5].')
+    expect(payload).not.toContain(origin)
+    expect(streamed.split('\n\n')[0]).toBe('**' + link(0) + '** Signed May 10.\n' + link(1) + ' Wait three days.\nMay 16 ' + link(2) + '.')
+  })
+
+  it('does not guess which of two research reports a repeated source number refers to', async () => {
+    const { streamed } = await run([question, ...read(0, 'knowledge_research', '[S1] ' + link(0)),
+      ...read(1, 'knowledge_research', '[S1] ' + link(1))], 'Conflicting reports [S1].')
+    expect(streamed.split('\n')[0]).toBe('Conflicting reports [S1].')
+  })
+
+  it('links the existing Sources list once and fills in missing entries without citing unused search hits', async () => {
+    const evidence = [0, 1, 2].map(link).join('\n')
+    const { streamed } = await run([question, ...read(3, 'knowledge_search', evidence)],
+      'Signed [K1]. Three days [K2].\n\n**Sources:**\n\n- [Handover.txt] — Signed. ([source: Aster; id=doc-0])')
+    expect(streamed).toBe('Signed ' + link(0) + '. Three days ' + link(1) + '.\n\n**Sources:**\n\n- ' +
+      link(0) + ' — Signed.\n- ' + link(1))
   })
 
   it('requires a handle to disambiguate matching filenames', async () => {
     const { streamed } = await run([question, ...read(0, 'knowledge_search'),
       ...read(1, 'knowledge_get_document', link(1).replace(files[1]!, files[0]!))], 'Handover.txt\nHandover.txt [K2]')
-    expect(streamed.trim()).toBe('Handover.txt\n[Handover.txt](' + href(1) + ')')
+    expect(streamed.split('\n\n')[0]?.trim()).toBe('Handover.txt\n[Handover.txt](' + href(1) + ')')
   })
 })

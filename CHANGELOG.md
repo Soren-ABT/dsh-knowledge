@@ -1,5 +1,7 @@
 ## Unreleased
 
+- LFM3 links claims and lists the cited passages under Sources. Saved lists can reuse matching links from the same answer. The research timer follows the Harness text size.
+
 - Ordinary web chat generation stops when the last viewer disconnects. Deep research keeps running after the page closes. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
 
 ### Before upgrading

@@ -11,6 +11,7 @@ import { checkSession, sessionChanged, watchSession } from './session-events.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { renderMarkdown } from './source-markdown.js'
+import { sourceLists } from './source-list.js'
 import { quoteBefore } from './citation-quote.js'
 import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 import { citationFormat, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
@@ -54,7 +55,7 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-research-dot{flex:none;width:2px;height:2px;margin:0 8px;border-radius:1px;background:var(--dsw-alias-label-caption)}
 .kb-research-preview,.kb-research-body{min-width:0;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));color:var(--dsw-alias-label-secondary)}
 .kb-research-preview{white-space:nowrap;overflow:hidden;flex:1 1 auto;mask-image:linear-gradient(to right,black calc(100% - 48px),transparent)}
-.kb-research-time{flex:none;font-variant-numeric:tabular-nums;margin-right:10px}
+.kb-research-time{flex:none;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));font-variant-numeric:tabular-nums;margin-right:10px}
 .kb-research-summary{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dsh-content-font-size-secondary,13px)}
 .kb-research-io{display:flex;flex-direction:column;margin:4px 0 4px 4px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-markdown-code-block);font:var(--dsw-font-markdown-code-block-small);color:var(--dsw-alias-label-primary)}
 .kb-research-io>div{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:14px;align-items:baseline;padding:12px 16px;max-height:240px;overflow-y:auto}
@@ -919,8 +920,10 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           entry.link.setAttribute('href', entry.supplied)
         }
       }
+      const lists = sourceLists(parseTarget)
       const ensureOriginalLinks = (): void => {
         if (disposed) return
+        lists.refresh()
         const active = new Set<HTMLAnchorElement>()
         for (const anchor of document.querySelectorAll<HTMLAnchorElement>('a[href*="/knowledge/documents/"][href*="chunk="]')) {
           if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute('data-knowledge-source-external')) continue
@@ -1136,6 +1139,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         document.removeEventListener('knowledge-setup-mount', mountSetup)
         resetSetup()
         observer.disconnect()
+        lists.dispose()
         for (const owner of originals.keys()) release(owner)
         style.remove(); document.removeEventListener('click', onClick, true)
       }

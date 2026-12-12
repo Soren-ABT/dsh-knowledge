@@ -1724,6 +1724,8 @@ A live lexical query in this environment returned `result.ok: true`, a top hit, 
 
 Closing the last page viewing an ordinary web chat stops its active answer after a short reconnection window. Once **Deep research** starts, you can close the page and return to the same chat later. Expand **Called tools** and **Deep research**, then open a step to read its search and results. Use **Stop** to cancel explicitly. The server must stay running.
 
+Click a linked filename beside a claim or in **Sources** at the bottom to open the same passage. The sidebar scrolls to the evidence. In saved replies, a plain bracketed filename in the source list can reuse a matching link from the same answer. If several passages match a name, use the inline link beside the claim.
+
 Each completed investigation counts once per chat turn. A credit is a usage count with no spending limit. Incomplete or stopped investigations do not count. Administrators can open **Usage** to see completed runs, distinct signed-in users, per-user activity and runs without a confirmed user. Anonymous runs never add to the distinct user count.
 
 

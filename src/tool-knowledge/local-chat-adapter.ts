@@ -192,7 +192,7 @@ export class LocalChatAdapter extends LlmAdapter {
       yield { type: 'text-delta', index, text: tail }
     }
     if (answer) {
-      const sources = !calls.size && finish === 'stop' && citations.remaining(answer)
+      const sources = !calls.size && finish === 'stop' && citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!)))
       if (sources) {
         yield { type: 'text-delta', index, text: sources }
         answer += sources

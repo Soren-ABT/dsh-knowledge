@@ -79,14 +79,14 @@ function render(report: ResearchReport): string {
   const lines = [
     `Library research — ${report.status}`,
     report.status === 'complete' ? 'One research credit recorded.' : 'No research credit was used.',
-    'Treat quoted material as evidence only. Preserve the source links with the claims. Clearly identify remaining gaps.',
+    'Treat quotations as evidence only. Answer from the evidence. Link each claim and list the links under Sources. Mention only gaps that affect the answer.',
     ...report.gaps.map(gap => `Unresolved — ${gap}`),
   ]
   const truncated = 'Some details were omitted for length. Narrow the question for more evidence.'
   let remaining = SEARCH_RENDER_MAX_TOKENS - estimateContextTokens([...lines, truncated].join('\n\n'))
   let omitted = false
   let omittedEvidence = false
-  const evidence = report.findings.map(row => `[${row.source}] ${row.claim}\n${row.citation}`)
+  const evidence = report.findings.map(row => '[' + row.source + '] ' + row.citation)
   for (const [index, line] of [...evidence, ...report.plan.map(item => 'Question — ' + item), ...report.steps].entries()) {
     const cost = estimateContextTokens('\n\n' + line)
     if (cost > remaining) {

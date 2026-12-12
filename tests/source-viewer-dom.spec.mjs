@@ -233,6 +233,34 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('repairs a saved Sources list from its own inline links, including cleanup and ambiguous names', async () => {
+    const { window, doc } = browser(() => ({ ready: true }))
+    try {
+      const answer = doc.createElement('div')
+      const path = '/knowledge/documents/A/raw?inline=1&chunk=c1&processingRevision=v1'
+      const original = '[A.txt] — date ([source: Aster; id=A])'
+      answer.innerHTML = '<p><a href="' + path + '">A.txt</a></p><p><strong>Sources:</strong></p><ul><li>' + original +
+        '</li><li>[B.txt]</li><li>[A.txt] ([source: x; docId=B])</li></ul>'
+      doc.body.append(answer)
+      window.setup()
+      const link = () => answer.querySelector('li a[href*="chunk="]')
+      expect(link().getAttribute('href')).toBe('http://localhost' + path)
+      expect(answer.querySelector('li').textContent).not.toContain('id=A')
+      expect(answer.querySelectorAll('li a[href*="chunk="]')).toHaveLength(1)
+      link().click()
+      expect(window.openedHref).toContain('chunk=c1')
+      const duplicate = answer.querySelector('p a').cloneNode(true)
+      duplicate.href = path.replace('c1', 'c2')
+      answer.querySelector('p').append(duplicate)
+      await vi.waitFor(() => expect(link()).toBeNull())
+      expect(answer.querySelector('li').textContent).toBe(original)
+      duplicate.remove()
+      await vi.waitFor(() => expect(link()).not.toBeNull())
+      window.cleanup()
+      expect(answer.querySelector('li').textContent).toBe(original)
+    } finally { window.close() }
+  })
+
   it('tracks href-only citation changes and removes generated links on removal and disposal', async () => {
     const { window, doc } = browser(() => ({ ready: true }))
     try {

@@ -1,0 +1,67 @@
+// Saved answers can have clickable claims but plain "[filename] — …" entries.
+// Reuse an unambiguous link from this same answer only. Never construct a
+// destination from model output or change the stored conversation.
+interface Decoration {
+  label: HTMLAnchorElement
+  text: Text
+  before: string
+  after: string
+}
+
+export function sourceLists(parse: (href: string) => { href: string; chunkId?: string; docId: string } | undefined) {
+  const owned = new Map<HTMLLIElement, Decoration>()
+  function restore(item: HTMLLIElement) {
+    const row = owned.get(item)
+    if (!row) return
+    owned.delete(item)
+    row.label.remove()
+    if (row.text.parentNode === item && row.text.data === row.after) row.text.data = row.before
+  }
+
+  function refresh() {
+    const keep = new Set<HTMLLIElement>()
+    for (const list of document.querySelectorAll('ul,ol')) {
+      const heading = list.previousElementSibling
+      if (!heading || !/^(?:sources|citations|references|参考资料|来源|引用)[:：]?$/i.test(heading.textContent?.trim() ?? '')) continue
+      const answer = list.parentElement
+      if (!answer || !heading.matches('p,h1,h2,h3,h4,h5,h6')) continue
+      const targets = new Map<string, string | null>()
+      for (const anchor of answer.querySelectorAll<HTMLAnchorElement>('a[href*="/knowledge/documents/"][href*="chunk="]')) {
+        if (anchor.hasAttribute('data-knowledge-source-external') || !(anchor.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING)) continue
+        const target = parse(anchor.href)
+        const name = anchor.textContent?.trim()
+        if (!name || !target?.chunkId) continue
+        const prior = targets.get(name)
+        targets.set(name, prior === undefined || prior === target.href ? target.href : null)
+      }
+      for (const item of list.querySelectorAll<HTMLLIElement>(':scope > li')) {
+        const old = owned.get(item)
+        if (old && (old.label.parentNode !== item || old.text.parentNode !== item || old.text.data !== old.after)) {
+          restore(item)
+          continue
+        }
+        if (!old && (item.childNodes.length !== 1 || !(item.firstChild instanceof Text))) continue
+        const text = old?.text ?? item.firstChild as Text
+        const before = old?.before ?? text.data
+        const entry = /^\[([^\]\n]{1,200})\](?!\()([\s\S]*)$/.exec(before)
+        const href = entry && targets.get(entry[1]!)
+        if (!entry || !href) continue
+        const supplied = /\bdocId=([\w-]+)/i.exec(entry[2]!)?.[1]
+        if (supplied && supplied !== parse(href)?.docId) continue
+        keep.add(item)
+        if (old && old.label.href === href && old.label.textContent === entry[1]) continue
+        restore(item)
+        const label = document.createElement('a')
+        label.href = href
+        label.textContent = entry[1]!
+        const after = entry[2]!.replace(/\s*\(\[source:[^\]\n]*\bid=[\w-]+[^\]\n]*\]\)\s*$/i, '')
+        text.data = after
+        item.insertBefore(label, text)
+        owned.set(item, { label, text, before, after })
+      }
+    }
+    for (const item of owned.keys()) if (!keep.has(item)) restore(item)
+  }
+
+  return { refresh, dispose() { for (const item of owned.keys()) restore(item) } }
+}

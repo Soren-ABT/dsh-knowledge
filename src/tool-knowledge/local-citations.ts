@@ -18,6 +18,7 @@ export class LocalCitations {
   private readonly entries = new Map<Message, string>()
   private readonly sources: Source[] = []
   private readonly used = new Set<string>()
+  private readonly researchHandles = new Map<string, number | null>()
   private pending = ''
 
   constructor(turn: readonly Message[], private readonly origin?: string) {
@@ -37,7 +38,7 @@ export class LocalCitations {
     if (!this.origin || entry.source?.kind === 'user') return content
     const kind = this.entries.get(entry)
     // History is still readable, but its handles must not alias the current evidence.
-    return content.replace(link, (full: string, label: string, href: string) => {
+    return content.replace(link, (full: string, label: string, href: string, offset: number) => {
       const target = parseOriginalSourceUrl(href, this.origin)
       if (!target) return kind || entry.role === 'assistant' ? label : full
       if (!kind || !target.chunkId) return label === '↗ original' ? '' : label
@@ -46,14 +47,27 @@ export class LocalCitations {
         index = this.sources.length
         this.sources.push({ href, label, doc: target.documentId, chunk: target.chunkId, research: false })
       }
-      if (kind === 'knowledge_research') this.sources[index]!.research = true
+      if (kind === 'knowledge_research') {
+        this.sources[index]!.research = true
+        // A source number belongs to the result that introduced it. Never
+        // assume S2 is the second hit or reuse an ambiguous number across runs.
+        const ref = /(?:^|\n)\[(S[1-9]\d{0,5})\] $/.exec(content.slice(Math.max(0, offset - 12), offset))?.[1]
+        if (ref) {
+          const prior = this.researchHandles.get(ref)
+          this.researchHandles.set(ref, prior === undefined || prior === index ? index : null)
+          return label
+        }
+      }
       return `${label} [K${index + 1}]`
     })
   }
 
   get instructions(): string {
+    if (this.researchHandles.size) {
+      return 'Cite each fact inline with the supplied [S1] style reference. These references are clickable links. The interface adds the Sources list.'
+    }
     return this.sources.length
-      ? 'Use the supplied [K1], [K2] style references after supported claims. The interface turns them into links. Omit raw document IDs and URLs.'
+      ? 'Use the supplied [K1], [K2] style references after supported claims. The interface turns them into links. The interface adds the Sources list. Omit raw document IDs and URLs.'
       : ''
   }
 
@@ -90,6 +104,22 @@ export class LocalCitations {
         const index = this.sources.findIndex(item => item.doc === doc && item.chunk === chunk && item.label === title)
         return index < 0 ? full : '[K' + (index + 1) + ']'
       })
+    if (this.researchHandles.size) {
+      line = line.replace(/\[(S[1-9]\d{0,5})\](?!\()/gi, (full, ref: string) => {
+        const index = this.researchHandles.get(ref.toUpperCase())
+        return index == null ? full : '[K' + (index + 1) + ']'
+      })
+    }
+    // A generated bibliography sometimes uses a plain bracketed title
+    // followed by the internal source metadata instead of a handle.
+    line = line.replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[([^\]\n]{1,200})\](?![\[(])([^\n]*)/,
+      (full, bullet, label, tail: string) => {
+        const doc = /\bdocId=([\w-]+)/i.exec(tail)?.[1]
+        const matches = this.sources.filter(item => item.label === label && (!doc || item.doc === doc))
+        if (matches.length !== 1) return full
+        return bullet + '[K' + (this.sources.indexOf(matches[0]!) + 1) + ']' +
+          tail.replace(/\s*\(\[source:[^\]\n]*\bid=[\w-]+[^\]\n]*\]\)\s*$/i, '')
+      })
     const explicit = new Set<Source>()
     const handles = /\[K([1-9]\d{0,5})\]/gi
     for (const match of line.matchAll(handles)) {
@@ -110,7 +140,7 @@ export class LocalCitations {
       line = line.replace(pattern, (label: string, pos: number) => {
         if (line.slice(0, pos).lastIndexOf('[') > line.slice(0, pos).lastIndexOf(']')) return label
         inline.add(source)
-        this.used.add(source.doc)
+        this.used.add(source.href)
         return markdown(source)
       })
       if (inline.has(source)) {
@@ -125,19 +155,20 @@ export class LocalCitations {
     return line.replace(handles, (_, number: string) => {
       const source = this.sources[Number(number) - 1]
       if (!source || inline.has(source)) return ''
-      this.used.add(source.doc)
+      this.used.add(source.href)
       return markdown(source)
     })
   }
 
-  remaining(answer: string): string {
-    const links: string[] = []
-    for (const source of this.sources) {
-      if (!source.research || this.used.has(source.doc) || answer.includes(source.href)) continue
-      this.used.add(source.doc)
-      links.push(markdown(source))
-      if (links.length === 8) break
-    }
-    return links.length ? '\n\n' + links.join(' · ') : ''
+  footer(answer: string, chinese: boolean): string {
+    const candidates = this.sources.filter(source => this.used.has(source.href) || source.research)
+    if (!candidates.length) return ''
+    const heading = /^(?:#{1,6}\s+)?(?:\*\*)?(?:sources|citations|references|参考资料|来源|引用)[:：]?(?:\*\*)?[:：]?[ \t]*$/gim
+    const start = [...answer.matchAll(heading)].at(-1)?.index
+    const existing = start === undefined ? '' : answer.slice(start)
+    const missing = candidates.filter(source => !existing.includes(source.href))
+    if (!missing.length) return ''
+    const prefix = existing ? '\n' : chinese ? '\n\n**来源**\n\n' : '\n\n**Sources**\n\n'
+    return prefix + missing.map(source => '- ' + markdown(source)).join('\n')
   }
 }
