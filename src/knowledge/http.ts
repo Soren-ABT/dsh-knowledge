@@ -259,7 +259,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // A deliberate operator pause is a retryable state, not a server fault:
     // answer 409 so an upload/import client can say "resume processing first".
     if (error instanceof ProcessingPausedError) {
-      writeJson(res, 409, { ok: false, error: { code: 'processing_paused', message: error.message } })
+      writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
     }
     // A named entity that does not exist is a caller mistake, not a server

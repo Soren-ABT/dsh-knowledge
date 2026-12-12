@@ -692,7 +692,7 @@ export class KnowledgeApi {
     } catch (error) {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
-    type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string } | { state: 'completed'; result: T }
+    type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
     const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
     let failures = 0
     while (Date.now() < deadline) {
@@ -704,7 +704,10 @@ export class KnowledgeApi {
         return undefined
       })
       if (status?.state === 'completed') return status.result
-      if (status?.state === 'failed') throw new Error(status.message)
+      if (status?.state === 'failed') {
+        if (status.status !== undefined) throw new KnowledgeApiError(status.message, status.status, status.code)
+        throw new Error(status.message)
+      }
       if (status?.state === 'running') failures = 0
       else if (++failures >= 3) break
       await new Promise(resolve => setTimeout(resolve, 2000))

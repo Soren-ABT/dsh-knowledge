@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MaintenanceReceipts } from '../src/knowledge/maintenance-receipts.js'
+import { ProcessingPausedError } from '../src/knowledge/processing-gate.js'
 import { FolderUpload } from '../src/ui/client/folder-upload.js'
 import { KnowledgeApi } from '../src/ui/client/api.js'
 
@@ -37,6 +39,30 @@ describe('lost move responses', () => {
     expect(id).toMatch(/^[a-f0-9]{32}$/)
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET'])
     expect(fetch.mock.calls[1]![0]).toBe('/knowledge/operations/' + id)
+  })
+
+  it.each(['directories', 'documents'])('retains the folder cursor after losing a pause reply for %s', async step => {
+    const receipts = new MaintenanceReceipts()
+    const file = { name: 'a.txt', webkitRelativePath: 'root/a.txt' } as File
+    const job = new FolderUpload('b', undefined, [file])
+    let paused = true
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'GET') return Response.json({ ok: true, value: receipts.get('owner', url.split('/').at(-1)!) })
+      if (paused && url.endsWith('/' + step)) {
+        const id = JSON.parse(String(init.body)).operationId
+        await receipts.run('owner', id, async () => { throw new ProcessingPausedError() }).catch(() => {})
+        throw new TypeError('lost reply')
+      }
+      return Response.json({ ok: true, value: { id: 'accepted' } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const submit = () => job.submit(new KnowledgeApi(), async () => 'YQ==', () => false)
+    expect(await submit()).toMatchObject({ failed: 0, added: 0, unsent: 0, uncertainFile: '' })
+    expect(job.remaining).toBe(1)
+    paused = false
+    expect(await submit()).toMatchObject({ failed: 0, added: 1 })
+    expect(job.remaining).toBe(0)
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/directories'))).toHaveLength(step === 'directories' ? 2 : 1)
   })
 
   it.each([1, 3])('distinguishes the unconfirmed file from unsent siblings in a selection of %i', async count => {

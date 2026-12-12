@@ -114,7 +114,9 @@ and grants and query `GET /knowledge/operations/{operationId}`. The status
 and retention rules below apply. A single document receipt includes only
 its ID, title, chunk count and any skip flag. A completed upload can still
 have background indexing pending. Allow a running operation to finish
-after resume. If the result is unknown, inspect the document list or last
+after resume. A tracked request declined during a pause returns a failed
+receipt with `status` 409 and `code` `processing_paused`. The browser keeps
+the current folder item for continuation after resume. If the result is unknown, inspect the document list or last
 drive sync before submitting more work.
 
 ### Move receipts

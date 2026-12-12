@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 export class ProcessingPausedError extends Error {
+  readonly status = 409
   readonly code = 'processing_paused'
   constructor() {
     super('Knowledge processing is paused. Resume processing before importing or reindexing.')

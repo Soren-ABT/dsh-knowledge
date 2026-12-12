@@ -1,6 +1,7 @@
+import { ProcessingPausedError } from './processing-gate.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 
-type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string }
+type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
 
 /** A response can be lost after publication. Keep small, caller-scoped results
  * for reconnection. The source and cache stores own the durable state. */
@@ -37,7 +38,8 @@ export class MaintenanceReceipts {
       return value
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      this.remember(key, { state: 'failed', message: message.slice(0, 4096) })
+      const pause = error instanceof ProcessingPausedError ? { code: error.code, status: error.status } : {}
+      this.remember(key, { state: 'failed', message: message.slice(0, 4096), ...pause })
       throw error
     } finally {
       this.active.delete(key)
