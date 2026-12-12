@@ -6301,7 +6301,11 @@ export class KnowledgeService extends Service {
     // A manual tree import and the scheduled resync share this entry point.
     // Seed one actual-storage reservation per pass; an existing guard from a
     // flat directory job is reused so the whole job has one running total.
-    const jobQuota = quota ?? await this.beginStorageQuota(importedBy)
+    // A folder created in the panel can be bound later with no importer.
+    // New children must use the same storage ceiling as updated children.
+    const payer = importedBy || root.directorySyncUserId || root.importedBy
+      || this.requireStore().getBase(root.baseId)?.config?.ownerId || 'public'
+    const jobQuota = quota ?? await this.beginStorageQuota(payer)
     const record = async (run: DirectorySyncRun): Promise<void> => {
       const current = this.requireStore().getDocument(root.id)
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })

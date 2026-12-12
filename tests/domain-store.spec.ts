@@ -1124,6 +1124,29 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it.each(['manual', 'scheduled', 'bulk'])('checks owner quota for new files on a %s scan of a manually bound folder', async mode => {
+    const dir = await tempDir()
+    const service = await mount(dir, fakeDomain())
+    try {
+      const path = join(dir, 'manual-root')
+      await mkdir(path)
+      const base = await service.createBase({ name: 'manual', config: { ownerId: 'alice' } })
+      const root = await service.createDirectory(base.id, 'manual')
+      await service.setBaseSourcePath(base.id, root.id, path)
+      await writeFile(join(path, 'extra.txt'), 'new subscription')
+      service.setUserControls('alice', { storageLimitBytes: 513 })
+      if (mode === 'manual') await service.reindexDocument(root.id)
+      else if (mode === 'bulk') await service.reindexDocuments([root.id])
+      else await (service as unknown as { directorySyncScheduler: { sync(id: string): Promise<unknown> } }).directorySyncScheduler.sync(root.id)
+      expect(service.listDocuments(base.id)).toHaveLength(1)
+      expect(storeOf(service).getDocument(root.id)?.lastDirectorySync?.failed).toBe(1)
+      service.setUserControls('alice', { storageLimitBytes: 100_000 })
+      expect((await service.reindexDocument(root.id)).sync?.created).toBe(1)
+      const file = service.listDocuments(base.id).find(doc => doc.sourceType === 'file')!
+      expect(storeOf(service).getDocument(file.id)?.quotaUserId).toBe('alice')
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('charges new files to the original directory operator after restore and restart', async () => {
     const dir = await tempDir(), domain = fakeDomain()
     let service = await mount(dir, domain)
