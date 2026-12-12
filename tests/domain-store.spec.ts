@@ -2240,7 +2240,10 @@ describe('empty base metadata guard', () => {
 describe('storage failure reporting', () => {
   const locked = () => Object.assign(new Error('EPERM: rename knowledge.json'), { code: 'EPERM', syscall: 'rename' })
 
-  it.each(['path', 'upload'] as const)('retains a completed %s import when the base timestamp cannot be saved', async mode => {
+  it.each([
+    ['path', locked()], ['upload', locked()],
+    ['path', new Error('timestamp unavailable')], ['upload', new Error('timestamp unavailable')],
+  ] as const)('retains a completed %s import when the base timestamp cannot be saved (%s)', async (mode, failure) => {
     const dir = await tempDir()
     const domain = fakeDomain()
     const ctx = new Context()
@@ -2250,11 +2253,11 @@ describe('storage failure reporting', () => {
     const service = ctx.get('knowledge') as KnowledgeService
     try {
       const base = await service.createBase({ name: 'imports' })
-      vi.spyOn(domain.table('bases'), 'put').mockRejectedValue(locked())
+      vi.spyOn(domain.table('bases'), 'put').mockRejectedValue(failure)
       if (mode === 'path') {
         const source = join(dir, 'notes.txt')
         await writeFile(source, 'Saved searchable evidence.')
-        await expect(service.importFromPath(base.id, source)).rejects.toMatchObject({ name: 'MetadataWriteError' })
+        await expect(service.importFromPath(base.id, source)).rejects.toMatchObject({ name: 'MetadataWriteError', published: true })
       } else {
         await service.addFileDocument({ baseId: base.id, fileName: 'notes.txt', contentBase64: Buffer.from('Saved searchable evidence.').toString('base64') })
         await service.waitForIdle()

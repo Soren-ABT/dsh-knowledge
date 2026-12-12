@@ -3679,7 +3679,9 @@ export class KnowledgeService extends Service {
         // The row may have been deleted (or its base removed) while the task
         // was queued or running — never resurrect it (Cherry's deleting-guard).
         const current = store.getDocument(docId)
-        if (current === undefined || store.getBase(baseId) === undefined) return
+        if (!current || (!current.incomplete && (current.rawText !== undefined || current.chunkCount > 0))
+          || current.baseId !== baseId || current.createdAt !== stored.createdAt
+          || current.rawFilePath !== rawFilePath || current.sourceHash !== sourceHash || !store.getBase(baseId)) return
         this.indexingFailures.set(docId, {
           baseId,
           title,
@@ -6834,6 +6836,8 @@ export class KnowledgeService extends Service {
         // placeholder's quota credit. Read its marker under the same lock.
         await this.withBaseWriteLock(baseId, async () => {
           const current = store.getDocument(documentId)
+          if (current && (!current.incomplete || current.baseId !== baseId || current.rawFilePath !== rawFilePath
+            || current.sourceHash !== sourceHash || current.sourcePath !== sourcePath)) return
           if (current && processorErrorCode(error) === 'submission_unknown') {
             // Keep a visible, explicitly retryable target and its original
             // charge. The saved receipt also protects a recreated path.
@@ -10304,9 +10308,14 @@ export class KnowledgeService extends Service {
   }
 
   /** Bump the base's updatedAt so the data view's "更新于" stays meaningful. */
+  /** Activity timestamps follow durable writes. A stale list timestamp must
+   * never turn a published generation into a failed or deleted document. */
   private async touchBase(baseId: string): Promise<void> {
-    const store = this.requireStore()
-    await store.patchBase(baseId, base => ({ ...base, updatedAt: Date.now() }))
+    try {
+      await this.requireStore().patchBase(baseId, base => ({ ...base, updatedAt: Date.now() }))
+    } catch (error) {
+      throw Object.assign(new MetadataWriteError(new Error('Change saved, but the base timestamp could not be updated', { cause: error })), { published: true })
+    }
   }
 
   private requireStore(): Store {
