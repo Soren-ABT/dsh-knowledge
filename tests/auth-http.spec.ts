@@ -1272,6 +1272,13 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       const doc = internal.store.getDocument(id)!
       await internal.store.putDocument({ ...doc, sourcePath: path, processingAccountId: 'bob',
         processingAsAdmin: true, reindexPrior: 'indexed', incomplete: true })
+      const migrated = 'non-ad-plan'
+      await internal.resumeStore.remember({ jobId: migrated, baseId, kind: 'reindex', path: dir,
+        importedBy: 'local-admin', requiresAD: false, plan: { mode: 'damaged', roots: [id] } })
+      await internal.queueResumePass()
+      expect(service.reindexJobStatus(migrated)).toMatchObject({ suspended: true, authModeChanged: true })
+      expect(await internal.resumeStore.owned(migrated)).toMatchObject({ attempts: 0 })
+      await service.cancelReindexJob(migrated)
       const jobId = 'paused-admin-reindex'
       await internal.resumeStore.remember({ jobId, baseId, kind: 'reindex', path: dir, importedBy: 'bob', plan: { mode: 'full', roots: [id] } })
       const parse = vi.spyOn(internal, 'extractDocumentText')

@@ -398,6 +398,9 @@ Interrupted import resume (`import-resume.ts`):
   that account's settings and base access. Live file reads also require sync.
   The service counts a matching document recovered during the same sign-in
   once. Automatic embedding backfill has no user sign-in requirement.
+  New user jobs record whether they began in AD. Switching between AD and
+  another sign-in mode suspends these jobs without using a retry. Older jobs
+  without this information follow the current profile’s recovery rules.
 - Directory resume reads the base's effective `resumeInterruptedOnStartup`.
   It is not bounded by `autoRepairMaxDocuments`, which exists for chunkless
   document repair and would otherwise block resumption of any large import.

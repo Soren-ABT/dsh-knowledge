@@ -398,6 +398,7 @@ interface BackgroundJob {
   current: string
   errors: Array<{ file: string; error: string }>
   warnings?: string[]
+  authModeChanged?: boolean
   done: boolean
   startedAt: number
   /** Counters start over on each recovered attempt. */
@@ -1532,6 +1533,11 @@ export class KnowledgeService extends Service {
     // An in-memory store cannot survive the process that would resume it, and
     // a test using it must not write records into the operator's DSH_HOME.
     if (this.store?.raw === undefined) return
+    // Every checkpoint uses the same sign-in family. A saved job cannot
+    // run under another family and therefore cannot overwrite its origin.
+    if (input.importedBy && input.plan?.mode !== 'backfill') {
+      input = { ...input, requiresAD: this.authMode === 'ad' }
+    }
     this.newJobsDuringRecovery?.add(input.jobId)
     try {
       await this.updateResume(input.jobId, () => this.resumeStore.remember(input))
@@ -1649,6 +1655,19 @@ export class KnowledgeService extends Service {
           }
           await this.processingGate.wait(record.baseId)
           if (this.jobs.get(record.jobId)?.explicitCancel) continue
+          const requiresAD = record.requiresAD ?? (record.processingAsAdmin !== undefined ? true : undefined)
+          if (requiresAD !== undefined && requiresAD !== (this.authMode === 'ad')) {
+            const total = record.plan?.roots.length ?? 0
+            this.jobs.set(record.jobId, {
+              baseId: record.baseId, kind: record.kind === 'reindex' ? 'reindex' : 'directory',
+              startedAt: record.startedAt, current: '', total, unprocessed: total, imported: 0, skipped: 0,
+              done: true, suspended: true, partial: true, cancelled: false, retainResumeRecord: true,
+              authModeChanged: true, errors: [], warnings: [
+                `Sign-in mode changed. Restore the original mode or cancel job ${record.jobId} and start it again.`,
+              ],
+            })
+            continue
+          }
           if (this.authMode === 'ad' && record.importedBy && record.kind === 'reindex' && record.plan && record.plan.mode !== 'backfill') {
             const pathRoots = record.plan.roots.filter(id => documentHeaderById(this.requireStore(), id)?.sourcePath)
             this.rememberSignInWait(record.jobId, record.importedBy, record.baseId, record)
@@ -1664,8 +1683,8 @@ export class KnowledgeService extends Service {
             await this.withSourceAccess(actor, () => this.resumeDirectoryImport(record, recovered))
             continue
           }
-          if ((this.authMode === 'ad' || record.processingAsAdmin !== undefined) && record.importedBy && record.kind !== 'reindex') {
-            const actor = this.authMode === 'ad' ? this.authService.activeUser(record.importedBy) : undefined
+          if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
+            const actor = this.authService.activeUser(record.importedBy)
             this.rememberSignInWait(record.jobId, record.importedBy, record.baseId, record)
             if (!actor || !actor.permissions.includes('sync') || (record.processingAsAdmin && !actor.permissions.includes('settings'))
               || !await this.canAccessBase(actor, record.baseId)) continue
@@ -4134,6 +4153,7 @@ export class KnowledgeService extends Service {
           ? Math.round((entry.total - doneCount) * elapsed / doneCount) : null,
         errors: entry.errors.slice(0, 50),
         ...(entry.warnings && { warnings: entry.warnings }),
+        ...(entry.authModeChanged && { authModeChanged: true }),
       }
     }
     const active = [...progress.entries()]
@@ -4262,6 +4282,10 @@ export class KnowledgeService extends Service {
     this.waitingForSignIn.delete(jobId)
     job.cancelled = true
     job.suspended = false
+    if (job.authModeChanged) {
+      delete job.authModeChanged
+      delete job.warnings
+    }
     job.explicitCancel = true
     job.cancelCleanupPending = true
     job.stopInFlight = this.processingGate.paused || job.stopInFlight

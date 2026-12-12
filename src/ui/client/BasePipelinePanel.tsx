@@ -30,6 +30,7 @@ interface JobSnapshot {
   etaSeconds: number | null
   queuePosition: number | null
   warnings?: string[]
+  authModeChanged?: boolean
   errors: Array<{ file: string; error: string }>
 }
 
@@ -157,7 +158,7 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
     `${entry.doneCount}/${entry.total} (${Math.max(0, entry.total - entry.doneCount)} left)`
     + (entry.skipped ? ` · ${entry.skipped} skipped` : '')
     + (entry.failed ? ` · ${entry.failed} failed` : '')
-    + (entry.suspended ? ' · suspended until sign-in' : entry.partial ? ' · partial' : '') + (entry.unprocessed ? ` · ${entry.unprocessed} not started` : '')
+    + (entry.authModeChanged ? ' · suspended after sign-in mode change' : entry.suspended ? ' · suspended until sign-in' : entry.partial ? ' · partial' : '') + (entry.unprocessed ? ` · ${entry.unprocessed} not started` : '')
     + (entry.cancelled ? ' · cancelled' : '') + formatEta(entry.etaSeconds) + queueSuffix(entry.queuePosition)
   const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
   const current = snapshot.active[0] ?? null
@@ -302,6 +303,7 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
           <strong>Scan warning</strong> · {item.error}
         </div>
       ))}
+      {job?.warnings?.map((warning, index) => <div key={index} role="status">{warning}</div>)}
       {snapshot.reindex?.warnings?.map((warning, index) => (
         <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
           <strong>Reindex warning</strong> · {warning}

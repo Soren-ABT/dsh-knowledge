@@ -54,6 +54,7 @@ export interface ResumeRecord {
   /** Initiator for completion notices. Directory imports also use it for attribution. */
   readonly importedBy?: string
   readonly processingAsAdmin?: boolean
+  readonly requiresAD?: boolean
   readonly attempts: number
   readonly startedAt: number
   readonly updatedAt: number
@@ -72,6 +73,7 @@ export interface ResumeRecordInput {
   readonly parentDirectoryId?: string
   readonly importedBy?: string
   readonly processingAsAdmin?: boolean
+  readonly requiresAD?: boolean
   readonly attempts?: number
   readonly startedAt?: number
 }
@@ -153,6 +155,8 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   if (!isFiniteNumber(startedAt) || !isFiniteNumber(updatedAt)) return undefined
   if (record.sourceId !== undefined && typeof record.sourceId !== 'string') return undefined
   if (record.parentDirectoryId !== undefined && typeof record.parentDirectoryId !== 'string') return undefined
+  if (record.requiresAD !== undefined && (typeof record.requiresAD !== 'boolean' || !record.importedBy
+    || record.plan?.mode === 'backfill' || (!record.requiresAD && record.processingAsAdmin !== undefined))) return undefined
   if (record.processingAsAdmin !== undefined &&
     (typeof record.processingAsAdmin !== 'boolean' || !record.importedBy || record.kind === 'reindex')) return undefined
   if (record.importedBy !== undefined && (typeof record.importedBy !== 'string' || record.importedBy === '')) return undefined
@@ -169,6 +173,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     ...(record.parentDirectoryId !== undefined ? { parentDirectoryId: record.parentDirectoryId } : {}),
     ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}),
     ...(record.processingAsAdmin !== undefined ? { processingAsAdmin: record.processingAsAdmin } : {}),
+    ...(record.requiresAD !== undefined ? { requiresAD: record.requiresAD } : {}),
     attempts,
     startedAt,
     updatedAt,
@@ -249,6 +254,7 @@ export class DirectoryImportResumeStore {
       ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
       ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : {}),
       ...(input.processingAsAdmin !== undefined ? { processingAsAdmin: input.processingAsAdmin } : {}),
+      ...(input.requiresAD !== undefined ? { requiresAD: input.requiresAD } : {}),
       attempts,
       startedAt: input.startedAt ?? now,
       updatedAt: now,

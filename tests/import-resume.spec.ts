@@ -181,6 +181,23 @@ describe('directory import resume', () => {
     }
   })
 
+  it('suspends an AD reindex outside AD without consuming a retry or publishing a revision', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await first.service.createBase({ name: 'sign-in mode' })
+    const { id } = await first.service.addTextDocument({ baseId, title: 'test', content: 'evidence' })
+    await first.fiber.dispose()
+    const jobId = 'saved-ad-plan'
+    await records().remember({ jobId, baseId, path: chunkStorePath, kind: 'reindex', importedBy: 'bob',
+      requiresAD: true, plan: { roots: [id], mode: 'full' } })
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    expect(service.reindexJobStatus(jobId)).toMatchObject({ done: true, suspended: true, authModeChanged: true, imported: 0 })
+    expect(await records().owned(jobId)).toMatchObject({ requiresAD: true, attempts: 0 })
+    await service.cancelReindexJob(jobId)
+    expect(await records().owned(jobId)).toBeUndefined()
+  })
+
   it('restores a paused reindex plan, honors explicit cancellation and skips deleted roots', async () => {
     const first = await mountService({ importConcurrency: 1 })
     await waitForBootResumePass()
@@ -188,12 +205,13 @@ describe('directory import resume', () => {
     const docs = await Promise.all(Array.from({ length: 8 }, (_, i) => first.service.addTextDocument({
       baseId: base.id, title: `item ${i}`, content: `payload ${i}`,
     })))
-    const { jobId } = await first.service.startReindexBase(base.id)
+    const { jobId } = await first.service.startReindexBase(base.id, { requestedBy: 'public' })
     await first.service.pauseAllProcessing()
     await first.service.deleteDocument(docs.at(-1)!.id)
     await first.fiber.dispose()
     const plan = (await records().list()).find(item => item.jobId === jobId)
     expect(plan?.kind).toBe('reindex')
+    expect(plan?.requiresAD).toBe(false)
     expect(plan?.plan?.roots).toContain(docs[5]!.id)
     const second = await mountService()
     await waitFor(() => second.service.reindexJobStatus(jobId)?.done === true)

@@ -109,6 +109,13 @@ requires the configured mount and a renewed file check, even if the operator
 has since gained settings permission. Older directory jobs without a saved
 access mode use the original account’s current role on their first restart.
 
+If you change between AD and another sign-in mode, saved user imports and
+reindexes that recorded their original mode are suspended. Check the pipeline
+warning for the job ID. Restore the original mode and restart the service, or
+cancel the saved job and start a new one. Use `POST /knowledge/reindex/:jobId/cancel`
+for a rebuild and `POST /knowledge/import-directory/:jobId/cancel` for a folder.
+Cancelling a job leaves already imported documents in place.
+
 ## Per-user document ACLs
 
 A folder/directory base opts in by declaring SMB coordinates in its
