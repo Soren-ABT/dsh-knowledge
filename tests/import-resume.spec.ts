@@ -1344,6 +1344,27 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).not.toContain(jobId + '.json')
   })
 
+  it('counts a retained failed submission against the directory file limit', async () => {
+    const source = join(home, 'capped-reply')
+    await writeSourceFile(source, 'a.pdf', '%PDF-1.7')
+    await writeSourceFile(source, 'b.txt', 'later')
+    const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockRejectedValueOnce(Object.assign(new Error('lost reply'), { code: 'submission_unknown' }))
+    try {
+      const { service } = await mountService({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
+      await waitForBootResumePass()
+      Object.assign(service, { directoryMaxFiles: 1 })
+      const { id } = await service.createBase({ name: 'capped' })
+      const { sync } = await service.importDirectoryTree(id, source)
+      expect(remote).toHaveBeenCalledOnce()
+      expect(sync.items).toContainEqual(expect.objectContaining({ relativePath: 'b.txt', error: expect.objectContaining({ code: 'max_files' }) }))
+      const files = service.listDocuments(id).filter(row => row.sourceType === 'file')
+      expect(files).toHaveLength(1)
+      expect(files[0]).toMatchObject({ title: 'a.pdf', status: 'failed' })
+      expect(sync.items.find(item => item.relativePath === 'a.pdf')?.documentId).toBe(files[0]!.id)
+    } finally { remote.mockRestore() }
+  })
+
   it('holds an ambiguous MinerU receipt across a flat restart and recreated path until explicit reparse', async () => {
     const source = join(home, 'lost-reply')
     await writeSourceFile(source, 'scan.pdf', '%PDF-1.7')

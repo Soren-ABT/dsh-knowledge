@@ -6614,11 +6614,15 @@ export class KnowledgeService extends Service {
       // larger than the cap could never pick up a later change. The check runs
       // after an existing file is known to have changed, so an unchanged file
       // at the cap is not reported as a failure.
+      // The active worker holds a slot until syncFile returns. Settle
+      // that reservation even if the caller loses an acknowledgement.
+      let reserved = false
       const reserveFileSlot = (): void => {
         if (budget.files >= this.directoryMaxFiles) {
           budget.capReached = true
           throw new DirectoryFileLimitError(`directory scan exceeds the ${this.directoryMaxFiles} file limit`)
         }
+        reserved = true
       }
       const resolved = lookup('file', fullPath, name)
       if (resolved.ambiguous !== undefined) {
@@ -6637,11 +6641,9 @@ export class KnowledgeService extends Service {
           const entry = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, importedBy, quota)
           document = entry.document
           action = entry.action
-          if (action !== 'unchanged') budget.files += 1
         } else {
           action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot, args.missingVectors?.has(document.id))
-          if (action === 'updated') budget.files += 1
-          else if (args.rebuildTree) {
+          if (action === 'unchanged' && args.rebuildTree) {
             // Replay the stored evidence on byte-identical leaves without
             // repeating OCR or consuming the changed-file scan budget.
             await this.processingGate.nextItem(directory.baseId)
@@ -6654,13 +6656,21 @@ export class KnowledgeService extends Service {
           }
           if (action === 'updated') document = this.requireStore().getDocument(document.id) ?? document
         }
+        if (reserved && action !== 'unchanged') budget.files++
         return document.embeddingError !== undefined
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
           : { relativePath, kind: 'file', documentId: document.id, action }
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         stopOnQuota(error)
-        return { relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) }
+        // A processor can fail after the file and its storage charge are
+        // durable. Count the retained row, but release a rolled-back slot.
+        const before = resolved.document
+        const after = !reserved ? undefined : before ? this.requireStore().getDocument(before.id)
+          : this.requireStore().findDocumentBySourcePath(directory.baseId, fullPath)
+        const retained = after?.parentDirectoryId === directory.id && (!before || !samePublication(before, after))
+        if (retained) budget.files++
+        return { relativePath, kind: 'file', documentId: retained ? after.id : before?.id, action: 'failed', error: this.directoryItemError(error) }
       }
     }
 
