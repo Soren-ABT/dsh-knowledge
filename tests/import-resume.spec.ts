@@ -421,6 +421,32 @@ describe('directory import resume', () => {
     expect(second.service.directoryImportStatus(jobId)?.errors).toEqual([])
   })
 
+  it.each(['grow', 'shrink'])('settles a %s reindex after an acknowledgement-only fault', async direction => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'quota acknowledgement', config: { ownerId: 'importer' } })
+    first.service.setUserControls('importer', { storageLimitBytes: 10_000_000 })
+    const large = 'Previous substantial evidence. '.repeat(700)
+    const small = 'Short policy.'
+    const path = await writeSourceFile(join(home, 'sources'), 'old.md', direction === 'grow' ? small : large)
+    await first.service.importFileFromPath(base.id, path, 'importer')
+    const id = first.service.listDocuments(base.id)[0]!.id
+    await first.fiber.dispose()
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const quota = await service.beginStorageQuota('importer')
+    const initial = quota!.usedBytes
+    const { store } = service as unknown as { store: { chunkDb: import('../src/knowledge/chunkdb.js').ChunkDatabase } }
+    const ack = vi.spyOn(store.chunkDb, 'acknowledgeDocumentGeneration').mockImplementationOnce(() => { throw new Error('ack only') })
+    await writeFile(path, direction === 'grow' ? large : small)
+    const current = await service.reindexDocument(id, { mode: 'reparse' })
+    expect(ack).toHaveBeenCalledOnce()
+    expect(quota!.usedBytes).toBe(current.quotaChargedBytes)
+    expect(quota!.usedBytes > initial).toBe(direction === 'grow')
+    await service.deleteDocument(id)
+    expect(quota!.usedBytes).toBe(0)
+  })
+
   it('publishes a staged shrinking replacement after restart while the account remains over its new ceiling', async () => {
     const first = await mountService()
     await waitForBootResumePass()

@@ -111,7 +111,7 @@ import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
 import { documentHeader, documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
-import { completedChunkState, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
+import { completedChunkState, DocumentGenerationCommitError, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
 import { runEmbeddingWindow } from './embedding-window.js'
@@ -9147,7 +9147,13 @@ export class KnowledgeService extends Service {
       const key = embeddingKey(config, this.runtimeFor(config))
       if (!key || chunks.some(chunk => chunk.embedding && chunk.embeddingModel !== key)) throw new EmbeddingChangedError()
     }
-    return store.commitDocumentGeneration(document, chunks, { ...options, validate })
+    return store.commitDocumentGeneration(document, chunks, { ...options, validate }).catch(error => {
+      // SQLite already committed both the row and the chunks. Complete all
+      // normal post-publication bookkeeping, including baseline retirement
+      // and any shrink credit, exactly once. Startup can finish the journal.
+      if (!(error instanceof DocumentGenerationCommitError)) throw error
+      this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
+    })
   }
 
   private async buildChunks(
