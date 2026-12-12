@@ -771,7 +771,7 @@ export class KnowledgeService extends Service {
   }
 
   private binding?: EmbeddingRuntime
-  private readonly encoderWidths = new Map<string, number>()
+  private readonly encoderClaims = new Map<string, { width: number; users: number }>()
 
   private readonly cpuBindings = new Map<string, EmbeddingRuntime>()
   private readonly openingCpu = new SharedResources<EmbeddingRuntime | undefined>()
@@ -9484,6 +9484,7 @@ export class KnowledgeService extends Service {
     if (config.embeddingProvider !== 'none' && chunks.length > 0) {
       const taskController = this.indexing.get(docId)?.controller
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
+      let claimed = false
       try {
         if (preparingError) throw preparingError
         // Library-wide vector reuse (Cherry's decision A4): chunks whose search
@@ -9500,8 +9501,7 @@ export class KnowledgeService extends Service {
         // Cherry's `assertEmbeddingVectors`: one consistent width per batch and
         // it must match the width already stored under this model — a switched
         // model/维度 would silently corrupt every downstream cosine search.
-        let storedDimension = key ? this.encoderWidths.get(key) ?? this.requireStore().embeddingWidthFor(key) : undefined
-        if (key && storedDimension) this.encoderWidths.set(key, storedDimension)
+        let storedDimension = key ? this.encoderClaims.get(key)?.width ?? this.requireStore().embeddingWidthFor(key) : undefined
         const pendingHashes = new Map<string, number>()
         const duplicateOf = new Map<number, number[]>()
         const need: number[] = []
@@ -9564,13 +9564,18 @@ export class KnowledgeService extends Service {
             throw new Error('embedding returned empty or invalid vectors')
           }
           // Another job can finish the first batch while this one awaits inference.
-          if (key) storedDimension ??= this.encoderWidths.get(key)
+          if (key) storedDimension ??= this.encoderClaims.get(key)?.width ?? this.requireStore().embeddingWidthFor(key)
           if (storedDimension !== undefined && storedDimension !== width) {
             embeddingErrorCode = 'dimension_mismatch'
             throw new Error(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
           }
           storedDimension ??= width
-          if (key) this.encoderWidths.set(key, width)
+          if (key && !claimed) {
+            const claim = this.encoderClaims.get(key) ?? { width, users: 0 }
+            claim.users++
+            this.encoderClaims.set(key, claim)
+            claimed = true
+          }
           const done: KnowledgeChunk[] = []
           for (let j = 0; j < batch.length; j += 1) {
             const index = batch[j]
@@ -9621,6 +9626,9 @@ export class KnowledgeService extends Service {
           markLocalModelError(config.embeddingModel, embeddingError)
         }
       } finally {
+        // Checkpoints now carry the width. Never pin a retired model's
+        // dimension in memory after the last in-flight writer finishes.
+        if (key && claimed && --this.encoderClaims.get(key)!.users === 0) this.encoderClaims.delete(key)
         const active = this.indexing.get(docId)
         // Cherry's linger: keep the final percentage visible for ~60s so the
         // UI does not blank it while the row still reads processing.
@@ -9636,6 +9644,11 @@ export class KnowledgeService extends Service {
       }
     }
     assertEncoder()
+    // A failed first generation is searchable lexically as a whole.
+    // Keep batch checkpoints private until the publication transaction.
+    if (embeddingError !== undefined) {
+      return { chunks: chunks.map(({ embedding, embeddingModel, ...chunk }) => chunk), embeddingError, embeddingErrorCode }
+    }
     return { chunks, embeddingError, embeddingErrorCode }
   }
 

@@ -453,8 +453,11 @@ export class KnowledgeSearch {
       const cached = this.queryVectors.get(cacheKey)
       if (cached !== undefined) {
         this.queryVectors.delete(cacheKey)
-        this.queryVectors.set(cacheKey, cached)
-        return [...cached]
+        const width = identity && this.getStore().embeddingWidthFor(identity)
+        if (!width || cached.length === width) {
+          this.queryVectors.set(cacheKey, cached)
+          return [...cached]
+        }
       }
       const local = config.embeddingProvider === 'local'
       if (local) this.localInference?.(true)

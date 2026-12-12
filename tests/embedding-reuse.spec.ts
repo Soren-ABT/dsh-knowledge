@@ -234,6 +234,35 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(service.listChunks(next.id)[0]?.embedding).toBeUndefined()
   })
 
+  it('retires the last width and cached query when a replacement encoder has different dimensions', async () => {
+    const service = await mountService()
+    const config = { embeddingProvider: 'openai' as const, embeddingBaseUrl: 'http://x', embeddingModel: 'resize' }
+    const first = await service.createBase({ name: 'old', config })
+    await service.addTextDocument({ baseId: first.id, title: 'one', content: 'ridge' })
+    const query = { query: 'ridge', mode: 'vector' as const, threshold: 0 }
+    await service.search({ ...query, baseId: first.id })
+    await service.deleteBase(first.id)
+    const next = await service.createBase({ name: 'new', config })
+    embedTextsMock.mockResolvedValueOnce([[1, 0]]).mockResolvedValueOnce([[1, 0]])
+    const doc = await service.addTextDocument({ baseId: next.id, title: 'two', content: 'ridge' })
+    expect(doc.errorCode).toBeUndefined()
+    expect((await service.search({ ...query, baseId: next.id })).hits[0]?.docId).toBe(doc.id)
+  })
+
+  it('publishes no vectors when a later batch of the first generation fails', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'partial', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'resize',
+      embeddingBatchSize: 1, chunkSize: 128, chunkOverlap: 0,
+    } })
+    embedTextsMock.mockResolvedValueOnce([[1, 0]]).mockResolvedValueOnce([[1, 0, 0]])
+    const doc = await service.addTextDocument({ baseId, title: 'article', content: 'one '.repeat(400) + '\n\n' + 'two '.repeat(400) })
+    expect(doc.chunkCount).toBeGreaterThan(1)
+    expect(doc.errorCode).toBe('dimension_mismatch')
+    expect(service.listChunks(doc.id).every(c => !c.embedding && !c.embeddingModel)).toBe(true)
+    expect((await service.search({ query: 'one', mode: 'vector', threshold: 0, baseId })).hits).toEqual([])
+  })
+
   it('uses segment means only for boundaries and embeds the final semantic context', async () => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'semantic', config: {
