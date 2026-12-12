@@ -921,11 +921,17 @@ curl -s -X POST -H 'x-dsh-knowledge-management: 1' http://127.0.0.1:3098/knowled
 
 ### 4.13 Check accelerator use
 
-The pipeline shows completed texts per device. **GPU.1 CUDA** identifies native
-Blackwell inference. A parked worker reports its reason. Check the completed
-count over several polls during an import, since a single utilization sample
-can fall between batches. An administrator can inspect per-worker calibration,
-throughput and available memory at `GET /knowledge/embeddings/status`.
+**GPU.1 CUDA** names the native CUDA worker. The same label appears on
+supported NVIDIA cards from different generations, including Blackwell.
+To confirm which card is active, check the worker process and device name
+in `nvidia-smi` on the host. In a benchmark profile, the CUDA worker also
+reports `runtime.versions.device` and `runtime.versions.capability`.
+
+Check that the worker is qualified and its completed text count rises over
+several polls during an import. A single utilization sample can fall between
+batches. A parked worker reports its reason. Administrators can inspect
+qualification, calibration, throughput and available memory at
+`GET /knowledge/embeddings/status`.
 See [local embedding setup](local-embeddings.md) for the trusted process
 settings, worker counts, CPU reserve and fallback policy.
 
