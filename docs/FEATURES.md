@@ -2227,6 +2227,14 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 **Model-directed research**
 
+Ask for deep research in ordinary language. The model calls `knowledge_research`
+for explicit requests and obscure questions. The chat asks for confirmation
+before research begins. **Cancel** returns a short instruction to continue
+the original question with ordinary search and document reads. LFM3 also
+removes the research tool from the rest of that turn. No credit is recorded
+for cancellation, missing confirmation, timeout or partial results. Each
+completed run adds one to the usage log. There is no spending limit.
+
 `knowledge_research` accepts a question of 1 to 2,000 UTF-16 units. Name one
 base or supply a list, never both. Omit the scope for all enabled bases
 visible to chat. An empty list selects none. The tool respects per-agent

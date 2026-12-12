@@ -1,3 +1,4 @@
+import { notConfirmed } from './research-credit.js'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { LocalCitations } from './local-citations.js'
@@ -32,9 +33,8 @@ function researchRequest(options: GenerateOptions) {
   const turn = currentTurn(options)
   if (!turn.length || turn.some(m => m.role === 'assistant' || m.role === 'tool')) return
   const request = textOf(turn[0]!).trim()
-  const direct = /^Deep research:\s+([\s\S]+)$/i.exec(request)?.[1]
   const accepted = /^(?:(?:yes|yeah|yep|sure|ok(?:ay)?)(?:[, ]+(?:please|do it|go ahead|please do))?|please do|go ahead|do it)[.!, ]*$/i.test(request)
-  if (!accepted && !followUp.test(direct ?? request)) return direct ? { question: direct } : undefined
+  if (!accepted && !followUp.test(request)) return
   const previous = currentTurn({ ...options, messages: options.messages.slice(0, -turn.length) })
   if (accepted) {
     const reply = [...previous].reverse().find(m => m.role === 'assistant')
@@ -42,7 +42,7 @@ function researchRequest(options: GenerateOptions) {
     if (!offer || !/deep research/i.test(offer) || !/research credit/i.test(offer) || !offer.endsWith('?')) return
   }
   if (!previous[0]) return
-  const question = textOf(previous[0]).trim().replace(/^Deep research:\s+/i, '')
+  const question = textOf(previous[0]).trim()
   if (!question) return
   const ids = new Set<string>()
   let restricted = false
@@ -132,7 +132,23 @@ export class LocalChatAdapter extends LlmAdapter {
     }
     const completed = turn.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call' &&
       b.name === 'knowledge_research' && turn.some(r => r.role === 'tool' && r.toolCallId === b.id && !r.isError)))
-    const tools = completed ? undefined : options.tools?.map(tool => ({ type: 'function', function: tool }))
+    const declined = completed && turn.some(m => m.role === 'tool' && textOf(m) === notConfirmed)
+    // Cancellation returns to standard retrieval, never a second credit
+    // prompt or the legacy multi-round search in the same turn.
+    const prompt = turn[0] && textOf(turn[0]).trim()
+    const direct = prompt && !turn.some(m => m.role === 'assistant' || m.role === 'tool') &&
+      /^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)\b/i.test(prompt) &&
+      options.tools?.some(tool => tool.name === 'knowledge_research')
+    const tools = completed && !declined ? undefined : options.tools?.flatMap(tool => {
+      if (direct && tool.name !== 'knowledge_research') return []
+      if (declined && tool.name === 'knowledge_research') return []
+      if (declined && tool.name === 'knowledge_search') {
+        const schema = tool.parameters as { properties?: Record<string, unknown> }
+        const properties = { ...schema.properties, depth: { type: 'string', enum: ['light'] } }
+        return [{ type: 'function', function: { ...tool, parameters: { ...schema, properties } } }]
+      }
+      return [{ type: 'function', function: tool }]
+    })
     const citations = new LocalCitations(turn, this.origin?.())
     const input = {
       model: LOCAL_CHAT_ID, stream: true, stream_options: { include_usage: true },
@@ -211,8 +227,13 @@ export class LocalChatAdapter extends LlmAdapter {
       yield { type: 'block-end', index: index++, block: { type: 'text', text: answer } }
     }
     if (finish !== 'length') for (const call of calls.values()) {
-      if (!options.tools?.some(tool => tool.name === call.name)) throw new Error('Invalid local model tool call')
-      yield* emitCall(index++, call.name, call.args || '{}', call.id)
+      if (!tools?.some(tool => tool.function.name === call.name)) throw new Error('Invalid local model tool call')
+      let args = call.args || '{}'
+      if (declined && call.name === 'knowledge_search') {
+        const search = JSON.parse(args)
+        if (search?.depth === 'deep') args = JSON.stringify({ ...search, depth: 'light' })
+      }
+      yield* emitCall(index++, call.name, args, call.id)
     }
     if (usage) yield { type: 'usage', usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens } }
     // A truncated decision is never executed. Report the finish reason so

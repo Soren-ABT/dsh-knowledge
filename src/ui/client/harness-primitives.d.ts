@@ -1,6 +1,9 @@
 // Host-provided client module. The browser bundle resolves this through Harness.
 declare module '@deepseek-ai/dsh-client-ui-primitives' {
   import type { ComponentType, ReactNode } from 'react'
+  export const Button: ComponentType<{
+    variant: 'primary' | 'outline'; disabled: boolean; onClick(): void; children: ReactNode
+  }>
   export const DisclosureRow: ComponentType<{
     title: string; icon: ReactNode; running: boolean; open: boolean; expandable: boolean
     keepContentWhenOpen?: boolean; expandOnRowClick: boolean; onToggle(): void; collapsedContent?: ReactNode

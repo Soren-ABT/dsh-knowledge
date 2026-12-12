@@ -8,6 +8,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatView } from './ChatView.js'
+import { ResearchConfirmation, selectCredit } from './ResearchConfirmation.js'
 import { ResearchRow } from './ResearchRow.js'
 import { KnowledgeApi } from './api.js'
 import { KnowledgePanel, SidebarKnowledgeAction } from './KnowledgeSection.js'
@@ -57,6 +58,10 @@ export function apply(ctx: Context): void {
   slots.inject('conversation.input.dock', () => slots.register({
     name: 'conversation.input.dock', id: 'knowledge-chat-view', order: 90, inject: () => ({}),
   }, ChatView))
+
+  slots.inject('conversation.composer', () => slots.register({
+    name: 'conversation.composer', order: -100, select: selectCredit, inject: () => ({ t }),
+  }, ResearchConfirmation))
 
   slots.inject('tool.call.toolview', () => slots.register({
     name: 'tool.call.toolview', key: 'knowledge_research', inject: () => ({ t }),

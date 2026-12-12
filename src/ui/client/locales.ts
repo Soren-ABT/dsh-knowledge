@@ -42,7 +42,7 @@ export type KnowledgeKey =
   | 'viewerKnowledgeSource'
   | 'viewerLink'
   | 'researchInput' | 'researchOutput' | 'researchPlan' | 'researchSearch' | 'researchRead' | 'researchVerify' | 'researchReview' | 'researchRetry'
-  | 'researchWait' | 'researchMode' | 'researchRunning' | 'researchComplete' | 'researchIncomplete' | 'researchStopped' | 'researchPlanning'
+  | 'researchWait' | 'researchMode' | 'researchRunning' | 'researchComplete' | 'researchIncomplete' | 'researchStopped' | 'researchPlanning' | 'researchConfirmation' | 'researchNoCredit' | 'researchCredit' | 'researchConfirm' | 'researchAnswerError'
   | 'viewerSetup' | 'viewerDownloading' | 'viewerSetupIncomplete'
   | 'viewerChooseModel'
   | 'viewerStarting'
@@ -601,7 +601,8 @@ export const zh: Record<KnowledgeKey, string> = {
   viewerSetup: '正在配置模型…',
   viewerDownloading: '正在配置和下载模型…',
   researchInput: '请求', researchOutput: '结果', researchPlan: '研究计划', researchSearch: '检索', researchRead: '阅读', researchVerify: '核对引文', researchReview: '汇总', researchRetry: '重试',
-  researchWait: '可能需要一些时间…', researchMode: '深度研究', researchRunning: '正在研究，可能需要一些时间…', researchComplete: '研究完成', researchIncomplete: '研究未完成', researchStopped: '研究已停止', researchPlanning: '正在规划搜索…',
+  researchCredit: '将使用一次额度。', researchConfirm: '确认', researchAnswerError: '无法提交，请重试。',
+  researchWait: '可能需要一些时间…', researchMode: '深度研究', researchRunning: '正在研究，可能需要一些时间…', researchComplete: '研究完成', researchIncomplete: '研究未完成', researchStopped: '研究已停止', researchPlanning: '正在规划搜索…', researchConfirmation: '等待确认…', researchNoCredit: '未确认，未使用额度。',
   viewerSetupIncomplete: '模型设置未完成',
   viewerChooseModel: '请先在设置中选择已注册的模型，然后重试。',
   viewerStarting: '正在启动…',
@@ -1260,7 +1261,8 @@ export const en: Record<KnowledgeKey, string> = {
   viewerSetup: 'Configuring models…',
   viewerDownloading: 'Configuring and downloading models…',
   researchInput: 'IN', researchOutput: 'OUT', researchPlan: 'Research plan', researchSearch: 'Search', researchRead: 'Read passage', researchVerify: 'Verify quote', researchReview: 'Review findings', researchRetry: 'Retry',
-  researchWait: 'This might take a while.', researchMode: 'Deep research', researchRunning: 'Researching… This might take a while.', researchComplete: 'Research complete', researchIncomplete: 'Research incomplete', researchStopped: 'Research stopped', researchPlanning: 'Planning the search…',
+  researchCredit: 'This will use one credit.', researchConfirm: 'Confirm', researchAnswerError: 'Could not send your choice. Please try again.',
+  researchWait: 'This might take a while.', researchMode: 'Deep research', researchRunning: 'Researching… This might take a while.', researchComplete: 'Research complete', researchIncomplete: 'Research incomplete', researchStopped: 'Research stopped', researchPlanning: 'Planning the search…', researchConfirmation: 'Waiting for confirmation…', researchNoCredit: 'Not confirmed. No credit used.',
   viewerSetupIncomplete: 'Model setup incomplete',
   viewerChooseModel: 'Select a registered model in Settings before retrying setup.',
   viewerStarting: 'Starting…',

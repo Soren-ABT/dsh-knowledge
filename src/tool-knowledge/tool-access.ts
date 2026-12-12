@@ -87,7 +87,7 @@ export function registerToolAccess(ctx: Context): void {
       return ensureWellFormed(
         acknowledge
         + (manual ? 'Automatic retrieval is off for this profile. Call knowledge_search for internal evidence. ' : '')
-        + 'For explicit deep research or acceptance of your last offer, call knowledge_research once with the actual question from the conversation. '
+        + 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
         + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
         + 'After an ordinary knowledge answer, offer deep research for one research credit unless declined. One completed investigation counts as one credit, with no charge or limit. '
         + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer or claim credits were used. '

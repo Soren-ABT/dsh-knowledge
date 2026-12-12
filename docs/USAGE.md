@@ -1722,7 +1722,7 @@ A live lexical query in this environment returned `result.ok: true`, a top hit, 
 
 ### 9.4 Tool naming and access
 
-With local LFM3, ask an ordinary question first, then say “Can you do some deep research?” to investigate that question. You can also start a new chat with `Deep research:` followed by your question. The shortcut sends the question directly to the research tool.
+Ask in your own words. You can also follow up on an answer with “Can you do some deep research?” When the model calls the research tool, the chat shows “This will use one credit.” Choose **Confirm** to start or **Cancel** to continue with ordinary search without using a credit. Only completed investigations count. No answer within three minutes leaves the request unconfirmed.
 
 Closing the last page viewing an ordinary web chat stops its active answer after a short reconnection window. Once **Deep research** starts, you can close the page and return to the same chat later. Expand **Called tools** and **Deep research**, then open a step to read its search and results. Use **Stop** to cancel explicitly. The server must stay running.
 

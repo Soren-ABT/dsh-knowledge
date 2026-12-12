@@ -14,7 +14,7 @@ const translate = (key: string) => key
 const mineruPlaceholder: Component = () => ({ type: 'mineru-placeholder', props: {} })
 
 beforeAll(async () => {
-  await Promise.all(['LocalModelsSection.tsx', 'MineruDeploymentSection.tsx', 'index.tsx'].map(async file => {
+  await Promise.all(['LocalModelsSection.tsx', 'MineruDeploymentSection.tsx', 'ResearchConfirmation.tsx', 'index.tsx'].map(async file => {
     const source = await readFile(new URL(`../src/ui/client/${file}`, import.meta.url), 'utf8')
     compiled.set(file, (await transform(source, { loader: 'tsx', jsx: 'automatic', format: 'cjs', target: 'es2022' })).code)
   }))
@@ -40,6 +40,7 @@ function clientEntry(globals: Record<string, unknown> = {}) {
     './api.js': { KnowledgeApi: class {} },
     './ChatView.js': { ChatView: () => null },
     './ResearchRow.js': { ResearchRow: () => null },
+    './ResearchConfirmation.js': load('ResearchConfirmation.tsx', { react: {}, 'react/jsx-runtime': {}, '@deepseek-ai/dsh-client-ui-primitives': {} }),
     './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
     './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
     './source-viewer.js': { installKnowledgeSource: () => undefined, KnowledgeSource: () => null, SOURCE_CSS: '' },
@@ -395,6 +396,7 @@ describe('directory action injection (#42)', () => {
       './api.js': { KnowledgeApi: class {} },
       './ChatView.js': { ChatView: () => null },
       './ResearchRow.js': { ResearchRow: () => null },
+      './ResearchConfirmation.js': load('ResearchConfirmation.tsx', { react: {}, 'react/jsx-runtime': {}, '@deepseek-ai/dsh-client-ui-primitives': {} }),
       './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
       './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
       './source-viewer.js': { installKnowledgeSource: () => undefined, KnowledgeSource: () => null, SOURCE_CSS: '' },
@@ -478,7 +480,7 @@ describe('Cordis directory service integration (#47)', () => {
     fixture.ctx.provide('uiWorkspace', uiWorkspace)
     await expect(directoryActions.pickDirectory?.()).resolves.toBe('C:\\ui')
     expect(uiWorkspace.pickDirectory).toHaveBeenCalledOnce()
-    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge-chat-view', undefined, 'knowledge', 'local-models'])
+    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge-chat-view', undefined, undefined, 'knowledge', 'local-models'])
   })
 
   it('keeps the native picker usable on a host without a session namespace or workspace picker', async () => {
@@ -537,7 +539,14 @@ describe('Cordis directory service integration (#47)', () => {
     await retainedOpen('C:\\replacement-cache')
     expect(replacement.requests).toEqual([{ path: 'C:\\replacement-cache' }])
     expect(first.requests).toHaveLength(1)
-    expect(fixture.registrations).toHaveLength(5)
+    expect(fixture.registrations).toHaveLength(6)
+    const selector = fixture.registrations.find(item => item.options.name === 'conversation.composer')!.options.select as (props: unknown) => unknown
+    const item = { id: 'knowledge.research.credit', intent: { kind: 'approval', approve: 'Confirm', reject: 'Cancel' } }
+    const pendingInteraction = { kind: 'question', questions: [item] }
+    expect(selector({ pendingInteraction })).toEqual({ card: pendingInteraction, item })
+    expect(selector({ pendingInteraction: { ...pendingInteraction, questions: [{ ...item, id: 'other' }] } })).toBeNull()
+    expect(selector({ pendingInteraction: { ...pendingInteraction, review: [] } })).toBeNull()
+    expect(selector({})).toBeNull()
     expect(fixture.registrations.find(item => item.options.name === 'tool.call.toolview')?.options.key).toBe('knowledge_research')
   })
 })

@@ -1,10 +1,11 @@
+import { notConfirmed } from './research-credit.js'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId, type LlmRuntime, type ToolSchema } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { SEARCH_RENDER_MAX_TOKENS } from './render.js'
-import { Capacity } from '../knowledge/shared-work.js'
+import { Capacity, untilAbort } from '../knowledge/shared-work.js'
 import { assertSearchScope } from '../knowledge/search-scope.js'
 import { LOCAL_CHAT_PROVIDER } from '../knowledge/local-chat.js'
 import { ResearchOutputLimit, runResearch, type Decide, type ResearchReport } from './research.js'
@@ -87,6 +88,7 @@ const required = { type: 'string', required: true } as const
 const strings = { type: 'array', items: { type: 'string' }, required: true } as const
 
 function render(report: ResearchReport): string {
+  if (report.gaps[0] === notConfirmed) return notConfirmed
   const lines = [
     `Library research — ${report.status}`,
     report.status === 'complete' ? 'One research credit recorded.' : 'No research credit was used.',
@@ -117,6 +119,43 @@ function render(report: ResearchReport): string {
   return lines.join('\n\n')
 }
 
+// Use the host's per-agent question channel. A model argument, prior
+// confirmation or a missing interactive client cannot authorize a run.
+interface CreditQuestions {
+  ask(request: {
+    agent: unknown; signal: AbortSignal
+    questions: Array<{
+      id: string; question: string; detail: string; options: Array<{ label: string }>
+      intent: { kind: 'approval'; approve: string; reject: string }
+    }>
+  }): Promise<{ answers: Array<{ id: string; selected: string[]; custom?: string }> }>
+}
+
+async function confirmResearch(ctx: Context, agent: unknown, question: string, signal: AbortSignal) {
+  const channel = ctx.get('userQuestions') as CreditQuestions | undefined
+  if (!channel || !agent) return false
+  const pending = AbortSignal.any([signal, AbortSignal.timeout(180_000)])
+  const id = 'knowledge.research.credit'
+  try {
+    pending.throwIfAborted()
+    const { answers } = await untilAbort(channel.ask({
+      agent, signal: pending,
+      questions: [{
+        id, question: 'This will use one credit.', detail: 'Deep research — ' + question,
+        options: [{ label: 'Confirm' }, { label: 'Cancel' }],
+        intent: { kind: 'approval', approve: 'Confirm', reject: 'Cancel' },
+      }],
+    }), pending)
+    pending.throwIfAborted()
+    const answer = answers[0]
+    return answers.length === 1 && answer?.id === id && answer.selected.length === 1 &&
+      answer.selected[0] === 'Confirm' && !answer.custom
+  } catch {
+    signal.throwIfAborted()
+    return false
+  }
+}
+
 export function registerResearchTool(ctx: Context): void {
   const capacity = new Capacity(2, 0, () => new Error('Two investigations are already active. Try again later.'))
   const knowledge = ctx.knowledge
@@ -139,9 +178,9 @@ export function registerResearchTool(ctx: Context): void {
   ctx.on('agent/disposed', ({ agent }) => presence.end(agent.id))
   ctx.tools.register(defineTool({
     name: 'knowledge_research',
-    description: 'For an explicit request for deep research, investigate across selected internal documents using the active chat model. '
-      + 'Plans questions, chooses follow-up searches, reads neighboring passages and returns source-checked quotes with findings and gaps. '
-      + 'One completed investigation counts as one research credit. Only run when requested or accepted. Use knowledge_search for ordinary questions. If unavailable, use the individual search and document tools.',
+    description: 'Call this tool immediately when the user requests deep research or asks for obscure information. '
+      + 'It searches the selected internal documents, follows leads and returns verified quotes, findings and gaps. '
+      + 'The tool asks the user to confirm one credit. Do not ask twice. Use knowledge_search for ordinary questions.',
     parameters: {
       question: { type: 'string', required: true, description: 'Research question, up to 2,000 characters.' },
       baseId: { type: 'string', description: 'Restrict to one enabled base. Cannot be combined with baseIds.' },
@@ -166,7 +205,7 @@ export function registerResearchTool(ctx: Context): void {
         } } },
       } },
       presentationMeta: (_args, report: ResearchReport) => ({
-        status: report.status, timeline: report.timeline ?? [], elapsedMs: report.elapsedMs ?? 0,
+        status: report.status, ...(report.gaps[0] === notConfirmed ? { unconfirmed: true } : {}), timeline: report.timeline ?? [], elapsedMs: report.elapsedMs ?? 0,
       }),
       render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report) }],
     },
@@ -174,6 +213,14 @@ export function registerResearchTool(ctx: Context): void {
       assertSearchScope(args.baseId, args.baseIds)
       const route = exec.agent?.model?.current()
       const llm = ctx.get('llm')
+      if (route && llm) {
+        const signal = AbortSignal.any([exec.signal, knowledge.serviceSignal])
+        const confirmed = await confirmResearch(ctx, exec.agent, args.question, signal)
+        signal.throwIfAborted()
+        if (!confirmed) {
+          return { status: 'unavailable' as const, plan: [], steps: [], findings: [], gaps: [notConfirmed] }
+        }
+      }
       const release = await capacity.acquire(1, exec.signal)
       const run = exec.agent && presence.research(exec.agent.id)
       const activity = activityFor(exec.agent?.session, exec.callId)

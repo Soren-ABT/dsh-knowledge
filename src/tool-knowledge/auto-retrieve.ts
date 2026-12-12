@@ -17,7 +17,7 @@ export function registerAutoRetrieve(ctx: Context): void {
     const decision = await next()
     if (decision.kind === 'reject' || decision.messages.length === 0 || signal.aborted) return decision
     const text = userTextOf(messages)
-    if (text.length === 0 || /^Deep research:\s/i.test(text)) return decision
+    if (text.length === 0) return decision
     // Follow-up context stores only bounded, cleaned retrieval queries, never
     // arbitrary full user messages. A deictic follow-up ("那第二步呢？") can
     // still resolve its topic without growing agent memory with long prompts.

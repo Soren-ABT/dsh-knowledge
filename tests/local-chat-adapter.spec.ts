@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BlockAssembler, ReasoningEffortId, ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { notConfirmed } from '../src/tool-knowledge/research-credit.js'
 import { LocalChatAdapter } from '../src/tool-knowledge/local-chat-adapter.js'
 import { originalSourceUrl } from '../src/knowledge/citations.js'
 
@@ -70,6 +71,31 @@ describe('LFM3 chat', () => {
     })) assembled.push(chunk)
     expect(assembled.blocks()).toMatchObject([{ type: 'tool-call', name: 'knowledge_research',
       arguments: JSON.stringify({ question: question.content[0].text, baseIds: ['aster'] }) }])
+  })
+
+  it('routes an explicit natural request through the model, then allows only light search after cancellation', async () => {
+    const prompt = user('Please do some deep research. When will the site open?')
+    const tools = ['knowledge_research', 'knowledge_search'].map(name => ({ name, description: name, parameters: {} }))
+    for (const cancelled of [false, true]) {
+      const messages = cancelled ? [prompt, ...read(1, 'knowledge_research', notConfirmed)] : [prompt]
+      const name = cancelled ? 'knowledge_search' : 'knowledge_research'
+      let seen = false
+      const adapter = new LocalChatAdapter({ async request(input, _, emit) {
+        seen = true
+        const payload = input as { tools: Array<{ function: { name: string } }> }
+        expect(payload.tools.map(t => t.function.name)).toEqual([name])
+        emit({ choices: [{ delta: { tool_calls: [
+          { index: 0, function: { name, arguments: cancelled ? '{"depth":"deep","query":"site"}' : '{"question":"When will the site open?"}' } },
+        ] }, finish_reason: 'tool_calls' }] })
+      } })
+      const assembled = new BlockAssembler()
+      for await (const chunk of adapter.stream({
+        provider: 'knowledge-local', model: 'lfm3-1.7b', messages: messages as GenerateOptions['messages'], tools,
+      })) assembled.push(chunk)
+      expect(seen).toBe(true)
+      expect(assembled.blocks()).toMatchObject([{ type: 'tool-call', name,
+        ...(cancelled ? { arguments: '{"depth":"light","query":"site"}' } : {}) }])
+    }
   })
 
   it('links each of three quoted file names even after direct reads without a search', async () => {

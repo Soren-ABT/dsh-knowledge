@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Chat asks for one credit before starting deep research. Cancel continues the original question with ordinary search. Only completed runs count.
+
 - Local LFM3 can use up to 8,192 output tokens per research step and retry a truncated decision once.
 - Verified research links carry the quoted range into the original PDF viewer. Page line breaks no longer invalidate a matching quote.
 

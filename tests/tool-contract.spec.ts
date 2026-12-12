@@ -188,7 +188,24 @@ describe('model-facing knowledge tool contracts', () => {
       },
     } as never)
     const beforeRuns = (await harness.knowledge.usageOverview()).research
-    const response = await execute(ctx, 'knowledge_research', { question: 'Which invoice?', baseId: primaryBase.id, maxSteps: 5 }, true)
+    const research = () => execute(ctx, 'knowledge_research', { question: 'Which invoice?', baseId: primaryBase.id, maxSteps: 5 }, true)
+    const ask = vi.fn()
+    ctx.provide('userQuestions', { ask } as never)
+    for (const selected of [['Cancel'], [], ['Confirm', 'Cancel']]) {
+      ask.mockResolvedValueOnce({ answers: [{ id: 'knowledge.research.credit', selected }] })
+      const cancelled = await research()
+      expect(cancelled).toMatchObject({ value: { status: 'unavailable' } })
+      expect(cancelled).not.toHaveProperty('concludesTurn', true)
+      expect(resultText(cancelled)).toContain('ordinary knowledge_search')
+      expect(calls).toHaveLength(0)
+      expect((await harness.knowledge.usageOverview()).research).toEqual(beforeRuns)
+    }
+    ask.mockResolvedValueOnce({ answers: [{ id: 'knowledge.research.credit', selected: ['Confirm'] }] })
+    const response = await research()
+    expect(ask).toHaveBeenCalledTimes(4)
+    expect(ask.mock.calls[3]?.[0].questions).toMatchObject([{
+      question: 'This will use one credit.', options: [{ label: 'Confirm' }, { label: 'Cancel' }],
+    }])
     const report = valueOf<ResearchReport>(response)
     expect(report).toMatchObject({ status: 'complete', plan: ['Find policy', 'Check invoice'], gaps: [],
       findings: [{ documentId: grepDoc.id, baseId: primaryBase.id, quote: 'invoice CODE-42 amount is 120' }] })
@@ -1034,7 +1051,7 @@ describe('model-facing knowledge tool contracts', () => {
       hits: longHits,
     })
 
-    expect(rendered.startsWith('Deep research:')).toBe(deep)
+    expect(rendered.startsWith('Multi-round search ·')).toBe(deep)
     expect(rendered).toContain('manual 0')
     expect(estimateContextTokens(rendered)).toBeLessThanOrEqual(ToolKnowledge.SEARCH_RENDER_MAX_TOKENS)
     expect(rendered.match(/Need more context\?/g)).toHaveLength(1)

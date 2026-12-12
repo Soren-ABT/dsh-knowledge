@@ -12,7 +12,7 @@ interface ResearchProps {
   phase: 'preparing' | 'start' | 'result'
   block: {
     isError?: boolean
-    meta?: Partial<Activity> & { elapsedMs?: number }
+    meta?: Partial<Activity> & { elapsedMs?: number; unconfirmed?: boolean }
     content?: Array<{ type: string; text?: string }>
   }
   useProjection(key: string): Activity | null
@@ -75,14 +75,15 @@ export function ResearchRow({ callId, phase, block, useProjection, useDisclosure
   const active = latest?.callId === callId ? latest : null
   const run = block.meta?.timeline || block.meta?.steps ? block.meta : active
   const running = phase !== 'result' && (!run || run.status === 'running')
-  const status = running ? t('researchRunning') : block.isError || run?.status === 'stopped'
+  const pending = running && !active
+  const status = block.meta?.unconfirmed ? t('researchNoCredit') : pending ? t('researchConfirmation') : running ? t('researchRunning') : block.isError || run?.status === 'stopped'
     ? t('researchStopped') : run?.status === 'complete' ? t('researchComplete') : t('researchIncomplete')
   const elapsed = running && active ? <Timer started={active.started} /> : block.meta?.elapsedMs !== undefined
     ? duration(block.meta.elapsedMs) : active?.ended ? duration(active.ended - active.started) : null
   const preview = <><span className="kb-research-dot" aria-hidden data-shimmer-decoration="" />
     <span className="kb-research-time">{elapsed}</span>
     {running && <span className="kb-research-preview">
-      <TextShimmer>{active?.preview ?? t('researchPlanning')}</TextShimmer></span>}
+      <TextShimmer>{active?.preview ?? t('researchConfirmation')}</TextShimmer></span>}
     {!running && run?.status !== 'complete' && <span className="kb-research-summary">{status}</span>}</>
   // Older sessions only persisted text summaries. Never invent a response for them.
   const timeline = run?.timeline ?? []
@@ -94,7 +95,7 @@ export function ResearchRow({ callId, phase, block, useProjection, useDisclosure
       {expanded && <div className="kb-research-body">
         <div>{status} {elapsed}</div>
         {timeline.map((step, index) => <StepRow key={index} step={step} index={index} t={t} useDisclosure={useDisclosure} />)}
-        {running && <div>{active?.preview ?? t('researchPlanning')}</div>}
+        {running && <div>{active?.preview ?? t('researchConfirmation')}</div>}
         {!timeline.length && run?.plan?.map((q, i) => <div key={i}>{i + 1}. {q}</div>)}
         {!timeline.length && run?.steps?.map((step, i) => <div key={i}>{step}</div>)}
         {(!run || block.isError) && block.content?.map((b, i) => b.type === 'text' && <div key={i}>{b.text}</div>)}
