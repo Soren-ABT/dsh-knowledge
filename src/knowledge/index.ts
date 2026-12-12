@@ -2126,8 +2126,13 @@ export class KnowledgeService extends Service {
       restoredRaw = undefined
       recovered?.set(id, revision)
     } catch (error) {
-      if (restoredRaw && !(error as { published?: boolean } | null)?.published) {
-        await this.store?.raw?.delete(restoredRaw).catch(() => {})
+      if (restoredRaw && this.store && !(error as { published?: boolean } | null)?.published) {
+        // A successful batch checkpoint can already own the restored file
+        // even if a subsequent batch or the final publication failed.
+        try {
+          if (this.store.getStagedHeader(id)?.rawFilePath === restoredRaw) stagedRaw = restoredRaw
+          else if (documentHeaderById(this.store, id)?.rawFilePath !== restoredRaw) await this.store.raw?.delete(restoredRaw)
+        } catch { /* Keep uncertain ownership for the next recovery pass. */ }
       }
       const code = processorErrorCode(error)
       const rejectedReplacement = claimed?.reindexPrior && (code === 'duplicate_document' || code === 'source_path_conflict')

@@ -895,11 +895,12 @@ describe('directory import resume', () => {
   })
 
   it.each([
+    { move: false, table: 'document_generation_commit', interruptAgain: true },
     { move: true, table: 'document_generation_commit' },
     { move: false, table: 'document_generation_commit' },
     { move: true, table: 'document_generation_chunk' },
     { move: false, table: 'document_generation_chunk' },
-  ])('recovers staged identity, bytes and charge after SQLite rejects $table (move $move)', async ({ move, table }) => {
+  ])('recovers staged identity, bytes and charge after SQLite rejects $table (move $move, retry $interruptAgain)', async ({ move, table, interruptAgain }) => {
     const first = await mountService()
     await waitForBootResumePass()
     const base = await first.service.createBase({ name: 'staged source' })
@@ -929,6 +930,20 @@ describe('directory import resume', () => {
     expect(store.getDocument(id)).toMatchObject({ incomplete: true, rawText: 'first version',
       rawFilePath: previous.rawFilePath, quotaChargedBytes: previous.quotaChargedBytes })
     expect(first.service.listChunks(id)[0]?.text).toContain('first version')
+    const targetPath = await realpath(target)
+    if (interruptAgain) {
+      await store.raw!.delete(staged.rawFilePath!)
+      const retry = new DatabaseSync(chunkStorePath)
+      try {
+        retry.exec(`CREATE TRIGGER fail_again BEFORE INSERT ON document_generation_commit BEGIN SELECT RAISE(ABORT, 'disk busy'); END`)
+        await (first.service as unknown as { resumeInterruptedDocuments(ids: string[]): Promise<void> }).resumeInterruptedDocuments([id])
+      } finally { retry.exec('DROP TRIGGER fail_again'); retry.close() }
+      const checkpoint = store.getStagedDocument(id)!
+      expect(checkpoint.rawFilePath).not.toBe(staged.rawFilePath)
+      expect(await store.raw!.read(checkpoint.rawFilePath!)).toEqual(bytes)
+      expect(store.getDocument(id)?.rawText).toBe('first version')
+      await rm(target)
+    }
     await first.fiber.dispose()
     const second = await mountService()
     const recovered = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
@@ -936,7 +951,7 @@ describe('directory import resume', () => {
     const row = recovered.getDocument(id)!
     expect(row).toMatchObject({ importedBy: 'importer', quotaUserId: 'importer', fileSize: bytes.length, fileMtime: mtime,
       sourceHash: createHash('sha256').update(bytes).digest('hex') })
-    expect(row.sourcePath).toBe(await realpath(target))
+    expect(row.sourcePath).toBe(targetPath)
     expect(row.fileName).toBe(basename(target))
     if (move) expect(row.mimeType).toBeUndefined()
     expect(row.rawText).toContain('replacement')
