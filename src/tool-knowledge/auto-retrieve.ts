@@ -5,7 +5,7 @@ import { estimateContextTokens, serializeContextWindow } from '../knowledge/cont
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import {
   AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, containsStrictIdentifier, matchesPassage, findNamedBase,
-  planAutoRetrieveQueries, retrievalIntent, passageIdentifiers,
+  planAutoRetrieveQueries, retrievalIntent,
 } from './auto-retrieve-query.js'
 import { selectAutoRetrieveEvidence } from './auto-retrieve-selection.js'
 import { clipAroundQuery, fitHeadTailToTokens, renderAutoRetrieveBackground, renderAutoRetrieveHit } from './render.js'
@@ -223,15 +223,15 @@ export async function buildAutoRetrieveMessage(
     }
 
     const now = Date.now()
-    const queryPlan = planAutoRetrieveQueries(text, contextText)
+    const request = namedBase?.request ?? text
+    const queryPlan = planAutoRetrieveQueries(request, contextText)
     const currentQuery = queryPlan.primary
     if (currentQuery.length === 0) return undefined
     const throttled = now - history.lastInjection < AUTO_RETRIEVE_MIN_INTERVAL_MS
     const prevKeywords = history.keywords
-    const intent = retrievalIntent(text, queryPlan)
+    const intent = retrievalIntent(request, queryPlan)
     if (!intent) return undefined
-    const { topicSignal } = intent
-    const identifiers = passageIdentifiers(currentQuery, intent.identifiers, namedBase?.name)
+    const { topicSignal, identifiers } = intent
     // A short deictic query inherits the prior topic only for same-topic
     // throttling; self-contained current messages never carry old topics.
     const sameTopic = prevKeywords.length > 0 && topicSignal.some(keyword => prevKeywords.includes(keyword))
@@ -261,7 +261,7 @@ export async function buildAutoRetrieveMessage(
     const omittedAuto = new Set([...knowledge.omittedFor(agent.id), ...history.chunks])
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
-    const literal = text.trim().replace(/[!?。！？.,，]+$/u, '')
+    const literal = request.trim().replace(/[!?。！？.,，]+$/u, '')
     const exactId = identifiers.find(id => id.value === literal)
     let exactCompound = /^\p{Script=Han}{4,}$/u.test(currentQuery) ? currentQuery : undefined
     try {

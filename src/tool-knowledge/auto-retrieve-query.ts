@@ -64,18 +64,26 @@ export function planAutoRetrieveQueries(
 /** Longest explicit base name wins. CJK names use natural substring matching;
  * latin/id-like names require token boundaries so `docs` does not capture
  * `docs-private`. */
-export function findNamedBase<T extends { readonly id: string; readonly name: string }>(bases: readonly T[], text: string): T | undefined {
-  return [...bases]
-    .filter(base => base.name.trim().length > 0 && containsBaseName(text, base.name))
-    .sort((a, b) => b.name.length - a.name.length || a.name.localeCompare(b.name))[0]
-}
-
-function containsBaseName(text: string, name: string): boolean {
+export function findNamedBase(bases: readonly { id: string; name: string }[], text: string) {
   const haystack = text.toLowerCase()
-  const needle = name.trim().toLowerCase()
-  if (needle.length === 0) return false
-  if (/[^\x00-\x7f]/.test(needle)) return haystack.includes(needle)
-  return containsStrictIdentifier(text, { value: needle, kind: 'compound' })
+  let best: { id: string; name: string; index: number } | undefined
+  for (const base of bases) {
+    const name = base.name.trim().toLowerCase()
+    if (!name || (best && (best.name.length > name.length ||
+      (best.name.length === name.length && best.name.localeCompare(name) <= 0)))) continue
+    const index = /[^\x00-\x7f]/.test(name) ? haystack.indexOf(name) : identifierIndex(haystack, name, 'compound')
+    if (index >= 0) best = { id: base.id, name, index }
+  }
+  if (!best) return undefined
+  // Remove only the matched occurrence before tokenizing. A second ID
+  // mentioned outside the scope phrase remains mandatory in the evidence.
+  const rest = haystack.slice(0, best.index) + ' ' + haystack.slice(best.index + best.name.length)
+  // A bare number joined directly to prose (订单号12345678) can be the
+  // requested record itself. Keep its exact-match requirement in that case.
+  const adjacent = (haystack[best.index - 1] ?? '') + (haystack[best.index + best.name.length] ?? '')
+  const attachedNumber = /^\d+$/.test(best.name) && /\p{L}/u.test(adjacent)
+  const separateQuery = topicKeywords(retrieveKeywords(rest)).length || extractStrictIdentifiers(rest).length
+  return { id: best.id, request: separateQuery && !attachedNumber ? rest : text }
 }
 
 /** Strict identifiers are the only non-language signal allowed to trigger an
@@ -112,18 +120,21 @@ function extractStrictIdentifiers(text: string): StrictIdentifier[] {
 }
 
 export function containsStrictIdentifier(text: string, identifier: StrictIdentifier): boolean {
-  const haystack = text.toLowerCase()
-  const needle = identifier.value.toLowerCase()
+  return identifierIndex(text.toLowerCase(), identifier.value.toLowerCase(), identifier.kind) >= 0
+}
+
+function identifierIndex(haystack: string, needle: string, kind: StrictIdentifier['kind']): number {
+  if (!needle) return -1
   let index = haystack.indexOf(needle)
   while (index >= 0) {
     const before = index > 0 ? haystack[index - 1] : undefined
     const afterIndex = index + needle.length
     const after = afterIndex < haystack.length ? haystack[afterIndex] : undefined
-    if (identifierBoundary(haystack, index - 1, before, identifier.kind, 'before')
-      && identifierBoundary(haystack, afterIndex, after, identifier.kind, 'after')) return true
+    if (identifierBoundary(haystack, index - 1, before, kind, 'before')
+      && identifierBoundary(haystack, afterIndex, after, kind, 'after')) return index
     index = haystack.indexOf(needle, index + 1)
   }
-  return false
+  return -1
 }
 
 function identifierBoundary(
@@ -243,14 +254,6 @@ function boundQueryChars(text: string, maxChars: number): string {
 }
 
 /** True when at least one query keyword appears in the hit text. */
-// A named collection can look like a compound code (for example base0).
-// Exclude it only as a scope qualifier on a separate substantive request.
-export function passageIdentifiers(query: string, identifiers: readonly StrictIdentifier[], baseName?: string) {
-  const name = baseName?.trim().toLowerCase()
-  if (!name || !topicKeywords(retrieveKeywords(query.toLowerCase().replace(name, ' '))).length) return identifiers
-  return identifiers.filter(id => id.kind !== 'compound' || id.value.toLowerCase() !== name)
-}
-
 export function matchesPassage(query: string, evidence: string, hit: { documentTitle: string; heading?: string },
   identifiers: readonly StrictIdentifier[]): boolean {
   if (!evidence || !identifiers.every(id => containsStrictIdentifier(evidence, id))) return false

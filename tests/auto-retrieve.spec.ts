@@ -770,6 +770,18 @@ describe('autoRetrieveBackground', () => {
     expect(agent.injected).toHaveLength(1)
   })
 
+  it.each(['Project-123456', '123456', 'Project E-1234', 'Travel 2025'])('separates the named collection %s from required identifiers', async name => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('Travel policy requires receipts', 0.7, 'doc')],
+    }))
+    const knowledge = stubKnowledge({ baseNames: [name], search })
+    const run = (text: string) => buildAutoRetrieveMessage(knowledge, stubAgent() as never, text)
+    expect(await run(`Find travel policy in ${name}`)).toBeDefined()
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ baseId: 'b0', query: 'travel policy' }), expect.anything())
+    expect(await run(`Find travel policy for 123456 in ${name}`)).toBeUndefined()
+  })
+
   it('fails closed when the explicitly named base is outside scope or opted out', async () => {
     for (const knowledge of [
       stubKnowledge({ baseCount: 2, scope: ['b1'], baseNames: ['private', 'public'] }),

@@ -962,7 +962,10 @@ Pipeline (`src/tool-knowledge/auto-retrieve.ts`):
 
 1. Extract the user's latest message; ignore plugin/injected messages.
 2. Resolve an explicitly named base (longest name match) against the full
-   registry; if named, it must be enabled and auto-retrieval-enabled.
+   registry. A named base must be enabled for automatic retrieval. When a
+   separate question remains, the base name sets the scope. IDs repeated
+   outside the name still have to appear in the passage. A number attached
+   directly to prose such as `订单号12345678` stays an exact search term.
 3. Plan a query: clean stopwords, keep CJK runs, add short follow-up history
    (last two user messages) only for ≤40-character/deictic turns.
 4. Require retrieval intent: language signal or a strict identifier (6–32 digit
