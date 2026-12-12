@@ -2729,9 +2729,6 @@ export class KnowledgeService extends Service {
   private async deleteBaseUnlocked(id: string): Promise<void> {
     const store = this.requireStore()
     if (store.getBase(id) === undefined) throw new Error(`knowledge base not found: ${id}`)
-    // A deleted drop target must not remain "default": the next base-less
-    // import creates a fresh default instead of resolving to a dead id.
-    if (store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
     // Capture the exact ledger credit recorded on each removed row BEFORE the
     // base row disappears. Only documents that actually charged storage carry a
     // marker; uncharged admin/URL/legacy rows contribute zero rather than
@@ -2740,7 +2737,6 @@ export class KnowledgeService extends Service {
     // and crediting afterwards would subtract the same bytes twice.
     const documents = documentHeaders(store, id)
     for (const doc of documents) {
-      this.directorySyncScheduler.remove(doc.id)
       this.processingControllers.get(doc.id)?.abort()
       this.processingProgress.delete(doc.id)
     }
@@ -2757,8 +2753,19 @@ export class KnowledgeService extends Service {
     // Remove the base record first. If a later cleanup fails, the base is
     // already gone and the leftovers are collectable storage, not a base that
     // still lists documents without chunks or raw files.
-    await store.deleteBase(id)
-    for (const doc of documents) this.deferredDocuments.delete(doc.id)
+    let cleanupFailure: { error: unknown } | undefined
+    try {
+      await store.deleteBase(id)
+    } catch (error) {
+      // The catalog is the commit point. A failed row sweep is retried on
+      // startup, but an absent base no longer counts against live usage.
+      if (store.listBases().some(base => base.id === id)) throw error
+      cleanupFailure = { error }
+    }
+    for (const doc of documents) {
+      this.directorySyncScheduler.remove(doc.id)
+      this.deferredDocuments.delete(doc.id)
+    }
     for (const [jobId, job] of this.waitingForSignIn) {
       if (job.status.baseId === id) this.waitingForSignIn.delete(jobId)
     }
@@ -2766,6 +2773,9 @@ export class KnowledgeService extends Service {
     // paid for to the account ledgers so a later import is not rejected by a
     // stale total. Unmarked rows intentionally credit nothing.
     await this.applyQuotaCredits(credits)
+    this.endDelegatedWork(id)
+    this.access.clear()
+    if (cleanupFailure) throw cleanupFailure.error
     // Durable stores coordinate the SQLite and material cleanup against a
     // single removal record. Memory-only hosts have no restart journal.
     if (!store.artifactRepository) {
@@ -2773,8 +2783,6 @@ export class KnowledgeService extends Service {
       await store.raw?.deleteBase(id)
       await this.artifacts.deleteBase(id)
     }
-    this.endDelegatedWork(id)
-    this.access.clear()
     // A whole-base delete frees a large chunk of pages; hand them back to the
     // OS (threshold-gated, so a small base never pays for a VACUUM).
     await this.reconcileAfterDelete()

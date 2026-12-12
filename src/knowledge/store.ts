@@ -692,11 +692,11 @@ class DomainStore implements Store {
       // would leave unreachable records behind that startup recovery would
       // re-queue forever.
       await this.finishBaseRemoval(id)
-      if (this.getDefaultBaseId() === id) await this.setDefaultBaseId(undefined)
     })
   }
 
   private async finishBaseRemoval(id: string): Promise<void> {
+    if (this.getDefaultBaseId() === id) await this.setDefaultBaseId(undefined)
     await this.removeDocumentsByBase(id)
     await this.chunkDb.deleteChunksByBase(id)
     this.chunkDb.clearBaseGenerations(id)

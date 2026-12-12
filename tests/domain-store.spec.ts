@@ -1019,9 +1019,17 @@ describe('directory sync lifecycle', () => {
       expect(oldScan).not.toHaveBeenCalled()
       expect(scan).toHaveBeenCalledExactlyOnceWith(imported.sourceId)
       if (target === 'source') await current.service.deleteDocument(imported.sourceId)
-      else await current.service.deleteBase(base.id)
+      else {
+        vi.spyOn(domain.table('bases'), 'delete').mockRejectedValueOnce(new Error('catalog rejected'))
+        await expect(current.service.deleteBase(base.id)).rejects.toThrow('catalog rejected')
+        expect(current.service.getDefaultBaseId()).toBe(base.id)
+        await vi.advanceTimersByTimeAsync(300_000)
+        expect(scan).toHaveBeenCalledTimes(2)
+        await current.service.deleteBase(base.id)
+      }
+      scan.mockClear()
       await vi.advanceTimersByTimeAsync(600_000)
-      expect(scan).toHaveBeenCalledTimes(1)
+      expect(scan).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
       await current.fiber.dispose()
@@ -1096,6 +1104,31 @@ describe('local-path import source tracking', () => {
       const target = mode === 'rename' ? 'new' : undefined
       expect(service.listGroups()).toEqual(target ? [target] : [])
       expect(service.listBases().map(base => base.group)).toEqual([target, target])
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('credits a removed base once even if its second row batch fails', async () => {
+    const dir = await tempDir()
+    const domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      const { id: baseId } = await service.createBase({ name: 'partial cleanup' })
+      const store = storeOf(service)
+      const ledger = (await service.beginStorageQuota('alice'))!
+      await service.addTextDocument({ baseId, title: 'charged', content: 'charged document' }, ledger)
+      for (let i = 0; i < 128; i++) await service.createDirectory(baseId, 'folder ' + i)
+      expect(ledger.usedBytes).toBeGreaterThan(0)
+      const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
+      vi.spyOn(db, 'deleteDocumentRows').mockImplementationOnce(db.deleteDocumentRows.bind(db))
+        .mockImplementationOnce(() => { throw new Error('second row batch') })
+      await expect(service.deleteBase(baseId)).rejects.toThrow('second row batch')
+      expect(service.getDefaultBaseId()).toBeUndefined()
+      expect(store.getBase(baseId)).toBeUndefined()
+      expect(ledger.usedBytes).toBe(0)
+      await closeStore(service)
+      service = await mount(dir, domain)
+      expect(storeOf(service).listDocuments(baseId)).toEqual([])
+      expect((await service.beginStorageQuota('alice'))!.usedBytes).toBe(0)
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
