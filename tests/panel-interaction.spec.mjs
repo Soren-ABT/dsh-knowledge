@@ -445,7 +445,7 @@ describe('desktop knowledge panel (#83)', () => {
       const labels = () => [...doc.querySelectorAll('button.kb-menuitem')].map(el => el.textContent)
       await vi.waitFor(() => expect(labels()).toContain(read))
       expect(labels()).toContain('delete')
-      for (const key of ['reindexButton', 'reparseDocument', 'rechunkDocument', 'directoryRescan', 'refreshUrl']) {
+      for (const key of ['reindexButton', 'reparseDocument', 'rechunkDocument', 'directoryRescan', 'refreshUrl', 'sourcePathEdit', 'directoryBind']) {
         expect(labels()).not.toContain(key)
       }
       doc.dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))

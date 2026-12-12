@@ -117,7 +117,7 @@ export function PromptDialog(props: {
     if (props.busy !== true) setSubmitting(false)
   }, [props.busy])
   const submit = (): void => {
-    if (submitting || value.trim().length === 0) return
+    if (props.busy || submitting || value.trim().length === 0) return
     // Debounce repeat Enter/click: the parent closes the dialog on success,
     // but a double-firing onOk would otherwise run the action twice (e.g.
     // creating two bases).
@@ -140,7 +140,7 @@ export function PromptDialog(props: {
       </div>
       <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
         <button style={style.button} onClick={props.onClose}>✕</button>
-        <button className="kb-primary" style={style.primary} disabled={submitting || value.trim().length === 0} onClick={submit}>OK</button>
+        <button className="kb-primary" style={style.primary} disabled={props.busy || submitting || value.trim().length === 0} onClick={submit}>OK</button>
       </div>
     </Modal>
   )

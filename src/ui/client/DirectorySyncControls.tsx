@@ -13,8 +13,8 @@ export function scanOutcome(t: Translate, status: DirectorySyncRun['status']): s
   }
 }
 
-export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval, canBind = true, canSync = true }: {
-  canBind?: boolean; canSync?: boolean
+export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval, canBind = true, canSync = true, paused = false }: {
+  canBind?: boolean; canSync?: boolean; paused?: boolean
   source: BaseSourceInfo; busy: boolean; scanning: boolean; t: Translate
   onScan: () => void; onBind: () => void; onInterval: (minutes: number) => void
 }): JSX.Element {
@@ -23,7 +23,7 @@ export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBin
   return (
     <span style={{ display: 'inline-flex', flex: '1 1 100%', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
       {canSync && <button type="button" style={style.button} disabled={busy || scanning || !bound} onClick={onScan}>{t('directoryRescan')}</button>}
-      {canBind && <button type="button" style={style.button} disabled={busy} onClick={onBind}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>}
+      {canBind && <button type="button" style={style.button} disabled={busy || paused} onClick={onBind}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>}
       {canBind && (bound ? (
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           {t('directorySyncInterval')}

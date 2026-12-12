@@ -955,7 +955,7 @@ function KnowledgeWorkspace(props: {
   }, [api, run, refreshBases, reloadDocuments, notify, notifySync, selectedBaseId, t])
 
   const promptForSourcePath = useCallback((source: BaseSourceInfo): void => {
-    if (selectedBaseId === null) return
+    if (selectedBaseId === null || pausedRef.current) return
     setDialog({ kind: 'editSourcePath', sourceId: source.sourceId, initial: source.sourcePath ?? '' })
   }, [selectedBaseId])
 
@@ -1707,6 +1707,7 @@ function KnowledgeWorkspace(props: {
       const bound = doc.sourcePath !== undefined || doc.sourceBound === true
       return entries.filter(entry => {
         if (entry.key === 'open') return true
+        if (entry.key === 'bind-source') return canManage && !processingPaused
         if (entry.key === 'reindex') return bound ? canRescan : !processingPaused && canManage
         return canManage
       })
@@ -1972,7 +1973,7 @@ function KnowledgeWorkspace(props: {
                       <span style={style.baseSourceGlyph}>{baseSourceGlyph(source.kind)}</span>
                       <span style={style.baseSourceText} title={source.text}>{source.text}</span>
                       {source.kind === 'directory' && (
-                        <DirectorySyncControls canBind={canManage} canSync={canRescan} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
+                        <DirectorySyncControls canBind={canManage} canSync={canRescan} paused={processingPaused} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
                           onBind={() => promptForSourcePath(source)} onInterval={minutes => setSyncInterval(source.sourceId, minutes)} />
                       )}
                       {canManage && source.kind !== 'directory' && source.sourcePath !== undefined && (
@@ -1980,6 +1981,7 @@ function KnowledgeWorkspace(props: {
                           className="kb-iconbtn"
                           style={{ ...style.baseSourceEdit, ...style.iconOnlyButton }}
                           title={t('sourcePathEdit')}
+                          disabled={busy || processingPaused}
                           aria-label={`${t('sourcePathEdit')}: ${source.text}`}
                           onClick={() => promptForSourcePath(source)}
                         >
@@ -2520,7 +2522,7 @@ function KnowledgeWorkspace(props: {
           label={t('urlDesc')}
           initial=""
           onOk={(value) => { setDialog(null); addUrl(value) }}
-          busy={busy}
+          busy={busy || processingPaused}
           onClose={() => setDialog(null)}
         />
       )}
@@ -2530,7 +2532,7 @@ function KnowledgeWorkspace(props: {
           label={t('pathDesc')}
           initial=""
           onOk={(value) => { setDialog(null); addPath(value) }}
-          busy={busy}
+          busy={busy || processingPaused}
           onClose={() => setDialog(null)}
         />
       )}
@@ -2540,14 +2542,14 @@ function KnowledgeWorkspace(props: {
           label={t('sourcePathPrompt')}
           initial={dialog.initial}
           onOk={(value) => { setDialog(null); editSourcePath(dialog.sourceId, value) }}
-          busy={busy}
+          busy={busy || processingPaused}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === 'addText' && (
         <TextDocumentDialog
           t={t}
-          busy={busy}
+          busy={busy || processingPaused}
           onCreate={(title, content) => addText(title, content)}
           onClose={() => setDialog(null)}
         />
