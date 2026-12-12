@@ -1288,7 +1288,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     }
   })
 
-  it.each(['enabled', 'opt-out', 'legacy'])('waits for the delegated account and re-verifies the source after startup (%s)', async mode => {
+  it.each(['enabled', 'opt-out', 'legacy', 'quota-pause'])('waits for the delegated account and re-verifies the source after startup (%s)', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(path, 'The newly verified source.')
@@ -1296,8 +1296,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const internal = service as unknown as { store: import('../src/knowledge/store.js').Store;
       recoverStartupDocuments(ids: string[]): Promise<void>; resumePass: Promise<void> }
     const old = internal.store.getDocument(id)!
-    await internal.store.putDocument({ ...old, sourcePath: path, processingAccountId: 'dave', importedBy: 'dave', incomplete: true })
-    if (mode !== 'enabled') {
+    await internal.store.putDocument({ ...old, sourcePath: path, processingAccountId: 'dave', importedBy: 'dave', incomplete: true,
+      ...(mode === 'quota-pause' ? { processingQuotaEnforced: true } : {}) })
+    if (mode === 'legacy' || mode === 'opt-out') {
       await service.setConfig({ resumeInterruptedOnStartup: false })
       await internal.recoverStartupDocuments([id])
       const parked = internal.store.getDocument(id)!
@@ -1312,7 +1313,22 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     await internal.resumePass
     expect(internal.store.getDocument(id)?.rawText).toBe(old.rawText)
     const probe = vi.spyOn(service.auth.backend!, 'checkAccess')
+    if (mode === 'quota-pause') {
+      const begin = service.beginStorageQuota.bind(service)
+      vi.spyOn(service, 'beginStorageQuota').mockImplementationOnce(async (...args) => {
+        const quota = await begin(...args)
+        await service.pauseAllProcessing()
+        return quota
+      })
+    }
     await login(root, 'dave', 'dave-pw')
+    if (mode === 'quota-pause') {
+      try {
+        await vi.waitFor(() => expect(service.processingStatus().paused).toBe(true))
+        await new Promise(resolve => setImmediate(resolve))
+        expect(internal.store.getDocument(id)?.incomplete).toBe(true)
+      } finally { await service.resumeAllProcessing() }
+    }
     await internal.resumePass
     const final = internal.store.getDocument(id)!
     expect(final.rawText).toBe('The newly verified source.')

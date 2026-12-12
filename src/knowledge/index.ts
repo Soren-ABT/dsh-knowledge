@@ -677,7 +677,7 @@ export class KnowledgeService extends Service {
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
   private readonly directorySyncScheduler = new DirectorySyncScheduler(
-    id => this.recovery.run(true, () => this.reindexDocument(id)),
+    id => this.recovery.run(true, () => this.continueReindex(id)),
     (id, error) => this.ctx.logger.warn(`knowledge: scheduled directory sync ${id} failed: ${error instanceof Error ? error.message : String(error)}`),
   )
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
@@ -1931,7 +1931,7 @@ export class KnowledgeService extends Service {
           const path = candidate?.sourcePath ?? doc.sourcePath
           const quota = this.recoveryEnforcesQuota(doc)
             ? await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? account) : undefined
-          const result = await this.reindexDocument(id, storedOnly ? { mode: 'rechunk', quota } : {
+          const result = await this.continueReindex(id, storedOnly ? { mode: 'rechunk', quota } : {
             mode: 'reparse', strictSource: true, ...(path && path !== doc.sourcePath ? { replacementPath: path } : {}), quota,
           })
           if (!result.incomplete) {
@@ -1965,7 +1965,7 @@ export class KnowledgeService extends Service {
         controller.signal.throwIfAborted()
         this.indexing.delete(id)
         reserved = false
-        await this.reindexDocument(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
+        await this.continueReindex(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
         return
       }
       let processed: ProcessedFile | undefined
@@ -1999,7 +1999,7 @@ export class KnowledgeService extends Service {
             if (source && source.sourceHash === doc.sourceHash) {
               this.indexing.delete(id)
               reserved = false
-              await this.reindexDocument(id, { mode: 'reparse', strictSource: true, snapshot: source, quota: admission })
+              await this.continueReindex(id, { mode: 'reparse', strictSource: true, snapshot: source, quota: admission })
               return
             }
             // A missing mount, or changed live bytes, is not evidence that the
@@ -4341,7 +4341,7 @@ export class KnowledgeService extends Service {
                   try {
                     if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
                     await this.processingGate.wait(job.baseId)
-                    const repaired = await this.reindexDocument(existing.id, { mode: 'reparse', quota: job.quota })
+                    const repaired = await this.continueReindex(existing.id, { mode: 'reparse', quota: job.quota })
                     if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
                     job.imported += 1
                     failedByIndex[index] = undefined
@@ -5523,6 +5523,15 @@ export class KnowledgeService extends Service {
     }
   }
 
+  /** An accepted job may finish reading quotas or source snapshots while
+   * paused. Park it before admission, without retrying work after it starts. */
+  private async continueReindex(...args: Parameters<KnowledgeService['reindexDocument']>): Promise<ReindexDocumentResult> {
+    while (this.processingGate.paused) {
+      await this.processingGate.wait(this.requireStore().getDocument(args[0])?.baseId)
+    }
+    return this.reindexDocument(...args)
+  }
+
   async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
@@ -5573,7 +5582,7 @@ export class KnowledgeService extends Service {
         await this.processingGate.wait(document.baseId)
         if (this.indexing.has(child.id)) continue
         try {
-          const result = await this.reindexDocument(child.id, options)
+          const result = await this.continueReindex(child.id, options)
           if (result.embeddingError || result.sync?.failed) throw new Error(result.embeddingError ?? 'directory sync failed')
         } catch (error) {
           failed += 1
@@ -6444,7 +6453,7 @@ export class KnowledgeService extends Service {
             this.assertSourceSession()
             const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
             const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
-            const result = await this.reindexDocument(document.id, { mode: 'rechunk', quota: account })
+            const result = await this.continueReindex(document.id, { mode: 'rechunk', quota: account })
             if (result.embeddingError) throw new Error(result.embeddingError)
             action = 'updated'
           }
@@ -6803,7 +6812,7 @@ export class KnowledgeService extends Service {
     const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath)
     try {
       verifyAdoption(snapshot.sourceHash)
-      const result = await this.reindexDocument(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
+      const result = await this.continueReindex(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
       if (result.embeddingError) throw new Error(result.embeddingError)
       return 'updated'
     } finally { if (!prefetched) snapshot.release() }
@@ -6903,7 +6912,7 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        const result = await this.reindexDocument(id, { rebuildTree: true })
+        const result = await this.continueReindex(id, { rebuildTree: true })
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {
@@ -7107,7 +7116,7 @@ export class KnowledgeService extends Service {
           }
           job.current = doc.title
           try {
-            const result = await this.reindexDocument(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : { rebuildTree: plan.mode === 'full' })
+            const result = await this.continueReindex(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : { rebuildTree: plan.mode === 'full' })
             if (result.sync && result.sync.failed > 0) {
               job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
             } else if (result.embeddingError) {
@@ -7159,7 +7168,7 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        const result = await this.reindexDocument(id)
+        const result = await this.continueReindex(id)
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {
