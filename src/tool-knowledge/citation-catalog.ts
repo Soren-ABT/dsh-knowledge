@@ -51,7 +51,16 @@ export class CitationCatalog {
     // accept only the tool's trailer or a matching source frame. A copied
     // citation in the evidence body does not establish another retrieval.
     const linksOnly = !content.replace(link, '').trim()
+    // Ordinary [source: ...] annotations in the passage are not tool
+    // headers. Advance each real header once, preserving handle order.
+    const frames = content.matchAll(/\[source: [^\]\n]*?; docId=([^;\]\n]+); chunkId=([^;\]\n]+);[^\]\n]*\]/g)
+    let next = frames.next()
+    let frame: RegExpMatchArray | undefined
     for (const match of content.matchAll(link)) {
+      while (!next.done && next.value.index! < match.index!) {
+        frame = next.value
+        next = frames.next()
+      }
       const label = match[1]!, href = match[2]!, offset = match.index!
       const target = parseOriginalSourceUrl(href, this.origin)
       if (!target?.chunkId || (bodyEnd >= 0 && offset < bodyEnd)) continue
@@ -62,10 +71,8 @@ export class CitationCatalog {
         } else if (bodyEnd >= 0) {
           if (!/(?:^|\n)\[chunk \d+(?:; span=\d+-\d+(?:; offset=\d+)?)?\] $/.test(prefix)) continue
         } else {
-          const start = content.lastIndexOf('[source: ', offset)
-          const end = content.indexOf(']', start)
-          if (start < 0 || end < start || end >= offset ||
-              !content.slice(start, end).includes('; docId=' + target.documentId + '; chunkId=' + target.chunkId + ';')) continue
+          if (!frame || frame[1] !== target.documentId || frame[2] !== target.chunkId ||
+              frame.index! + frame[0].length > offset) continue
         }
       }
       let index = this.sources.findIndex(item => item.href === href)
@@ -76,17 +83,15 @@ export class CitationCatalog {
       // A split deployment only receives bounded excerpts. The indexer
       // supplies their UTF-16 offsets alongside the current publication.
       if (!this.read && (kind === 'context' || kind === 'knowledge_search' || kind === 'knowledge_read_document') && target.processingRevision) {
-        const label = content.lastIndexOf('[source: ', offset)
-        const start = content.indexOf(']\n', label) + 2
-        const metadata = content.slice(label, start)
-        const span = /; span=(\d{1,9})-(\d{1,9})\]\n$/.exec(metadata)
-        if (span && label >= 0 && start > label && offset - 1 - start === Number(span[2]) - Number(span[1]) &&
-            metadata.includes('; docId=' + target.documentId + '; chunkId=' + target.chunkId + ';')) {
+        const start = frame ? frame.index! + frame[0].length + 1 : 0
+        const span = frame && /; span=(\d{1,9})-(\d{1,9})\]$/.exec(frame[0])
+        if (span && frame && frame[1] === target.documentId && frame[2] === target.chunkId &&
+            content[start - 1] === '\n' && offset - 1 - start === Number(span[2]) - Number(span[1])) {
           this.crops.push({ ...this.sources[index]!, passage: content.slice(start, offset - 1), offset: Number(span[1]) })
         }
       }
       if (this.read && (kind === 'knowledge_search' || kind === 'context') && target.processingRevision) {
-        noteEvidence(this.sources[index]!, content, offset, target.processingRevision, this.read)
+        if (frame) noteEvidence(this.sources[index]!, content.slice(frame.index! + frame[0].length, offset), target.processingRevision, this.read)
       }
       if (kind === 'knowledge_get_document' && bodyEnd >= 0 && this.read && target.processingRevision) {
         const source = this.sources[index]!

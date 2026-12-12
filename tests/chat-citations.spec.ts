@@ -38,6 +38,18 @@ async function run(messages: unknown[], response: string, passages?: string[], p
 }
 
 describe('shared chat citations', () => {
+  it.each(['combined', 'split'])('preserves handle order across source annotations on %s', async provider => {
+    const fact = 'The policy applies on Monday.'
+    const passages = [fact + ' [source: HR circular]', 'An unrelated rule.']
+    const hits = passages.map((text, i) => portableEvidence('[source: demo; docId=doc-' + i + '; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
+      text, { start: 0, end: text.length }, { href: href(i), label: files[i] }))
+    const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], '“' + fact + '” [K1]', passages, provider)
+    const answer = streamed.split('**Sources**')[0]
+    expect(answer).toContain('doc-0/')
+    expect(answer).toContain('excerpt=0-' + fact.length)
+    expect(answer).not.toContain('doc-1/')
+  })
+
   it('matches a short quote inside overlapping remote crops without highlighting a whole search result', async () => {
     const fact = 'The Cedar clearance takes effect on May 16, 2026.'
     const text = 'Unrelated text. '.repeat(43) + fact + ' More notes.'.repeat(70)

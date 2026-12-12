@@ -19,18 +19,12 @@ const fold = (text: string) => text.replace(/\s+/gu, ' ').trim()
 
 // A search result may include clipped text and neighboring chunks. Use the
 // stored chunk for coordinates but match only evidence actually shown.
-export function noteEvidence(source: PassageSource, content: string, offset: number, revision: string, read: PassageReader) {
-  const start = content.lastIndexOf('[source: ', offset)
-  if (start < 0) return
-  const end = content.indexOf(']', start)
-  if (end < 0 || end >= offset) return
-  const label = content.slice(start, end)
-  if (!label.includes('; docId=' + source.doc + '; chunkId=' + source.chunk + ';')) return
+export function noteEvidence(source: PassageSource, excerpt: string, revision: string, read: PassageReader) {
   const passage = source.passage ?? read(source.doc, source.chunk, revision)
   if (!passage) return
   if (!source.passage) source.visible = []
   source.passage = passage
-  source.visible?.push(fold(content.slice(end + 1, offset)))
+  source.visible?.push(fold(excerpt))
 }
 
 function match(source: PassageSource, phrase: string) {

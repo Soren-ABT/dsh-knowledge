@@ -44,7 +44,7 @@ const unitPower = /(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(
 // together without treating the following prose as more of the same unit.
 const unsegmented = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.source
 const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|克|公吨|吨|噸|斤|磅|毫升|公升|升|小时|小時|分钟|分鐘|毫秒|秒|天|日|月|年|周|週|摄氏度|華氏度|攝氏度|华氏度|度|千瓦时|千瓦|瓦|毫安|安培|伏特|元|万元|亿元|美元|人民币|倍|件|人|ミリ|キロ/u.source
-const recognizedUnit = new RegExp('^(?:' + unitName + ')', 'u')
+const recognizedUnit = new RegExp('^(?:' + unitName + '|[十百千万萬亿億兆])', 'u')
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
 const magnitude = /^(?:(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB)\s+(?:thousand|million|billion|trillion)|mn|bn)(?![\p{L}\p{M}])/iu
