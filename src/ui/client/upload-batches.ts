@@ -20,3 +20,19 @@ export function uploadBatches<T extends { size: number }>(files: readonly T[]): 
   if (batch.length) result.push(batch)
   return result
 }
+
+/** Filter before creating a base or constructing a directory tree. */
+export function uploadSelection<T extends { name: string; size: number; webkitRelativePath?: string }>(
+  files: readonly T[], extensions: ReadonlySet<string>, directory = false,
+) {
+  const accepted: T[] = [], oversized: T[] = []
+  let unsupported = 0
+  for (const file of files) {
+    const dot = file.name.lastIndexOf('.')
+    if ((directory && (file.webkitRelativePath || file.name).split('/').some(part => part.startsWith('.')))
+      || dot < 0 || !extensions.has(file.name.slice(dot + 1).toLowerCase())) unsupported++
+    else if (file.size > MAX_UPLOAD_BYTES) oversized.push(file)
+    else accepted.push(file)
+  }
+  return { accepted, oversized, unsupported }
+}

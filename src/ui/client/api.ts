@@ -8,7 +8,7 @@ import { checkSession, sessionChanged } from './session-events.js'
 
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
-import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
+import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
@@ -859,11 +859,7 @@ export class KnowledgeApi {
     files: Array<{ fileName: string; mimeType?: string; contentBase64?: string }>,
     conflict: 'detect' | 'rename' | 'replace',
     parentDirectoryId?: string,
-  ): Promise<
-    { status: 'conflicts'; conflicts: string[] }
-    | { status: 'clean' }
-    | { status: 'added'; accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> }
-  > {
+  ): Promise<AddFilesResult> {
     return this.call('POST', `/bases/${encodeURIComponent(baseId)}/files-batch`, { files, conflict, parentDirectoryId })
   }
 
@@ -893,12 +889,7 @@ export class KnowledgeApi {
     conflict: 'detect' | 'rename' | 'replace',
     parentDirectoryId?: string,
     baseId?: string,
-  ): Promise<
-    ({ status: 'conflicts'; conflicts: string[] }
-      | { status: 'clean' }
-      | { status: 'added'; accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> })
-    & { baseId: string; baseName: string; baseCreated: boolean }
-  > {
+  ): Promise<DefaultImportResult> {
     return this.call('POST', '/import', {
       files,
       conflict,

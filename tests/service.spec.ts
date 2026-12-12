@@ -214,6 +214,19 @@ describe('KnowledgeService', () => {
     expect(hits[0]?.text).toBe('核对签名。')
   })
 
+  it('reports a committed prefix and stops after a later replacement fails', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'partial uploads' })
+    const file = (fileName: string, text: string) => ({ fileName, contentBase64: Buffer.from(text).toString('base64') })
+    await service.addFileDocument({ baseId, ...file('b.txt', 'old content') })
+    await service.waitForIdle()
+    const result = await service.addFiles({ baseId, conflict: 'replace',
+      files: [file('new.txt', 'new content'), file('b.txt', '   '), file('later.txt', 'not sent')] })
+    expect(result).toMatchObject({ status: 'partial', accepted: [{ fileName: 'new.txt' }], uncertainFile: 'b.txt', unattempted: 1 })
+    await service.waitForIdle()
+    expect(service.listDocuments(baseId).map(doc => doc.fileName).sort()).toEqual(['b.txt', 'new.txt'])
+  })
+
   it('attaches sibling chunks as context around a search hit', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'siblings' })

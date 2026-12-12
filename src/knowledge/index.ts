@@ -3821,21 +3821,28 @@ export class KnowledgeService extends Service {
     const strategy = request.conflict === 'detect' ? 'rename' : request.conflict
     const accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> = []
     for (const file of request.files) {
-      await this.processingGate.wait(request.baseId)
-      const doc = await this.addFileDocument({
-        baseId: request.baseId,
-        fileName: file.fileName,
-        ...(file.mimeType !== undefined ? { mimeType: file.mimeType } : {}),
-        ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
-        contentBase64: file.contentBase64 ?? '',
-        ...(strategy !== undefined ? { conflict: strategy } : {}),
-      }, quota, actor)
-      accepted.push({
-        id: doc.id,
-        title: doc.title,
-        fileName: doc.fileName ?? doc.title,
-        ...(doc.skipped === true ? { skipped: true } : {}),
-      })
+      try {
+        await this.processingGate.wait(request.baseId)
+        const doc = await this.addFileDocument({
+          baseId: request.baseId,
+          fileName: file.fileName,
+          ...(file.mimeType !== undefined ? { mimeType: file.mimeType } : {}),
+          ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
+          contentBase64: file.contentBase64 ?? '',
+          ...(strategy !== undefined ? { conflict: strategy } : {}),
+        }, quota, actor)
+        accepted.push({
+          id: doc.id,
+          title: doc.title,
+          fileName: doc.fileName ?? doc.title,
+          ...(doc.skipped === true ? { skipped: true } : {}),
+        })
+      } catch (error) {
+        if (!accepted.length) throw error
+        // A storage fault may follow publication. Never invite a blind replay.
+        return { status: 'partial', accepted, uncertainFile: file.fileName,
+          unattempted: request.files.length - accepted.length - 1 }
+      }
     }
     return { status: 'added', accepted }
   }

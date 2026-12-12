@@ -75,7 +75,7 @@ import {
   Toasts,
   readFileAsBase64,
 } from './dialogs.js'
-import { MAX_UPLOAD_BYTES, uploadBatches } from './upload-batches.js'
+import { uploadSelection, uploadBatches } from './upload-batches.js'
 import type { CreateSharePointBaseOptions, RestoreEmbeddingConfig, Toast } from './dialogs.js'
 import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
@@ -999,8 +999,9 @@ function KnowledgeWorkspace(props: {
     directoryId: string | null = currentDirectoryId,
   ): Promise<void> => {
     if (files.length === 0) return
-    const oversized = files.filter(file => file.size > MAX_UPLOAD_BYTES)
-    const accepted = files.filter(file => file.size <= MAX_UPLOAD_BYTES)
+    const { accepted, oversized, unsupported } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS)
+    if (unsupported) notify('warning', unsupported === files.length ? t('noSupportedFiles')
+      : t('unsupportedFilesSkipped').replace('{count}', String(unsupported)))
     for (const file of oversized) notify('warning', t('fileTooLarge').replace('{name}', file.name))
     if (accepted.length === 0) return
     const nameOf = (file: File): string => file.webkitRelativePath || file.name
@@ -1043,9 +1044,13 @@ function KnowledgeWorkspace(props: {
           conflict ?? 'rename',
           directoryId ?? undefined,
         )
-        if (result.status !== 'added') throw new Error(t('importFailed'))
+        if (result.status !== 'added' && result.status !== 'partial') throw new Error(t('importFailed'))
         submitted += result.accepted.length
         skipped += result.accepted.filter(doc => doc.skipped === true).length
+        if (result.status === 'partial') {
+          firstError = result.uncertainFile
+          break
+        }
       } catch (err) {
         // Stop on errors such as quota exhaustion or a global pause. A lost
         // response can follow a commit, so never replay a batch automatically.
@@ -1062,7 +1067,7 @@ function KnowledgeWorkspace(props: {
     } else {
       if (imported > 0) notify('success', `${imported}/${accepted.length} ${t('uploadAccepted')}`)
       if (skipped > 0) notify('warning', `${skipped} ${t('conflictSkipped')}`)
-      if (failed > 0) notify('error', `${failed} ${t('importFailed')}: ${firstError}`)
+      if (failed > 0) notify('warning', `${failed} ${t('uploadUnconfirmed')} ${firstError}`)
     }
   }, [api, notify, reloadDocuments, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase])
 
@@ -1113,19 +1118,7 @@ function KnowledgeWorkspace(props: {
       notify('warning', t('tooManyFiles').replace('{count}', String(MAX_FILES)))
       return
     }
-    const supported = files.filter(file => {
-      const dot = file.name.lastIndexOf('.')
-      const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : ''
-      return SUPPORTED_IMPORT_EXTENSIONS.has(ext)
-    })
-    if (supported.length === 0) {
-      notify('warning', t('noSupportedFiles'))
-      return
-    }
-    if (supported.length < files.length) {
-      notify('warning', t('unsupportedFilesSkipped').replace('{count}', String(files.length - supported.length)))
-    }
-    void runFileImport(supported).catch(reportImportFailure)
+    void runFileImport(files).catch(reportImportFailure)
   }, [runFileImport, notify, t])
 
   const runDirectoryImport = useCallback(async (files: File[]): Promise<void> => {
@@ -1133,16 +1126,11 @@ function KnowledgeWorkspace(props: {
     // Cherry's directory scan only picks up supported files and skips hidden
     // entries — mirror that here so a folder of mixed content imports
     // cleanly instead of shipping unsupported binaries to the parser.
-    const supported = files.filter(file => {
-      const rel = file.webkitRelativePath || file.name
-      if (rel.split('/').some(segment => segment.startsWith('.'))) return false
-      const dot = file.name.lastIndexOf('.')
-      const ext = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : ''
-      return SUPPORTED_IMPORT_EXTENSIONS.has(ext)
-    })
-    let skippedCount = files.length - supported.length
-    if (supported.length === 0) {
-      notify('warning', t('noSupportedFiles'))
+    const { accepted: supported, unsupported, oversized } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS, true)
+    if (oversized.length) notify('warning', t('fileTooLarge').replace('{name}', oversized.length === 1 ? oversized[0]!.name : String(oversized.length) + ' files'))
+    let skippedCount = unsupported
+    if (!supported.length) {
+      if (unsupported) notify('warning', t('noSupportedFiles'))
       return
     }
     const rel = (file: File): string => file.webkitRelativePath || file.name
@@ -1151,7 +1139,6 @@ function KnowledgeWorkspace(props: {
     notify('info', `${t('tabDir')}: ${supported.length} ${t('queuedFiles')}…`)
     // Counters live OUTSIDE the try so the success toast below can read them
     // even when the per-file loop never ran (whole-batch failure).
-    let oversizedCount = 0
     let submitted = 0
     let failed = 0
     let firstError = ''
@@ -1176,11 +1163,6 @@ function KnowledgeWorkspace(props: {
       // 3. submit every file under its directory — rows land immediately and
       //    the background pool processes them (Cherry: whole directory, no cap)
       for (const file of supported) {
-        if (file.size > MAX_UPLOAD_BYTES) {
-          oversizedCount += 1
-          notify('warning', t('fileTooLarge').replace('{name}', file.name))
-          continue
-        }
         const parts = segments(file)
         const dirPath = parts.slice(0, -1).join('/')
         const parentId = dirPath === rootName || dirPath === '' ? root.id : dirId.get(dirPath)
@@ -1195,11 +1177,8 @@ function KnowledgeWorkspace(props: {
           if (firstError === '') firstError = err instanceof Error ? err.message : String(err)
         }
       }
-      if (oversizedCount > 0) {
-        notify('warning', t('fileTooLarge').replace('{name}', `${oversizedCount} files`))
-      }
       if (failed > 0) {
-        notify('warning', `${submitted}/${supported.length - oversizedCount} ${t('uploadAccepted')}`)
+        notify('warning', `${submitted}/${supported.length} ${t('uploadAccepted')}`)
         notify('error', `${failed} ${t('importFailed')}: ${firstError}`)
       }
     } catch (err) {

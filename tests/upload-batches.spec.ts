@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_UPLOAD_BYTES, uploadBatches } from '../src/ui/client/upload-batches.js'
+import { MAX_UPLOAD_BYTES, uploadBatches, uploadSelection } from '../src/ui/client/upload-batches.js'
 
 describe('bounded browser uploads', () => {
+  it.each([true, false])('rejects unsupported and oversized files before creating containers (%s)', tree => {
+    const big = { name: 'a.pdf', size: MAX_UPLOAD_BYTES + 1, webkitRelativePath: 'folder/sub/a.pdf' }
+    const invalid = { name: 'b.unknown', size: 3 }
+    expect(uploadSelection([big, invalid], new Set(['pdf']), tree)).toEqual({ accepted: [], oversized: [big], unsupported: 1 })
+  })
+
   it('keeps the selected order and caps all requests including base64 expansion', () => {
     const files = Array.from({ length: 20 }, (_, i) => ({ id: i, size: (i + 1) * 1024 * 1024 }))
     const batches = uploadBatches(files)

@@ -1864,7 +1864,7 @@ summary.
 | Local model never ready | Download blocked/mirror; cache incomplete; ONNX binding failure. | Settings → Local Models: download/self-test; check `hfEndpoint`; inspect logs. |
 | Import fails on PDF | Scanned PDF without Ovis; parser timeout; unsupported encryption. | Install OvisOCR3 or use MinerU; split the PDF; reindex. |
 | Import fails on Office file | Zip corruption/unsupported legacy; parser dependency missing. | Try another file; check logs; use MinerU for complex PDFs. |
-| "file exceeds 22MB" | Panel client cap (not the server 128 MiB). | Use a smaller file, or a server-side path import; see review. |
+| File exceeds 90 MiB | The browser limits raw input so the encoded request fits within 128 MiB. | Use a smaller file or an authorized server path. |
 | "source unavailable" | Original deleted; text/URL doc has no original; stale citation id. | Re-import/reindex; search again; open the document in the panel. |
 | Citation opens top of document | Source changed or passage not located. | Check the extracted text and refresh the index if the source changed. |
 | SharePoint sync always partial | Unresolved item failure or remaining pages after a bounded run. | Fix/remove the item; split large files; check Graph permissions; retry. |
@@ -1916,7 +1916,7 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/bases` | GET/POST | read | list visible bases or create a private base. Advanced settings require administrator access. |
 | `/bases/:id` | PATCH/DELETE | read and ownership or settings | rename or delete. Advanced changes require settings. |
 | `/bases/:id/documents` | GET/POST | read / settings | list; add text/file/URL. |
-| `/bases/:id/files-batch` | POST | read and ownership or settings | batch add with conflict strategy. |
+| `/bases/:id/files-batch` | POST | read and ownership or settings | Check `partial` for accepted files before retrying. |
 | `/bases/:id/import-directory[-tree]`, `/import-path` | POST | sync | path imports. |
 | `/bases/:id/source-path` | POST | settings | repoint a source. |
 | `/bases/:id/directories` | POST | settings | create a directory container. |

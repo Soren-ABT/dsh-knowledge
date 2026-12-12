@@ -642,6 +642,8 @@ export interface AddFilesRequest {
 export type AddFilesResult =
   | { status: 'conflicts'; conflicts: string[] }
   | { status: 'clean' }
+  | { status: 'partial'; accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }>
+      uncertainFile: string; unattempted: number }
   | {
       status: 'added'
       accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }>
