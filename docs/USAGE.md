@@ -238,7 +238,7 @@ The banner disappears when every required step is ready. While steps are pending
 
 | Step | Emitted when | Ready state |
 | --- | --- | --- |
-| `embedding` | `embeddingProvider` is `local` and the model id is non-empty | Local model files are downloaded and validated |
+| `embedding` | `embeddingProvider` is `local`. A blank model ID selects `onnx-community/Qwen3-Embedding-0.6B-ONNX`. | Local model files are downloaded and validated |
 | `rerank` | `rerankModel` starts with `local:` | The local reranker is ready |
 | `ocr` | Always | Managed or legacy OvisOCR3 is detected |
 
