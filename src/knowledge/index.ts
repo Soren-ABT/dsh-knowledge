@@ -7246,8 +7246,8 @@ export class KnowledgeService extends Service {
           : model?.status === 'error' || model?.status === 'unhealthy' ? 'error' : 'pending'
       steps.push({ id, label, state, progress: Math.round(model?.progress ?? 0), detail: model?.message ?? modelId })
     }
-    if (config.embeddingProvider === 'local') add('embedding', 'Embedding model (Qwen3 0.6B)', config.embeddingModel.trim())
-    if (config.rerankModel.startsWith('local:')) add('rerank', 'Reranker (bge-base)', config.rerankModel.slice('local:'.length).trim())
+    if (config.embeddingProvider === 'local') add('embedding', 'Embedding model', config.embeddingModel.trim())
+    if (config.rerankModel.startsWith('local:')) add('rerank', 'Reranker', config.rerankModel.slice('local:'.length).trim())
     // OCR is part of a complete install: without it scanned PDFs cannot be
     // indexed, so onboarding stays incomplete until the managed pipeline is
     // detected (or the operator intentionally accepts text-only behaviour).

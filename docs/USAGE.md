@@ -208,9 +208,10 @@ A ready server returns:
   "ok": true,
   "value": {
     "ready": true,
+    "canStart": true,
     "steps": [
-      { "id": "embedding", "label": "Embedding model (Qwen3 0.6B)", "state": "ready", "progress": 100, "detail": "" },
-      { "id": "rerank", "label": "Reranker (bge-base)", "state": "ready", "progress": 100, "detail": "" },
+      { "id": "embedding", "label": "Embedding model", "state": "ready", "progress": 100, "detail": "" },
+      { "id": "rerank", "label": "Reranker", "state": "ready", "progress": 100, "detail": "" },
       { "id": "ocr", "label": "OCR pipeline (OvisOCR3)", "state": "ready", "progress": 100, "detail": "detected (legacy install)" }
     ]
   }

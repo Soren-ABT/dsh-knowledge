@@ -779,6 +779,7 @@ describe('MultiLaneEmbedder', () => {
     await new Promise(resolve => setTimeout(resolve, 300))
     pool.preemptForInteractive()
     expect(pool.status().interactivePaused).toBe(true)
+    expect(pool.status().lanes[0]?.blockedReason).toMatch(/query only/)
     let settled = false
     void pending.then(() => { settled = true }, () => { settled = true })
     await new Promise(resolve => setTimeout(resolve, 500))

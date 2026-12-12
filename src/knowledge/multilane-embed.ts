@@ -817,7 +817,10 @@ export class MultiLaneEmbedder {
       lanes: this.lanes.map(lane => {
         const paused = lane.kind === 'main' && (this.mainPaused || this.interactiveMainPaused || this.ocrPaused)
         const blockedReason = paused ? (this.ocrPaused ? 'main GPU paused for OCR'
-          : this.mainPaused ? 'main GPU paused by operator' : 'main GPU paused for interactive work') : lane.blockedReason
+          : this.mainPaused ? 'main GPU paused by operator' : 'main GPU paused for interactive work')
+          : lane.kind === 'cpu' && lane.enabled && (this.searchPaused || this.cpuPaused)
+            ? this.searchPaused ? 'CPU query only during search' : 'CPU query only during interactive work'
+            : lane.blockedReason
         return {
           device: lane.device,
           backend: lane.cuda ? 'cuda' : 'openvino',
