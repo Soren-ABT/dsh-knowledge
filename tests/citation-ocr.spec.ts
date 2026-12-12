@@ -117,6 +117,15 @@ describe('citation OCR boxes', () => {
     expect(matchOcrCitation(page, a + b, { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
   })
 
+  it.each(['5 1/2%', '5 ½%', '5½%', '5 1 / 2%'])('keeps the entire mixed amount %s in a quote', amount => {
+    const words = ('Fee ' + amount).split(' ').map((value, i) => word(value, i * 50, 20, 40, 18))
+    const page = parseOcrTsv(['header', ...words].join('\n'), 400, 100)
+    for (const part of ['Fee 5', '1/2%', '½%', 'Fee 51/2%', 'Fee 51⁄2%']) {
+      expect(matchOcrCitation(page, part, { explicit: true })).toEqual([])
+    }
+    expect(matchOcrCitation(page, 'Fee ' + amount, { explicit: true })).toHaveLength(1)
+  })
+
   it.each(['/', '⁄', '∕', '／'])('keeps both sides of a fraction with separator %s in an explicit quote', separator => {
     const page = parseOcrTsv(['header', word('1', 15, 10, 20, 18, 1), word(separator, 36, 10, 15, 18, 1),
       word('2%', 10, 60, 25, 20, 2)].join('\n'), 200, 100)

@@ -1,3 +1,4 @@
+import { normalizeCitationGlyphs } from './citation-text.js'
 import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity } from './shared-work.js'
 import { execFile } from 'node:child_process'
@@ -236,15 +237,17 @@ function characterBoxes(page: OcrPage): TokenBox[] {
 // Match amounts across word and line boundaries. Keep each source box on its own line.
 // Normalize each word before recording offsets since NFKC can change length.
 function normalizeExact(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/−/gu, '-')
+  return normalizeCitationGlyphs(text).toLowerCase().replace(/−/gu, '-')
 }
 
 function* exactSpans(normalized: string, characters: boolean) {
   // Keep comparisons, accounting parentheses and per-unit suffixes on
   // the amount. Otherwise the opposite condition can look like an exact run.
-  const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±-][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±-][ \t]*|[+±-][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*e[ \t]*[+-]?[ \t]*\p{N}+)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±-][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[!<>≤≥≠≈=~+±-]/gu
+  const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±-][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±-][ \t]*|[+±-][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*e[ \t]*[+-]?[ \t]*\p{N}+)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±-][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[!<>≤≥≠≈=~+±-]/gu
   for (const match of normalized.matchAll(pattern)) {
-    const unit = match[0].replace(/[ \t]/g, '')
+    // Preserve mixed fractions as distinct from an improper fraction
+    // such as 51/2 while folding separators split across OCR words.
+    const unit = match[0].replace(/(\p{N})[ \t]+(?=\p{N}+[ \t]*[/⁄∕][ \t]*\p{N})/gu, '$1_').replace(/[ \t]/g, '')
     const tokens = characters && /^\p{L}/u.test(unit) ? [...unit] : [unit]
     yield { start: match.index, end: match.index + match[0].length, tokens }
   }

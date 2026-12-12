@@ -20,6 +20,12 @@ export interface CitationTextWindow extends TextRange {
 const WIDTH = 64 * 1024
 const folded = (value: string): string => value.replace(/\s+/g, ' ')
 
+// Preserve the whole-number boundary when NFKC expands 5½ to 51⁄2.
+// Only use this in matching copies, never for original source offsets.
+export function normalizeCitationGlyphs(text: string): string {
+  return text.replace(/(\p{N})(?=[¼½¾⅐-⅞↉])/gu, '$1 ').normalize('NFKC')
+}
+
 // A literal substring can reverse the meaning of a number. Check both
 // edges against the original source, including signs split by PDF spacing.
 function splitsNumber(source: string, at: number): boolean {
@@ -33,6 +39,8 @@ function splitsNumber(source: string, at: number): boolean {
   // change the meaning even when a PDF puts them in separate text runs.
   if (/[!<>≤≥≠≈=~(]$/u.test(before) && /^(?:[+±−-]|\p{Sc}|[.,]?\p{N}|[=<>])/u.test(after)) return true
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^\)/u.test(after)) return true
+  // A mixed fraction can span distinct words, lines or PDF runs.
+  if (/\p{N}$/u.test(before) && /^\p{N}+\s*[/⁄∕]\s*\p{N}/u.test(after)) return true
   // PDF and OCR normalization can turn thin digit-group separators into
   // ordinary spaces. A three-digit group is ambiguous, so decline the box.
   if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)) return true

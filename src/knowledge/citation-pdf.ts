@@ -1,4 +1,4 @@
-import { completeCitationRange } from './citation-text.js'
+import { completeCitationRange, normalizeCitationGlyphs } from './citation-text.js'
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { PdfViewWorkers } from './pdf-view-workers.js'
@@ -41,7 +41,7 @@ export interface PdfPageImage {
 const standalone = new PdfViewWorkers()
 
 function normalized(text: string): string {
-  return text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+  return normalizeCitationGlyphs(text).replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 /** True when a zero-based page index names a page this document has. */
