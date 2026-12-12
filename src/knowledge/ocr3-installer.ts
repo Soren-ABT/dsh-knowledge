@@ -1,7 +1,7 @@
 /**
  * Managed OvisOCR3 installer.
  *
- * A single state machine drives `idle → downloading → verifying → installing →
+ * A single state machine drives `idle → downloading → verifying → installing → finalizing →
  * ready`, with `error` after a failure and a cancellable abort at any point.
  * All downloads come from the pin in `runtime/ocr3/release.json`; the browser
  * never supplies a URL. The release is staged under `.staging-<uuid>` and only
@@ -41,7 +41,7 @@ import { downloadPinnedAsset, verifyPinnedAsset, type DownloadProgress } from '.
 import { prepareManagedPython, type ManagedPython } from './ocr3-python.js'
 import { runOcr3Command, type RunOcr3Options } from './ocr3-process.js'
 
-export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'ready' | 'error'
+export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'finalizing' | 'ready' | 'error'
 
 export interface OcrInstallStatus {
   state: OcrInstallState
@@ -228,7 +228,7 @@ export class Ocr3Installer {
 
   /** Abort the running install; the staging directory is removed by the task. */
   cancel(): OcrInstallStatus {
-    if (this.controller === undefined) return this.status()
+    if (!this.controller || this.live.state === 'finalizing' || this.live.state === 'ready' || this.controller.signal.aborted) return this.status()
     this.update({ message: 'Cancelling the OCR installation' })
     this.controller.abort(new Error('Installation cancelled'))
     return this.status()
@@ -267,7 +267,7 @@ export class Ocr3Installer {
 
   /** Cancel and wait; safe to call during plugin unload. */
   async dispose(): Promise<void> {
-    this.controller?.abort(new Error('Knowledge closed'))
+    if (this.live.state !== 'finalizing') this.controller?.abort(new Error('Knowledge closed'))
     await this.task?.catch(() => undefined)
   }
 
@@ -367,9 +367,15 @@ export class Ocr3Installer {
 
       // Commit: a release becomes visible only after its receipt is written.
       await rm(paths.release, { recursive: true, force: true })
+      signal.throwIfAborted()
       await mkdir(paths.releaseRoot, { recursive: true, mode: 0o700 })
+      signal.throwIfAborted()
       await rename(stagingRelease, paths.release)
       try {
+        signal.throwIfAborted()
+        // Publication is atomic. Once begun, cancel and shutdown must let
+        // the receipt finish or report the actual publication failure.
+        this.update({ state: 'finalizing', progress: 99, message: 'Publishing the verified OCR installation' })
         await writeJsonAtomic(paths.receipt, ocr3Receipt(paths))
       } catch (error) {
         await rm(paths.release, { recursive: true, force: true }).catch(() => undefined)

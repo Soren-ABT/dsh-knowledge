@@ -689,7 +689,7 @@ Managed install:
 - Readiness requires the receipt to match the pin, the interpreter and model
   paths to stay inside the managed tree, the expected files to exist, and the
   recorded size/mtime identities to still match.
-- States: `idle`, `downloading`, `verifying`, `installing`, `ready`, `error`.
+- States: `idle`, `downloading`, `verifying`, `installing`, `finalizing`, `ready`, `error`.
   Progress is byte-based for the pinned payload plus the model weight.
 - Remove deletes only a managed install and refuses while an install runs. A
   detected legacy install is reported as ready with no remove action.

@@ -29,13 +29,14 @@ export interface OcrInstallCardProps {
   pickDirectory?: () => Promise<string | null>
 }
 
-const ACTIVE = new Set<OcrInstallStatus['state']>(['downloading', 'verifying', 'installing'])
+const ACTIVE = new Set<OcrInstallStatus['state']>(['downloading', 'verifying', 'installing', 'finalizing'])
 const DEFAULT_ROOT = '<DSH_HOME>/storages/knowledge-ocr3/ocr3'
 const STATUS_LABEL: Record<OcrInstallStatus['state'], StatusKey> = {
   idle: 'ocrStateIdle',
   downloading: 'ocrStateDownloading',
   verifying: 'ocrStateVerifying',
   installing: 'ocrStateInstalling',
+  finalizing: 'ocrStateFinalizing',
   ready: 'ocrStateReady',
   error: 'ocrStateError',
 }
@@ -233,7 +234,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
         {active ? (
-          <button className="kb-btn" style={style.button} disabled={busy} onClick={() => void cancel()}>
+          <button className="kb-btn" style={style.button} disabled={busy || status?.state === 'finalizing'} onClick={() => void cancel()}>
             {t('cancel')}
           </button>
         ) : managed ? (

@@ -7939,7 +7939,7 @@ export class KnowledgeService extends Service {
       })
     }
     const install = this.ocr3Installer.status()
-    const active = install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing' || install.state === 'ready'
+    const active = install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing' || install.state === 'finalizing' || install.state === 'ready'
     if (this.ocr3Installer.supported && this.getOcrStatus().status !== 'ready' && !active) {
       try {
         await this.startOcrInstall()

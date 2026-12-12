@@ -681,11 +681,13 @@ curl -sS http://127.0.0.1:3095/knowledge/ocr/install-status
 
 Important fields:
 
-- `state`: `idle`, `downloading`, `verifying`, `installing`, `ready`, or `error`;
+- `state`: `idle`, `downloading`, `verifying`, `installing`, `finalizing`, `ready`, or `error`;
 - `managed`: true only for an install owned by this plugin;
 - `legacyDetected` is true when the previous plugin has an executable interpreter, readable CLI, installation marker and nonempty weights.
 - `root`: the effective managed root;
 - `receivedBytes` and `totalBytes`.
+
+Cancel is available until **Finalizing installation**. At that point the service finishes publishing the installation receipt. Wait for Ready or an error.
 
 Default managed root:
 

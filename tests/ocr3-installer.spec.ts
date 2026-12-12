@@ -231,6 +231,20 @@ describe('managed OvisOCR3 installer state machine', () => {
     expect(findManagedOcr3Install(root)).toBeUndefined()
   })
 
+  it('does not acknowledge cancellation after receipt publication begins', async () => {
+    const { root } = await fixture()
+    let observed: OcrInstallStatus | undefined
+    const installer = new Ocr3Installer({
+      root: () => root, deps: fakeDeps(manifestFixture(), []),
+      onState: status => {
+        if (status.state === 'finalizing') observed = installer.cancel()
+      },
+    })
+    installer.install()
+    expect(await settled(installer)).toMatchObject({ state: 'ready' })
+    expect(observed).toMatchObject({ state: 'finalizing', message: expect.stringContaining('Publishing') })
+  })
+
   it('cancels a running install, clears staging and returns to idle', async () => {
     const { root } = await fixture()
     const manifest = manifestFixture()

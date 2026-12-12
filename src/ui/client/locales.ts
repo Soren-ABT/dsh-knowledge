@@ -122,7 +122,7 @@ export type KnowledgeKey =
   | 'ocrStateIdle'
   | 'ocrStateDownloading'
   | 'ocrStateVerifying'
-  | 'ocrStateInstalling'
+  | 'ocrStateInstalling' | 'ocrStateFinalizing'
   | 'ocrStateReady'
   | 'ocrStateDetected'
   | 'ocrStateError'
@@ -706,7 +706,7 @@ export const zh: Record<KnowledgeKey, string> = {
   ocrStateIdle: '未安装',
   ocrStateDownloading: '下载中',
   ocrStateVerifying: '校验中',
-  ocrStateInstalling: '安装中',
+  ocrStateInstalling: '安装中', ocrStateFinalizing: '正在完成安装',
   ocrStateReady: '就绪',
   ocrStateDetected: '已检测到',
   ocrStateError: '安装失败',
@@ -1295,7 +1295,7 @@ export const en: Record<KnowledgeKey, string> = {
   ocrStateIdle: 'Not installed',
   ocrStateDownloading: 'Downloading',
   ocrStateVerifying: 'Verifying',
-  ocrStateInstalling: 'Installing',
+  ocrStateInstalling: 'Installing', ocrStateFinalizing: 'Finalizing installation',
   ocrStateReady: 'Ready',
   ocrStateDetected: 'Detected',
   ocrStateError: 'Install failed',

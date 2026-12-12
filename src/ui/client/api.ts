@@ -273,7 +273,7 @@ export interface LocalModelStatus {
 }
 
 /** Managed OvisOCR3 install state exposed by `/knowledge/ocr/install-status`. */
-export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'ready' | 'error'
+export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'finalizing' | 'ready' | 'error'
 
 export interface OcrInstallStatus {
   state: OcrInstallState
