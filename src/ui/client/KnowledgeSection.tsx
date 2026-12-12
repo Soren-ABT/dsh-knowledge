@@ -1341,6 +1341,10 @@ function KnowledgeWorkspace(props: {
   const visibleDocuments = documents.filter(doc => (doc.parentDirectoryId ?? null) === currentDirectoryId)
   const renderedDocuments = visibleDocuments.slice(0, docLimit)
   const hasMoreDocuments = visibleDocuments.length > docLimit
+  const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
+  const canReindexSource = useCallback((doc: DocumentSummary): boolean =>
+    (doc.sourcePath === undefined && doc.sourceBound !== true) || canSync
+      || (auth.mode !== 'ad' && doc.sourceType !== 'directory'), [canSync, auth.mode])
   const checkedDocs = renderedDocuments.filter(doc => checkedDocIds.has(doc.id))
   const allChecked = renderedDocuments.length > 0 && checkedDocs.length === renderedDocuments.length
   const someChecked = checkedDocs.length > 0 && !allChecked
@@ -1361,10 +1365,10 @@ function KnowledgeWorkspace(props: {
   const bulkReindex = useCallback(async (): Promise<void> => {
     // Skip rows still processing up front (Cherry's bulk gate: only
     // completed/failed items are reindexable) so the batch is never rejected.
-    const reindexable = checkedDocs.filter(doc => doc.status !== 'processing')
+    const reindexable = checkedDocs.filter(doc => doc.status !== 'processing' && canReindexSource(doc))
     const skipped = checkedDocs.length - reindexable.length
     if (reindexable.length === 0) {
-      notify('warning', t('bulkReindexNone'))
+      notify('warning', skipped ? `${t('bulkReindexSkipped')} ${skipped}` : t('bulkReindexNone'))
       return
     }
     const bound = reindexable.filter(doc => doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true))
@@ -1402,7 +1406,7 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, requestDirectoryRescan])
+  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, requestDirectoryRescan, canReindexSource])
 
   const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
     await run(async () => {
@@ -1498,7 +1502,6 @@ function KnowledgeWorkspace(props: {
   const canManage = auth.canConfigure
   const ownsBase = (base: BaseSummary): boolean => !!auth.user && !base.config?.shared && base.config?.ownerId === auth.user.id
   const canUpload = !processingPaused && selectedBase?.canUploadFiles === true
-  const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
   const canImportPath = !processingPaused && selectedBase?.canImportPath === true
   const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
   useEffect(() => {
@@ -1710,7 +1713,11 @@ function KnowledgeWorkspace(props: {
       { key: 'sep' },
       { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
     ]
-    return entries.filter(entry => canManage || entry.key === 'preview' || entry.key === 'chunks')
+    return entries.filter(entry => {
+      if (entry.key === 'preview' || entry.key === 'chunks') return true
+      if (entry.key === 'reindex' || entry.key === 'reparse') return canManage && canReindexSource(doc)
+      return canManage
+    })
   }
 
   return (

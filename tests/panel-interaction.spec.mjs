@@ -160,6 +160,39 @@ describe('bound directory rescan (#84)', () => {
     expect(status).toHaveBeenCalledTimes(phase === 'start' ? 0 : 1)
   })
 
+  it('keeps stored rechunk but skips live AD reads for a settings operator without sync', async () => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const row = { baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, chunkCount: 1 }
+    const scan = vi.fn()
+    const rebuild = vi.fn(async ids => ({ reindexed: ids.length, items: [] }))
+    Object.assign(page.window.panelApi, {
+      authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, user: { id: 'admin', permissions: ['read','settings'] } }),
+      listDocuments: async () => [
+        { ...row, id: 'path', title: 'Bound', sourceType: 'file', sourceBound: true, processing: { provider: 'builtin', warnings: [] } },
+        { ...row, id: 'dir', title: 'Folder', sourceType: 'directory', sourcePath: '/dir' },
+        { ...row, id: 'note', title: 'Note', sourceType: 'text' },
+      ],
+      getIndexingStatus: async () => [], stats: async () => ({}), startDirectoryRescan: scan, reindexDocuments: rebuild,
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('[aria-label="Bound"]')).toBeTruthy())
+    doc.querySelector('[aria-label="Bound"]').closest('.kb-row').dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true }))
+    const menu = () => [...doc.querySelectorAll('button.kb-menuitem')].map(button => button.textContent)
+    await vi.waitFor(() => expect(menu()).toContain('rechunkDocument'))
+    expect(menu()).not.toContain('reindexButton')
+    expect(menu()).not.toContain('reparseDocument')
+    doc.querySelector('[aria-label="selectAll"]').click()
+    const bulk = () => Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'bulkReindex')
+    await vi.waitFor(() => expect(bulk()?.disabled).toBe(false))
+    bulk().click()
+    await vi.waitFor(() => expect(rebuild).toHaveBeenCalledWith(['note']))
+    expect(scan).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('bulkReindexSkipped 2'))
+  })
+
   it('warns when a document repair publishes keyword-only results', async () => {
     const totals = { documentCount: 1, charCount: 16, chunkCount: 1 }
     const row = { id: 'd', baseId: 'b', title: 'Manual', sourceType: 'file', status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
