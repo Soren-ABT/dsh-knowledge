@@ -840,7 +840,7 @@ actual chunk counts.
 | A durable deletion record exists and its base is absent from the paired catalog | Finish the recorded base deletion. |
 | Published generation is awaiting metadata | Skip; the journal pass owns it. |
 | `sourceType: 'directory'` | Skip. |
-| `errorCode: 'parse_failed'` | Skip; never re-run a paid processor at boot. |
+| `errorCode: 'parse_failed'` | Skip settled failures. A legacy incomplete reindex with a staged processing revision resumes. If the saved extraction is missing or its settings changed, the current processor can run again and incur charges. Set `resumeInterruptedOnStartup` to `false` on that base to require manual recovery. |
 | Settled failure (`embeddingError` or other `errorCode`) without `incomplete` | Skip; terminal until an explicit retry. |
 | `incomplete: true` with rawText or rawFilePath | Resume. |
 | Chunk count matches actual chunks, or completed empty index | Skip. |
@@ -1120,7 +1120,9 @@ Retrieval:
 - Candidate pool is 12 hits.
 - A wall-clock budget of 4 seconds covers the search and an optional remote
   rerank.
-- Previously injected chunk ids are removed before gating and seat allocation.
+- Automatic retrieval remembers up to 50 delivered passage IDs per agent.
+  It excludes these before selecting the 12 candidates. Text cut entirely
+  from the message remains eligible on a later turn.
 - Hits must share a query keyword and contain every strict identifier.
 - If a rerank model is configured globally or by an opted-in base and is
   remote, it re-scores the candidates within the remaining budget. Local

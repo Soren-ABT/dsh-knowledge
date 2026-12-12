@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Keep quota exemptions through restart, distinguish POSIX backslashes in source names and cancel PDF fallback page counts during pause.
+- Preserve list numbering and tabular rows while scrolling. Match complete OCR amounts even when punctuation has its own box.
+- Reserve room for automatic search excerpts and remember only passages that appeared in the message.
+
 - Publish recovery locks only after the full record is ready. Refresh expired SharePoint sign-in after a pause and use the recorded charge when a rescan restores a missing original.
 
 - Recover administrator SMB imports with their original access mode. Preserve accepted MinerU jobs across shutdown and uncertain submission outcomes during automatic recovery.

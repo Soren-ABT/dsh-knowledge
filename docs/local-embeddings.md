@@ -15,8 +15,10 @@ global worker settings reopens the pool. Changing the launch environment
 requires a new process. After changing weights or tokenization, use a full
 reindex and confirm vector coverage before replacing a working base.
 
-A restarted or previously parked worker must qualify and pass calibration
-before taking new passages. A single-text import still counts as bulk work.
+Restarted and previously parked workers must qualify before taking new
+passages. Calibration compares outputs with a CPU reference when available.
+CUDA and alternate weights require this comparison. A same-weight Intel GPU
+can run without a reference and then reports `calibrated: false`. A single-text import still counts as bulk work.
 Queries retain priority while interactive work is using the machine.
 
 ## Native NVIDIA inference
