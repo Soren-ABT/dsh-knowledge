@@ -23,6 +23,7 @@ export class CitationCatalog {
   private pending = ''
   private firstLine = true
   private bibliography = false
+  private readonly citedClaims = new Set<string>()
   private fence = ''
   private hasBody = false
   private blockquote = ''
@@ -198,7 +199,19 @@ export class CitationCatalog {
         take = this.pending.lastIndexOf(' ', 640) + 1
         if (take < 320) take = 640
       }
-      out += this.resolve(this.pending.slice(0, take))
+      const resolved = this.resolve(this.pending.slice(0, take))
+      // Only suppress a repeated claim when the same words were already
+      // rendered beside the same source. A footer link cannot replace text.
+      if (!this.fence) {
+        let start = 0
+        for (const match of resolved.matchAll(link)) {
+          const source = this.used.get(match[2]!)
+          const claim = resolved.slice(start, match.index).trim().replace(/^[-+*>]\s+/, '')
+          if (source && claim) this.citedClaims.add(source.href + '\n' + claim.replace(/[.]$/, ''))
+          start = match.index! + match[0].length
+        }
+      }
+      out += resolved
       this.pending = this.pending.slice(take)
     }
     return out
@@ -242,11 +255,24 @@ export class CitationCatalog {
       const reference = /^\[([^\]\n]+)\](.*)$/.exec(row)
       if (reference) {
         const label = reference[1]!.replace(/,?\s+p\.\s*\d+$/i, '')
-        const known = /^[SK]\d+$/i.test(label) || this.sources.some(s => s.label.replace(/, p\. \d+$/, '') === label)
+        const ref = label.toUpperCase()
+        const index = /^K\d+$/.test(ref) ? Number(ref.slice(1)) - 1 : this.researchHandles.get(ref)
+        const matches = index != null ? this.sources.slice(index, index + 1)
+          : this.sources.filter(s => s.label.replace(/, p\. \d+$/, '') === label)
         const rest = reference[2]!.replace(/^\(https?:\/\/[^\s)]+\)(?: \(chunk \d+\))?/i, '')
           .replace(/^,?\s*p\.\s*\d+/i, '').replace(/^\s*K\d+\b/i, '').trim()
-        if (known && (!rest || /^(?:[—–]\s+)?(?:https?:\/\/\S+(?: \(p\. \d+\))?|["“][^"”]+["”]|\(\[source:[^\]]+\]\))$/iu.test(rest) ||
-            /^[—–]\s+.*\(\[source:[^\]]+\]\)$/.test(rest))) return ''
+        if (matches.length) {
+          const note = rest.replace(/^[—–]\s+/, '').replace(/\s*\(\[source:[^\]]+\]\)$/, '')
+          if (!note || /^https?:\/\/\S+(?: \(p\. \d+\))?$/iu.test(note)) return ''
+          const only = matches.length === 1 ? matches[0] : undefined
+          if (only && this.citedClaims.has(only.href + '\n' + note.replace(/[.]$/, ''))) return ''
+          // A naked filename is ambiguous in regular prose. Here the model
+          // explicitly supplied it as the citation on a source-list row.
+          if (only && index == null && reference[1] === only.label && !reference[2]!.startsWith('(') &&
+              !/\b(?:K\d+|(?:doc|chunk)?id=)/i.test(reference[2]!)) {
+            line = line.replace('[' + reference[1] + ']', '[K' + (this.sources.indexOf(only) + 1) + ']')
+          }
+        }
       }
       this.bibliography = false
     }

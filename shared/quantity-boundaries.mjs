@@ -43,7 +43,7 @@ const unitPower = /(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(
 // ordinary text after an article number. Keep explicit multi-letter units
 // together without treating the following prose as more of the same unit.
 const unsegmented = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.source
-const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|毫升|小时|分钟|摄氏度|華氏度|攝氏度|ミリ|キロ/u.source
+const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|克|公吨|吨|噸|斤|磅|毫升|公升|升|小时|小時|分钟|分鐘|毫秒|秒|天|日|月|年|周|週|摄氏度|華氏度|攝氏度|华氏度|度|千瓦时|千瓦|瓦|毫安|安培|伏特|元|万元|亿元|美元|人民币|倍|件|人|ミリ|キロ/u.source
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
@@ -62,15 +62,15 @@ const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:${compoundUnit}|[%‰‱
 /** @param {string} source @param {number} left @param {number} right */
 function splitsQuantity(source, left, right) {
   const tail = source.slice(right, right + 96)
-  if (!/[±∓+/⁄∕−\p{Pd}~∼.to\p{Sc}]$/iu.test(source.slice(Math.max(0, left - 2), left).normalize('NFKC'))
-    && !/[±∓+−\p{Pd}~∼.～…]|to/iu.test(tail)) return false
+  if (!/[±∓+/⁄∕−\p{Pd}~∼.to至到\p{Sc}]$/iu.test(source.slice(Math.max(0, left - 2), left).normalize('NFKC'))
+    && !/[±∓+−\p{Pd}~∼.～…至到]|to/iu.test(tail)) return false
   // Preserve spaces between words and digits. Otherwise a page label on
   // the next line ("Revenue 42\nPage 1-2") looks like a unit on 42.
   /** @param {string} s */
   const normalized = (s) => boundarySigns(normalizeCitationGlyphs(s)).replace(/\s+/gu, ' ')
   const prefix = normalized(source.slice(Math.max(0, left - 96), left))
   const value = prefix + (left < right ? ' ' : '') + normalized(tail)
-  const operators = /(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼-]|\.{2,3}|to) ?[+±-]? ?\p{Sc}? ?(?=[.,]? ?\p{N})/giu
+  const operators = /(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?\p{Sc}? ?(?=[.,]? ?\p{N})/giu
   for (const sign of value.matchAll(operators)) {
     if (sign.index + sign[0].length < prefix.length) continue
     const amount = quantityEnd.exec(value.slice(0, sign.index).trimEnd())

@@ -253,6 +253,15 @@ describe('shared chat citations', () => {
     }
   })
 
+  it('keeps a unique quoted qualification under Sources and credits its source', async () => {
+    const messages = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0) + '\n[S2] ' + link(1))]
+    for (const quote of ['“Approval is still required.”', '"Approval is still required."']) {
+      const { streamed } = await run(messages, 'Signed.\nSources:\n- [S1] — ' + quote)
+      expect(streamed).toContain(quote + ' ' + link(0))
+      expect(streamed).toContain('**Cited**\n\n- ' + link(0) + '\n\n**Also retrieved**\n\n- ' + link(1))
+    }
+  })
+
   it('keeps later exceptions and their evidence after a model bibliography', async () => {
     const turns = [question, ...read(2, 'knowledge_research', '[S1] ' + link(0))]
     for (const heading of ['## Exceptions\n', '']) {

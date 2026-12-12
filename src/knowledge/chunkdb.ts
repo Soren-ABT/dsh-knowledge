@@ -141,7 +141,11 @@ function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string
     console.warn(`[dsh-knowledge] BM25 query exceeds the MATCH term cap; shedding the tail (${distinct.length} terms)`)
   }
   // Use the same script boundaries for both filters, including e.g. IN报销条款.
-  const shortTerms = [...new Set(words.filter(word => [...word].length < 3 && !isShortFunctionWord(word)))]
+  // In a question, "I" is usually a pronoun. Preserve short identifiers
+  // in titles such as "Appendix I", and leave all-short searches alone.
+  const firstPerson = /\b(?:am|can|could|did|do|have|how|may|might|must|should|shall|was|will|would|if|when|where|why|that)\s+i\b|^\s*i\s+\p{L}/iu.test(query)
+  const shortTerms = [...new Set(words.filter(word => [...word].length < 3 &&
+    !(firstPerson && /^[iI]$/.test(word)) && !isShortFunctionWord(word)))]
   return { matchTerms: distinct.slice(0, MAX_MATCH_TERMS), shortTerms }
 }
 
@@ -156,7 +160,7 @@ function isShortFunctionWord(word: string): boolean {
 
 const SHORT_FUNCTION_WORDS = new Set([
   'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'if', 'in', 'is', 'it',
-  'of', 'on', 'or', 'so', 'to', 'we',
+  'he', 'me', 'my', 'of', 'on', 'or', 'so', 'to', 'up', 'us', 'we',
 ])
 
 /**

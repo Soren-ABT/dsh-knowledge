@@ -1,5 +1,8 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['净重为500克±10克', '净重为500克'], ['净重为500克±10克', '10克'],
+  ['返利为10%至20%', '返利为10%'], ['返利为10%至20%', '20%'],
+  ['限额500元到800元', '限额500元'], ['税率10％ 至 20％', '税率10％'],
   ['5 (m/s)²', '5 (m/s)'], ['5 (m/s)^2', '5 (m/s)'], ['5 [m/s] ** 2', '5 [m/s]'],
   ['5 (m/s)² ± 1', '5 (m/s)²'], ['5 W/[m·K]⁻²', '5 W/[m·K]'],
   ['5 W/[m²·K] ± 1 W/[m²·K]', '5 W/[m²·K]'],

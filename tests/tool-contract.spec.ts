@@ -551,6 +551,20 @@ describe('model-facing knowledge tool contracts', () => {
     expect(links).toEqual([expect.stringContaining('excerpt=0-' + quote.length)])
   })
 
+  it.each([['净重为500克', '±10克'], ['返利为10%', '至20%']])('requires the entire qualified amount after %s', async (quote, rest) => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'terms' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    await knowledge.addTextDocument({ baseId: base.id, title: 'payment terms', content: 'payment terms ' + quote + rest })
+    await knowledge.waitForIdle()
+    for (const candidate of [quote, quote + rest]) {
+      const result = await runResearch(knowledge, { question: 'payment terms', baseIds: [base.id], signal, maxSteps: 3 }, async turn =>
+        !turn.plan.length ? { name: 'search_library', args: { query: 'payment terms', plan: ['Look up terms'] } }
+          : { name: 'finish_research', args: { findings: [{ source: 'S1', claim: candidate, quote: candidate }], gaps: [] } })
+      expect(result.findings.map(row => row.quote)).toEqual(candidate === quote ? [] : [candidate])
+    }
+  })
+
   it('accepts an exact Chinese claim following a numbered article', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'leave' })
