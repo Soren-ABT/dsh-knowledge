@@ -1825,7 +1825,7 @@ function KnowledgeWorkspace(props: {
         />
 
         <main style={style.main} className="kb-scroll">
-          {(selectedBaseId === null || selectedBase === null) && auth.canConfigure && <BasePipelinePanel baseId="" canManage onPauseChange={onPauseChange} />}
+          {(selectedBaseId === null || selectedBase === null) && auth.canConfigure && <BasePipelinePanel t={t} baseId="" canManage onPauseChange={onPauseChange} />}
           {selectedBaseId === null || selectedBase === null ? (
             <div
               style={{ ...style.card, ...style.empty, ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
@@ -1994,7 +1994,7 @@ function KnowledgeWorkspace(props: {
                 <ModelRuntimeStatus model={localModelStatus} t={t} />
               )}
 
-              <BasePipelinePanel
+              <BasePipelinePanel t={t}
                 key={selectedBase.id} baseId={selectedBase.id} canManage={canManage}
                 onPauseChange={onPauseChange} onReindexChange={() => void run(reloadDocuments)} compact={selectedDocId !== null && selectedDoc !== null}
               />

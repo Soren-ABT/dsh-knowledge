@@ -1,3 +1,5 @@
+import type { KnowledgeKey, Translate } from './locales.js'
+import { stageKeys } from './processing-evidence.js'
 import { checkSession } from './session-events.js'
 import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
@@ -121,7 +123,7 @@ const emptyPipeline: PipelineSnapshot = {
 }
 
 /** Live scan → import → embed → OCR pipeline bars for the selected base. */
-export function BasePipelinePanel({ baseId, canManage = false, compact = false, onPauseChange, onReindexChange }: { baseId: string; onReindexChange?: () => void; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
+export function BasePipelinePanel({ t, baseId, canManage = false, compact = false, onPauseChange, onReindexChange }: { t: Translate; baseId: string; onReindexChange?: () => void; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
   const [rebuilding, setRebuilding] = useState(false)
   const [pausing, setPausing] = useState(false)
   const [processingError, setProcessingError] = useState<string | null>(null)
@@ -151,7 +153,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   if (!processing && !base.value && !global.failed && !base.failed) return null
   const phase = snapshot.processing?.phase ?? (snapshot.processing?.paused ? 'released' : 'running')
   const transition = phase === 'draining' || phase === 'resuming'
-  const label = { running: 'Running', draining: 'Stopping…', stop_failed: 'Stop failed', released: 'Paused', resuming: 'Resuming…' }[phase]
+  const label = { running: t('pipelineRunning'), draining: t('pipelineStopping'), stop_failed: t('pipelineStopFailed'), released: t('pipelinePaused'), resuming: t('pipelineResuming') }[phase]
   const action = phase === 'released' ? 'resume' : 'pause'
   const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
   for (const lane of snapshot.processing?.embedding?.lanes ?? []) {
@@ -170,30 +172,39 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   const { scanning } = snapshot
   const recovering = scanning.unit === 'items' && job !== null && !job.done
   const discovering = recovering && !snapshot.processing?.paused && !job.cancelled
-  const scanningPct = discovering ? null : scanning.done ? 100 : 0
-  const importPct = discovering ? null : job === null ? scanningPct : job.total === 0 ? 0 : job.doneCount / job.total * 100
-  const recoveryDetail = job?.cancelled ? 'cancelled' : snapshot.processing?.paused ? 'paused' : 'Recovering folder import'
-  const scanDetail = recovering ? (discovering ? 'Discovering files and folders' : recoveryDetail)
-    : `${scanning.total} ${scanning.unit ?? 'files'}${job?.done && scanning.done ? ' · done' : ''}`
-  const queueSuffix = (position: number | null): string => position !== null && position > 1 ? ` · queue #${position}` : ''
+  const count = (key: KnowledgeKey, n: number | string): string => t(key).replace('{n}', String(n))
+  const walking = snapshot.active.some(item => item.stage === 'scanning')
+  const scanningPct = discovering || walking ? null : scanning.done ? 100 : 0
+  const importPct = discovering ? null : job === null ? 0 : job.total === 0 ? 0 : job.doneCount / job.total * 100
+  const recoveryDetail = job?.cancelled ? t('pipelineCancelled') : snapshot.processing?.paused ? t('pipelinePausedDetail') : t('pipelineRecovering')
+  const units = scanning.unit === 'items' ? (scanning.total === 1 ? 'pipelineItem' : 'pipelineItems')
+    : scanning.unit === 'documents' ? (scanning.total === 1 ? 'pipelineDocument' : 'pipelineDocuments')
+    : scanning.total === 1 ? 'pipelineFile' : 'pipelineFiles'
+  const scanDetail = recovering ? (discovering ? t('pipelineDiscovering') : recoveryDetail)
+    : walking ? t('directoryScanRunning') : count(units, scanning.total) + (job?.done && scanning.done ? ' · ' + t('pipelineDone') : '')
   const formatEta = (seconds: number | null): string => {
     if (snapshot.processing?.paused || seconds === null || !Number.isFinite(seconds) || seconds <= 0) return ''
-    if (seconds < 90) return ` · ~${Math.round(seconds)}s left`
-    if (seconds < 5400) return ` · ~${Math.round(seconds / 60)}m left`
-    if (seconds < 172800) return ` · ~${(seconds / 3600).toFixed(1)}h left`
-    return ` · ~${(seconds / 86400).toFixed(1)}d left`
+    if (seconds < 90) return count('pipelineSeconds', Math.round(seconds))
+    if (seconds < 5400) return count('pipelineMinutes', Math.round(seconds / 60))
+    if (seconds < 172800) return count('pipelineHours', (seconds / 3600).toFixed(1))
+    return count('pipelineDays', (seconds / 86400).toFixed(1))
   }
   const parsingActive = snapshot.active.filter(item => ['parsing', 'checking', 'normalizing', 'uploading', 'downloading'].includes(item.stage))
   const { chunks, vectors, repairable } = snapshot.embedding
   const embedPct = chunks > 0 ? Math.min(100, 100 * vectors / chunks) : 0
-  const progressDetail = (entry: JobSnapshot): string =>
-    `${entry.doneCount}/${entry.total} (${Math.max(0, entry.total - entry.doneCount)} left)`
-    + (entry.skipped ? ` · ${entry.skipped} skipped` : '')
-    + (entry.failed ? ` · ${entry.failed} failed` : '')
-    + (entry.authModeChanged ? ' · suspended after sign-in mode change' : entry.suspended ? ' · suspended until sign-in' : entry.partial ? ' · partial' : '') + (entry.unprocessed ? ` · ${entry.unprocessed} not started` : '')
-    + (entry.cancelled ? ' · cancelled' : '') + formatEta(entry.etaSeconds) + queueSuffix(entry.queuePosition)
+  const progressDetail = (entry: JobSnapshot): string => [
+    `${entry.doneCount}/${entry.total} (${count('pipelineLeft', Math.max(0, entry.total - entry.doneCount))})`,
+    entry.skipped && count('pipelineSkipped', entry.skipped),
+    entry.failed && count('pipelineFailed', entry.failed),
+    entry.authModeChanged ? t('pipelineModeChanged') : entry.suspended ? t('pipelineUntilLogin') : entry.partial && t('pipelinePartial'),
+    entry.unprocessed && count('pipelineNotStarted', entry.unprocessed),
+    entry.cancelled && t('pipelineCancelled'),
+    formatEta(entry.etaSeconds),
+    entry.queuePosition !== null && entry.queuePosition > 1 && count('pipelineQueue', entry.queuePosition),
+  ].filter(Boolean).join(' · ')
   const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
-  const current = snapshot.active[0] ?? null
+  const current = snapshot.active.find(item => item.stage !== 'scanning') ?? snapshot.active[0]
+  const stages: Partial<Record<string, KnowledgeKey>> = { ...stageKeys, scanning: 'directoryScanRunning', embedding: 'statusProcessing' }
   const diagnostics = job?.errors.filter(item => item.file === '.') ?? []
   const failures = [...job?.errors.filter(item => item.file !== '.') ?? [], ...snapshot.reindex?.errors ?? []]
   const failureCount = (job?.failed ?? 0) + (snapshot.reindex?.failed ?? 0)
@@ -212,7 +223,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       checkSession(response)
       const envelope = await response.json() as { ok: boolean; value?: { paused?: boolean }; error?: { message?: string } }
       if (!response.ok || !envelope.ok) {
-        setProcessingError(envelope.error?.message ?? `Could not ${action} processing (HTTP ${response.status})`)
+        setProcessingError(envelope.error?.message ?? `${t(action === 'pause' ? 'pipelinePauseError' : 'pipelineResumeError')} (HTTP ${response.status})`)
         return
       }
       // A poll begun before this action cannot overwrite the confirmed state.
@@ -224,7 +235,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       })
     } catch (error) {
       setProcessingError(signal.aborted
-        ? 'No reply to the processing request. Check the current status before retrying.'
+        ? t('pipelineConfirmError')
         : error instanceof Error ? error.message : String(error))
       global.retry()
     } finally {
@@ -247,12 +258,12 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       checkSession(response)
       if (!response.ok) {
         const result = await response.json() as { error?: { message?: string } }
-        throw new Error(result.error?.message ?? `Could not rebuild index (HTTP ${response.status})`)
+        throw new Error(result.error?.message ?? `${t('pipelineRebuildError')} (HTTP ${response.status})`)
       }
       onReindexChange?.()
     } catch (error) {
       setProcessingError(signal.aborted
-        ? 'No repair confirmation. Check base progress before retrying.'
+        ? t('pipelineRepairError')
         : error instanceof Error ? error.message : String(error))
       base.retry()
     } finally { setRebuilding(false) }
@@ -261,7 +272,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   return (
     <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: '10px 12px', margin: '10px 0 12px', background: '#fbfcfe' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-        <div style={{ fontSize: 12, fontWeight: 600, color: '#111827' }}>Pipeline</div>
+        <div style={{ fontSize: 12, fontWeight: 600, color: '#111827' }}>{t('pipelineTitle')}</div>
         {snapshot.processing !== undefined && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span
@@ -289,31 +300,32 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
                   cursor: pausing ? 'default' : 'pointer',
                 }}
               >
-                {pausing || transition ? 'Working…' : phase === 'stop_failed' ? 'Retry stop' : phase === 'released' ? 'Resume all' : 'Pause all'}
+                {pausing || transition ? t('pipelineWorking') : phase === 'stop_failed' ? t('pipelineRetryStop') : phase === 'released' ? t('pipelineResume') : t('pipelinePause')}
               </button>
             )}
           </div>
         )}
       </div>
       {canManage && global.failed && <div role="alert">
-        Processing status unavailable. The last known state may be out of date. <button onClick={global.retry}>Retry status</button>
+        {t('pipelineNoStatus')} <button onClick={global.retry}>{t('pipelineRetryStatus')}</button>
       </div>}
       {base.failed && <div role="alert">
-        Base progress unavailable. <button onClick={base.retry}>Retry progress</button>
+        {t('pipelineNoProgress')} <button onClick={base.retry}>{t('pipelineRetryProgress')}</button>
       </div>}
       {snapshot.processing?.paused && (
         <div style={{ color: '#92400e', marginBottom: 8, fontSize: 12 }}>
-          {phase === 'stop_failed' ? 'New work is blocked. Some workers may still be running.'
-            : phase === 'draining' ? 'Waiting for writes and workers to finish across all bases.'
-            : phase === 'resuming' ? 'Restarting workers before admitting new work.'
-            : 'Processing is paused across all bases. Imports, OCR, embedding and reindexing will continue when resumed.'}
-          {' '}Reading and lexical search are available.
+          {phase === 'stop_failed' ? t('pipelineBlocked')
+            : phase === 'draining' ? t('pipelineDraining')
+            : phase === 'resuming' ? t('pipelineRestarting')
+            : t('pipelinePausedHint')}
+          {' '}{t('pipelineReading')}
         </div>
       )}
       {canManage && snapshot.processing?.waitingForSignIn && (snapshot.processing.waitingForSignIn.jobs > 0 || snapshot.processing.waitingForSignIn.documents > 0) && (
         <div role="status" style={{ marginBottom: 8, fontSize: 12 }}>
-          Waiting for sign-in across all bases · {snapshot.processing.waitingForSignIn.jobs} jobs · {snapshot.processing.waitingForSignIn.documents} documents.
-          Sign in with the original account to resume. If work remains pending, check its permissions and access to the source.
+          {t('pipelineSignIn')} · {count(snapshot.processing.waitingForSignIn.jobs === 1 ? 'pipelineJob' : 'pipelineJobs', snapshot.processing.waitingForSignIn.jobs)}
+          {' · '}{count(snapshot.processing.waitingForSignIn.documents === 1 ? 'pipelineDocument' : 'pipelineDocuments', snapshot.processing.waitingForSignIn.documents)}
+          {' · '}{t('pipelineSignInHint')}
         </div>
       )}
       {processingError !== null && (
@@ -322,47 +334,47 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       {!compact && !snapshot.processing?.paused && lanes.size > 0 && (
         <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 11, color: '#374151', marginBottom: 8 }}>
           {Array.from(lanes, ([name, lane]) => (
-            <span key={name} title={['Embedding texts completed since worker startup', ...lane.reasons].join('\n')}>
+            <span key={name} title={[t('pipelineCompleted'), ...lane.reasons].join('\n')}>
               {name}{lane.workers > 1 ? ` ×${lane.workers}` : ''} · {lane.completed.toLocaleString()}
-              {!lane.enabled ? ' · unavailable' : lane.available === 0 ? ' · parked' : lane.pending ? ' · active' : lane.qualified ? ' · ready' : ' · waiting'}
-              {lane.available > 0 && lane.available < lane.workers && ` · ${lane.available} available`}
+              {!lane.enabled ? ' · ' + t('pipelineUnavailable') : lane.available === 0 ? ' · ' + t('pipelineParked') : lane.pending ? ' · ' + t('pipelineActive') : lane.qualified ? ' · ' + t('pipelineReady') : ' · ' + t('pipelineWaiting')}
+              {lane.available > 0 && lane.available < lane.workers && ' · ' + count('pipelineAvailable', lane.available)}
               {lane.available === 0 && lane.reasons.size > 0 && ` · ${[...lane.reasons][0]}`}
             </span>
           ))}
         </div>
       )}
       {!compact && base.value && !base.failed && <>
-      <Line label="Scanning folders" detail={scanDetail} value={scanningPct} color="#6366f1" />
-      <Line label={scanning.unit === 'items' ? 'Importing files and folders' : 'Importing documents'} detail={job === null ? 'idle' : recovering ? recoveryDetail : progressDetail(job)} value={importPct} color="#2563eb" />
+      <Line label={t('pipelineScan')} detail={scanDetail} value={scanningPct} color="#6366f1" />
+      <Line label={scanning.unit === 'items' ? t('pipelineImportTree') : t('pipelineImport')} detail={job === null ? t('pipelineIdle') : recovering ? recoveryDetail : progressDetail(job)} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
         <Line
-          label="Rebuilding index"
+          label={t('pipelineReindex')}
           detail={progressDetail(snapshot.reindex)}
           value={snapshot.reindex.total === 0 ? 0 : snapshot.reindex.doneCount / snapshot.reindex.total * 100}
           color="#8b5cf6"
         />
       )}
-      <Line label="Extracting / OCR pages" detail={snapshot.processing?.paused ? 'paused' : parsingActive.length > 0 ? `${parsingActive.length} active` : (job?.done ? 'idle' : 'waiting')} value={parsePct} color="#f59e0b" />
-      <Line label="Vectorizing chunks" detail={`${vectors}/${chunks} indexed chunks with vectors`} value={embedPct} color="#10b981" />
-      {current !== null && !snapshot.processing?.paused && (
+      <Line label={t('pipelineParsing')} detail={snapshot.processing?.paused ? t('pipelinePausedDetail') : parsingActive.length > 0 ? count('pipelineProcessing', parsingActive.length) : (job?.done ? t('pipelineIdle') : t('pipelineWaiting'))} value={parsePct} color="#f59e0b" />
+      <Line label={t('pipelineEmbedding')} detail={t('pipelineVectors').replace('{vectors}', String(vectors)).replace('{chunks}', String(chunks))} value={embedPct} color="#10b981" />
+      {current !== undefined && !snapshot.processing?.paused && (
         <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
-          Now: <strong>{current.title}</strong> — {current.stage}{current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
+          {t('pipelineNow')} · <strong>{current.title}</strong> — {t(stages[current.stage] ?? 'stageIndexing')}{current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
         </div>
       )}
       {diagnostics.map((item, index) => (
         <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
-          <strong>Scan warning</strong> · {item.error}
+          <strong>{t('pipelineScanWarning')}</strong> · {item.error}
         </div>
       ))}
       {job?.warnings?.map((warning, index) => <div key={index} role="status">{warning}</div>)}
       {snapshot.reindex?.warnings?.map((warning, index) => (
         <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
-          <strong>Reindex warning</strong> · {warning}
+          <strong>{t('pipelineReindexWarning')}</strong> · {warning}
         </div>
       ))}
       {failureCount > 0 && (
         <div style={{ marginTop: 8, fontSize: 11.5, color: '#b91c1c' }}>
-          <strong>{failureCount} failure{failureCount === 1 ? '' : 's'}</strong>{failureCount > 3 && ' · showing the first 3'}
+          <strong>{count(failureCount === 1 ? 'pipelineFailure' : 'pipelineFailures', failureCount)}</strong>{failureCount > 3 && ' · ' + t('pipelineFirstThree')}
           {failures.slice(0, 3).map((item, index) => (
             <div key={index} title={item.error} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {item.file}: {item.error}
@@ -372,16 +384,16 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       )}
       {repairable > 0 && (
         <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: '#fef3c7', border: '1px solid #f59e0b', color: '#92400e', fontSize: 12 }}>
-          <strong>Index incomplete</strong> · {repairable} document{repairable === 1 ? '' : 's'} can be rebuilt.
+          <strong>{t('pipelineIncomplete')}</strong> · {count(repairable === 1 ? 'pipelineRepairOne' : 'pipelineRepairable', repairable)}
           {' '}
-          {canManage && snapshot.embedding.canRepair === false && 'A live source requires sync permission to rebuild.'}
+          {canManage && snapshot.embedding.canRepair === false && t('pipelineRequiresSync')}
           {canManage && snapshot.embedding.canRepair !== false && <button
             type="button"
             disabled={rebuilding || snapshot.processing?.paused === true}
             onClick={() => { void rebuildMissingChunks() }}
             style={{ marginLeft: 4, padding: '2px 8px', fontSize: 11.5, borderRadius: 6, border: '1px solid #b45309', background: '#fff7ed', color: '#7c2d12', cursor: rebuilding ? 'default' : 'pointer' }}
           >
-            {rebuilding ? 'Starting…' : 'Rebuild missing chunks'}
+            {rebuilding ? t('pipelineStarting') : t('pipelineRebuild')}
           </button>}
         </div>
       )}

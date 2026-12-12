@@ -719,7 +719,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               </div>
               <div style={style.hint}>{t('embeddingBatchHint')}</div>
               {values.embeddingProvider === 'local' && (
-                <div style={style.hint}>{t('embeddingEffectiveBatch')}: {Math.min(values.embeddingBatchSize, 8)}</div>
+                <div style={style.hint}>{t('embeddingEffectiveBatch')}: {Math.min(values.embeddingBatchSize, 8)} / {Math.min(values.embeddingBatchSize, 128)}</div>
               )}
             </div>
           )}

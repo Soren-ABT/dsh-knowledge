@@ -16,6 +16,7 @@ beforeAll(async () => {
       contents: `
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
+        import { en } from './src/ui/client/locales'
         import { KnowledgePanel, SidebarKnowledgeAction } from './src/ui/client/KnowledgeSection'
         import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
@@ -24,7 +25,7 @@ beforeAll(async () => {
           effect: callback => { window.removeWorking = callback() }, inject: () => {},
         })
         const store = createKnowledgePanelStore()
-        const t = key => key === 'conflictDialogMessage' ? 'conflict count {count}'
+        const t = key => key.startsWith('pipeline') ? en[key] : key === 'conflictDialogMessage' ? 'conflict count {count}'
           : key === 'bulkReindexSkipped' ? 'skipped {count} in progress'
           : key === 'folderFileUnconfirmed' ? 'Check {name}, unsent {count}'
           : key === 'bulkReindexRequiresSync' ? 'skipped {count} requiring sync permission' : key

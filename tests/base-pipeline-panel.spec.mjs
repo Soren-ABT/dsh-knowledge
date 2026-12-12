@@ -14,10 +14,11 @@ beforeAll(async () => {
       contents: `
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
+        import { en, zh } from './src/ui/client/locales'
         import { BasePipelinePanel } from './src/ui/client/BasePipelinePanel'
         const root = createRoot(document.getElementById('root'))
-        window.renderPipeline = (canManage = false, baseId = "b", compact = false) => {
-          flushSync(() => root.render(<BasePipelinePanel baseId={baseId} compact={compact} canManage={canManage} onReindexChange={window.onReindexChange} onPauseChange={window.onPauseChange} />))
+        window.renderPipeline = (canManage = false, baseId = "b", compact = false, language = en) => {
+          flushSync(() => root.render(<BasePipelinePanel t={key => (language === 'zh' ? zh : en)[key]} baseId={baseId} compact={compact} canManage={canManage} onReindexChange={window.onReindexChange} onPauseChange={window.onPauseChange} />))
         }
         window.unmountPipeline = () => root.unmount()
       `,
@@ -39,6 +40,26 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it('localizes the scan, controls and repair actions without reporting active OCR', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    const base = snapshot(1)
+    base.embedding.repairable = 1
+    base.active = [{ documentId: 'root', title: '资料', stage: 'scanning', progress: 0 }]
+    window.fetch = async url => ({ ok: true, json: async () => ({ ok: true,
+      value: url.endsWith('/processing') ? { paused: false } : base }) })
+    window.eval(fixture)
+    try {
+      window.renderPipeline(true, 'b', false, 'zh')
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('重建缺失的分块'))
+      expect(doc.body.textContent).toContain('全部暂停')
+      expect(doc.body.textContent).toContain('扫描文件夹')
+      expect(doc.querySelector('progress')?.getAttribute('aria-label')).toBe('扫描文件夹')
+      expect(doc.body.textContent).not.toMatch(/正在处理 1 项|Pause all|scanning|Extracting/)
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('shows indeterminate folder recovery until the scan has counted files and folders', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page
@@ -260,7 +281,7 @@ describe('BasePipelinePanel polling', () => {
       release()
       await new Promise(resolve => page.window.requestAnimationFrame(() => page.window.requestAnimationFrame(resolve)))
       expect(doc.body.textContent).toContain('Resume all')
-      expect(doc.body.textContent).toContain('1 files')
+      expect(doc.body.textContent).toContain('1 file')
       expect(doc.body.textContent).not.toContain('99 files')
       tick()
       await vi.waitFor(() => expect(doc.body.textContent).toContain('3 files'))
@@ -357,7 +378,7 @@ describe('BasePipelinePanel polling', () => {
       expect(signals).toHaveLength(1)
       expect(signals[0].aborted).toBe(false)
       release()
-      await vi.waitFor(() => expect(doc.body.textContent).toContain('1 files'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('1 file'), { timeout: 5_000 })
     } finally {
       page.window.unmountPipeline()
       page.window.close()
