@@ -181,6 +181,33 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('anchors the citation while a preceding page grows, then follows the reader', async () => {
+    const { window, doc, close } = browser(() => ({
+      kind: 'pdf', page: 1, pageCount: 3, width: 500, height: 500, revision: 'r1',
+      imageUrl: 'page-image', boxes: [{ x: .1, y: .01, w: .3, h: .02 }],
+    }))
+    try {
+      window.show()
+      await vi.waitFor(() => expect(doc.querySelector('[data-kb-page="0"] img')).toBeTruthy())
+      const panel = doc.querySelector('.kb-original-scroll')
+      const image = doc.querySelector('[data-kb-page="0"] img')
+      const resize = height => {
+        Object.defineProperties(image, { naturalWidth: { value: 500 }, naturalHeight: { configurable: true, value: height } })
+        image.dispatchEvent(new window.Event('load'))
+      }
+      const top = panel.scrollTop
+      panel.dispatchEvent(new window.Event('scroll'))
+      resize(3500)
+      await vi.waitFor(() => expect(panel.scrollTop).toBeCloseTo(top + 3000))
+      expect(doc.querySelector('.kb-original-bar').textContent).toContain('Page 2 of 3')
+      panel.scrollTop = 150
+      panel.dispatchEvent(new window.Event('scroll'))
+      resize(4000)
+      await vi.waitFor(() => expect(panel.scrollTop).toBeGreaterThan(150))
+      expect(panel.scrollTop).toBeLessThan(300)
+    } finally { close() }
+  })
+
   it('preserves a late reading position when shrinking spacers clamps scrollTop', async () => {
     const { window, doc, close } = browser(() => ({
       kind: 'pdf', page: 81, pageCount: 90, width: 500, height: 690, revision: 'r1',

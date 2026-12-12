@@ -529,11 +529,14 @@ Same-name conflict strategies for `addFileDocument` and `files-batch`:
 | `rename` (default) | Appends `_1`, `_2`, ... before the extension until the name is free. |
 | `replace` | Stages the replacement, publishes the new generation atomically and then removes superseded source material. |
 | `keep` | Keeps the existing document and skips the incoming file (`skipped: true`). |
-| `detect` | Batch detection returns HTTP 200 with `status: "conflicts"` and the collisions. A single-file collision returns HTTP 409. |
+| `detect` | For one file, identical bytes return the existing document with `skipped: true` before the name check. A name collision with different bytes returns HTTP 409. |
 
-`addFiles` performs a detect round that can run on names alone. A clean detect
-returns `{status: 'clean'}`; a caller then re-submits contents with `rename`
-or `replace`.
+For a batch, `detect` checks names against existing files and within the
+batch first. Collisions return HTTP 200 with `status: "conflicts"` and no
+additions. **For a preflight, send only names.** If any file lacks content,
+a successful check returns `status: "clean"`. If all files include Base64
+content and names are clear, the service starts importing immediately with
+`rename`. Check the returned status before submitting more data.
 
 ### 2.7 Chunking and embedding
 
@@ -1399,8 +1402,9 @@ The fixed toolbar tracks the visible page and offers **Return to citation**,
 **Extracted text** and **Open file**. The scroll container represents all
 pages. It mounts viewport images with overscan and keeps spacers for distant
 pages. Each page owns its image and normalized amber rectangles, so text and
-boxes move together. The layout preserves the reader's position as image
-dimensions arrive or the sidebar resizes, including mixed page sizes.
+boxes move together. The viewer keeps the citation in view as page sizes
+arrive. Once you scroll, it preserves your reading position instead.
+**Return to citation** restores the citation anchor.
 
 ### 5.8 DOM dependencies and failure modes
 

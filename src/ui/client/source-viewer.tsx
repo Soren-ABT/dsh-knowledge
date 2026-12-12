@@ -417,6 +417,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   // A narrower page strip can clamp scrollTop as soon as React replaces
   // its spacers. Retain the last position observed with the old geometry.
   const position = useRef({ top: 0, height: 0, width: 0 })
+  const anchoredToCitation = useRef(true)
   const onScroll = useCallback((): void => {
     const container = scroller.current
     if (container === null) return
@@ -428,11 +429,11 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const current = layoutRef.current
     const range = visiblePages(current, top, height)
     setMounted(old => old.start === range.start && old.end === range.end ? old : range)
-    const next = pageAtOffset(current.offsets, top + height * 0.35)
+    const next = anchoredToCitation.current && view ? view.page : pageAtOffset(current.offsets, top + height * 0.35)
     if (next === displayPageRef.current) return
     displayPageRef.current = next
     setDisplayPageState(next)
-  }, [])
+  }, [view])
 
   useLayoutEffect(() => {
     const container = scroller.current
@@ -455,6 +456,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const toCitation = useCallback((): void => {
     const container = scroller.current
     if (container === null || view === undefined) return
+    anchoredToCitation.current = true
     container.scrollTop = citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0)
     onScroll()
   }, [view, onScroll])
@@ -466,7 +468,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     layoutRef.current = layout
     const saved = position.current
     position.current = { ...saved, width: pageWidth }
-    if (pendingScrollPage.current !== undefined) {
+    if (pendingScrollPage.current !== undefined || (anchoredToCitation.current && previous !== layout)) {
       pendingScrollPage.current = undefined
       toCitation()
     } else if (previous !== layout) {
@@ -521,7 +523,15 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
         <p className="kb-original-note">{view.reason}</p>
       )}
-      <div ref={scroller} className="kb-original-scroll" role="region" aria-label="Original document" tabIndex={0} onScroll={onScroll}>
+      <div ref={scroller} className="kb-original-scroll" role="region" aria-label="Original document" tabIndex={0} onScroll={event => {
+        // Programmatic jumps record the actual scrollTop synchronously.
+        // Only a subsequent move by the reader releases the citation anchor.
+        const panel = event.currentTarget
+        if (panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop - position.current.top) > 0.5) {
+          anchoredToCitation.current = false
+        }
+        onScroll()
+      }}>
           {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden />}
           {Array.from({ length: mounted.end - mounted.start + 1 }, (_, offset) => {
             const page = mounted.start + offset

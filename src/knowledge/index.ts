@@ -3899,8 +3899,8 @@ export class KnowledgeService extends Service {
    * `conflict: 'detect'` reports every same-name collision (against existing
    * documents AND within the batch) without adding anything; `rename`/`replace`
    * add the whole batch under that strategy. The detect round may omit file
-   * contents (names alone suffice); a clean detect returns `clean` so the
-   * caller re-submits with contents under the rename strategy.
+   * contents. Clear names return `clean` if any content is missing.
+   * A complete batch with clear names starts importing immediately.
    */
   async addFiles(request: AddFilesRequest, quota?: ImportQuota, actor?: SessionUser): Promise<AddFilesResult> {
     this.assertProcessingActive()
