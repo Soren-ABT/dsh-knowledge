@@ -624,7 +624,7 @@ interface Envelope<T> {
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
 export class KnowledgeApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message)
     this.name = 'KnowledgeApiError'
   }
@@ -656,7 +656,7 @@ export class KnowledgeApi {
       throw new KnowledgeApiError(`knowledge request failed (HTTP ${response.status})`, response.status)
     }
     if (!response.ok || envelope.ok !== true || envelope.value === undefined) {
-      throw new KnowledgeApiError(envelope.error?.message ?? `knowledge request failed (HTTP ${response.status})`, response.status)
+      throw new KnowledgeApiError(envelope.error?.message ?? `knowledge request failed (HTTP ${response.status})`, response.status, envelope.error?.code)
     }
     if (path === '/auth/logout') sessionChanged('clear')
     if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh')
@@ -825,6 +825,7 @@ export class KnowledgeApi {
     group: string,
     config?: BaseConfig,
     sharepoint?: { target: string },
+    forUpload = false,
   ): Promise<{ id: string; name: string }> {
     return this.call('POST', '/bases', {
       name,
@@ -832,6 +833,7 @@ export class KnowledgeApi {
       group,
       config,
       ...(sharepoint !== undefined ? { sharepoint } : {}),
+      ...(forUpload ? { forUpload } : {}),
     })
   }
 

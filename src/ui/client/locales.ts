@@ -69,6 +69,7 @@ export type KnowledgeKey =
   | 'errorParseFailed'
   | 'errorEmbeddingProvider'
   | 'uploadUnconfirmed'
+  | 'uploadPaused'
   | 'fileTooLarge'
   | 'noSupportedFiles'
   | 'skippedFiles'
@@ -551,6 +552,7 @@ export const zh: Record<KnowledgeKey, string> = {
   listEndReached: '已到底',
   unsupportedFilesSkipped: '已跳过 {count} 个不支持的文件',
   resolvingConflict: '处理中…',
+  uploadPaused: '个文件尚未提交，处理已暂停。恢复后请重新选择这些文件。',
   uploadUnconfirmed: '个文件尚未确认或未提交。重试前请检查列表。',
   fileTooLarge: '「{name}」超过浏览器上传上限 90 MiB，已跳过。可通过服务器路径导入。',
   noSupportedFiles: '所选内容中没有支持的文件（隐藏文件与不支持的格式已跳过）',
@@ -1040,6 +1042,7 @@ export const en: Record<KnowledgeKey, string> = {
   listEndReached: 'End of list',
   unsupportedFilesSkipped: '{count} unsupported file(s) skipped',
   resolvingConflict: 'Resolving…',
+  uploadPaused: 'files not submitted because processing paused. Resume and select those files again.',
   uploadUnconfirmed: 'files unconfirmed or not sent. Check the list before retrying.',
   fileTooLarge: 'Skipped "{name}" because it exceeds the 90 MiB browser limit. Use a server path for larger files.',
   noSupportedFiles: 'No supported files in the selection (hidden files and unsupported formats are skipped)',

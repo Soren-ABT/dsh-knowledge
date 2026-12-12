@@ -360,6 +360,11 @@ function KnowledgeWorkspace(props: {
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([])
   const [filter, setFilter] = useState('')
   const [processingPaused, setProcessingPaused] = useState(false)
+  const pausedRef = useRef(false)
+  const onPauseChange = useCallback((paused: boolean) => {
+    pausedRef.current = paused
+    setProcessingPaused(paused)
+  }, [])
   const [selectedBaseId, setSelectedBaseId] = useState<string | null>(null)
   const selectedBaseRef = useRef<string | null>(null)
   const [directoryScans, setDirectoryScans] = useState<DirectoryScanProgress[]>([])
@@ -1004,13 +1009,17 @@ function KnowledgeWorkspace(props: {
       : t('unsupportedFilesSkipped').replace('{count}', String(unsupported)))
     for (const file of oversized) notify('warning', t('fileTooLarge').replace('{name}', file.name))
     if (accepted.length === 0) return
+    if (pausedRef.current) {
+      notify('warning', `${accepted.length} ${t('uploadPaused')}`)
+      return
+    }
     const nameOf = (file: File): string => file.webkitRelativePath || file.name
     let baseId = targetBaseId ?? selectedBaseId
     if (baseId === null || baseId === undefined) {
       // A first drop creates a private base through the normal create route.
       // The default-base ensure path creates a shared deployment default, which
       // is wrong for a personal import in an authenticated profile.
-      const created = await api.createBase(nameOf(accepted[0]!), '', '')
+      const created = await api.createBase(nameOf(accepted[0]!), '', '', undefined, undefined, true)
       baseId = created.id
       directoryId = null
       await refreshBases()
@@ -1033,6 +1042,7 @@ function KnowledgeWorkspace(props: {
     let skipped = 0
     let firstError = ''
     for (const batch of uploadBatches(accepted)) {
+      if (pausedRef.current) { firstError = t('uploadPaused'); break }
       try {
         const result = await api.addFiles(
           baseId,
@@ -1133,6 +1143,10 @@ function KnowledgeWorkspace(props: {
       if (unsupported) notify('warning', t('noSupportedFiles'))
       return
     }
+    if (pausedRef.current) {
+      notify('warning', `${supported.length} ${t('uploadPaused')}`)
+      return
+    }
     const rel = (file: File): string => file.webkitRelativePath || file.name
     const segments = (file: File): string[] => rel(file).split('/')
     const rootName = segments(supported[0])[0] ?? 'folder'
@@ -1140,6 +1154,7 @@ function KnowledgeWorkspace(props: {
     // Counters live OUTSIDE the try so the success toast below can read them
     // even when the per-file loop never ran (whole-batch failure).
     let submitted = 0
+    let remaining = supported.length
     let failed = 0
     let firstError = ''
     try {
@@ -1155,6 +1170,7 @@ function KnowledgeWorkspace(props: {
       const root = await api.createDirectory(selectedBaseId, rootName)
       dirId.set(rootName, root.id)
       for (const dirPath of sortedDirs) {
+        if (pausedRef.current) break
         const parts = dirPath.split('/')
         const parentPath = parts.slice(0, -1).join('/')
         const created = await api.createDirectory(selectedBaseId, parts[parts.length - 1], dirId.get(parentPath))
@@ -1163,26 +1179,32 @@ function KnowledgeWorkspace(props: {
       // 3. submit every file under its directory — rows land immediately and
       //    the background pool processes them (Cherry: whole directory, no cap)
       for (const file of supported) {
+        if (pausedRef.current) break
         const parts = segments(file)
         const dirPath = parts.slice(0, -1).join('/')
         const parentId = dirPath === rootName || dirPath === '' ? root.id : dirId.get(dirPath)
         try {
           const contentBase64 = await readFileAsBase64(file)
+          if (pausedRef.current) break
           const result = await api.addFileDocument(selectedBaseId, file.name, file.type || 'application/octet-stream', contentBase64, undefined, parentId)
           if (result.skipped) skippedCount += 1
           else submitted += 1
         } catch (err) {
+          if ((err as { code?: string })?.code === 'processing_paused') break
           // One bad file must not abort the whole directory import.
           failed += 1
           if (firstError === '') firstError = err instanceof Error ? err.message : String(err)
         }
+        remaining--
       }
+      if (remaining) notify('warning', `${remaining} ${t('uploadPaused')}`)
       if (failed > 0) {
         notify('warning', `${submitted}/${supported.length} ${t('uploadAccepted')}`)
         notify('error', `${failed} ${t('importFailed')}: ${firstError}`)
       }
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : String(err))
+      if ((err as { code?: string })?.code === 'processing_paused') notify('warning', `${remaining} ${t('uploadPaused')}`)
+      else notify('error', err instanceof Error ? err.message : String(err))
     }
     await reloadDocuments()
     // Only claim success for work that happened: the toast used to fire outside
@@ -1806,14 +1828,14 @@ function KnowledgeWorkspace(props: {
         />
 
         <main style={style.main} className="kb-scroll">
-          {(selectedBaseId === null || selectedBase === null) && auth.canConfigure && <BasePipelinePanel baseId="" canManage />}
+          {(selectedBaseId === null || selectedBase === null) && auth.canConfigure && <BasePipelinePanel baseId="" canManage onPauseChange={onPauseChange} />}
           {selectedBaseId === null || selectedBase === null ? (
             <div
               style={{ ...style.card, ...style.empty, ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
               onDragEnter={handleDragEnter}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
+              onDrop={processingPaused ? event => event.preventDefault() : handleDrop}
             >
               <div style={{ fontSize: 30, marginBottom: 8, color: C.muted }}><IconBook size={30} color={C.muted} /></div>
               <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 4 }}>{t('selectBase')}</div>
@@ -1822,7 +1844,7 @@ function KnowledgeWorkspace(props: {
                 {t('dropToCreateBase')}
               </div>
               <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 12 }}>
-                <button className="kb-primary" style={style.primary} disabled={busy} onClick={() => fileInputRef.current?.click()}>
+                <button className="kb-primary" style={style.primary} disabled={busy || processingPaused} onClick={() => fileInputRef.current?.click()}>
                   <IconPlus />{t('tabFile')}
                 </button>
                 <button style={style.button} disabled={busy} onClick={() => setDialog({ kind: 'createBase' })}>
@@ -1999,7 +2021,7 @@ function KnowledgeWorkspace(props: {
                     </div>
                   )}
 
-                  <BasePipelinePanel onPauseChange={setProcessingPaused} key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
+                  <BasePipelinePanel onPauseChange={onPauseChange} key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
 
                   {canManage && stats !== null && stats.documentCount > 0 && !stats.embedded
                     && globalConfig !== null
@@ -2576,6 +2598,7 @@ function KnowledgeWorkspace(props: {
 
       <input
         ref={fileInputRef}
+        disabled={processingPaused}
         type="file"
         multiple
         accept={FILE_ACCEPT}
@@ -2595,6 +2618,7 @@ function KnowledgeWorkspace(props: {
       />
       <input
         ref={dirInputRef}
+        disabled={processingPaused}
         type="file"
         multiple
         // @ts-expect-error webkitdirectory is a Chromium-only attribute for a native folder picker

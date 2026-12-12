@@ -830,6 +830,23 @@ describe('processing pause (service)', () => {
 })
 
 describe('processing pause (HTTP)', () => {
+  it('rejects malformed first batches and paused upload setup before creating a default base', async () => {
+    const service = await mountService()
+    const root = await startServer(service)
+    const good = { fileName: 'good.md', contentBase64: 'YWJj' }
+    for (const files of [[{ fileName: 'missing.md' }], [good, null], [good, {}]]) {
+      expect((await call(root, 'POST', '/import', { body: { files } })).status).toBe(400)
+    }
+    await service.pauseAllProcessing()
+    const response = await call(root, 'POST', '/bases', { body: { name: 'blocked', forUpload: true } })
+    expect(response.status).toBe(409)
+    expect(response.body.error?.code).toBe('processing_paused')
+    expect(service.listBases()).toHaveLength(0)
+    await service.resumeAllProcessing()
+    const detected = await call(root, 'POST', '/import', { body: { files: [{ fileName: 'a.txt' }], conflict: 'detect' } })
+    expect(detected.body.value).toMatchObject({ status: 'clean' })
+  })
+
   it('requires the panel header for pause/resume mutations in trusted-local mode', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'http' })

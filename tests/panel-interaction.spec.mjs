@@ -181,6 +181,40 @@ function escape(options = {}) {
 }
 
 describe('desktop knowledge panel (#83)', () => {
+  it('blocks the picker and first drop when the empty library reports a pause', async () => {
+    const createBase = vi.fn()
+    page.window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: { paused: true } }) })
+    Object.assign(page.window.panelApi, { createBase })
+    await vi.waitFor(() => expect(doc.querySelector('input[type="file"]')?.disabled).toBe(true), { timeout: 3200 })
+    const button = Array.from(doc.querySelectorAll('button')).find(b => b.textContent === 'tabFile')
+    expect(button.disabled).toBe(true)
+    const drop = new page.window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', {value: {types: ['Files'], files: [new page.window.File(['hi'], 'first.txt')]}})
+    button.dispatchEvent(drop)
+    expect(drop.defaultPrevented).toBe(true)
+    expect(createBase).not.toHaveBeenCalled()
+  })
+
+  it('stops a folder on a processing pause and reports all unsubmitted files', async () => {
+    const addFileDocument = vi.fn(async () => { throw Object.assign(new Error('paused'), { code: 'processing_paused' }) })
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [], stats: async () => ({}), getIndexingStatus: async () => [],
+      createDirectory: async () => ({id: 'folder'}), addFileDocument,
+    })
+    doc.querySelector('.kb-card').click()
+    const input = () => doc.querySelector('input[webkitdirectory]')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    const files = ['one.md', 'two.md', 'three.md'].map(name => {
+      const file = new page.window.File(['body'], name)
+      Object.defineProperty(file, 'webkitRelativePath', {value: 'folder/' + name})
+      return file
+    })
+    Object.defineProperty(input(), 'files', {value: files})
+    input().dispatchEvent(new page.window.Event('change', {bubbles: true}))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('3 uploadPaused'))
+    expect(addFileDocument).toHaveBeenCalledTimes(1)
+  })
+
   it('detects all conflicts together and bounds each encoded upload without reordering', async () => {
     const calls = []
     Object.assign(page.window.panelApi, {

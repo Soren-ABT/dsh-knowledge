@@ -1065,13 +1065,7 @@ async function route(
       throw new InvalidRequestError('import requires at least one file')
     }
     return service.addFilesToDefault({
-      files: bodyRequest.files
-        .filter((file): file is AddFilesItem => typeof file === 'object' && file !== null && typeof (file as AddFilesItem).fileName === 'string')
-        .map(file => ({
-          fileName: file.fileName,
-          ...(typeof file.mimeType === 'string' ? { mimeType: file.mimeType } : {}),
-          ...(typeof file.contentBase64 === 'string' ? { contentBase64: file.contentBase64 } : {}),
-        })),
+      files: readUploadItems(bodyRequest.files, bodyRequest.conflict, 'import'),
       ...(typeof bodyRequest.baseId === 'string' ? { baseId: bodyRequest.baseId } : {}),
       ...(bodyRequest.conflict === 'keep' || bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
         ? { conflict: bodyRequest.conflict }
@@ -1125,6 +1119,7 @@ async function route(
           ? raw
           : { ...raw, config: { shared: false, ownerId: user.id } }
         requireExistingGroup(service, user, request.group)
+        if (body.forUpload === true) service.assertProcessingActive()
         return service.createBaseFor(user, request)
       }
       return undefined
@@ -1223,20 +1218,7 @@ async function route(
         const conflict = bodyRequest.conflict === 'keep' || bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
           ? bodyRequest.conflict
           : undefined
-        const files: AddFilesItem[] = rawFiles.map((file, index) => {
-          if (typeof file !== 'object' || file === null || typeof (file as AddFilesItem).fileName !== 'string') {
-            throw new InvalidRequestError(`files-batch entry ${index} requires a string fileName`)
-          }
-          const entry = file as AddFilesItem
-          if (typeof entry.contentBase64 !== 'string' && conflict !== 'detect') {
-            throw new InvalidRequestError(`files-batch entry ${index} requires contentBase64 unless conflict is "detect"`)
-          }
-          return {
-            fileName: entry.fileName,
-            ...(typeof entry.mimeType === 'string' ? { mimeType: entry.mimeType } : {}),
-            ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
-          }
-        })
+        const files = readUploadItems(rawFiles, conflict, 'files-batch')
         const request: AddFilesRequest = {
           baseId, files, conflict,
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
@@ -1752,6 +1734,23 @@ function configFor(service: KnowledgeService, user: SessionUser): unknown {
     injectUsagePrompt: config.injectUsagePrompt,
     collapseWorking: config.collapseWorking,
   }
+}
+
+function readUploadItems(rawFiles: readonly unknown[], conflict: unknown, route: string): AddFilesItem[] {
+  return rawFiles.map((file, index) => {
+    if (typeof file !== 'object' || file === null || typeof (file as AddFilesItem).fileName !== 'string') {
+      throw new InvalidRequestError(`${route} entry ${index} requires a string fileName`)
+    }
+    const entry = file as AddFilesItem
+    if (typeof entry.contentBase64 !== 'string' && conflict !== 'detect') {
+      throw new InvalidRequestError(`${route} entry ${index} requires contentBase64 unless conflict is "detect"`)
+    }
+    return {
+      fileName: entry.fileName,
+      ...(typeof entry.mimeType === 'string' ? { mimeType: entry.mimeType } : {}),
+      ...(typeof entry.contentBase64 === 'string' ? { contentBase64: entry.contentBase64 } : {}),
+    }
+  })
 }
 
 function readIds(body: Record<string, unknown>): string[] {
