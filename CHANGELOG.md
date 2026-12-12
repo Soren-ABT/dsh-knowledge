@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Preserve stored-text rechunk and backfill intent across crashes, including uploads after a processor change.
+
 - Keep streamed citation links and table text intact. Stop watching a directory scan after permanent request errors.
 - Preserve local generation priority when a worker pool starts mid-turn. Keep completed Graph item details when a sync restarts.
 

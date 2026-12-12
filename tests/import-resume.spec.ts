@@ -459,6 +459,29 @@ describe('directory import resume', () => {
     expect(recovered.rawText).toContain('recover this')
   })
 
+  it.each(['stageDocumentGeneration', 'commitDocumentGeneration'] as const)('preserves upload rechunk mode across a crash at %s and a processor change', async boundary => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await first.service.createBase({ name: 'saved text only' })
+    const { id } = await first.service.addFileDocument({ baseId, fileName: 'guide.md', contentBase64: Buffer.from('stored evidence').toString('base64') })
+    await first.service.waitForIdle()
+    const store = (first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const revision = store.getDocument(id)?.processing?.revision
+    expect(revision).toBeTruthy()
+    vi.spyOn(store, boundary).mockRejectedValueOnce(new MetadataWriteError(new Error('disk busy')))
+    await expect(first.service.reindexDocument(id, { mode: 'rechunk' })).rejects.toThrow(/disk busy/)
+    expect(store.getDocument(id)).toMatchObject({ incomplete: true, processingRechunk: true })
+    await first.fiber.dispose()
+    const second = await mountService({ mineruTier: 'advanced' })
+    const restored = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => restored.getDocument(id)?.incomplete !== true)
+    const row = restored.getDocument(id)!
+    expect(row.processing?.revision).toBe(revision)
+    expect(row.rawText).toContain('stored evidence')
+    expect(row.processingRechunk).toBeUndefined()
+    expect(row.embeddingError).toBeUndefined()
+  })
+
   it.each(['empty', 'failed', 'legacy'] as const)('keeps the published %s source after an interrupted retry', async state => {
     const first = await mountService()
     await waitForBootResumePass()

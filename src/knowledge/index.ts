@@ -1917,8 +1917,8 @@ export class KnowledgeService extends Service {
       if (account) {
         this.deferredDocuments.set(id, account)
         const actor = this.authMode === 'ad' ? this.authService.activeUser(account) : undefined
-        const storedOnly = doc.processingAsAdmin && doc.processingRechunk
-        if (!actor || (!storedOnly && !actor.permissions.includes('sync'))) return
+        const storedOnly = doc.processingRechunk === true
+        if (!actor || (!(storedOnly && doc.processingAsAdmin) && !actor.permissions.includes('sync'))) return
         if (storedOnly && !await this.canAccessDocument(actor, doc.id)) return
         // Re-read and verify the live object with this sign-in. A staged copy
         // is never proof of current permission to send its bytes to a model.
@@ -1956,14 +1956,14 @@ export class KnowledgeService extends Service {
       const candidate = staged ?? doc
       const quota = await this.beginStorageQuota(doc.quotaUserId || doc.importedBy || store.getBase(doc.baseId)?.config?.ownerId || 'public')
       const admission = this.recoveryEnforcesQuota(doc) ? quota : undefined
-      if (!staged && !doc.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
-        // Text-only rows have no staged parser output. Keep the normal
-        // compare-and-swap marker and reconstruction path for these rows.
+      if (doc.processingRechunk || (!staged && !doc.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined))) {
+        // Reuse the original stored-text path even if the configured processor
+        // changed while offline. Staging alone cannot authorize a new parse.
         await this.processingGate.wait(doc.baseId)
         controller.signal.throwIfAborted()
         this.indexing.delete(id)
         reserved = false
-        await this.reindexDocument(id, { quota: admission })
+        await this.reindexDocument(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
         return
       }
       let processed: ProcessedFile | undefined
@@ -5509,7 +5509,7 @@ export class KnowledgeService extends Service {
     const account = this.interruptedAccount(document)
     const admin = this.sourceAdmin.getStore()
     const operator = document.processingAsAdmin ? admin : actor
-    if (document.processingAsAdmin && document.processingRechunk && options.mode === undefined) {
+    if (document.processingRechunk && options.mode === undefined) {
       options = { ...options, mode: 'rechunk' }
     }
     if (admin && document.sourcePath && options.mode !== 'rechunk' && !admin.permissions.includes('sync')) {
@@ -5680,7 +5680,7 @@ export class KnowledgeService extends Service {
         const reindexPrior = current.reindexPrior ?? (hasCompletedEmptyIndex(current) ? 'empty'
           : current.errorCode === 'parse_failed' ? 'failed' : 'indexed')
         await store.putDocument({ ...current, ...provenance, reindexPrior, processingQuotaEnforced: !bypassCeiling,
-          processingRechunk: provenance.processingAsAdmin && rechunk ? true : undefined,
+          processingRechunk: rechunk || undefined,
           ...(current.errorCode === 'parse_failed' ? { errorCode: undefined } : {}),
           incomplete: true, updatedAt: markerAt })
         return current
