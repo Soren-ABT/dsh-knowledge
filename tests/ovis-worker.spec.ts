@@ -357,6 +357,24 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     expect(merged.slice(merged.indexOf('\n') + 1)).toBe(expected)
   })
 
+  it('uses only verified OCR results to repair fragmented native pages', async () => {
+    if (process.platform === 'win32') return
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 4, page_results: [
+      { page: 1, text: 'unverified legacy' },
+      { page: 2, text: 'unverified native', method: 'native_pdf', finish_reason: 'stop' },
+      { page: 3, text: 'unverified completion', method: 'ovisocr3' },
+      { page: 4, text: 'verified repair', method: 'ovisocr3', finish_reason: 'stop' },
+    ] }))
+    await fakeOvisInstall()
+    const originals = ['first native', 'second native', 'third native', 'fourth native'].map(text => ({ text, scan: false }))
+    const text = await ocrPdfText(Buffer.from('short'), undefined, originals, undefined, { repair: true })
+    for (const original of originals.slice(0, 3)) expect(text).toContain(original.text)
+    expect(text).toContain('verified repair')
+    expect(text).not.toContain('unverified')
+    expect(text).not.toContain('fourth native')
+  })
+
   it('checks the report against the PDF and preserves all native prose next to a scan', async () => {
     if (process.platform === 'win32') return
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')

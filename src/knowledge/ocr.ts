@@ -502,16 +502,15 @@ export async function ocrPdfText(
     throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
   }
   const token = createPageToken()
-  const output = pages.map(({ page, text }, i) => {
+  const output = pages.map(({ page, text, verifiedOcr }, i) => {
     const original = native?.[i]
     if (original?.scan && !text.trim()) throw ocrError('ocr_incomplete', 'Missing scan text')
     // Preserve native prose. When a scan also has a sparse text layer, keep
     // its footer if it was absent from the recognized text.
     if (original?.text) {
       if (!original.scan) {
-        // Fragmented native text can be improved by OCR, but an empty
-        // recognition can never erase evidence from the original page.
-        if (!options.repair || !text.trim()) text = original.text
+        // A legacy or native-only reply cannot certify a repair.
+        if (!options.repair || !verifiedOcr || !text.trim()) text = original.text
       } else text = mergeScanText(text, original.text)
     }
     return text.trim() ? `${pageMarker(page, token)}\n${text}` : ''

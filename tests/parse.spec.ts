@@ -162,7 +162,7 @@ describe('parseDocumentBuffer — PDF', () => {
     const doc = new lib.PDFDocument()
     const ready = vi.spyOn(await import('../src/knowledge/ocr.js'), 'isOcrReady').mockReturnValue(true)
     const recognize = vi.spyOn(await import('../src/knowledge/ovis.js'), 'ovisOcrPdfPages')
-      .mockResolvedValue([{ page: 1, text: '' }, { page: 2, text: 'Better result' }])
+      .mockResolvedValue([{ page: 1, text: '' }, { page: 2, text: 'Better result', verifiedOcr: true }])
     try {
       for (const letter of ['A', 'B']) {
         const source = lib.Document.openDocument(makePdf(letter), 'application/pdf').asPDF()!

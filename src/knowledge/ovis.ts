@@ -23,6 +23,7 @@ import { OcrInstallError, findLegacyOcr3Install, findManagedOcr3Install, ocr3Roo
 export type OvisInstall = OcrInstall
 
 export interface OvisPage {
+  verifiedOcr?: true
   page: number
   text: string
 }
@@ -267,13 +268,15 @@ class OvisWorker {
       pending.reject(new Error(typeof message.error?.message === 'string' ? message.error.message : 'OvisOCR3 failed'))
       return
     }
+    const verified = (row: { method?: string; finish_reason?: string }) =>
+      row.method === 'ovisocr3' && row.finish_reason === 'stop'
     const rows = message.page_results
     if (!Array.isArray(rows) || rows.length === 0 || !['complete', 'ok'].includes(message.status ?? '') ||
       message.pages !== rows.length || message.review_required ||
       (message.review_pages !== undefined && (!Array.isArray(message.review_pages) || message.review_pages.length)) ||
       (message.complete_pages !== undefined && message.complete_pages !== rows.length) ||
       rows.some(row => !row || !Number.isInteger(row.page) || row.page! < 1 || row.page! > rows.length ||
-        ((pending.force || pending.required.has(row.page!)) && (row.method !== 'ovisocr3' || row.finish_reason !== 'stop')) ||
+        ((pending.force || pending.required.has(row.page!)) && !verified(row)) ||
         typeof row.text !== 'string' || (row.finish_reason !== undefined && row.finish_reason !== 'stop') ||
         (!row.text.trim() && !(row.method === 'native_pdf' && row.finish_reason === 'stop'))) ||
       new Set(rows.map(row => row.page)).size !== rows.length) {
@@ -289,7 +292,7 @@ class OvisWorker {
     // An incomplete legacy report cannot establish a resident GPU allocation.
     if (recognized && count === native && native + recognized === rows.length) this.allocation = 'resident'
     else if (this.allocation === 'cold' && (count !== rows.length || native !== rows.length)) this.allocation = 'unknown'
-    pending.resolve({ pages: rows.map(row => ({ page: row.page!, text: row.text! })), reviewPages: [] })
+    pending.resolve({ pages: rows.map(row => ({ page: row.page!, text: row.text!, ...(verified(row) && { verifiedOcr: true as const }) })), reviewPages: [] })
   }
 
   private failAll(error: Error): void {
@@ -408,7 +411,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     publishActivity(true, currentAllocation())
     const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, () => publishActivity(true, currentAllocation()))
     // Keep certified blank pages until the parser checks the source page count.
-    return result.pages.map(({ page, text }) => ({ page, text: text.trim() })).sort((a, b) => a.page - b.page)
+    return result.pages.map(row => ({ ...row, text: row.text.trim() })).sort((a, b) => a.page - b.page)
   } catch (error) {
     // Do NOT dispose the shared worker here: a document-level failure (an
     // engine error result, a parse issue) leaves the child alive, and killing
