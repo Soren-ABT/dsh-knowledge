@@ -289,6 +289,13 @@ passages with a reference answer. Neither evaluates a generated answer.
 
 ## Observe, audit and recover
 
+When `cancelCleanupPending` is true, cancellation is unconfirmed even if
+`done` and `cancelled` are true. Work has been asked to stop, but the saved
+plan could run again on restart. Check profile storage and repeat the same
+`POST /knowledge/import-directory/:jobId/cancel` or
+`POST /knowledge/reindex/:jobId/cancel` request. Confirm the flag clears in
+`GET /knowledge/imports` before restarting.
+
 If a job reports that processing finished but its checkpoint remains, check
 free space and write access to the profile. Cancel the saved job to remove
 that checkpoint. Published documents stay in place. Verify the job has

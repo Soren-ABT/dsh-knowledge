@@ -20,6 +20,7 @@ interface ProcessingSnapshot {
 interface JobSnapshot {
   jobId?: string
   partial?: boolean
+  cancelCleanupPending?: boolean
   suspended?: boolean
   unprocessed?: number
   imported: number
@@ -198,7 +199,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
     entry.failed && count('pipelineFailed', entry.failed),
     entry.authModeChanged ? t('pipelineModeChanged') : entry.suspended ? t('pipelineUntilLogin') : entry.partial && t('pipelinePartial'),
     entry.unprocessed && count('pipelineNotStarted', entry.unprocessed),
-    entry.cancelled && t('pipelineCancelled'),
+    entry.cancelCleanupPending ? t('pipelineCancelPending') : entry.cancelled && t('pipelineCancelled'),
     formatEta(entry.etaSeconds),
     entry.queuePosition !== null && entry.queuePosition > 1 && count('pipelineQueue', entry.queuePosition),
   ].filter(Boolean).join(' · ')

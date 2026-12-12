@@ -1886,10 +1886,11 @@ function redactDirectorySyncRun(run: NonNullable<DirectoryScanSnapshot['last']>)
 
 function redactedJobOutcome(job: {
   kind: string; baseId: string; startedAt: number; done: boolean; cancelled: boolean
-  suspended?: boolean; partial?: boolean; errors: number
+  suspended?: boolean; partial?: boolean; cancelCleanupPending?: boolean; errors: number
 }) {
   return {
     kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done, cancelled: job.cancelled,
+    ...(job.cancelCleanupPending && { cancelCleanupPending: true }),
     ...(job.suspended && { suspended: true }), partial: !!job.partial || job.errors > 0, countsRedacted: true,
     total: 0, skipped: 0, imported: 0, current: '',
   }

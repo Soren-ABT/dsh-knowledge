@@ -16,14 +16,16 @@
 - Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.
 - Keep unchanged Graph files out of recent-content searches after permission refreshes. Permission checks still invalidate older viewer requests.
 - Preserve suspended jobs across repeated AD sign-outs. Readers can distinguish a partial run from a successful one when counts are hidden.
-
 - Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
-- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions, ranges and case-sensitive units. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
+- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions, ranges and case-sensitive units with grouped denominators. Keep Markdown passage matches inside the cited section. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
 - Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking. Skip model startup for bases with no eligible passages.
 - Respect source permissions, omitted passages and document revisions across automatic retrieval, follow-up searches and neighboring passages. See the [search guide](docs/search-guide.md) for examples and limits.
 - Retain short country codes and numbers next to Chinese text in keyword searches.
 
 ### Import, OCR and acceleration
+
+- Flag unconfirmed cancellations, try to prevent a leftover checkpoint from running again and let the operator retry cleanup.
+- Preserve a completed markup-only file if a replacement fails to embed, including during restart recovery.
 
 - Recheck available GPU memory after loading OpenVINO, and calibrate an INT8 fallback even after a delayed start. Skip the duplicate ONNX download on accelerator installations.
 - Allow a managed OCR installation beside an incomplete legacy installation. Display the final publishing step after cancellation closes.

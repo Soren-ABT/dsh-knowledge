@@ -276,8 +276,13 @@ describe('directory import resume', () => {
     expect(blocked).toHaveBeenCalledWith(abandoned.jobId, true)
     await waitFor(() => second.service.reindexJobStatus(abandoned.jobId)?.done === true)
     expect(await pendingRecords()).toContain(`${abandoned.jobId}.json`)
+    const pending = { jobId: abandoned.jobId, cancelled: true, done: true, partial: true, cancelCleanupPending: true }
+    expect(second.service.importJobs()).toContainEqual(expect.objectContaining(pending))
+    expect(await second.service.pipelineSnapshot(base.id)).toMatchObject({ reindex: pending })
+    expect(await records().owned(abandoned.jobId)).toMatchObject({ retired: true, plan: { roots: [] } })
     blocked.mockRestore()
     await second.service.cancelReindexJob(abandoned.jobId)
+    expect(second.service.reindexJobStatus(abandoned.jobId)?.cancelCleanupPending).toBe(false)
     await second.fiber.dispose()
     expect(await pendingRecords()).toEqual([])
   })
@@ -331,7 +336,7 @@ describe('directory import resume', () => {
       await waitFor(() => next.service.reindexJobStatus(jobId)?.done === true)
       expect(rebuild).not.toHaveBeenCalled()
       expect(next.service.reindexJobStatus(jobId)).toMatchObject({
-        partial: true, unprocessed: 0, warnings: [expect.stringContaining('Processing finished')],
+        partial: true, unprocessed: 0, warnings: [expect.stringContaining('Processing stopped')],
       })
       await next.service.cancelReindexJob(jobId)
       expect(await pendingRecords()).toEqual([])
@@ -477,6 +482,27 @@ describe('directory import resume', () => {
     await waitFor(() => service.reindexJobStatus(jobId)?.imported === 1)
     expect(claim).toHaveBeenCalledTimes(3)
     expect(service.processingStatus().waitingForSignIn.jobs).toBe(0)
+  })
+
+  it('prevents reboot replay when cancellation cannot remove a directory checkpoint', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'cancel before restart' })
+    const path = join(home, 'saved')
+    const jobId = 'cancel-pending'
+    await writeSourceFile(path, 'unused.md', 'must never be imported')
+    await records().remember({ jobId, kind: 'flat', baseId: base.id, path })
+    const checkpoint = (first.service as unknown as { resumeStore: DirectoryImportResumeStore }).resumeStore
+    vi.spyOn(checkpoint, 'forget').mockRejectedValueOnce(new Error('disk busy'))
+    await expect(first.service.cancelDirectoryImport(jobId)).rejects.toThrow('disk busy')
+    expect(first.service.directoryImportStatus(jobId)).toMatchObject({ partial: true, cancelCleanupPending: true })
+    await first.fiber.dispose()
+    const { service } = await mountService()
+    await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    expect(service.listDocuments(base.id)).toEqual([])
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, retainResumeRecord: true })
+    await service.cancelDirectoryImport(jobId)
+    expect(await pendingRecords()).toEqual([])
   })
 
   it('prevents a racing recovery claim from restoring a cancelled import', async () => {

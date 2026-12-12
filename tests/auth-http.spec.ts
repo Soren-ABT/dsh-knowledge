@@ -2227,14 +2227,14 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     for (const [route, jobId, job] of [
       ['reindex', 'fake-reindex-job', reindexJob], ['import-directory', 'fake-directory-job', directoryJob],
     ] as const) {
-      job.done = true
+      Object.assign(job, { done: true, cancelCleanupPending: true })
       const status = await call(root, 'GET', `/${route}/${jobId}`, { cookie: alice })
       const summary = await call(root, 'GET', '/imports', { cookie: alice })
-      const outcome = { done: true, partial: true, countsRedacted: true, total: 0, current: '' }
+      const outcome = { done: true, cancelCleanupPending: true, partial: true, countsRedacted: true, total: 0, current: '' }
       expect(status.body.value).toMatchObject({ ...outcome, errors: [] })
       expect(summary.body.value).toContainEqual(expect.objectContaining({ ...outcome, jobId, errors: 0 }))
       expect(JSON.stringify(summary.body.value)).not.toContain('secret')
-      job.done = false
+      Object.assign(job, { done: false, cancelCleanupPending: false })
     }
 
     // A cancel call through the wrong route must not touch the other kind.

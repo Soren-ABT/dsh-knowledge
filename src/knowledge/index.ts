@@ -1583,10 +1583,10 @@ export class KnowledgeService extends Service {
 
   /** Cancellation drains every queued journal write, including a boot claim
    * or failure update that could otherwise recreate the removed intent. */
-  private async updateResume<T>(jobId: string, update: () => Promise<T>): Promise<T | undefined> {
+  private async updateResume<T>(jobId: string, update: () => Promise<T>, cancellation = false): Promise<T | undefined> {
     const previous = this.resumeWrites.get(jobId)
-    const write = (previous ?? Promise.resolve()).then(() =>
-      this.jobs.get(jobId)?.explicitCancel ? undefined : update())
+    const ready = (cancellation ? previous?.catch(() => {}) : previous) ?? Promise.resolve()
+    const write = ready.then(() => !cancellation && this.jobs.get(jobId)?.explicitCancel ? undefined : update())
     this.resumeWrites.set(jobId, write)
     try { return await write } finally {
       if (this.resumeWrites.get(jobId) === write) this.resumeWrites.delete(jobId)
@@ -1622,12 +1622,30 @@ export class KnowledgeService extends Service {
     }
   }
 
+  /** Keep removal and its fallback in the same per-job write queue. No
+   * concurrent retry may remove a journal before the terminal write lands. */
+  private async retireCheckpoint(jobId: string, cancellation = false): Promise<void> {
+    if (!this.store?.raw) return
+    await this.updateResume(jobId, async () => {
+      try {
+        await this.resumeStore.forget(jobId, true)
+      } catch (error) {
+        try {
+          await this.resumeStore.markFailed(jobId, 'Stopped. Cancel the saved job to remove its checkpoint.', 'terminal')
+        } catch {
+          this.ctx.logger.warn(`knowledge: saved job ${jobId} may replay on restart`)
+        }
+        throw error
+      }
+    }, cancellation)
+  }
+
   /** A completed job must not silently authorize new work on reboot.
    * If unlink fails, try to disable replay and keep cleanup visible. */
   private async retireCompletedJob(jobId: string, job: BackgroundJob): Promise<boolean> {
     if (!this.store?.raw || job.explicitCancel) return true
     try {
-      await this.updateResume(jobId, () => this.resumeStore.forget(jobId, true))
+      await this.retireCheckpoint(jobId)
       return true
     } catch {
       const error = 'Could not remove the saved checkpoint. Check profile storage and cancel the saved job before restarting.'
@@ -1636,11 +1654,6 @@ export class KnowledgeService extends Service {
       if (job.kind === 'reindex') job.warnings = [...job.warnings ?? [], error]
       else job.errors.push({ file: '.', error })
       this.jobs.set(jobId, job)
-      if (!job.explicitCancel) {
-        await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error, 'terminal')).catch(() => {
-          this.ctx.logger.warn(`knowledge: saved job ${jobId} may replay on restart`)
-        })
-      }
       return false
     }
   }
@@ -1839,7 +1852,7 @@ export class KnowledgeService extends Service {
       return false
     }
     if (record.retired) {
-      this.showRecoveryFailure(record, false, 'Processing finished. Cancel this saved job to remove its leftover checkpoint.')
+      this.showRecoveryFailure(record, false, 'Processing stopped. Cancel this saved job to remove its leftover checkpoint.')
       return false
     }
     const config = this.getConfigFor(record.baseId)
@@ -4389,6 +4402,7 @@ export class KnowledgeService extends Service {
       return {
         jobId: id, imported: entry.imported, skipped: entry.skipped, failed, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
+        ...(entry.cancelCleanupPending && { cancelCleanupPending: true }),
         partial: entry.partial ?? false, suspended: entry.suspended ?? false, unprocessed: entry.unprocessed ?? 0,
         startedAt: entry.startedAt, queuePosition: id ? positions.get(id) ?? null : null,
         etaSeconds: !this.processingGate.paused && doneCount && !entry.done && !entry.cancelled
@@ -4485,7 +4499,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Active, suspended and recently finished background imports/reindexes. */
-  importJobs(user?: SessionUser): Array<{ jobId: string; baseId: string; sourceId?: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
+  importJobs(user?: SessionUser): Array<{ jobId: string; baseId: string; sourceId?: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; cancelCleanupPending?: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
     const { entries, positions } = this.rankedJobs(user)
     return entries.map(([jobId, job]) => ({
       jobId,
@@ -4497,6 +4511,7 @@ export class KnowledgeService extends Service {
       total: job.total,
       current: job.current,
       errors: failedItems(job),
+      ...(job.cancelCleanupPending && { cancelCleanupPending: true }),
       partial: job.partial ?? false, suspended: job.suspended ?? false, unprocessed: job.unprocessed ?? 0,
       done: job.done,
       cancelled: job.cancelled,
@@ -4551,10 +4566,16 @@ export class KnowledgeService extends Service {
     this.processingGate.wake()
     // A queued checkpoint can otherwise recreate a cancelled plan. A failed
     // removal remains retryable even after the worker has exited.
-    await this.resumeWrites.get(jobId)?.catch(() => {})
-    if (this.store?.raw) await this.resumeStore.forget(jobId, true)
-    job.cancelCleanupPending = false
-    job.retainResumeRecord = false
+    try {
+      await this.retireCheckpoint(jobId, true)
+      job.cancelCleanupPending = false
+      job.retainResumeRecord = false
+    } catch (error) {
+      job.partial = true
+      job.cancelCleanupPending = true
+      job.retainResumeRecord = true
+      throw error
+    }
   }
 
   /**
