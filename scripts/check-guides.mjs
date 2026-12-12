@@ -5,7 +5,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 const root = fileURLToPath(new URL('../', import.meta.url))
-const docs = ['architecture.md', 'search-guide.md', 'it-runbook.md']
+const docs = ['architecture.md', 'search-guide.md', 'retrieval-controls.md', 'it-runbook.md']
 function references(body) {
   return [...body.matchAll(/`(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/knowledge\/[^`?\s#]+)/g)]
     .map(([, method, path]) => method + ' ' + path.replace(/\/(?:\{[\w-]+\}|:[\w-]+)(?=\/|$)/g, '/:param'))

@@ -253,7 +253,11 @@ The banner disappears when every required step is ready. While steps are pending
 providers and remote rerankers have no download step. On hosts outside
 Linux x86-64 the OCR step is optional and setup skips the managed installer.
 
-Check readiness without the browser:
+The `curl` examples for `/knowledge` in this guide assume an isolated
+trusted-local instance in `none` mode unless specified. For `local` or
+`ad` keep authentication enabled and use the [signed-in client](#91-two-apis-two-auth-layers).
+
+Check readiness without the browser.
 
 ```sh
 curl -sS http://127.0.0.1:3095/knowledge/setup-status
@@ -785,13 +789,14 @@ In `authMode: none`, notifications use the `public` owner. In `local` and `ad`, 
 
 ### 4.8 User enable and disable
 
-The Usage table has a Disable or Enable button per row. The same change is available over HTTP:
+The Usage table has a Disable or Enable button per row. The API requires
+`settings`. In the [signed-in client](#91-two-apis-two-auth-layers) use
+the target ID from `GET /knowledge/admin/users`. This example disables
+that account. Use `False` to enable it again.
 
-```sh
-curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
-  -H 'content-type: application/json' \
-  -H 'x-dsh-knowledge-management: 1' \
-  -d '{"disabled":true}'
+```python
+user_id = urllib.parse.quote(input("Target user ID: ").strip(), safe="")
+call("/admin/users/" + user_id, {"disabled": True}, method="PATCH")
 ```
 
 Disabling an ordinary account revokes its active sessions immediately.
@@ -808,13 +813,12 @@ The endpoint requires `settings`. Every change is logged as `knowledge: user con
 
 ### 4.9 Storage limits
 
-Set a per-user ceiling with the same endpoint:
+To set a one GiB ceiling, use the [signed-in client](#91-two-apis-two-auth-layers)
+with `settings` permission. To clear it in Python, use `None`.
 
-```sh
-curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
-  -H 'content-type: application/json' \
-  -H 'x-dsh-knowledge-management: 1' \
-  -d '{"storageLimitBytes":1073741824}'
+```python
+user_id = urllib.parse.quote(input("Target user ID: ").strip(), safe="")
+call("/admin/users/" + user_id, {"storageLimitBytes": 1073741824}, method="PATCH")
 ```
 
 Use `null` to clear the limit. The supported range is 0 to 9,007,199,254,740,991
@@ -1080,16 +1084,18 @@ A directory or folder base opts into per-user checks by carrying `config.smb`:
 
 `localRoot` is optional, but without it the root is derived from the topmost directory container that has a `sourcePath`. If neither exists, or the path is not absolute, or the document path is outside the root, the document is denied. Uploaded files, text notes, and URL documents have no share identity and are allowed in an SMB base.
 
-The current panel has no SMB coordinate editor. Set the object with an administrator `PATCH`:
+Configure SMB with the [signed-in client](#91-two-apis-two-auth-layers).
+The AD account needs `read`, `settings` and access to the base. This PATCH
+replaces the entire `smb` object. Substitute the actual share and host mount.
 
-```sh
-curl -sS -X PATCH http://127.0.0.1:3095/knowledge/bases/<base-id> \
-  -H 'content-type: application/json' \
-  -H 'x-dsh-knowledge-management: 1' \
-  -d '{"config":{"smb":{"server":"files01.corp.example","share":"Data","prefix":"Engineering","localRoot":"/mnt/data/Engineering","verifyFiles":false}}}'
+```python
+base_id = urllib.parse.quote(input("Base ID: ").strip(), safe="")
+smb = {
+    "server": "files01.corp.example", "share": "Data", "prefix": "Engineering",
+    "localRoot": "/mnt/data/Engineering", "verifyFiles": False,
+}
+call("/bases/" + base_id, {"config": {"smb": smb}}, method="PATCH")
 ```
-
-The patch replaces the `smb` object. A settings administrator can do this; a reader cannot.
 
 ### 5.5 What `verifyFiles` changes
 
@@ -1180,23 +1186,26 @@ Panel path:
 4. Create. Graph resolves the site and default drive before the row is written.
 5. Press Sync in the base header.
 
-HTTP path:
+For the API, use the [signed-in client](#91-two-apis-two-auth-layers).
+Creating a Graph base requires `read` and `settings`. Substitute the actual
+site URL. Create it once and record the returned ID.
 
-```sh
-curl -sS -X POST http://127.0.0.1:3095/knowledge/bases \
-  -H 'content-type: application/json' \
-  -H 'x-dsh-knowledge-management: 1' \
-  -d '{"name":"HR policies","sharepoint":{"target":"https://contoso.sharepoint.com/sites/HR"}}'
+```python
+base = call("/bases", {"name": "HR policies", "sharepoint": {
+    "target": "https://contoso.sharepoint.com/sites/HR",
+}})
+print(base["id"])
 ```
 
-Only an administrator can create a Graph-backed base, because resolving a target uses the tenant's app credentials. A reader gets 403.
+For an existing base, the caller needs base access and `sync` plus either
+ownership or `settings` to start synchronization. Reading status requires
+`read` and base access. To check status alone, omit the sync call.
 
-Endpoints:
-
-```sh
-curl -sS -X POST http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/sync \
-  -H 'x-dsh-knowledge-management: 1'
-curl -sS http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/status
+```python
+base_id = urllib.parse.quote(input("Base ID: ").strip(), safe="")
+path = "/bases/" + base_id + "/sharepoint"
+call(path + "/sync", {})
+print(call(path + "/status"))
 ```
 
 Without `settings`, the status response contains only `configured` and a count of documents the caller can read (`documentCount`). An administrator sees `configured`, `documentCount`, the stored `source` (`target`, `siteId`, `driveId`, `oneDrive`; the delta cursor is not returned), and `lastSync`. The last run carries `created`, `updated`, `unchanged`, `deleted`, `failed`, `status`, and an error string when the run failed.
@@ -1532,7 +1541,16 @@ There are two HTTP surfaces:
 
 In `authMode: none`, the knowledge API needs no plugin cookie, but it is a trusted-local surface: every request must arrive from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port), which blocks DNS-rebinding pages. A same-host reverse proxy that keeps its external Host must rewrite it to a loopback name or list the exact `host[:port]` in `DSH_KNOWLEDGE_TRUSTED_HOSTS` (comma-separated). All authentication modes require `x-dsh-knowledge-management: 1` on non-GET requests. The panel sends it automatically. Include the header on direct API calls, including sign-in.
 
-Get a DSH cookie from the startup URL with curl:
+**Signed-in Knowledge client.** For the Python examples in sections 4–6,
+start with the [runbook client](it-runbook.md#use-the-api-from-an-integration).
+Set `KB_ORIGIN` to your trusted origin. Use the account with the permissions
+listed for the operation. Replace the search example inside `try` with the
+chosen snippet, indenting it four spaces. Keep the login, cookie jar,
+management header and `finally` block. The client signs in through
+`POST /knowledge/auth/login` and signs out when finished. A DSH launch
+cookie alone does not sign you in to Knowledge.
+
+**DSH Web Remote.** The following cookie is for the DSH session RPC examples.
 
 ```sh
 curl -sS -c /tmp/dsh-cookies.txt -o /dev/null \

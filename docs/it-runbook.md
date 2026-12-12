@@ -245,9 +245,9 @@ url = urllib.parse.urlsplit(origin)
 if url.scheme != "https" and not (url.scheme == "http" and url.hostname in {"127.0.0.1", "::1", "localhost"}):
     raise ValueError("Use HTTPS for a remote installation")
 client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-def call(path, body=None):
+def call(path, body=None, method=None):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(origin + "/knowledge" + path, data=data,
+    request = urllib.request.Request(origin + "/knowledge" + path, data=data, method=method,
         headers={"Content-Type": "application/json", "x-dsh-knowledge-management": "1"})
     with client.open(request, timeout=60) as response:
         result = json.load(response)

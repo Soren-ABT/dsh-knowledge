@@ -7,25 +7,27 @@
 | mode | behavior |
 |---|---|
 | `every` (default) | search automatically on each user message (throttled by topic/interval) |
-| `first` | only until the first successful evidence injection in the session |
+| `first` | only until the first successful evidence injection for that agent |
 | `manual` | never automatic — the model must call `knowledge_search` |
 
 Configure per profile/base in the RAG settings panel or `cordis.patch.yml`
 (`autoRetrieveMode: every|first|manual`). `autoRetrieve: false` still disables
 the feature entirely. A base can narrow the profile policy. With a profile
 set to `every`, a base set to `manual` stays out of automatic retrieval,
-and a base set to `first` is eligible until the first committed injection.
+and a base set to `first` is eligible until that agent's first committed injection.
 Naming an excluded base does not silently fall back to a different one.
 
 ## Tool schema
 
-Use `knowledge_list_bases` to discover visible base IDs. The
-`knowledge_search` tool accepts the following parameters.
+Use `knowledge_list_bases` to discover visible base IDs. For the full
+`knowledge_search` contract, see [tool behavior](FEATURES.md#83-tool-behaviour-details).
 
-- `query` — a model-written search string, **or**
-- `userMessage` — the user's latest message verbatim (used for the vector query),
-- `keywords[]` — a few extra terms added as variants (max 3),
-- `baseIds[]` — search a subset of the enabled, visible bases.
+- A nonblank `query` takes precedence in every mode. Otherwise the tool uses
+  `userMessage`. The selected text is trimmed and must contain 1–2,000 characters.
+- `extraQueries` and `keywords` share three additional phrasings. The tool
+  takes nonblank entries from `extraQueries` first and then `keywords`.
+- Select one `baseId` or a subset with `baseIds`. The two options are
+  mutually exclusive. An empty list returns no results.
 
 The tool recommends checking relevant internal sources first. The optional
 usage prompt reads the current profile each time it is assembled. In `manual`

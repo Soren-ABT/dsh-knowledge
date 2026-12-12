@@ -37,6 +37,7 @@ const REQUIRED_FILES = [
   'docs/architecture.md',
   'docs/it-runbook.md',
   'docs/search-guide.md',
+  'docs/retrieval-controls.md',
   'lib/index.js',
   'lib/knowledge/index.js',
   'lib/knowledge/mineru-deployment.mjs',
