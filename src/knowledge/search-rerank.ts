@@ -38,21 +38,24 @@ export class SearchReranker {
     throwIfAborted(signal)
     const cap = config.rerankCandidates ?? 0
     const limit = cap > 0 ? Math.max(topK, cap) : input.length
-    const original = input.filter(publishedHits(store, observed)).slice(0, limit)
+    // Limit the provider request only. On fallback the vector threshold
+    // may remove early hits from a diversified ranking before the top-K cut.
+    const original = input.filter(publishedHits(store, observed))
     const rerankModel = allowRerank ? config.rerankModel.trim() : ''
     if (rerankModel === '') return { hits: original, reranked: false }
-    if (original.length <= 1) {
+    const candidates = original.slice(0, limit)
+    if (candidates.length <= 1) {
       return {
         hits: original,
         reranked: false,
-        rerank: this.notNeededRerankStatus(rerankModel, original.length),
+        rerank: this.notNeededRerankStatus(rerankModel, candidates.length),
       }
     }
 
     const rerankQuery = fitRerankQuery(query)
     const contextual = attachContextWindows(
       store,
-      original,
+      candidates,
       query,
       config.siblingChunks,
       RERANK_EVIDENCE_TOKENS,

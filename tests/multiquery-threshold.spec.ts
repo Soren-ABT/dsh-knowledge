@@ -128,6 +128,26 @@ describe('multi-query relevance thresholds (issue #59)', () => {
     expect(multi.hits.map(hit => hit.documentTitle).sort()).toEqual(['alpha 文档', 'beta 文档', 'gamma 文档'])
   }, 120_000)
 
+  it('keeps eligible vectors past the rerank limit when reranking is off or fails', async () => {
+    const service = await mountWithEmbeddings()
+    const baseId = await seed(service)
+    await service.addTextDocument({ baseId, title: 'alpha second', content: 'alpha additional details' })
+    await service.waitForIdle()
+    await service.setConfig({ mmrDiversity: 0.1, rerankCandidates: 2 })
+    // Diversification moves an orthogonal hit between the two exact matches.
+    const search = () => service.search({ query: 'alpha', mode: 'vector', baseId, topK: 2, threshold: .8 })
+    const expected = ['alpha second', 'alpha 文档']
+    expect((await search()).hits.map(hit => hit.documentTitle).sort()).toEqual(expected)
+    expect(rerankMock).not.toHaveBeenCalled()
+
+    await service.setConfig({ rerankModel: 'test-rerank', rerankBaseUrl: 'http://rerank.invalid', rerankApiKey: 'k' })
+    rerankMock.mockRejectedValueOnce(new Error('unavailable'))
+    const fallback = await search()
+    expect(rerankMock.mock.calls[0]?.[4]).toHaveLength(2)
+    expect(fallback.reranked).toBe(false)
+    expect(fallback.hits.map(hit => hit.documentTitle).sort()).toEqual(expected)
+  })
+
   it('still applies the threshold to rerank relevance scores', async () => {
     const service = await mountWithEmbeddings()
     const baseId = await seed(service)
