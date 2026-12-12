@@ -84,7 +84,7 @@ import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
 import { RagConfigPanel, SEARCH_MODE_LABEL } from './rag-config.js'
 import { readPreviewBlob } from './pdf-preview.js'
-import { DirectoryScanStatus, DirectorySyncControls, scanOutcome } from './DirectorySyncControls.js'
+import { DirectoryScanStatus, DirectorySyncControls, scanOutcome, unstartedFiles } from './DirectorySyncControls.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { Translate } from './locales.js'
 import type { KnowledgePanelStore } from './panel-store.js'
@@ -886,6 +886,7 @@ function KnowledgeWorkspace(props: {
     if (sync.deleted > 0) parts.push(`${t('syncDeleted')} ${sync.deleted}`)
     if (sync.unchanged > 0) parts.push(`${t('syncUnchanged')} ${sync.unchanged}`)
     if (sync.failed > 0) parts.push(`${t('syncFailed')} ${sync.failed}`)
+    if (sync.unprocessed !== undefined && !diagnostic) parts.push(unstartedFiles(t, sync.unprocessed))
     const summary = parts.join(' · ')
     if (sync.failed > 0 || sync.status === 'failed' || sync.status === 'partial' || diagnostic) {
       let reason: string | undefined

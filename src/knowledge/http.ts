@@ -1834,7 +1834,7 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
 
 // A directory status may span descendants with different access rights.
 function redactDirectorySyncRun(run: NonNullable<DirectoryScanSnapshot['last']>): NonNullable<DirectoryScanSnapshot['last']> {
-  const { error: _error, ...rest } = run
+  const { error: _error, unprocessed: _unprocessed, ...rest } = run
   return { ...rest, countsRedacted: true, created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
 }
 

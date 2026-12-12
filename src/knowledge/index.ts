@@ -6401,7 +6401,7 @@ export class KnowledgeService extends Service {
         || this.requireStore().getBase(root.baseId)?.config?.ownerId || 'public'
       const jobQuota = quota ?? await this.beginStorageQuota(payer)
       const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, rebuildTree)
-      const { items: _items, sourceId: _sourceId, unprocessed: _unstarted, ...summary } = result
+      const { items: _items, sourceId: _sourceId, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
         ...(firstFailure !== undefined ? { error: safeIndexingErrorMessage(`${firstFailure.relativePath}: ${firstFailure.error?.message ?? 'sync failed'}`) } : {}) })

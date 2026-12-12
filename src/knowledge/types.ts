@@ -312,6 +312,8 @@ export interface DirectorySyncResult {
 
 /** Persist only the last run's summary; itemized outcomes remain in the response. */
 export interface DirectorySyncRun {
+  /** Lower bound on discovered files left unstarted at a quota stop. */
+  readonly unprocessed?: number
   readonly countsRedacted?: true
   readonly runId?: string
   readonly startedAt: number

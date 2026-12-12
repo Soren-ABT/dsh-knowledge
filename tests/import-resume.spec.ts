@@ -1322,6 +1322,7 @@ describe('directory import resume', () => {
     service.setUserControls('importer', { storageLimitBytes: 1024 })
     const result = await service.importDirectoryTree(base.id, source, undefined, 'importer')
     expect(result.sync).toMatchObject({ status: 'partial', failed: 1, unprocessed: 3 })
+    expect(service.getDirectoryRescan(result.sourceId).last).toMatchObject({ status: 'partial', failed: 1, unprocessed: 3 })
     const job = service.importJobs().find(job => job.jobId === result.jobId)!
     expect(job).toMatchObject({ partial: true, unprocessed: 3, sourceId: result.sourceId })
     expect(await service.pipelineSnapshot(base.id)).toMatchObject({

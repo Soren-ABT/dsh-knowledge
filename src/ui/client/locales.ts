@@ -472,6 +472,7 @@ export type KnowledgeKey =
   | 'syncUpdated'
   | 'syncDeleted'
   | 'syncUnchanged'
+  | 'syncQuotaStopped' | 'syncUnstarted'
   | 'syncFailed'
   | 'syncNoChanges'
   | 'statusPollFailed'
@@ -1010,6 +1011,7 @@ export const zh: Record<KnowledgeKey, string> = {
   syncUpdated: '更新',
   syncDeleted: '删除',
   syncUnchanged: '未变化',
+  syncQuotaStopped: '已达到配额，部分文件夹可能尚未扫描', syncUnstarted: '至少有 {count} 个文件未开始处理',
   syncFailed: '失败',
   syncNoChanges: '未检测到变化',
   statusPollFailed: '状态刷新失败',
@@ -1598,6 +1600,7 @@ export const en: Record<KnowledgeKey, string> = {
   syncUpdated: 'Updated',
   syncDeleted: 'Deleted',
   syncUnchanged: 'Unchanged',
+  syncQuotaStopped: 'Quota reached. Some folders may remain unscanned.', syncUnstarted: 'Files not started (at least) · {count}',
   syncFailed: 'Failed',
   syncNoChanges: 'No changes detected',
   statusPollFailed: 'Status refresh failed',

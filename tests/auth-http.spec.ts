@@ -1875,7 +1875,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const secret = 'EACCES: permission denied, open /srv/kb/secret/manual'
     const failedRun = {
       runId: 'run-1', startedAt: 1, finishedAt: 2, status: 'failed' as const,
-      created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1, error: secret,
+      created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1, unprocessed: 37, error: secret,
     }
     const pub = store.getDocument(pubId)!
     await store.putDocument({ ...pub, lastDirectorySync: failedRun })
@@ -1887,11 +1887,13 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const readerValue = reader.body.value as { last?: { error?: string; status?: string; failed?: number } }
     expect(readerValue.last).toMatchObject({ status: 'failed', failed: 0, countsRedacted: true })
     expect(readerValue.last?.error).toBeUndefined()
+    expect(readerValue.last).not.toHaveProperty('unprocessed')
     expect(JSON.stringify(reader.body.value)).not.toContain('/srv/kb/secret')
 
     const admin = await call(root, 'GET', `/documents/${pubId}/rescan`, { cookie: bob })
     expect(admin.status, JSON.stringify(admin.body)).toBe(200)
     expect((admin.body.value as { last?: { error?: string } }).last?.error).toBe(secret)
+    expect(admin.body.value).toMatchObject({ last: { unprocessed: 37 } })
 
     // POST must apply the same redaction. A run id equal to the last run does
     // not start a background scan, making the returned snapshot deterministic.

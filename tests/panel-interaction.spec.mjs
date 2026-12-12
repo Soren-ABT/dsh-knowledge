@@ -25,7 +25,7 @@ beforeAll(async () => {
           effect: callback => { window.removeWorking = callback() }, inject: () => {},
         })
         const store = createKnowledgePanelStore()
-        const t = key => key.startsWith('pipeline') ? en[key] : key === 'conflictDialogMessage' ? 'conflict count {count}'
+        const t = key => key.startsWith('pipeline') || key === 'syncUnstarted' ? en[key] : key === 'conflictDialogMessage' ? 'conflict count {count}'
           : key === 'bulkReindexSkipped' ? 'skipped {count} in progress'
           : key === 'folderFileUnconfirmed' ? 'Check {name}, unsent {count}'
           : key === 'bulkReindexRequiresSync' ? 'skipped {count} requiring sync permission' : key
@@ -352,9 +352,10 @@ describe('bound directory rescan (#84)', () => {
     await reopenBase()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('directoryScanProgress 17 · part17.md'))
     last = {runId: active.runId, status: 'partial', created: 17, updated: 0, deleted: 0, unchanged: 0, failed: 1,
-      startedAt: 1, finishedAt: 2, error: 'part18.md: read error'}
+      startedAt: 1, finishedAt: 2, error: 'part18.md: read error', unprocessed: 14}
     active = undefined
     await vi.waitFor(() => expect(doc.body.textContent).toContain('part18.md: read error'), {timeout: 3000})
+    expect(doc.body.textContent).toContain('Files not started (at least) · 14')
     expect(doc.body.textContent).not.toContain('directoryScanProgress')
     expect(starts).toBe(1)
     expect(legacyCalls).toBe(0)

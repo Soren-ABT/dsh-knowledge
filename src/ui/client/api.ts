@@ -10,8 +10,8 @@ import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsse
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { ReaderKnowledgeConfig } from '../../knowledge/http.js'
 export type KnowledgeConfigView = KnowledgeConfig | ReaderKnowledgeConfig
-import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot, IndexingPhase } from '../../knowledge/types.js'
-export type { DirectoryScanProgress, DirectoryScanSnapshot }
+import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot, DirectorySyncItem, DirectorySyncResult, DirectorySyncRun, IndexingPhase } from '../../knowledge/types.js'
+export type { DirectoryScanProgress, DirectoryScanSnapshot, DirectorySyncItem, DirectorySyncResult, DirectorySyncRun }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
 
@@ -214,41 +214,6 @@ export interface BaseSummary {
   isDefault?: boolean
   createdAt: number
   updatedAt: number
-}
-
-/** One itemized outcome of a directory synchronization, mirroring the host. */
-export interface DirectorySyncItem {
-  relativePath: string
-  kind: 'file' | 'directory'
-  documentId?: string
-  action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'failed'
-  error?: { code: string; message: string }
-}
-
-/** The truthful aggregate a directory import or rescan returns. */
-export interface DirectorySyncResult {
-  sourceId: string
-  status: 'synced' | 'unchanged' | 'partial'
-  created: number
-  updated: number
-  unchanged: number
-  deleted: number
-  failed: number
-  items: DirectorySyncItem[]
-}
-
-export interface DirectorySyncRun {
-  countsRedacted?: true
-  runId?: string
-  startedAt: number
-  finishedAt: number
-  status: DirectorySyncResult['status'] | 'failed'
-  created: number
-  updated: number
-  unchanged: number
-  deleted: number
-  failed: number
-  error?: string
 }
 
 /** Read-only preview of what one delete would remove. The panel fetches this

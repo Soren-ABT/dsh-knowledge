@@ -4,6 +4,10 @@ import type { BaseSourceInfo, DirectorySyncRun, DirectoryScanProgress, Directory
 import type { Translate } from './locales.js'
 import { C, style } from './theme.js'
 
+export function unstartedFiles(t: Translate, count: number): string {
+  return count === 0 ? t('syncQuotaStopped') : t('syncUnstarted').replace('{count}', String(count))
+}
+
 export function scanOutcome(t: Translate, status: DirectorySyncRun['status']): string {
   switch (status) {
     case 'synced': return t('directoryScanSynced')
@@ -36,7 +40,8 @@ export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBin
       ) : <span style={{ fontSize: 12, color: C.muted }}>{t('directoryUnboundHint')}</span>)}
       {last !== undefined && (
         <span role="status" style={{ flexBasis: '100%', fontSize: 12, overflowWrap: 'anywhere', color: last.failed > 0 || last.status === 'failed' || last.status === 'partial' ? C.danger : C.muted }} title={last.error}>
-          {t('directoryLastSync')} {new Date(last.finishedAt).toLocaleString()} · {last.countsRedacted ? scanOutcome(t, last.status) : <>{t('syncCreated')} {last.created} · {t('syncUpdated')} {last.updated} · {t('syncDeleted')} {last.deleted} · {t('syncUnchanged')} {last.unchanged} · {t('syncFailed')} {last.failed}</>}
+          {t('directoryLastSync')} {new Date(last.finishedAt).toLocaleString()} · {last.countsRedacted ? scanOutcome(t, last.status) : <>{t('syncCreated')} {last.created} · {t('syncUpdated')} {last.updated} · {t('syncDeleted')} {last.deleted} · {t('syncUnchanged')} {last.unchanged} · {t('syncFailed')} {last.failed}
+            {last.unprocessed !== undefined && ' · ' + unstartedFiles(t, last.unprocessed)}</>}
           {last.error !== undefined ? ` · ${last.error}` : ''}
         </span>
       )}
