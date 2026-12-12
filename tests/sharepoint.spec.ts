@@ -959,6 +959,30 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.findDocument).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('withholds cursor and sweep until a missing item type is resolved (full %s)', async full => {
+    const item = { id: 'X', name: 'policy.md', ...(full ? { deleted: null, folder: null } : {}) }
+    const source = { target: 'drive', driveId: 'd', ...(full ? { reconciliation: 'full' } : { deltaToken: 'prior' }) }
+    const live = { ...item, file: {}, size: 2, eTag: 'current' }
+    let classified = false
+    const client = {
+      validateCursor,
+      get: async (path: string) => path.includes('/items/X') ? (classified ? live : item)
+        : { value: [item], deltaLink: 'https://graph.test/v1.0/next' },
+      permissions: async () => [{ kind: 'user', principal: 'reader', permission: 'read' }],
+      downloadItem: async () => Buffer.from('ok'),
+    } as unknown as GraphClient
+    const host = { findDocument: async () => ({ id: 'old' }), restrict: vi.fn(), remove: vi.fn(),
+      ingest: vi.fn(async () => ({ action: 'updated', documentId: 'old' })) } as unknown as SharePointSyncHost
+    const run = () => syncSharePoint({ baseId: 'base', source, client, host })
+    expect(await run()).toMatchObject({ status: 'partial', failed: 1, deltaCommitted: false })
+    expect(host.restrict).toHaveBeenCalledWith('d', 'X')
+    expect(host.remove).not.toHaveBeenCalled()
+    expect(host.ingest).not.toHaveBeenCalled()
+    classified = true
+    expect(await run()).toMatchObject({ updated: 1, failed: 0, deltaCommitted: true })
+    expect(host.ingest).toHaveBeenCalledOnce()
+  })
+
   it('requests a fresh enumeration after a folder-only incremental event', async () => {
     const client = { validateCursor, get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)

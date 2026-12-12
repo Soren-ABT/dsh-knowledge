@@ -47,6 +47,10 @@ export interface GraphAuthConfig {
   readonly tokenUrl?: string
 }
 
+function graphFacet(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 export interface GraphDriveItem {
   readonly id: string
   readonly name?: string
@@ -536,7 +540,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   // between requests. Compare the ordered events and their stable revisions.
   const digest = (items: readonly GraphDriveItem[]) => createHash('sha256').update(JSON.stringify(items.map(item => [
     item.id, item.name, item.parentReference?.path, item.eTag, item.cTag, item.lastModifiedDateTime,
-    item.size, !!item.file, item.file?.mimeType, item.folder !== undefined, item.deleted !== undefined,
+    item.size, graphFacet(item.file), item.file?.mimeType, graphFacet(item.folder), graphFacet(item.deleted),
   ]))).digest('hex')
 
   while (path !== undefined && path !== '') {
@@ -576,9 +580,11 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       enumeration.items += 1
       let relPath = sharePointRelPath(item)
       const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
-      if (item.folder !== undefined && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
+      const folder = graphFacet(item.folder)
+      const deleted = graphFacet(item.deleted)
+      if (folder && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
       // Stop serving the previous revision as soon as the pass observes a changed item.
-      if (item.file || item.deleted) await host.restrict?.(source.driveId, item.id)
+      if (!folder || deleted) await host.restrict?.(source.driveId, item.id)
       let itemPath = relPath ?? item.name ?? item.id
       const withdraw = async (reason?: string) => {
         try {
@@ -596,18 +602,21 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           return true
         }
       }
-      if (item.deleted !== undefined) {
+      if (deleted) {
         const knownFile = !!item.file || unresolved.get(item.id) === true
         if (!await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
         continue
       }
-      if (item.folder !== undefined || !item.file) continue
+      if (folder) continue
       try {
+        // An event with no facet is not evidence that the old copy is
+        // unchanged or absent. Resolve it just like a file. If the live item
+        // cannot confirm its type, failItem holds both cursor and sweep.
         // A delta page may be old. Bind the download and permission pages
         // to the current drive item, never to the event's stale name or path.
         const itemUrl = `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(item.id)}?$select=id,name,eTag,file,size,parentReference`
         const current = await client.get<GraphDriveItem>(itemUrl, signal)
-        if (current.id !== item.id || !current.file || !current.name
+        if (current.id !== item.id || !current.file || !graphFacet(current.file) || !current.name
           || typeof current.eTag !== 'string' || !current.eTag.trim()) {
           throw new Error('SharePoint item is unavailable or has no verifiable version')
         }
@@ -636,7 +645,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
             await options.checkpoint?.()
             if (epoch?.aborted) continue
             if (checked.id !== current.id || checked.eTag !== current.eTag || checked.name !== current.name
-              || !checked.file || sharePointRelPath(checked) !== sharePointRelPath(current)) {
+              || !graphFacet(checked.file) || sharePointRelPath(checked) !== sharePointRelPath(current)) {
               throw new Error('SharePoint item changed during synchronization')
             }
             grantEpoch = epoch
