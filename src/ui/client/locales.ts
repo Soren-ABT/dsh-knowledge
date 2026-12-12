@@ -74,6 +74,7 @@ export type KnowledgeKey =
   | 'noSupportedFiles'
   | 'skippedFiles'
   | 'bulkReindexSkipped'
+  | 'bulkReindexRequiresSync'
   | 'bulkReindexNone'
   | 'dragToUpload'
   | 'pdfTooLarge'
@@ -561,6 +562,7 @@ export const zh: Record<KnowledgeKey, string> = {
   fileTooLarge: '「{name}」超过浏览器上传上限 90 MiB，已跳过。可通过服务器路径导入。',
   noSupportedFiles: '所选内容中没有支持的文件（隐藏文件与不支持的格式已跳过）',
   skippedFiles: '已跳过 {count} 个不支持的文件',
+  bulkReindexRequiresSync: '跳过 {count} 项（需要同步权限）',
   bulkReindexSkipped: '跳过处理中 {count}',
   bulkReindexNone: '所选文档都还在处理中，稍后再试',
   dragToUpload: '松开上传文件',
@@ -1055,6 +1057,7 @@ export const en: Record<KnowledgeKey, string> = {
   fileTooLarge: 'Skipped "{name}" because it exceeds the 90 MiB browser limit. Use a server path for larger files.',
   noSupportedFiles: 'No supported files in the selection (hidden files and unsupported formats are skipped)',
   skippedFiles: 'Skipped {count} unsupported files',
+  bulkReindexRequiresSync: 'skipped {count} requiring sync permission',
   bulkReindexSkipped: 'skipped {count} in progress',
   bulkReindexNone: 'All selected documents are still processing — try again later',
   dragToUpload: 'Drop to upload',

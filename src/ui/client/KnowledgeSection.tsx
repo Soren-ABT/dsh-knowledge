@@ -1284,6 +1284,7 @@ function KnowledgeWorkspace(props: {
   }, [t])
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
+    if (pausedRef.current) return
     if (doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true) && mode === undefined) {
       await run(() => requestDirectoryRescan(doc))
       return
@@ -1315,6 +1316,7 @@ function KnowledgeWorkspace(props: {
   }, [api, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
+    if (pausedRef.current) return
     await run(async () => {
       const result = await api.refreshUrlDocument(doc.id)
       notify('success', result.changed
@@ -1364,34 +1366,32 @@ function KnowledgeWorkspace(props: {
   }, [allChecked, renderedDocuments])
 
   const bulkReindex = useCallback(async (): Promise<void> => {
-    // Skip rows still processing up front (Cherry's bulk gate: only
-    // completed/failed items are reindexable) so the batch is never rejected.
-    const reindexable = checkedDocs.filter(doc => doc.status !== 'processing' && canReindexSource(doc))
-    const skipped = checkedDocs.length - reindexable.length
+    if (pausedRef.current) return
+    const available = checkedDocs.filter(doc => doc.status !== 'processing' && !optimisticProcessing.has(doc.id))
+    const reindexable = available.filter(canReindexSource)
+    const denied = available.length - reindexable.length
+    const skipped = (additional = 0): string => {
+      const processing = checkedDocs.length - available.length + additional
+      return [
+        processing ? t('bulkReindexSkipped').replace('{count}', String(processing)) : '',
+        denied ? t('bulkReindexRequiresSync').replace('{count}', String(denied)) : '',
+      ].filter(Boolean).join(' · ')
+    }
     if (reindexable.length === 0) {
-      notify('warning', skipped ? `${t('bulkReindexSkipped')} ${skipped}` : t('bulkReindexNone'))
+      notify('warning', skipped() || t('bulkReindexNone'))
       return
     }
-    const bound = reindexable.filter(doc => doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true))
-    const queuedIds = new Set(bound.map(doc => doc.id))
-    const ordinary = reindexable.filter(doc => !queuedIds.has(doc.id))
-    const optimisticIds = ordinary.flatMap(doc => collectSubtreeIds(doc.id))
+    // Bulk Reindex must apply new settings even to unchanged files in
+    // bound folders. The standalone Rescan action only imports changes.
+    const ids = reindexable.map(doc => doc.id)
+    const optimisticIds = ids.flatMap(id => collectSubtreeIds(id))
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     setPollKick(kick => kick + 1)
     await run(async () => {
-      for (const doc of bound) {
-        try { await requestDirectoryRescan(doc) }
-        catch (error) { notify('error', `${doc.title} · ${error instanceof Error ? error.message : String(error)}`) }
-      }
-      if (ordinary.length === 0) {
-        if (skipped > 0) notify('info', `${t('bulkReindexSkipped')} ${skipped}`)
-        setCheckedDocIds(new Set())
-        return
-      }
-      const result = await api.reindexDocuments(ordinary.map(doc => doc.id))
-      const totalSkipped = skipped + (result.skipped ?? 0)
+      const result = await api.reindexDocuments(ids)
       const failed = result.failed ?? 0
-      const summary = `${t('reindexDone')} ${result.reindexed}${totalSkipped > 0 ? ` · ${t('bulkReindexSkipped')} ${totalSkipped}` : ''}${failed > 0 ? ` · ${t('syncFailed')} ${failed}` : ''}`
+      const summary = [`${t('reindexDone')} ${result.reindexed}`, skipped(result.skipped),
+        failed ? `${t('syncFailed')} ${failed}` : ''].filter(Boolean).join(' · ')
       // A batch with failures must not report plain success (issue #20).
       if (failed > 0) {
         const first = result.items.find(item => item.action === 'failed' && item.error !== undefined)
@@ -1407,7 +1407,7 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, requestDirectoryRescan, canReindexSource])
+  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, optimisticProcessing, canReindexSource])
 
   const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
     await run(async () => {
@@ -1706,7 +1706,7 @@ function KnowledgeWorkspace(props: {
       const bound = doc.sourcePath !== undefined || doc.sourceBound === true
       return entries.filter(entry => {
         if (entry.key === 'open') return true
-        if (entry.key === 'reindex' && bound) return canSync
+        if (entry.key === 'reindex') return !processingPaused && (bound ? canSync : canManage)
         return canManage
       })
     }
@@ -1726,6 +1726,7 @@ function KnowledgeWorkspace(props: {
     ]
     return entries.filter(entry => {
       if (entry.key === 'preview' || entry.key === 'chunks') return true
+      if (processingPaused && ['reindex', 'reparse', 'rechunk', 'refresh-url'].includes(entry.key)) return false
       if (entry.key === 'reindex' || entry.key === 'reparse') return canManage && canReindexSource(doc)
       return canManage
     })
@@ -1970,7 +1971,7 @@ function KnowledgeWorkspace(props: {
                       <span style={style.baseSourceGlyph}>{baseSourceGlyph(source.kind)}</span>
                       <span style={style.baseSourceText} title={source.text}>{source.text}</span>
                       {source.kind === 'directory' && (
-                        <DirectorySyncControls canBind={canManage} canSync={canSync} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
+                        <DirectorySyncControls canBind={canManage} canSync={canSync && !processingPaused} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
                           onBind={() => promptForSourcePath(source)} onInterval={minutes => setSyncInterval(source.sourceId, minutes)} />
                       )}
                       {canManage && source.kind !== 'directory' && source.sourcePath !== undefined && (
@@ -2067,7 +2068,7 @@ function KnowledgeWorkspace(props: {
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <span style={{ fontSize: 13, fontWeight: 600 }}>{t('selected')} {checkedDocs.length}</span>
                         <span style={style.actionsRow}>
-                          <button style={style.button} disabled={busy} onClick={() => void bulkReindex()}>
+                          <button style={style.button} disabled={busy || processingPaused} onClick={() => void bulkReindex()}>
                             <IconRefresh size={13} />{t('bulkReindex')}
                           </button>
                           <button

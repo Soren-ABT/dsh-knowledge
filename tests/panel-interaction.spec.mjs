@@ -20,7 +20,9 @@ beforeAll(async () => {
         import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         const store = createKnowledgePanelStore()
-        const t = key => key === 'conflictDialogMessage' ? 'conflict count {count}' : key
+        const t = key => key === 'conflictDialogMessage' ? 'conflict count {count}'
+          : key === 'bulkReindexSkipped' ? 'skipped {count} in progress'
+          : key === 'bulkReindexRequiresSync' ? 'skipped {count} requiring sync permission' : key
         const api = {
           listBases: async () => [{id: 'b', name: 'Handbook', documentCount: 0, charCount: 0}],
           getConfig: async () => ({}), listGroups: async () => [],
@@ -207,6 +209,7 @@ describe('bound directory rescan (#84)', () => {
     Object.assign(page.window.panelApi, {
       authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, user: { id: 'admin', permissions: ['read','settings'] } }),
       listDocuments: async () => [
+        { ...row, id: 'busy', title: 'Busy', sourceType: 'file', status: 'processing' },
         { ...row, id: 'path', title: 'Bound', sourceType: 'file', sourceBound: true, processing: { provider: 'builtin', warnings: [] } },
         { ...row, id: 'dir', title: 'Folder', sourceType: 'directory', sourcePath: '/dir' },
         { ...row, id: 'note', title: 'Note', sourceType: 'text' },
@@ -228,7 +231,9 @@ describe('bound directory rescan (#84)', () => {
     bulk().click()
     await vi.waitFor(() => expect(rebuild).toHaveBeenCalledWith(['note']))
     expect(scan).not.toHaveBeenCalled()
-    await vi.waitFor(() => expect(doc.body.textContent).toContain('bulkReindexSkipped 2'))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('skipped 2 requiring sync permission'))
+    expect(doc.body.textContent).toContain('skipped 1 in progress')
+    expect(doc.body.textContent).not.toContain('{count}')
   })
 
   it('warns when a document repair publishes keyword-only results', async () => {
@@ -358,7 +363,7 @@ describe('bound directory rescan (#84)', () => {
     }
   })
 
-  it('sends a selected directory once and keeps ordinary files on the batch path', async () => {
+  it('rebuilds selected directory roots and ordinary files once through the batch path', async () => {
     const totals = {documentCount: 3, storedDocCount: 2, charCount: 48, tokenCount: 12, chunkCount: 2}
     const common = {baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, ...totals}
     const docs = [
@@ -385,8 +390,8 @@ describe('bound directory rescan (#84)', () => {
     const bulk = () => Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'bulkReindex')
     await vi.waitFor(() => expect(bulk()?.disabled).toBe(false))
     bulk().click()
-    await vi.waitFor(() => expect(batches).toEqual([['other']]))
-    expect(starts).toEqual(['root'])
+    await vi.waitFor(() => expect(batches).toEqual([['root', 'other']]))
+    expect(starts).toEqual([])
   })
 })
 
@@ -414,6 +419,39 @@ function escape(options = {}) {
 }
 
 describe('desktop knowledge panel (#83)', () => {
+  it('keeps inspection and deletion available while pausing row and bulk processing', async () => {
+    const processing = { paused: true }
+    const snapshot = { processing, scanning: { total: 0 }, import: null, reindex: null, active: [],
+      embedding: { documents: 1, chunks: 2, vectors: 0, embedded: false, chunkless: 0, repairable: 0 } }
+    page.window.fetch = async url => ({ ok: true, status: 200,
+      json: async () => ({ ok: true, value: url.includes('/pipeline') ? snapshot : processing }) })
+    const row = {baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, chunkCount: 1}
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [
+        {...row, id: 'd', title: 'Bound', sourceType: 'directory', sourceBound: true},
+        {...row, id: 'f', title: 'Page', sourceType: 'url', processing: { provider: 'builtin', warnings: [] }},
+      ],
+      stats: async () => ({}), getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'), {timeout: 3200})
+    doc.querySelector('[aria-label="selectAll"]').click()
+    const button = label => [...doc.querySelectorAll('button')].find(el => el.textContent === label)
+    await vi.waitFor(() => expect(button('bulkReindex')?.disabled).toBe(true))
+    expect(button('bulkDelete').disabled).toBe(false)
+    for (const [name, read] of [['Page', 'viewSource'], ['Bound', 'openFolder']]) {
+      doc.querySelector('[aria-label="' + name + '"]').closest('.kb-row')
+        .dispatchEvent(new page.window.MouseEvent('contextmenu', {bubbles: true}))
+      const labels = () => [...doc.querySelectorAll('button.kb-menuitem')].map(el => el.textContent)
+      await vi.waitFor(() => expect(labels()).toContain(read))
+      expect(labels()).toContain('delete')
+      for (const key of ['reindexButton', 'reparseDocument', 'rechunkDocument', 'directoryRescan', 'refreshUrl']) {
+        expect(labels()).not.toContain(key)
+      }
+      doc.dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    }
+  })
+
   it('blocks the picker and first drop when the empty library reports a pause', async () => {
     const createBase = vi.fn()
     page.window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: { paused: true } }) })
