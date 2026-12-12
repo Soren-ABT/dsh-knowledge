@@ -782,6 +782,32 @@ describe('SharePoint Graph vocabulary', () => {
     expect((await first).created).toBe(1)
   })
 
+  it('refuses duplicate MinerU submissions for a Graph item replayed under a new placeholder', async () => {
+    const pdf = { id: 'item1', name: 'policy.pdf', file: {} }
+    const { server } = startFakeGraph((_url, res) => {
+      res.end(JSON.stringify({ value: [pdf, pdf],
+        deltaLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=sync` }))
+      return true
+    }, new Set(), new Map([[pdf.id, pdf.name]]))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockRejectedValue(Object.assign(new Error('lost reply'), { code: 'submission_unknown' }))
+    try {
+      const { id } = await service.createBase({ name: 'PDF replay', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+      const report = await service.syncSharePointBase(id)
+      expect(report).toMatchObject({ failed: 1, deltaCommitted: false })
+      expect(report.items).toHaveLength(2)
+      expect(remote).toHaveBeenCalledTimes(1)
+    } finally { remote.mockRestore() }
+  })
+
   it('keeps completed item reports when a later folder event restarts a delta', async () => {
     let stage = 0
     const { server } = startFakeGraph((url, res) => {
