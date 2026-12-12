@@ -5976,7 +5976,6 @@ export class KnowledgeService extends Service {
       })
       return
     }
-    const scannedEpoch = this.processingGate.signal
     let entries
     try {
       entries = await this.sourceEntries(directory.baseId, diskPath, undefined, directory.directoryIdentity)
@@ -6018,7 +6017,7 @@ export class KnowledgeService extends Service {
         // adopt an empty replacement or remove anything until verified.
         if (!directory.directoryIdentity) throw new Error('Verify the source directory and rebind its path before removing missing items.')
         await this.deleteTrackedSyncSubtree(child, rootPath, items, { path: candidate, kind: expectedKind,
-          epoch: scannedEpoch, identity: directory.directoryIdentity })
+          identity: directory.directoryIdentity })
         removed.add(child.id)
       } catch (error) {
         items.push({
@@ -6399,7 +6398,7 @@ export class KnowledgeService extends Service {
 
   private async deleteTrackedSyncSubtree(
     document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[],
-    missing?: { path: string; kind: 'directory' | 'file'; epoch: AbortSignal; identity: string },
+    missing?: { path: string; kind: 'directory' | 'file'; identity: string },
   ): Promise<void> {
     const store = this.requireStore(), base = document.baseId, signal = this.shutdown.signal
     const children = (id: string) => store.childDocumentIds?.(base, id)
@@ -6424,16 +6423,20 @@ export class KnowledgeService extends Service {
         else moved.push(child)
       }
     }
-    let examined = missing?.epoch
+    // The listing may be stale even without a pause. Probe just the candidate
+    // under the publication lock, verifying the mount around every probe.
     const renew = async () => {
-      const epoch = this.processingGate.signal
       if (!missing) return
-      await sourceDirectoryIdentity(dirname(missing.path), missing.identity)
-      if (examined === epoch) return
-      const entries = await this.sourceEntries(base, dirname(missing.path), signal, missing.identity)
-      const entry = entries.find(e => this.sourcePathKey(e.name) === this.sourcePathKey(basename(missing.path)))
-      if (missing.kind === 'file' ? entry?.isFile() : entry?.isDirectory()) throw new ConflictError('The source reappeared during the rescan')
-      examined = epoch
+      const parent = dirname(missing.path)
+      await sourceDirectoryIdentity(parent, missing.identity)
+      const entry = await lstat(missing.path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      await sourceDirectoryIdentity(parent, missing.identity)
+      if (entry && !(missing.kind === 'file' ? entry.isDirectory() : entry.isFile())) {
+        throw new ConflictError('The source reappeared or changed during the rescan')
+      }
     }
     const validate = (node: DocumentHeader) => {
       this.processingGate.assertJobActive()
@@ -6444,13 +6447,15 @@ export class KnowledgeService extends Service {
     }
     // Keep manual children. Commit one move or removal per admission, and
     // refuse to erase a directory if a new child appeared after enumeration.
-    for (const child of moved) await this.withProcessingPublication(base, signal, renew, async () => {
+    for (const child of moved) await this.withProcessingPublication(base, signal, () => undefined, async () => {
+      await renew()
       validate(child)
       const current = store.getDocument(child.id)!
       await store.putDocument({ ...current, parentDirectoryId: root.parentDirectoryId,
         updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
     })
-    for (const node of [...tracked.values()].reverse()) await this.withProcessingPublication(base, signal, renew, async () => {
+    for (const node of [...tracked.values()].reverse()) await this.withProcessingPublication(base, signal, () => undefined, async () => {
+      await renew()
       validate(node)
       if (node.sourceType === 'directory' && children(node.id).length) throw new ConflictError('Directory gained children during rescan')
       await this.deleteDocumentRecursive(node.id, new Map())

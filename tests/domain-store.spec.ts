@@ -1646,6 +1646,35 @@ describe('local-path import source tracking', () => {
     }
   })
 
+  it('retains a tracked file restored after enumeration without pausing', async () => {
+    const dir = await tempDir()
+    try {
+      vi.stubEnv('DSH_HOME', dir)
+      const source = join(dir, 'tracked')
+      const path = join(source, 'alpha.txt')
+      await mkdir(source)
+      await writeFile(path, 'original')
+      const service = await mount(dir)
+      try {
+        const base = await service.createBase({ name: 'restore' })
+        await service.importFromPath(base.id, source)
+        const store = storeOf(service)
+        const doc = store.listDocuments(base.id).find(d => d.sourceType === 'file')!
+        await rm(path)
+        const internal = service as unknown as { sourceEntries(id: string, path: string): Promise<unknown> }
+        const list = internal.sourceEntries.bind(internal)
+        vi.spyOn(internal, 'sourceEntries').mockImplementationOnce(async (...args) => {
+          const result = await list(...args)
+          await writeFile(path, 'restored')
+          return result
+        })
+        const sync = await service.importFromPath(base.id, source)
+        expect(sync.sync?.failed).toBe(1)
+        expect(store.getDocument(doc.id)?.rawText).toContain('original')
+      } finally { await closeStore(service) }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('reuses one canonical directory source, reports a truthful diff, and refreshes live leaf paths', async () => {
     const dir = await tempDir()
     try {
