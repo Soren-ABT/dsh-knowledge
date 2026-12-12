@@ -59,3 +59,11 @@ On a scan, an outline can cover a whole detected block. A box indicates where th
 For all controls and import formats see the [usage reference](USAGE.md). Administrators can use the [IT runbook](it-runbook.md) to investigate permissions, provider health, and indexing.
 
 If a citation says **Saved passages**, you are seeing text recovered from an older index. Its numbers refer to that passage view. An original file or a verified parsed copy is needed to restore precise document positions.
+
+## Asking for a deeper search
+
+Ask the assistant for a deep search when you want a comparison across sources.
+It tries alternate phrasings, then searches within up to two promising documents.
+A passage that ranks well in several searches rises in the combined results.
+The assistant gets at most four passages per document, so a deep search can
+still miss details. Try a specific name or a quoted phrase for a second look.

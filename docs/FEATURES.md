@@ -1264,8 +1264,8 @@ renders the document from `rawText`, not from the raw file.
 
 `knowledge_search` returns a `citations` array, index-aligned with the returned
 hits, so the model can quote each block verbatim. The system prompt asks for a
-source link after every factual sentence or bullet and forbids one citation for
-a whole list.
+source link after each quote. When several bullets draw on the same passage,
+cite it once at the section heading or end. Add separate links when evidence changes.
 
 The browser never relies on the model to produce both links. CSS styles chunk
 links as small citation chips and chunkless raw links as blue original chips.
@@ -1945,19 +1945,19 @@ tools in AD mode. A `tools/pre-execute` hook asks for user approval before
 `knowledge_delete_base` and `knowledge_delete_document`.
 
 The `knowledge:usage` system prompt section is described in section 4.11.
-`knowledge_search`'s own description carries the base catalogue and the
-"search before answering" guidance.
+`knowledge_search` describes when to search. The optional usage prompt lists
+selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 ### 8.2 Tool table
 
 | Tool | Parameters | Returns | Constraints |
 |---|---|---|---|
-| `knowledge_search` | `query?`, `userMessage?`, `keywords[]`, `baseId?`, `baseIds[]`, `topK?`, `mode?`, `docIds[]`, `excludeDocIds[]`, `titleIncludes?`, `titleExcludes[]`, `sourceTypes[]`, `updatedAfter?`, `updatedBefore?`, `extraQueries[]` | `SearchResult` fields plus `citations[]`, hits filtered by the agent's omitted set | Requires `query` or `userMessage` (trimmed, 1 to 2,000 chars). `baseId` and `baseIds` are mutually exclusive. At most 3 extra variants. Base scope is the enabled scope. Omitted chunks are removed from hits. |
-| `knowledge_list_bases` | `baseId?` | `{bases[]}` or `{baseId, totalItems, nodes[]}` outline | With no id, lists enabled, service-visible bases with counts. With an id, returns a pre-order outline of that base. |
+| `knowledge_search` | `depth?`, `query?`, `userMessage?`, `keywords[]`, `baseId?`, `baseIds[]`, `topK?`, `mode?`, `docIds[]`, `excludeDocIds[]`, `titleIncludes?`, `titleExcludes[]`, `sourceTypes[]`, `updatedAfter?`, `updatedBefore?`, `extraQueries[]` | `SearchResult` fields plus `citations[]` and, for `depth: deep`, `research` with queries, round count and notes | Requires `query` or `userMessage` (trimmed, 1 to 2,000 chars). `baseId` and `baseIds` are mutually exclusive. At most 3 extra variants. Base scope is the enabled scope. Omitted chunks are excluded from hits and their surrounding evidence. |
+| `knowledge_list_bases` | `baseId?`, `offset?`, `limit?` | `{bases[], totalItems, nextOffset?}` or `{baseId, totalItems, nodes[], nextOffset?}` outline | With no id, lists enabled, service-visible bases with counts. With an id, returns a pre-order outline of that base. |
 | `knowledge_create_base` | `name`, `description?` | `{id, name}` | Creates an unowned base. Blocked in AD mode. |
 | `knowledge_delete_base` | `baseId` | `{deleted: true}` | Base must be enabled and service-visible. Approval prompt. Blocked in AD. |
 | `knowledge_add_document` | `baseId`, `title`, `content` | `{id, title, chunkCount}` | Text import; content-hash duplicate error. Blocked in AD. |
-| `knowledge_list_documents` | `baseId` | `{documents[]}` with id, title, chunkCount, charCount, sourceType, sourcePath | Includes `sourcePath` for any document that has one. Blocked in AD. |
+| `knowledge_list_documents` | `baseId`, `offset?`, `limit?` | `{documents[], totalItems, nextOffset?}` with id, title, chunkCount, charCount, sourceType and optional sourcePath | Available in AD for service-visible bases. AD omits `sourcePath`. |
 | `knowledge_delete_document` | `baseId`, `documentId`, `recursive?` | `{deleted: true}` | `documentId` must belong to `baseId`. Non-empty directory requires `recursive`. Approval prompt. Blocked in AD. |
 | `knowledge_import_url` | `baseId`, `url`, `title?` | `{id, title, chunkCount}` | Honors the tool execution signal. Blocked in AD. |
 | `knowledge_refresh_url` | `documentId` | `{changed, title, chunkCount}` | URL document only. Blocked in AD. |
@@ -1979,18 +1979,23 @@ The `knowledge:usage` system prompt section is described in section 4.11.
 - The enabled scope is resolved with `resolveInvocationScope(args.baseIds)`.
   An absent scope means all; a stale or empty selection can mean none.
 - A `baseId` outside the enabled scope is an error.
-- The tool then calls `knowledge.search`, which uses the service principal, so
+- The tool then calls `knowledge.search` or `knowledge.deepResearch`, which uses the service principal, so
   AD SMB and non-shared Graph bases are unavailable even if named.
+- Light search is the default. Deep research follows up inside up to two
+  documents, then combines ranks across rounds. Each round can use its own
+  reranker. The final scores use reciprocal rank fusion (`scoreKind: rrf`,
+  `reranked: false`). Elapsed time covers all rounds.
 - `citations[]` is built only for the visible hits after omission filtering.
 
 `knowledge_list_bases`:
 
-- The catalogue description is computed once at registration from
-  `knowledge.listBases()`. Adding, renaming, or deleting a base later does not
-  refresh the description.
+- The catalogue and document list reflect the current scope on each call.
+  Both accept a zero-based `offset` and a `limit` of 1–100 (default 40).
+  Pages may end early at about 12,000 serialized characters. Pass `nextOffset`
+  as the next offset until it is absent.
 - The returned list is computed per call from `enabledBases()` filtered by
   `baseVisibleToService`.
-- The outline contains depth, docId, title, type, and status for every node.
+- The outline contains depth, docId, title, type, and status for each node on that page.
 
 `knowledge_get_document`:
 

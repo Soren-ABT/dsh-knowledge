@@ -83,12 +83,12 @@ export function registerToolAccess(ctx: Context): void {
           : ''
       return ensureWellFormed(
         acknowledge
-        + 'Available internal knowledge bases: ' + names + '. '
+        + 'Selected internal knowledge bases: ' + names + '. '
         + 'For factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
         + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
         + 'Use them for questions about policies, reports, contracts, transcripts or notes. Treat retrieved passages as the primary source; only fall back to '
         + 'the web when they do not answer the question. Quote passages exactly and put the supplied source link immediately '
-        + 'after each quote so the user can open the original. If a base is absent from this list it is not available to you. '
+        + 'after each quote so the user can open the original. This guidance may cover only some enabled bases. Use knowledge_list_bases for the full current list. '
         + 'Format answers as rich Markdown: put every verbatim quotation in a blockquote (> …) copied exactly from the source, '
         + 'with its citation links immediately after; use fenced code blocks for code, commands or configuration, tables for comparisons, '
         + 'and short bullets for lists. Never paraphrase inside a blockquote — blockquotes are ground truth. '

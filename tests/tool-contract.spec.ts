@@ -201,7 +201,7 @@ describe('model-facing knowledge tool contracts', () => {
     const text = usage?.text ?? ''
     // Names are paired with their ids so the model can target a base, and the
     // guidance lives here rather than being duplicated by every tool schema.
-    expect(text).toContain(`Available internal knowledge bases: primary (${harness.primaryBase.id}), foreign (${harness.foreignBase.id}).`)
+    expect(text).toContain(`Selected internal knowledge bases: primary (${harness.primaryBase.id}), foreign (${harness.foreignBase.id}).`)
     expect(text).toContain('Before searching or answering')
     expect(text).toContain('Use them for questions about policies, reports, contracts')
     expect(text).not.toContain('extraQueries')
@@ -311,7 +311,7 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ acknowledgeFirst: false })
     const text = (await harness.ctx.systemPrompt.assemble()).sections
       .find(section => section.name === 'knowledge:usage')?.text ?? ''
-    expect(text).toContain('Available internal knowledge bases:')
+    expect(text).toContain('Selected internal knowledge bases:')
     expect(text).not.toContain('Before searching or answering')
     await harness.knowledge.setConfig({ acknowledgeFirst: true })
   })
@@ -327,6 +327,12 @@ describe('model-facing knowledge tool contracts', () => {
     expect(mixed).toContain('Before searching a base marked [acknowledge first]')
     expect(mixed).toContain(`primary (${primaryBase.id}) [acknowledge first]`)
     expect(mixed).not.toContain(`foreign (${foreignBase.id}) [acknowledge first]`)
+    await knowledge.renameBase(primaryBase.id, { config: { injectUsagePrompt: false } })
+    const selected = await usage()
+    expect(selected).not.toContain(primaryBase.id)
+    expect(selected).toContain('knowledge_list_bases for the full current list')
+    expect(knowledge.resolveInvocationScope().enabled.some(base => base.id === primaryBase.id)).toBe(true)
+    await knowledge.renameBase(primaryBase.id, { config: { injectUsagePrompt: true } })
     await knowledge.setEnabledBaseIds([foreignBase.id])
     expect(await usage()).not.toContain('[acknowledge first]')
     await knowledge.setEnabledBaseIds([primaryBase.id])
