@@ -601,6 +601,9 @@ export class MultiLaneEmbedder {
   private searchPaused = false
   private searchHolders = 0
   private cpuReference?: number[]
+  private calibrationWorker?: IgpuEmbedder
+
+  get hasMainGpu(): boolean { return this.lanes.some(lane => lane.kind === 'main') }
   private lastDevice: string | undefined
   private totalTexts = 0
   private readonly completionWindow: Array<{ at: number; count: number }> = []
@@ -841,7 +844,7 @@ export class MultiLaneEmbedder {
           ...(lane.lastError !== undefined ? { lastError: lane.lastError } : {}),
         }
       }),
-      mainGpuAllowed: !(this.mainPaused || this.interactiveMainPaused || this.ocrPaused),
+      mainGpuAllowed: this.hasMainGpu && !(this.mainPaused || this.interactiveMainPaused || this.ocrPaused),
       ocrActive: this.ocrRunning,
       interactivePaused: this.cpuPaused,
       searchActive: this.searchPaused,
@@ -907,6 +910,7 @@ export class MultiLaneEmbedder {
   dispose(): Promise<void> {
     if (this.stopping) return this.stopping
     this.disposed = true
+    this.calibrationWorker?.interrupt('embedding pool disposed')
     const error = new Error('multi-lane embedder disposed')
     this.failQueued(error)
     for (const call of [...this.activeCalls]) this.fail(call, error)
@@ -926,6 +930,7 @@ export class MultiLaneEmbedder {
   private stopStartup(): void {
     if (!this.starting || this.initialized || this.interruptedStartup) return
     this.interruptedStartup = true
+    this.calibrationWorker?.interrupt('embedding startup interrupted')
     this.cpuReference = undefined
     this.mainGeneration++
     this.mainAdmission.invalidate()
@@ -1113,13 +1118,29 @@ export class MultiLaneEmbedder {
    * Compare every accelerator lane with a CPU reference on one fixed passage.
    * A lane that is not in the same vector space (cosine below 0.99) is shut
    * down so it can never poison an import; the result is cached for the life
-   * of the pool. With no CPU lane there is no trusted reference, so this skips
-   * rather than guessing.
+   * of the pool. A CUDA-only layout uses a transient reference worker that
+   * never receives document text or takes a place in the scheduler.
    */
   private async calibrate(): Promise<void> {
     const cpus = this.lanes.filter(lane => lane.kind === 'cpu' && lane.enabled && lane.qualified)
     if (cpus.length === 0) {
-      this.disableUnverifiedAlternates()
+      const needsReference = !this.lanes.some(lane => lane.kind === 'cpu')
+        && this.lanes.some(lane => lane.enabled && (lane.cuda || lane.modelDir !== this.options.modelDir))
+      if (needsReference) {
+        const worker = this.calibrationWorker = this.createWorker(cpuDescriptor(1), this.options.modelDir, false, false)
+        try {
+          const [vector] = await worker.embed([CALIBRATION_TEXT])
+          if (worker.status().lastDevice === 'CPU' && validVector(vector)) this.cpuReference = vector
+        } catch (error) {
+          this.options.logger?.warn?.(`knowledge: temporary CPU calibration failed: ${errorMessage(error)}`)
+        } finally {
+          await worker.dispose()
+          this.calibrationWorker = undefined
+        }
+      }
+      if (this.interruptedStartup || this.disposed) return
+      if (!this.cpuReference) this.disableUnverifiedAlternates()
+      else await Promise.all(this.lanes.filter(lane => lane.enabled && lane.qualified).map(lane => this.calibrateLane(lane)))
       return
     }
     let reference: number[] | undefined

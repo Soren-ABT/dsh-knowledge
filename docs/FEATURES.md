@@ -2502,7 +2502,9 @@ short text; an unavailable or failed lane is logged and disabled while the
 others continue. When a CPU lane is present, the GPU.0, GPU.1 and NPU lanes are
 then calibrated: one fixed passage is embedded by the CPU reference and by
 each accelerator, and cosine below 0.99 disables that lane. Calibration is
-cached for the pool lifetime and reported as `calibrated`/`cosine`. A lane that fails later is marked dead, its worker killed, and
+cached for the pool lifetime and reported as `calibrated`/`cosine`. For
+a CUDA layout without a CPU lane, a temporary CPU worker embeds only the
+fixed calibration passage and exits before the pool starts document work. A lane that fails later is marked dead, its worker killed, and
 its in-flight texts are requeued to another live lane once. If every lane is
 dead the embed call rejects. Disposal kills all children. The parent applies a
 300 s per-request timeout per lane.

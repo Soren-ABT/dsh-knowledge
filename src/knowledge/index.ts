@@ -987,7 +987,7 @@ export class KnowledgeService extends Service {
    * device mode is active.
    */
   setEmbeddingMainGpuAllowed(allowed: boolean): { allowed: boolean; supported: boolean } {
-    if (!(this.localEmbedder instanceof MultiLaneEmbedder)) return { allowed, supported: false }
+    if (!(this.localEmbedder instanceof MultiLaneEmbedder) || !this.localEmbedder.hasMainGpu) return { allowed: false, supported: false }
     this.mainGpuAllowed = allowed
     this.localEmbedder.setMainGpuAllowed(allowed)
     return { allowed, supported: true }

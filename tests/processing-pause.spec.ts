@@ -776,7 +776,8 @@ describe('processing pause (service)', () => {
       await expect(service.createBase({ name: 'invalid', config: { localEmbeddingLanes } })).rejects.toThrow('localEmbeddingLanes')
     }
     await expect(service.setConfig({ localEmbeddingMainGpu: false, localEmbeddingLanes: 'gpu.1' })).rejects.toThrow('main GPU')
-    expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'pool' })
+    expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'pool', mainGpuAllowed: false })
+    expect(service.setEmbeddingMainGpuAllowed(true)).toEqual({ supported: false, allowed: false })
     const binding = owner.runtimeFor(config)!
     expect(binding.unchanged()).toBe(true)
     await service.setConfig({ localEmbeddingCpuReserve: 3, localEmbeddingCpuInstances: 2, localEmbeddingMainGpuMinFreeMiB: 4000 })

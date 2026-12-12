@@ -649,6 +649,19 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes[1]?.blockedReason).toContain('reserve')
   })
 
+  it('calibrates a CUDA-only layout with a disposable reference worker', async () => {
+    const { pool } = await poolFor('main', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      freeMainGpuMemory: async () => 16000,
+    })
+    expect(await pool.embed(['text-1', 'text-2'])).toHaveLength(2)
+    expect(pool.status().lanes).toMatchObject([{ backend: 'cuda', calibrated: true, completed: 2 }])
+    expect(pool.hasMainGpu).toBe(true)
+    const cpu = (await poolFor('cpu:1')).pool
+    expect(cpu.status().mainGpuAllowed).toBe(false)
+    expect(cpu.hasMainGpu).toBe(false)
+  })
+
   it('rejects bulk work when the only lane is memory blocked and retries after a fresh admission', async () => {
     let free = 64
     const { pool } = await poolFor('main', { mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => free })
@@ -840,7 +853,7 @@ describe('MultiLaneEmbedder', () => {
   })
 
   it('keeps a manual main-GPU pause after interactive work resumes', async () => {
-    const { pool } = await poolFor('igpu,cpu:1')
+    const { pool } = await poolFor('main,igpu,cpu:1')
     pool.pauseMainGpu()
     expect(pool.status().mainGpuAllowed).toBe(false)
     pool.preemptForInteractive()
