@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
+import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -72,22 +73,26 @@ export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes
   return errors
 }
 
-function tagFromArgs(args, env) {
-  const inline = args.find(argument => argument.startsWith('--tag='))
-  if (inline !== undefined) return inline.slice('--tag='.length)
-  const index = args.indexOf('--tag')
-  if (index >= 0) return args[index + 1] ?? ''
-  return env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined
-}
-
-function optionFromArgs(args, name) {
-  const inline = args.find(argument => argument.startsWith(`${name}=`))
-  if (inline !== undefined) return inline.slice(name.length + 1)
-  const index = args.indexOf(name)
-  return index >= 0 ? (args[index + 1] ?? '') : undefined
+function releaseOptions(args, env) {
+  const { values } = parseArgs({ args, options: {
+    tag: { type: 'string', multiple: true },
+    'expected-version': { type: 'string', multiple: true },
+  } })
+  for (const [key, list] of Object.entries(values)) {
+    if (list.length !== 1 || !list[0].trim()) throw new Error(`Provide exactly one value for --${key}`)
+  }
+  return {
+    tag: values.tag?.[0] ?? (env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined),
+    expectedVersion: values['expected-version']?.[0],
+  }
 }
 
 function selfTest() {
+  assert.deepEqual(releaseOptions(['--tag=v1.2.3', '--expected-version', '1.2.3'], {}), { tag: 'v1.2.3', expectedVersion: '1.2.3' })
+  assert.equal(releaseOptions([], { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1' }).tag, 'v1')
+  for (const args of [['--self-test'], ['--other'], ['--tag'], ['--tag='], ['--tag=a', '--tag=b'], ['--self-test', '--expected-version', '0.0.0']]) {
+    assert.throws(() => releaseOptions(args, {}))
+  }
   const fixture = {
     pkg: { version: '1.2.3', packageManager: 'pnpm@11.7.0' },
     manifest: { version: '1.2.3' },
@@ -163,7 +168,8 @@ function selfTest() {
 }
 
 async function main() {
-  if (process.argv.includes('--self-test')) {
+  const args = process.argv.slice(2)
+  if (args.length === 1 && args[0] === '--self-test') {
     selfTest()
     return
   }
@@ -181,9 +187,7 @@ async function main() {
     throw error
   }
 
-  const args = process.argv.slice(2)
-  const tag = tagFromArgs(args, process.env)
-  const expectedVersion = optionFromArgs(args, '--expected-version')
+  const { tag, expectedVersion } = releaseOptions(args, process.env)
   const readme = await readFile(join(ROOT, 'README.md'), 'utf8')
   const readmeEn = await readFile(join(ROOT, 'README.en.md'), 'utf8')
   let issueTemplate

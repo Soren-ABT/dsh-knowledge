@@ -21,6 +21,7 @@ function run(command, args) {
 
 try {
   const releaseArguments = process.argv.slice(2)
+  if (releaseArguments.includes('--self-test')) throw new Error('release:check accepts only --expected-version and --tag')
   run('node', ['scripts/check-guides.mjs'])
   run('node', ['scripts/verify-build-policy.mjs', '--self-test'])
   run('node', ['scripts/verify-build-policy.mjs'])
