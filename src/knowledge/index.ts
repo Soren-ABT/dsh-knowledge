@@ -2190,9 +2190,7 @@ export class KnowledgeService extends Service {
     try {
       controller.signal.throwIfAborted()
       await this.withProcessingPublication(baseId, controller.signal, () => undefined, () => {
-        if (candidate.sourceType === 'url' || this.uncheckedUpload(previous, candidate.sourcePath)) {
-          this.assertUniqueContent(baseId, next.contentHash!, id)
-        }
+        this.validateRebuiltContent(previous, next)
         return this.publishGeneration(store, next, publishedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() })
       })
     } catch (error) {
@@ -5921,8 +5919,7 @@ export class KnowledgeService extends Service {
       }
       await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
-        if ((this.uncheckedUpload(document, rebuilt.replacementPath ?? document.sourcePath) || rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined)
-          && !this.pathHasOwnAccess(document.baseId, rebuilt.replacementPath ?? document.sourcePath)) this.assertUniqueContent(document.baseId, contentHash, id)
+        this.validateRebuiltContent(document, next)
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate() } })
       }, grant?.current)
       candidateCommitted = true
@@ -9601,11 +9598,16 @@ export class KnowledgeService extends Service {
     return !!sourcePath && !!this.requireStore().getBase(baseId)?.config?.smb
   }
 
-  // A failed or interrupted file placeholder has never passed the text
-  // duplicate check. Restores persist the extracted text at insertion.
-  private uncheckedUpload(doc: KnowledgeDocument, sourcePath?: string): boolean {
-    return doc.sourceType === 'file' && !doc.sharePointItemId && doc.rawText === undefined
-      && doc.contentHash === undefined && doc.chunkCount === 0 && !this.pathHasOwnAccess(doc.baseId, sourcePath)
+  /** Both normal and recovered publication must validate a new source.
+   * A failed upload placeholder has never passed a duplicate check.
+   * Existing tracked files can converge when edited in place. */
+  private validateRebuiltContent(previous: KnowledgeDocument, next: KnowledgeDocument): void {
+    if (this.pathHasOwnAccess(next.baseId, next.sourcePath)) return
+    const unchecked = previous.sourceType === 'file' && !previous.sharePointItemId
+      && previous.rawText === undefined && previous.contentHash === undefined && previous.chunkCount === 0
+    if (unchecked || next.sourceType === 'url' || next.sourcePath !== previous.sourcePath) {
+      this.assertUniqueContent(next.baseId, next.contentHash!, next.id)
+    }
   }
 
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {

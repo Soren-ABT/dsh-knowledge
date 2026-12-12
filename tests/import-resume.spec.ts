@@ -781,6 +781,28 @@ describe('directory import resume', () => {
     expect(service.getDocument(id).rawText).toContain('version C')
   })
 
+  it('rejects a staged repoint to duplicate content after restart', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'duplicate repoint' })
+    const original = await writeSourceFile(join(home, 'change'), 'a.txt', 'first version')
+    const target = await writeSourceFile(join(home, 'change'), 'c.txt', 'duplicate version')
+    await first.service.importFileFromPath(base.id, original)
+    const id = first.service.listDocuments(base.id)[0]!.id
+    await first.service.addTextDocument({ baseId: base.id, title: 'b', content: 'duplicate version' })
+    const internal = first.service as unknown as { buildChunks(): Promise<unknown> }
+    vi.spyOn(internal, 'buildChunks').mockRejectedValueOnce(new MetadataWriteError(new Error('interrupted')))
+    await expect(first.service.setBaseSourcePath(base.id, id, target)).rejects.toThrow(/interrupted/)
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitForBootResumePass()
+    const store = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    expect(store.getDocument(id)).toMatchObject({ sourcePath: original, rawText: 'first version' })
+    expect(store.getDocument(id)?.incomplete).toBeFalsy()
+    expect(second.service.listChunks(id)[0]?.text).toContain('first version')
+    await expect(second.service.setBaseSourcePath(base.id, id, target)).rejects.toThrow(/duplicate document/)
+  })
+
   it.each([true, false])('recovers staged source identity, bytes and charge together after a failed publication (move %s)', async move => {
     const first = await mountService()
     await waitForBootResumePass()
