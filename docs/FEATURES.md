@@ -1297,8 +1297,10 @@ mode, and matches the cited chunk against recognized word boxes. Spaced scripts
 use the longest contiguous token run; text containing Han/Kana uses a
 character-level run over per-character boxes, merged per line. This
 is what lets a Chinese/Japanese scan match at all, because tesseract may emit one
-box per glyph and the whole CJK quote is a single token. Punctuation, case, and
-small recognition differences are tolerated. Matching line boxes are normalized
+box per glyph and the whole CJK quote is a single token. Approximate matching tolerates differences in case, punctuation and
+recognition. Explicit quotes preserve numeric signs and decimal separators.
+If recognition exceeds 6,000 words, the viewer suppresses OCR highlights
+because it cannot verify a unique match on only part of the page. Matching line boxes are normalized
 and drawn over the page image.
 
 Recognized pages are cached per document revision, page, and the selected

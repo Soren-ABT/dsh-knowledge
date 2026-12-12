@@ -89,6 +89,7 @@ export interface OcrPage {
   readonly width: number
   readonly height: number
   readonly words: readonly OcrWord[]
+  readonly truncated?: boolean
   /** Installed traineddata set actually passed to tesseract. `ocrPageWords`
    *  stamps the selection it used so callers can key a cache on what ran, not
    *  on what the quote requested (a host with only `eng` installed recognizes
@@ -118,6 +119,7 @@ export function parseOcrTsv(tsv: string, width: number, height: number): OcrPage
     const key = cells.slice(1, 5).join('\t')
     const lineId = identities.get(key) ?? identities.size
     identities.set(key, lineId)
+    if (words.length === MAX_WORDS) return { width, height, words, truncated: true }
     words.push({
       text,
       line: lineId,
@@ -126,7 +128,6 @@ export function parseOcrTsv(tsv: string, width: number, height: number): OcrPage
       w: Math.max(0, Math.min(1, w / width)),
       h: Math.max(0, Math.min(1, h / height)),
     })
-    if (words.length >= MAX_WORDS) break
   }
   return { width, height, words }
 }
@@ -231,6 +232,30 @@ function characterBoxes(page: OcrPage): TokenBox[] {
   return boxes
 }
 
+// Exact evidence keeps each number intact, including its sign, decimal
+// separators and percent suffix. Tesseract can give a sign its own box.
+function exactUnits(text: string, characters: boolean): string[] {
+  const normalized = text.normalize('NFKC').toLowerCase().replace(/−/gu, '-')
+  const units = normalized.match(/[+±-]?\p{Sc}?\p{N}+(?:[.,]\p{N}+)*%?|\p{L}+|[+±-]/gu) ?? []
+  return characters ? units.flatMap(unit => /^\p{L}/u.test(unit) ? [...unit] : [unit]) : units
+}
+
+function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
+  const result: TokenBox[] = []
+  for (const { text, line, x, y, w, h } of page.words) {
+    for (const token of exactUnits(text, characters)) {
+      const sign = result.at(-1)
+      if (sign && sign.line === line && /^[+±-]$/.test(sign.token) && /^\p{Sc}?\p{N}/u.test(token)) {
+        result.pop()
+        const left = Math.min(sign.rect.x, x), top = Math.min(sign.rect.y, y)
+        result.push({ token: sign.token + token, line, rect: { x: left, y: top,
+          w: Math.max(x + w, sign.rect.x + sign.rect.w) - left, h: Math.max(y + h, sign.rect.y + sign.rect.h) - top } })
+      } else result.push({ token, line, rect: { x, y, w, h } })
+    }
+  }
+  return result
+}
+
 /** A suffix automaton finds the longest contiguous run and ties in one
  * pass over the OCR tokens. Repeated rows must not default to row one. */
 function longestRun(wanted: readonly string[], boxes: readonly TokenBox[], select: (starts: number[], length: number) => number | undefined) {
@@ -330,9 +355,9 @@ function dedupeRects(rects: readonly CitationRect[]): CitationRect[] {
 }
 
 export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, evidence: CitationEvidence = {}, onAmbiguous?: () => void): CitationRect[] {
-  if (chunkText === undefined || chunkText.trim() === '') return []
+  if (page.truncated || chunkText === undefined || chunkText.trim() === '') return []
   const characterMode = characterMatching(chunkText)
-  const boxes = characterMode ? characterBoxes(page) : tokenBoxes(page)
+  const boxes = evidence.explicit ? exactBoxes(page, characterMode) : characterMode ? characterBoxes(page) : tokenBoxes(page)
   if (boxes.length === 0) return []
 
   const separator = characterMode ? '' : ' '
@@ -346,7 +371,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
       let at = 0
       starts = boxes.map(box => { const start = at; at += box.token.length + separator.length; return start })
       pageText = boxes.map(box => box.token).join(separator)
-      context = (characterMode ? normalizedCharacters(evidence.context ?? '') : tokenize(evidence.context ?? '')).join(separator)
+      context = (evidence.explicit ? exactUnits(evidence.context ?? '', characterMode) : characterMode ? normalizedCharacters(evidence.context ?? '') : tokenize(evidence.context ?? '')).join(separator)
     }
     const candidates = indices.map(index => {
       const last = index + length - 1
@@ -356,7 +381,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
     return pos === undefined ? undefined : indices[pos]
   }
   if (evidence.explicit) {
-    const wanted = characterMode ? normalizedCharacters(chunkText) : tokenize(chunkText)
+    const wanted = exactUnits(chunkText.replace(/([+±−-])\s+(?=\p{Sc}?\p{N})/gu, '$1'), characterMode)
     if (!wanted.length) return []
     const found = longestRun(wanted, boxes, select)
     if (found.length !== wanted.length) return []

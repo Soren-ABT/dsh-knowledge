@@ -144,6 +144,26 @@ exit 1
 })
 
 describe('citation OCR boxes', () => {
+  it.each(['Balance', '余额'])('keeps numeric meaning in explicit quotes for %s', label => {
+    const scan = (...values: string[]) => parseOcrTsv(['header', ...[label, ...values].map((text, i) => word(text, i*100, 30, 60, 18))].join('\n'), 700, 100)
+    const match = (amount: string, ...values: string[]) => matchOcrCitation(scan(...values), label + ' ' + amount, { explicit: true })
+    expect(match('−500', '500')).toEqual([])
+    expect(match('500', '−500')).toEqual([])
+    expect(match('500', '-', '500')).toEqual([])
+    expect(match('−500', '-', '500')).toHaveLength(1)
+    expect(match('-500', '−500')).toHaveLength(1)
+    expect(match('500', '500.01')).toEqual([])
+  })
+
+  it('declines highlights when the TSV word limit cuts off an additional occurrence', () => {
+    const row = word('Balance', 20, 40, 60, 20)
+    const tsv = ['header', row, ...Array(5999).fill(word('other', 90, 40, 50, 20))].join('\n')
+    expect(matchOcrCitation(parseOcrTsv(tsv, 200, 100), 'Balance', { explicit: true })).toHaveLength(1)
+    const cut = parseOcrTsv(tsv + '\n' + row, 200, 100)
+    expect(cut.truncated).toBe(true)
+    expect(matchOcrCitation(cut, 'Balance', { explicit: true })).toEqual([])
+  })
+
   it('locates repeated words from the source context or reports ambiguity', () => {
     const lines = ['Cedar', 'Balance is owed', 'Lilac', 'Balance is owed']
     const tsv = ['header', ...lines.flatMap((line, i) => line.split(' ').map((text, j) => word(text, 30 + 70*j, 100*i, 60, 20, i + 1)))].join('\n')

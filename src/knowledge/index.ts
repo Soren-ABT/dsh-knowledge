@@ -7929,7 +7929,7 @@ export class KnowledgeService extends Service {
           source = 'ocr'
           reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
         } else {
-          reason = ocr?.ambiguous ? 'The passage occurs more than once here. Its exact location could not be verified.' : this.processingGate.paused
+          reason = ocr?.truncated ? 'This page exceeds the OCR word limit. Verify the passage in the original.' : ocr?.ambiguous ? 'The passage occurs more than once here. Its exact location could not be verified.' : this.processingGate.paused
             ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
             : 'The cited passage could not be located on this page. Scroll the document or use the extracted text.'
         }
@@ -7963,7 +7963,7 @@ export class KnowledgeService extends Service {
     chunkText: string,
     signal?: AbortSignal,
     evidence: CitationEvidence = {},
-  ): Promise<{ boxes: readonly CitationRect[]; ambiguous?: boolean; width: number; height: number } | undefined> {
+  ): Promise<{ boxes: readonly CitationRect[]; ambiguous?: boolean; truncated?: boolean; width: number; height: number } | undefined> {
     // Key on the installed selection tesseract will actually run, not on the
     // requested script: a host with only `eng` recognizes both an English and
     // a CJK quote with `eng`, so those requests share one page result. When CJK
@@ -7977,7 +7977,7 @@ export class KnowledgeService extends Service {
     const locate = (words: OcrPage) => {
       let ambiguous = false
       const boxes = matchOcrCitation(words, chunkText, evidence, () => { ambiguous = true })
-      return { boxes, ambiguous, width: words.width, height: words.height }
+      return { boxes, ambiguous, truncated: words.truncated, width: words.width, height: words.height }
     }
     this.pruneCitationOcr()
     const cached = this.citationOcr.get(key)
