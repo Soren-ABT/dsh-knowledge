@@ -1758,6 +1758,7 @@ The initial route checks come from `requiredPermission` in `src/knowledge/http.t
 | POST `documents/:id/rescan` | `sync` + document access |
 | PUT `documents/:id/sync-settings` | `settings` + document access |
 | GET `auth/policy` | `policy` |
+| GET `operations/:operationId` | The signed-in account that initiated the operation, with matching grants. This includes `sync`-only callers. |
 | Everything else | `settings` |
 
 Consequences worth noting:
