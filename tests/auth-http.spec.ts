@@ -1510,6 +1510,28 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(invalid.status).toBe(400)
   }, 30_000)
 
+  it('rejects invalid upload conflict options before a replace default can apply', async () => {
+    const { service, root } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const { id: baseId } = await service.createBase({ name: 'replace', config: { conflictStrategy: 'replace' } })
+    const fileName = 'memo.txt'
+    const { id } = await service.addFileDocument({ baseId, fileName, contentBase64: Buffer.from('original').toString('base64') })
+    await service.waitForIdle()
+    const file = { fileName, contentBase64: Buffer.from('changed').toString('base64') }
+    for (const conflict of ['detect ', null, false]) {
+      for (const [route, body] of [
+        ['/import', { baseId, conflict, files: [file] }],
+        [`/bases/${baseId}/files-batch`, { conflict, files: [file] }],
+        [`/bases/${baseId}/documents`, { conflict, ...file }],
+      ] as const) {
+        const result = await call(root, 'POST', route, { cookie, body })
+        expect(result.status, JSON.stringify(result.body)).toBe(400)
+      }
+    }
+    expect(service.listDocuments(baseId).map(row => row.id)).toEqual([id])
+    expect(service.getDocument(id).rawText).toBe('original')
+  })
+
   it('runs detect and a same-size replacement at the existing quota ceiling', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')

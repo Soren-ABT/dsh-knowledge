@@ -1068,12 +1068,11 @@ async function route(
     if (bodyRequest.files.length === 0) {
       throw new InvalidRequestError('import requires at least one file')
     }
+    const conflict = readUploadConflict(bodyRequest.conflict)
     return service.addFilesToDefault({
-      files: readUploadItems(bodyRequest.files, bodyRequest.conflict, 'import'),
+      files: readUploadItems(bodyRequest.files, conflict, 'import'),
       ...(typeof bodyRequest.baseId === 'string' ? { baseId: bodyRequest.baseId } : {}),
-      ...(bodyRequest.conflict === 'keep' || bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
-        ? { conflict: bodyRequest.conflict }
-        : {}),
+      conflict,
       ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
     }, undefined, user)
   }
@@ -1219,9 +1218,7 @@ async function route(
         }
         // Capture after the check: closures below lose the narrowing.
         const rawFiles = bodyRequest.files
-        const conflict = bodyRequest.conflict === 'keep' || bodyRequest.conflict === 'rename' || bodyRequest.conflict === 'replace' || bodyRequest.conflict === 'detect'
-          ? bodyRequest.conflict
-          : undefined
+        const conflict = readUploadConflict(bodyRequest.conflict)
         const files = readUploadItems(rawFiles, conflict, 'files-batch')
         const request: AddFilesRequest = {
           baseId, files, conflict,
@@ -1344,15 +1341,13 @@ async function route(
           // the administrator, and another owner's base charges that owner.
           const quotaApplies = !user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)
           if (typeof request.contentBase64 === 'string') {
-            const conflict = body.conflict
+            const conflict = readUploadConflict(body.conflict)
             return service.addFileDocument({
               baseId,
               fileName: typeof body.fileName === 'string' ? body.fileName : 'document',
               ...(typeof body.mimeType === 'string' ? { mimeType: body.mimeType } : {}),
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
-              ...(conflict === 'keep' || conflict === 'replace' || conflict === 'rename' || conflict === 'detect'
-                ? { conflict: conflict as 'keep' | 'replace' | 'rename' | 'detect' }
-                : {}),
+              conflict,
               ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
               contentBase64: request.contentBase64,
             }, quotaApplies ? await service.beginStorageQuota(user.id) : undefined, user)
@@ -1745,7 +1740,12 @@ function readerConfig(config: KnowledgeConfig) {
   }
 }
 
-function readUploadItems(rawFiles: readonly unknown[], conflict: unknown, route: string): AddFilesItem[] {
+function readUploadConflict(value: unknown): AddFilesRequest['conflict'] {
+  if (value === undefined || value === 'keep' || value === 'rename' || value === 'replace' || value === 'detect') return value
+  throw new InvalidRequestError('conflict must be keep, rename, replace or detect')
+}
+
+function readUploadItems(rawFiles: readonly unknown[], conflict: AddFilesRequest['conflict'], route: string): AddFilesItem[] {
   return rawFiles.map((file, index) => {
     if (typeof file !== 'object' || file === null || typeof (file as AddFilesItem).fileName !== 'string') {
       throw new InvalidRequestError(`${route} entry ${index} requires a string fileName`)
