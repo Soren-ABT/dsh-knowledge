@@ -487,7 +487,7 @@ function checkLayout(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConf
     }
     enabled = true
   }
-  if (!enabled) throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
+  if (!enabled && config.localEmbeddingDevice === 'auto') throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
 }
 
 function hasEncoder(config: KnowledgeConfig): boolean {

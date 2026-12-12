@@ -792,6 +792,15 @@ describe('processing pause (service)', () => {
     expect(first.unchanged()).toBe(true)
   })
 
+  it.each(['cpu', 'igpu', 'npu'] as const)('allows a dormant main-only layout in single-device %s mode', async localEmbeddingDevice => {
+    const service = await mountService({ localEmbeddingDevice: 'auto', localEmbeddingLanes: 'main', localEmbeddingMainGpu: true })
+    await service.setConfig({ localEmbeddingDevice, localEmbeddingMainGpu: false })
+    expect(service.getConfig()).toMatchObject({ localEmbeddingDevice, localEmbeddingLanes: 'main', localEmbeddingMainGpu: false })
+    await expect(service.setConfig({ localEmbeddingDevice: 'auto' })).rejects.toThrow('main GPU')
+    expect(service.getConfig().localEmbeddingDevice).toBe(localEmbeddingDevice)
+    await service.setConfig({ localEmbeddingDevice: 'auto', localEmbeddingLanes: 'cpu:1' })
+  })
+
   it('binds accelerators to their model and worker settings and reopens the pool on a configuration change', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-binding-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

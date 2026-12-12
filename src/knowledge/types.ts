@@ -168,7 +168,7 @@ export interface BaseConfig {
   readonly rerankCandidates?: number
   readonly rerankBaseUrl?: string
   readonly rerankApiKey?: string
-  /** Total local rerank budget, including queue wait (10–300 seconds). */
+  /** Select a single embedding device or use `auto` for the configured lane layout. */
   readonly localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
   /** Lane topology for local OpenVINO embeddings: `auto`, comma-separated `igpu,npu,main,cpu`, optional `cpu:3`; empty disables the pool. */
   readonly localEmbeddingLanes?: string
@@ -184,6 +184,7 @@ export interface BaseConfig {
   readonly localEmbeddingMainGpuMinFreeMiB?: number
   readonly ovModelDir?: string
   readonly ovPython?: string
+  /** Local rerank budget including queue wait (10–300 seconds), before any cold-start allowance. */
   readonly localRerankTimeoutMs?: number
   readonly smartChunk?: boolean
   readonly chunkSeparator?: string
@@ -535,7 +536,7 @@ export interface KnowledgeConfig {
   readonly rerankCandidates?: number
   readonly rerankBaseUrl: string
   readonly rerankApiKey: string
-  /** Total local rerank budget, including queue wait (10–300 seconds). */
+  /** Select a single embedding device or use `auto` for the configured lane layout. */
   readonly localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
   /** Lane topology for local OpenVINO embeddings: `auto`, comma-separated `igpu,npu,main,cpu`, optional `cpu:3`; empty disables the pool. */
   readonly localEmbeddingLanes?: string
@@ -551,6 +552,7 @@ export interface KnowledgeConfig {
   readonly localEmbeddingMainGpuMinFreeMiB?: number
   readonly ovModelDir?: string
   readonly ovPython?: string
+  /** Local rerank budget including queue wait (10–300 seconds), before any cold-start allowance. */
   readonly localRerankTimeoutMs: number
   /** Heading-aware chunking (Cherry Studio's 智能分段); off = delimiter-only. */
   readonly smartChunk: boolean

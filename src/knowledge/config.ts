@@ -22,7 +22,7 @@ export interface Config {
   rerankCandidates?: number
   rerankBaseUrl: string
   rerankApiKey: string
-  /** Total local rerank budget, including queue wait (10–300 seconds). */
+  /** Select a single embedding device or use `auto` for the configured lane layout. */
   localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
   /** Lane topology for local OpenVINO embeddings: `auto`, comma-separated `igpu,npu,main,cpu`, optional `cpu:3`; empty disables the pool. */
   localEmbeddingLanes?: string
@@ -38,6 +38,7 @@ export interface Config {
   localEmbeddingMainGpuMinFreeMiB?: number
   ovModelDir?: string
   ovPython?: string
+  /** Local rerank budget including queue wait (10–300 seconds), before any cold-start allowance. */
   localRerankTimeoutMs: number
   smartChunk: boolean
   chunkSeparator: string
