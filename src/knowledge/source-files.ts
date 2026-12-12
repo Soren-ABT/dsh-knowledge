@@ -68,6 +68,38 @@ export async function sourceDirectoryIdentity(path: string, expected?: string): 
   return id
 }
 
+export class DirectoryChangedError extends Error {
+  readonly code = 'directory_changed'
+  constructor(cause: unknown) {
+    super('The source directory was replaced or unmounted. Restore the original mount before retrying.', { cause })
+  }
+}
+
+/** Once a mount changes, all sibling workers in this pass must stop using it,
+ * even if the original path comes back before the next file is claimed. */
+export class DirectoryBinding {
+  private failure?: DirectoryChangedError
+
+  constructor(private readonly path: string, private readonly identity: string, private readonly root?: DirectoryBinding) {}
+
+  get changed(): boolean { return !!this.failure || !!this.root?.changed }
+
+  async verify(): Promise<void> {
+    if (this.failure) throw this.failure
+    try {
+      await Promise.all([this.root?.verify(), sourceDirectoryIdentity(this.path, this.identity)])
+    } catch (error) {
+      this.failure = error instanceof DirectoryChangedError ? error : new DirectoryChangedError(error)
+      throw this.failure
+    }
+  }
+
+  async capture<T>(read: () => Promise<T>): Promise<T> {
+    await this.verify()
+    try { return await read() } finally { await this.verify() }
+  }
+}
+
 export async function sourceDirectory(path: string, expected?: string): Promise<Dirent[]> {
   if (process.platform !== 'linux') {
     if (!same(await realpath(path), path)) throw changed()

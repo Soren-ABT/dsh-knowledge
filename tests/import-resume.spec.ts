@@ -1244,6 +1244,35 @@ describe('directory import resume', () => {
     expect(await records().list()).toEqual([])
   })
 
+  it.each(['flat', 'tree'])('protects a running %s import when a mount is replaced during pause', async kind => {
+    const source = join(home, 'active-mount')
+    for (const name of ['a.md', 'b.md']) await writeSourceFile(source, name, 'original volume ' + name)
+    const { service } = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'active mount' })
+    const internals = service as unknown as { ingestPathFile(...args: unknown[]): Promise<unknown> }
+    const ingest = internals.ingestPathFile.bind(internals)
+    vi.spyOn(internals, 'ingestPathFile').mockImplementationOnce(async (...args) => {
+      const first = await ingest(...args)
+      await service.pauseAllProcessing()
+      await rename(source, source + '-original')
+      for (const name of ['a.md', 'b.md']) await writeSourceFile(source, name, 'replacement volume ' + name)
+      await service.resumeAllProcessing()
+      return first
+    })
+    const result = kind === 'tree' ? await service.importDirectoryTree(baseId, source) : await service.importDirectory({ baseId, path: source })
+    expect(result.jobId).toBeTruthy()
+    const jobId = result.jobId!
+    await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+    const files = service.listDocuments(baseId).filter(doc => doc.sourceType === 'file')
+    expect(files).toHaveLength(1)
+    expect(service.getDocument(files[0]!.id).rawText).toContain('original volume')
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, retainResumeRecord: true })
+    expect(await records().owned(jobId)).toMatchObject({ baseId, kind })
+    await service.cancelDirectoryImport(jobId)
+    expect(await records().owned(jobId)).toBeUndefined()
+  })
+
   it.each([true, false])('retains a flat job across a replaced mountpoint (empty: %s)', async empty => {
     const source = join(home, 'mountpoint')
     await writeSourceFile(source, 'a.md', 'original volume')

@@ -19,7 +19,7 @@ import { MaintenanceReceipts } from './maintenance-receipts.js'
 import { migrateModelFiles } from './model-migration.js'
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { sourceDirectory, sourceDirectoryIdentity, sourceFileStat, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
+import { DirectoryBinding, DirectoryChangedError, sourceDirectory, sourceDirectoryIdentity, sourceFileStat, readPathSnapshot, readPathDigest, sourceBufferBudget } from './source-files.js'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
@@ -597,6 +597,7 @@ export class KnowledgeService extends Service {
   private readonly deletingBases = new Set<string>()
   /** One durable intent file per in-flight directory import (flat or tree). */
   /** Keep live Kerberos credentials out of durable jobs and public progress. */
+  private readonly directoryBinding = new AsyncLocalStorage<DirectoryBinding>()
   private readonly sourceAdmin = new AsyncLocalStorage<SessionUser>()
   private readonly sourceActor = new AsyncLocalStorage<SessionUser>()
   private readonly delegatedEpochs = new Map<string, AbortController>()
@@ -4296,7 +4297,9 @@ export class KnowledgeService extends Service {
         ...(quota !== undefined ? { quota } : {}),
       })
     })
-    const done = this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, previous }).finally(() => { this.flatCompletions.delete(jobId) })
+    const done = this.directoryBinding.run(new DirectoryBinding(path, directoryIdentity),
+      () => this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, previous }))
+      .finally(() => { this.flatCompletions.delete(jobId) })
     this.flatCompletions.set(jobId, done)
     return { jobId, total: files.length, partial: limits.length > 0, done }
   }
@@ -4573,6 +4576,7 @@ export class KnowledgeService extends Service {
         if (doc.sourceType === 'file' && doc.sourcePath !== undefined) pathIds.set(this.sourcePathKey(doc.sourcePath), doc.id)
       }
       job.failed = 0
+      const binding = this.directoryBinding.getStore()
       const failedByIndex: Array<string | undefined> = new Array(files.length)
       let flushCursor = 0
       const flushErrors = (): void => {
@@ -4607,7 +4611,7 @@ export class KnowledgeService extends Service {
           // while the documents already in flight still finish atomically. A
           // job that exhausted its storage ceiling stops the same way; the
           // remaining files would only be parsed and rejected.
-          if (job.cancelled || job.quotaExhausted === true || this.expiredSourceActor()) return
+          if (job.cancelled || binding?.changed || job.quotaExhausted === true || this.expiredSourceActor()) return
           if (this.processingGate.paused && !await this.waitForJobResume(job)) return
           const claimed = claim()
           if (claimed === undefined) return
@@ -4715,6 +4719,15 @@ export class KnowledgeService extends Service {
       // Files cancelled before they were claimed stay holes; every claimed file
       // has settled, so this appends any failure still waiting on an earlier one.
       flushErrors()
+      if (binding?.changed) {
+        job.partial = true
+        job.retainResumeRecord = true
+        job.unprocessed = Math.max(0, files.length - cursor)
+        const error = 'The source directory changed. Restore the original mount before restarting or cancel the saved import.'
+        job.errors.push({ file: '.', error })
+        await this.markResumeFailure(jobId, error)
+        return
+      }
       if (job.quotaExhausted) {
         job.partial = true
         job.unprocessed = Math.max(0, files.length - cursor)
@@ -4899,8 +4912,10 @@ export class KnowledgeService extends Service {
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
-      if (sync.unprocessed !== undefined) {
-        const diagnostic = `Storage quota stopped this import. At least ${sync.unprocessed} files were not started. Free space or raise the limit before resuming.`
+      const changed = sync.items.some(item => item.error?.code === 'directory_changed')
+      if (changed || sync.unprocessed !== undefined) {
+        const diagnostic = changed ? 'Restore the original source mount before restarting or cancel this saved job.'
+          : `Storage quota stopped this import. At least ${sync.unprocessed} files were not started. Free space or raise the limit before resuming.`
         errors.push({ file: '.', error: diagnostic })
         if (!resume) {
           this.pruneJobs()
@@ -4908,7 +4923,7 @@ export class KnowledgeService extends Service {
             recursiveTree: true, ...treeJobCounts(sync), current: '', errors: [...errors],
             partial: true, retainResumeRecord: true })
         }
-        await this.markResumeFailure(jobId, new Error(diagnostic), 'quota')
+        await this.markResumeFailure(jobId, new Error(diagnostic), changed ? 'retry' : 'quota')
       } else if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
       } else {
@@ -5196,7 +5211,9 @@ export class KnowledgeService extends Service {
         owned?.release()
         owned = undefined
         if (actor) await this.checkImportPath(actor, baseId, path, attempt)
-        owned = await readPathSnapshot(path, attempt)
+        const binding = this.directoryBinding.getStore()
+        const read = async () => { owned = await readPathSnapshot(path, attempt); return owned }
+        owned = await (binding ? binding.capture(read) : read())
         await this.verifyImportDigest(baseId, path, owned.sourceHash, attempt, true)
         attempt.throwIfAborted()
         if (actor && signal) {
@@ -5213,7 +5230,9 @@ export class KnowledgeService extends Service {
     if (actor) signal = this.delegatedLifetime(baseId, signal)
     return this.processingGate.parse(baseId, signal, async attempt => {
       if (actor) await this.checkImportPath(actor, baseId, path, attempt)
-      const info = await readPathDigest(path, attempt)
+      const binding = this.directoryBinding.getStore()
+      const read = () => readPathDigest(path, attempt)
+      const info = await (binding ? binding.capture(read) : read())
       await this.verifyImportDigest(baseId, path, info.sourceHash, attempt)
       return info
     })
@@ -6726,7 +6745,7 @@ export class KnowledgeService extends Service {
   }
 
   private directoryItemError(error: unknown): { code: string; message: string } {
-    if (error instanceof DirectorySourceError || error instanceof DirectoryFileLimitError) {
+    if (error instanceof DirectoryChangedError || error instanceof DirectorySourceError || error instanceof DirectoryFileLimitError) {
       return { code: error.code, message: error.message }
     }
     return {
@@ -6769,6 +6788,7 @@ export class KnowledgeService extends Service {
   }
 
   private async syncDirectoryNode(args: {
+    rootBinding?: DirectoryBinding
     rootPath: string
     diskPath: string
     directory: KnowledgeDocument
@@ -6790,7 +6810,7 @@ export class KnowledgeService extends Service {
     const { rootPath, diskPath, directory, depth, childrenByParent, items, budget, importedBy, quota } = args
     await this.processingGate.nextItem(directory.baseId)
     this.assertSourceSession()
-    if (budget.capReached) return
+    if (args.rootBinding?.changed || budget.capReached) return
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
@@ -6804,8 +6824,11 @@ export class KnowledgeService extends Service {
       return
     }
     let entries
+    let binding: DirectoryBinding
     try {
-      entries = await this.sourceEntries(directory.baseId, diskPath, undefined, directory.directoryIdentity)
+      const identity = directory.directoryIdentity ?? await sourceDirectoryIdentity(diskPath)
+      binding = new DirectoryBinding(diskPath, identity, args.rootBinding)
+      entries = await binding.capture(() => this.sourceEntries(directory.baseId, diskPath, undefined, identity))
     } catch (error) {
       items.push({
         relativePath: this.relativeSourcePath(rootPath, diskPath),
@@ -6957,7 +6980,7 @@ export class KnowledgeService extends Service {
             try {
               await this.processingGate.nextItem(directory.baseId)
               this.assertSourceSession()
-              if (stopped || budget.capReached || cursor >= files.length) return
+              if (stopped || binding.changed || budget.capReached || cursor >= files.length) return
               if (active > 0 && budget.files + active >= this.directoryMaxFiles) return
               if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
               this.assertIndexTargetAlive(directory.id, directory.baseId)
@@ -6965,7 +6988,7 @@ export class KnowledgeService extends Service {
               budget.pendingFiles--
               active++
               try {
-                const result = await syncFile(files[index]!)
+                const result = await this.directoryBinding.run(binding, () => syncFile(files[index]!))
                 results[index] = result
                 items.push(result)
               } finally { active-- }
@@ -6986,7 +7009,7 @@ export class KnowledgeService extends Service {
     for (const entry of entries) {
       await this.processingGate.nextItem(directory.baseId)
       this.assertSourceSession()
-      if (budget.capReached) return
+      if (binding.changed || budget.capReached) return
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
       if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
         files.push(entry.name)
@@ -6996,7 +7019,7 @@ export class KnowledgeService extends Service {
       await flushFiles()
       await this.processingGate.nextItem(directory.baseId)
       this.assertSourceSession()
-      if (budget.capReached) return
+      if (binding.changed || budget.capReached) return
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
@@ -7026,6 +7049,7 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
+        await binding.verify()
         let child = resolved.document
         const key = this.sourcePathKey(fullPath)
         const owner = args.directoryPaths.get(key)
@@ -7042,7 +7066,7 @@ export class KnowledgeService extends Service {
         args.directoryPaths.set(key, bound.id)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebind: args.rebind, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+        await this.syncDirectoryNode({ rootBinding: args.rootBinding ?? binding, rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebind: args.rebind, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         stopOnQuota(error)
