@@ -1373,9 +1373,11 @@ function KnowledgeWorkspace(props: {
         try {
           await api.probeEmbeddingDimensions({
             provider: config.provider,
-            baseUrl: config.baseUrl,
+            // Restore compacts blank overrides. Omit them from the probe so
+            // it can use the configured connection for the same endpoint.
+            baseUrl: config.baseUrl || undefined,
             model: config.model,
-            apiKey: config.apiKey,
+            apiKey: config.apiKey || undefined,
           })
         } catch (error) {
           notify('error', `${t('dimensionProbeFailed')}: ${error instanceof Error ? error.message : String(error)}`)

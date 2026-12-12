@@ -131,7 +131,7 @@ describe('model settings permissions', () => {
 })
 
 describe('bound directory rescan (#84)', () => {
-  it.each([false, true])('offers model migration alongside normal base controls (stale=%s)', async staleEmbeddings => {
+  it.each([[false, 'local'], [true, 'local'], [false, 'openai']])('offers model migration alongside normal base controls (stale=%s, %s)', async (staleEmbeddings, kind) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
     const totals = { documentCount: 2, charCount: 16, chunkCount: 2, embedded: true, staleEmbeddings }
@@ -155,17 +155,21 @@ describe('bound directory rescan (#84)', () => {
     button('rebuildBase').click()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('restoreKeepModel'))
     const provider = doc.querySelector('option[value="local"]').parentElement
-    provider.value = 'local'
+    provider.value = kind
+    const name = kind === 'local' ? 'Xenova/gte-small' : 'new-model'
     provider.dispatchEvent(new page.window.Event('change', { bubbles: true }))
     const model = () => doc.querySelector('input[list="kb-restore-model-list"]')
     await vi.waitFor(() => expect(model()).toBeTruthy())
-    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(model(), 'Xenova/gte-small')
+    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(model(), name)
     model().dispatchEvent(new page.window.Event('input', { bubbles: true }))
     const submit = () => Array.from(doc.querySelectorAll('button.kb-primary')).find(b => b.textContent === 'rebuildBase')
     await vi.waitFor(() => expect(submit()?.disabled).toBe(false))
     submit().click()
     await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
-      expect.objectContaining({ embeddingModel: 'Xenova/gte-small' })))
+      expect.objectContaining({ embeddingModel: name })))
+    if (kind === 'openai') {
+      expect(probeEmbeddingDimensions).toHaveBeenCalledWith({ provider: kind, model: name, baseUrl: undefined, apiKey: undefined })
+    }
     expect(probeEmbeddingDimensions).toHaveBeenCalledTimes(staleEmbeddings ? 0 : 1)
   })
 
