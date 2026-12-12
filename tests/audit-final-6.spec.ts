@@ -318,6 +318,27 @@ describe('H1 exact quota markers', () => {
     expect(await usedOf(service, 'dave')).toBeLessThanOrEqual(150_000)
   }, 120_000)
 
+  it('uses the live charge when replacing a missing raw copy at the storage ceiling', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-repair-sidecar-'))
+    dirs.push(dir)
+    const base = await service.createBase({ name: 'repair', config: { ownerId: 'dave' } })
+    await writeFile(join(dir, 'evidence.md'), '漢字'.repeat(3000))
+    const imported = await service.importFromPath(base.id, dir, 'dave')
+    const store = storeOf(service)
+    const doc = store.listDocuments(base.id).find(row => row.fileName === 'evidence.md')!
+    const before = await usedOf(service, 'dave')
+    service.setUserControls('dave', { storageLimitBytes: before })
+    await store.raw!.delete(doc.rawFilePath!)
+    const result = await service.reindexDocument(imported.sourceId!)
+    expect(result.sync?.failed).toBe(0)
+    const replacement = store.getDocument(doc.id)!
+    expect(await store.raw!.size(replacement.rawFilePath!)).toBe(18_000)
+    expect(replacement.quotaChargedBytes).toBe(doc.quotaChargedBytes)
+    expect(await usedOf(service, 'dave')).toBe(before)
+    expect(await usageOf(service, 'dave')).toBe(before)
+  })
+
   it('adjusts the marker by the reindex delta in both directions', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-reindex-marker-'))

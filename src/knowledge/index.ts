@@ -2079,7 +2079,7 @@ export class KnowledgeService extends Service {
     // including its persisted raw copy. Only reserve the increase on recovery.
     let delta = 0
     if (quota) {
-      const oldBytes = storedDocumentBytes(await this.rawBytesOf(current.rawFilePath), current.charCount, current.chunkCount)
+      const oldBytes = this.chargedBytesFor(quota, current)
       const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), next.charCount, next.chunkCount)
       delta = actual - oldBytes
       if (delta > 0) await this.chargeStorageQuota(quota, delta)
@@ -5664,29 +5664,17 @@ export class KnowledgeService extends Service {
       // over-limit change rejects and the caller's catch restores the marker.
       // Administrator rebuilds reconcile the same owner ledger, even when
       // they bypass its admission ceiling.
-      let quotaDelta = 0
       let quotaCredit = 0
-      let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
       if (quota !== undefined) {
-        const previousRawBytes = await this.rawBytesOf(document.rawFilePath)
         const nextRawBytes = await this.rawBytesOf(rebuilt.rawFilePath ?? document.rawFilePath)
-        const previousBytes = storedDocumentBytes(previousRawBytes, document.charCount, document.chunkCount)
         const nextBytes = storedDocumentBytes(nextRawBytes, rebuilt.text.length, chunks.length)
-        quotaDelta = nextBytes - previousBytes
-        const previousCredit = this.quotaCreditOf(document)
+        const quotaDelta = nextBytes - this.chargedBytesFor(quota, document)
         if (quotaDelta > 0) {
           await this.chargeStorageQuota(quota, quotaDelta, !bypassCeiling)
           reservedBytes = quotaDelta
-          const alreadyCharged = previousCredit?.userId === quota.userId ? previousCredit.bytes : 0
-          quotaMarker = { quotaUserId: quota.userId, quotaChargedBytes: alreadyCharged + quotaDelta }
-        } else if (quotaDelta < 0 && previousCredit?.userId === quota.userId) {
-          // Credit at most the bytes this row actually paid; a rebuild cannot
-          // free more ledger bytes than the marker represents.
-          quotaCredit = Math.min(-quotaDelta, previousCredit.bytes)
-          quotaMarker = { quotaUserId: quota.userId, quotaChargedBytes: previousCredit.bytes - quotaCredit }
-        }
+        } else quotaCredit = -quotaDelta
+        Object.assign(next, { quotaUserId: quota.userId, quotaChargedBytes: nextBytes })
       }
-      if (quotaMarker !== undefined) Object.assign(next, quotaMarker)
       await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
         if ((rebuilt.urlCheckedAt !== undefined || rebuilt.replacementPath !== undefined)
@@ -5694,10 +5682,10 @@ export class KnowledgeService extends Service {
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate() } })
       }, grant?.current)
       candidateCommitted = true
-      if (quota && quotaMarker) this.quotaLedgerOf(quota).baseline.delete(id)
+      if (quota) this.quotaLedgerOf(quota).baseline.delete(id)
       if (quota !== undefined && quotaCredit > 0) {
         // A smaller rebuild frees bytes. Apply the credit only after the commit
-        // is authoritative; a failed credit merely under-charges until the next
+        // is authoritative; a failed credit merely over-charges until the next
         // reseed and must never turn a successful rebuild into an error.
         try {
           await this.creditStorageQuota(quota, quotaCredit)
@@ -9036,6 +9024,13 @@ export class KnowledgeService extends Service {
       await this.seedStorageQuotaLedger(ledger, quota.userId)
       ledger.usedBytes = Math.max(0, ledger.usedBytes - bytes)
     })
+  }
+
+  // A missing or damaged sidecar can change the size on disk without
+  // changing what was charged. Always compare against the live ledger.
+  private chargedBytesFor(quota: ImportQuota, document: KnowledgeDocument): number {
+    const previous = this.quotaCreditOf(document)
+    return previous?.userId === quota.userId ? previous.bytes : 0
   }
 
   /** Credit only bytes from a published charge or the initial usage snapshot. */
