@@ -440,7 +440,7 @@ function crc32(buffer: Buffer): number {
 /** Run OvisOCR3 on the full PDF or on a prepared subset of scanned pages.\n * Merge recognized text in source order and reject incomplete page coverage. */
 export async function ocrPdfText(
   bytes: Uint8Array, signal?: AbortSignal, native?: readonly { text: string; scan: boolean }[],
-  scannedSubset?: Uint8Array,
+  scannedSubset?: Uint8Array, nativePolicy: 'preserve' | 'repair' = 'preserve',
 ): Promise<string> {
   const indices = native?.flatMap((page, i) => page.scan ? [i] : []) ?? []
   const required = new Set(indices.map((page, i) => (scannedSubset ? i : page) + 1))
@@ -463,8 +463,11 @@ export async function ocrPdfText(
     // Preserve native prose. When a scan also has a sparse text layer, keep
     // its footer if it was absent from the recognized text.
     if (original?.text) {
-      if (!original.scan) text = original.text
-      else if (!text.replace(/\s/g, '').includes(original.text.replace(/\s/g, ''))) text += '\n' + original.text
+      if (!original.scan) {
+        // Fragmented native text can be improved by OCR, but an empty
+        // recognition can never erase evidence from the original page.
+        if (nativePolicy === 'preserve' || !text.trim()) text = original.text
+      } else if (!text.replace(/\s/g, '').includes(original.text.replace(/\s/g, ''))) text += '\n' + original.text
     }
     return text.trim() ? `${pageMarker(page, token)}\n${text}` : ''
   })

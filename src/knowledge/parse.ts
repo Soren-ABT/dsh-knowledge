@@ -288,11 +288,11 @@ function markNativePages(pages: readonly string[]): string {
 }
 
 /** OCR fallback shared by the empty-text and corrupt-text-layer paths. */
-async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal, fragmented?: PdfParseResult['pages']): Promise<string> {
   const { isOcrReady, ocrPdfText } = await import('./ocr.js')
   if (!isOcrReady()) return ''
   signal?.throwIfAborted()
-  return await ocrPdfText(bytes, signal)
+  return ocrPdfText(bytes, signal, fragmented, undefined, 'repair')
 }
 
 async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
@@ -348,7 +348,7 @@ async function parsePdf(buffer: Uint8Array, signal?: AbortSignal): Promise<strin
     }
     let recognized = ''
     try {
-      recognized = await ocrFallback(buffer, signal)
+      recognized = await ocrFallback(buffer, signal, pages)
     } catch (error) {
       signal?.throwIfAborted()
       if (['ocr_incomplete', 'ocr_gpu_busy', 'ocr_busy'].includes((error as { code?: string })?.code ?? '')) throw error

@@ -1,6 +1,6 @@
 import { splitMarkedPages } from '../src/knowledge/page-markers.js'
 import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
@@ -155,6 +155,26 @@ describe('parseDocumentBuffer — PDF', () => {
     const native = await parseDocumentBuffer(makePdf('Native front', 'white raster'), 'duplex.pdf')
     expect(splitMarkedPages(native)).toMatchObject([{ pageIndex: 0, text: 'Native front' }])
     await expect(parseDocumentBuffer(makePdf('Native front', 'ink raster'), 'ink.pdf')).rejects.toMatchObject({ code: 'ocr_incomplete' })
+  })
+
+  it('preserves known text when OCR repairs only some fragmented pages', async () => {
+    const lib = await import('mupdf')
+    const doc = new lib.PDFDocument()
+    const ready = vi.spyOn(await import('../src/knowledge/ocr.js'), 'isOcrReady').mockReturnValue(true)
+    const recognize = vi.spyOn(await import('../src/knowledge/ovis.js'), 'ovisOcrPdfPages')
+      .mockResolvedValue([{ page: 1, text: '' }, { page: 2, text: 'Better result' }])
+    try {
+      for (const letter of ['A', 'B']) {
+        const source = lib.Document.openDocument(makePdf(letter), 'application/pdf').asPDF()!
+        try { doc.graftPage(-1, source, 0) } finally { source.destroy() }
+      }
+      const output = doc.saveToBuffer()
+      try {
+        const text = await parseDocumentBuffer(Uint8Array.from(output.asUint8Array()), 'short.pdf')
+        expect(recognize).toHaveBeenCalledOnce()
+        expect(splitMarkedPages(text)).toMatchObject([{ pageIndex: 0, text: 'A' }, { pageIndex: 1, text: 'Better result' }])
+      } finally { output.destroy() }
+    } finally { ready.mockRestore(); recognize.mockRestore(); doc.destroy() }
   })
 
   it('keeps exact page ids for repeated native text beyond the fallback scan window', async () => {
