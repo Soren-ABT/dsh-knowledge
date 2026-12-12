@@ -2210,7 +2210,7 @@ The "Add source" menu has five entries:
 | File | Native file picker; up to 20 files; each up to 90 MiB; unsupported files are skipped with a notice. |
 | Dir | Native directory picker when the host provides one; imports the tree with nested folders. |
 | Path | Text prompt for an absolute server path; imports a file or a directory tree. |
-| URL | Dialog for a URL and optional title. |
+| URL | Enter the URL. Rename the document after import if needed. |
 | Text | Dialog for a title and body; adds a text document. |
 
 Drag and drop is accepted over the document card. Files over the client cap
