@@ -8,6 +8,7 @@ export interface MineruLocalSettings { apiUrl: string; apiKey?: string; tier?: M
 export interface MineruLocalOptions {
   gate?: import('./processing-gate.js').ProcessingGate
   signal?: AbortSignal
+  shutdown?: AbortSignal
   beforeSubmit?: () => Promise<void>
   onProgress?: (progress: ProcessingProgress) => void
   /** Only resume a persisted job bound by the caller to these source bytes/options. */
@@ -156,7 +157,7 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
     return normalized
   } catch (error) {
     const canceled = options.signal?.aborted === true
-    if (canceled && jobId) {
+    if (canceled && !options.shutdown?.aborted && jobId) {
       // Independent bounded signal: the original cancellation must not prevent the
       // best-effort remote DELETE. A service may still finish in-flight inference.
       const cleanup = processingBudget(1500)
@@ -164,7 +165,7 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
       catch { /* Cancellation remains local even if the service cannot acknowledge. */ }
       finally { cleanup.dispose() }
     }
-    progress(canceled ? 'canceled' : 'failed')
+    if (!options.shutdown?.aborted) progress(canceled ? 'canceled' : 'failed')
     if (canceled) throw new DOMException('Processing canceled.', 'AbortError')
     if (budget.signal.aborted) throw budget.signal.reason
     throw error

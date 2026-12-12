@@ -7,7 +7,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { KnowledgeService } from '../src/knowledge/index.js'
-import { Config } from '../src/knowledge/config.js'
+import { processDocumentFile } from '../src/knowledge/document-processing.js'
+import { Config, resolveConfig } from '../src/knowledge/config.js'
 import type { Store } from '../src/knowledge/store.js'
 import { extractWithMineruLocal, probeMineruLocal } from '../src/knowledge/mineru-local.js'
 import { normalizeMineruArchive } from '../src/knowledge/parsed-document.js'
@@ -159,6 +160,24 @@ describe('self-hosted MinerU V1', () => {
     await expect(result).resolves.toHaveProperty('document')
     expect(calls.filter(c => c.method === 'POST' && c.url.includes('/parse/jobs'))).toHaveLength(1)
     expect(calls.some(c => c.method === 'DELETE')).toBe(false)
+  })
+
+  it('parks an accepted local job at shutdown and polls it without resubmission', async () => {
+    const options = { running: true }
+    const { calls } = await mockService(options)
+    const controller = new AbortController()
+    const config = { ...Config({} as Config), documentProcessorProvider: 'mineru-local' as const,
+      mineruLocalUrl: 'http://mineru.test', mineruTier: 'basic' as const }
+    const artifacts = new ArtifactRepository()
+    const input = { config: resolveConfig(config, {}), artifacts, baseId: 'base', documentId: 'doc', bytes: source, fileName: 'doc.pdf' }
+    await expect(processDocumentFile({ ...input, signal: controller.signal, shutdown: controller.signal,
+      onProgress: value => { if (value.jobId) controller.abort() } })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await artifacts.getJob('base', 'doc')).toMatchObject({ state: 'running', progress: { jobId: 'job-1' } })
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false)
+    options.running = false
+    await processDocumentFile({ ...input, resume: true })
+    expect(calls.filter(c => c.method === 'POST' && c.url.endsWith('/v1/parse/jobs'))).toHaveLength(1)
+    expect(calls.some(c => c.method === 'GET' && c.url.endsWith('/job-1'))).toBe(true)
   })
 
   it('cancels polling promptly and issues bounded best-effort job deletion', async () => {

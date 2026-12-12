@@ -1129,6 +1129,28 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(probe.mock.calls.some(([, files]) => files.some(file => file.digest === liveDigest))).toBe(true)
   }, 15_000)
 
+  it('preserves the unknown provider submission barrier on automatic AD path recovery', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-processor-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'pub.md')
+    const bytes = 'Previously submitted content'
+    await writeFile(path, bytes)
+    const { service, root, pubId: id } = await adFixture(dir)
+    const internal = service as unknown as { store: Store; artifacts: import('../src/knowledge/artifacts.js').ArtifactRepository;
+      resumeInterruptedDocument(id: string): Promise<void> }
+    const doc = internal.store.getDocument(id)!
+    await internal.store.putDocument({ ...doc, sourcePath: path, importedBy: 'dave', processingAccountId: 'dave', incomplete: true })
+    await internal.artifacts.saveJob({ version: 1, baseId: doc.baseId, documentId: id, state: 'running',
+      sourceHash: createHash('sha256').update(bytes).digest('hex'), fingerprint: 'prior', errorCode: 'submission_unknown',
+      progress: { stage: 'parsing' }, updatedAt: 42 })
+    await login(root, 'dave', 'dave-pw')
+    const load = vi.spyOn(internal.artifacts, 'getJob')
+    await internal.resumeInterruptedDocument(id)
+    expect(load).toHaveBeenCalledWith(doc.baseId, id)
+    expect(await internal.artifacts.getJob(doc.baseId, id)).toMatchObject({ updatedAt: 42, errorCode: 'submission_unknown' })
+    expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
+  })
+
   it.each(['startup', 'manual'])('recovers an administrator path import without a delegated localRoot on %s', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-admin-restart-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

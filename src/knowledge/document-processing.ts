@@ -56,6 +56,8 @@ export interface ProcessFileInput {
   readonly config: KnowledgeConfig
   readonly artifacts: ArtifactRepository
   readonly signal?: AbortSignal
+  /** Host shutdown parks accepted provider work for recovery. */
+  readonly shutdown?: AbortSignal
   readonly gate?: ProcessingGate
   /** Reapply admission/backoff only to local work after a remote failure. */
   readonly retryFallback?: (parse: () => Promise<string>) => Promise<string>
@@ -90,7 +92,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
   }
-  const resumeJobId = matching?.state === 'running' ? matching.progress.jobId : undefined
+  const resumeJobId = matching?.state !== 'completed' ? matching?.progress.jobId : undefined
   let job: ProcessingJobRecord = {
     version: 1, baseId, documentId, sourceHash, fingerprint, state: 'running',
     progress: { stage: 'checking', ...(resumeJobId === undefined ? {} : { jobId: resumeJobId }) }, updatedAt: Date.now(),
@@ -131,7 +133,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
           tier: config.mineruTier ?? 'basic',
           timeoutMs: config.documentProcessingTimeoutMs ?? 1_800_000,
         }, {
-          signal: input.signal, gate: input.gate, onProgress: progress, beforeSubmit,
+          signal: input.signal, shutdown: input.shutdown, gate: input.gate, onProgress: progress, beforeSubmit,
           ...(resumeJobId !== undefined ? { resumeJobId } : {}),
         })
       } catch (error) {
@@ -208,6 +210,12 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   } catch (error) {
     await progressWrite.catch(() => {})
     const canceled = input.signal?.aborted === true
+    if (canceled && input.shutdown?.aborted && (job.progress.jobId || job.errorCode === 'submission_unknown')) {
+      // Keep the known job (or unknown submission barrier) even if the last
+      // progress write raced teardown. Only an operator can authorize a retry.
+      await artifacts.saveJob({ ...job, state: 'running', progress: { ...job.progress, stage: 'parsing' }, updatedAt: Date.now() })
+      throw error
+    }
     await artifacts.saveJob({ ...job, state: canceled ? 'canceled' : 'failed', errorCode: canceled && job.errorCode ? job.errorCode : processorErrorCode(error), progress: { ...job.progress, stage: canceled ? 'canceled' : 'failed' }, updatedAt: Date.now() }).catch(() => {})
     throw error
   }

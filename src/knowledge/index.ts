@@ -665,11 +665,14 @@ export class KnowledgeService extends Service {
    */
   private directoryMaxFiles = DIRECTORY_MAX_FILES
   private readonly shutdown = new AbortController()
+  /** Preserve processor checkpoints through nested reparses and queued file
+   * work on every automatic recovery path, including renewed AD sessions. */
+  private readonly recovery = new AsyncLocalStorage<true>()
   get serviceSignal(): AbortSignal { return this.shutdown.signal }
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
   private readonly directorySyncScheduler = new DirectorySyncScheduler(
-    id => this.reindexDocument(id),
+    id => this.recovery.run(true, () => this.reindexDocument(id)),
     (id, error) => this.ctx.logger.warn(`knowledge: scheduled directory sync ${id} failed: ${error instanceof Error ? error.message : String(error)}`),
   )
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
@@ -1696,7 +1699,11 @@ export class KnowledgeService extends Service {
     return true
   }
 
-  private async resumeDirectoryImport(record: ResumeRecord): Promise<void> {
+  private resumeDirectoryImport(record: ResumeRecord): Promise<void> {
+    return this.recovery.run(true, () => this.recoverDirectoryJob(record))
+  }
+
+  private async recoverDirectoryJob(record: ResumeRecord): Promise<void> {
     if (this.jobs.get(record.jobId)?.explicitCancel) return
     const store = this.requireStore()
     if (record.kind === 'reindex' && record.plan) {
@@ -1856,7 +1863,11 @@ export class KnowledgeService extends Service {
     return doc.chunkCount === 0 || !store.listChunksByDoc(doc.id, 1, doc.chunkCount - 1, false).length
   }
 
-  private async resumeInterruptedDocument(id: string): Promise<void> {
+  private resumeInterruptedDocument(id: string): Promise<void> {
+    return this.recovery.run(true, () => this.recoverDocumentJob(id))
+  }
+
+  private async recoverDocumentJob(id: string): Promise<void> {
     let claimed: KnowledgeDocument | undefined
     let reserved = false
     try {
@@ -5747,9 +5758,10 @@ export class KnowledgeService extends Service {
     this.processingProgress.set(input.documentId, { stage: 'queued' })
     try {
       const { grant, ...file } = input
+      const resume = input.resume || this.recovery.getStore()
       const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(attempt => this.beforeProviderSend(input.baseId, attempt ?? budget.signal, grant?.authorize), async () => {
         await grant?.authorize(budget.signal)
-        return processDocumentFile({ ...file, config, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
+        return processDocumentFile({ ...file, config, resume, shutdown: this.shutdown.signal, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
           retryFallback: parse => this.withProcessorRetry(parse, budget.signal, input.documentId),
           onProgress: progress => { this.processingProgress.set(input.documentId, progress) } })
       }), budget.signal)
