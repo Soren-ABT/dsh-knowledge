@@ -170,6 +170,29 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('centers and fills a sparse text pane when it becomes visible', async () => {
+    const { window, doc, close } = browser(url => {
+      const start = Number(url.searchParams.get('after') ?? 0)
+      return { start, end: start + 100, text: 'exact quote' + ' '.repeat(89), total: 1200,
+        line: 1, title: 'Report', revision: 'r', focus: { start: 0, end: 5 } }
+    })
+    let resize, height = 0
+    window.ResizeObserver = class {
+      constructor(callback) { resize = callback }
+      observe(panel) { Object.defineProperty(panel, 'clientHeight', { get: () => height }) }
+      disconnect() {}
+    }
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelectorAll('[data-text-start]')).toHaveLength(1))
+      expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
+      height = 700
+      resize()
+      await vi.waitFor(() => expect(doc.querySelectorAll('[data-text-start]')).toHaveLength(5))
+      expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+    } finally { close() }
+  })
+
   it('keeps sparse headings scrollable without fetching the opposite edge on anchor restoration', async () => {
     const calls = []
     const { window, doc, close } = browser(url => {

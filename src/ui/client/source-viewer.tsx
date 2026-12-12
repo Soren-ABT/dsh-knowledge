@@ -227,7 +227,7 @@ function TextDocument({ target, title, revision, reload }: {
 
   useLayoutEffect(() => {
     const panel = scroller.current
-    if (!panel || !first) return
+    if (!panel || !panel.clientHeight || !first) return
     if (center.current) {
       center.current = false
       panel.querySelector('.kb-cited')?.scrollIntoView({ block: 'center' })
@@ -242,6 +242,16 @@ function TextDocument({ target, title, revision, reload }: {
     if (!active.current && !loading) movedWhileLoading.current = false
     loadAtEdge(moved)
   }, [first, parts, loadAtEdge, edgeRetry])
+
+  useLayoutEffect(() => {
+    const panel = scroller.current
+    if (!panel || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (panel.clientHeight) setEdgeRetry(value => value + 1)
+    })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [])
 
   const back = (): void => {
     active.current?.abort()

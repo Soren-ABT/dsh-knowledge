@@ -215,6 +215,18 @@ describe('citation view resilience', () => {
     } finally { pdfState.lines = undefined }
   })
 
+  it('keeps a cached matching page through eviction while reading neighboring pages', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const quote = 'the exact amount was paid on June 18'
+    pdfState.lines = Array.from({ length: 66 }, (_, i) => i === 2 ? quote : 'unrelated material in a separate section of this report')
+    try {
+      for (const i of [2, ...Array.from({ length: 58 }, (_, j) => j + 8)]) {
+        await knowledge.getCitationView(docId, undefined, i, 'unrelated material')
+      }
+      expect(await knowledge.getCitationView(docId, undefined, undefined, quote)).toMatchObject({ kind: 'pdf', page: 2 })
+    } finally { pdfState.lines = undefined }
+  })
+
   it('returns an unsupported result with a static reason when the page batch rejects', async () => {
     pdfState.fail = true
     try {

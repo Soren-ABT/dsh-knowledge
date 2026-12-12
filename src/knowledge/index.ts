@@ -7823,7 +7823,14 @@ export class KnowledgeService extends Service {
         const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
         const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
         this.pruneCitationTexts()
-        const unique = [...new Set(pages.filter(page => !this.citationPageTexts.has(keyOf(page))))].sort((a, b) => a - b)
+        // Loading misses can evict hits, including pages in this batch.
+        const missing = new Set<number>()
+        for (const [i, page] of pages.entries()) {
+          const cached = this.citationPageTexts.get(keyOf(page))
+          if (cached) { cached.at = Date.now(); results[i] = cached.page }
+          else missing.add(page)
+        }
+        const unique = [...missing].sort((a, b) => a - b)
         const loaded = unique.length ? await this.citationTextBatches.run(keyOf(unique[0]!) + '/' + unique.join(','), signal, async owner => {
           try {
             const values = await readPdfPagesText(raw.bytes, unique, owner, this.pdfViewWorkers)
@@ -7843,9 +7850,7 @@ export class KnowledgeService extends Service {
         }) : []
         signal?.throwIfAborted()
         for (const [i, page] of pages.entries()) {
-          const cached = this.citationPageTexts.get(keyOf(page))
-          if (cached) { cached.at = Date.now(); results[i] = cached.page }
-          else results[i] = loaded[unique.indexOf(page)]
+          if (missing.has(page)) results[i] = loaded[unique.indexOf(page)]
         }
         return results
       }
