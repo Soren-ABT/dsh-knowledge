@@ -1163,6 +1163,19 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
   })
 
+  it('reports invalid group and account changes as client errors', async () => {
+    const { root } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const update = async (method: string, path: string, body: unknown) => (await call(root, method, path, { cookie, body })).status
+    expect(await update('POST', '/groups', { name: ' ' })).toBe(400)
+    expect(await update('POST', '/groups', { name: 'fiscal' })).toBe(200)
+    expect(await update('POST', '/groups', { name: 'fiscal' })).toBe(409)
+    expect(await update('PATCH', '/groups', { from: 'missing', to: 'fiscal' })).toBe(404)
+    for (const id of ['bob', 'local-admin', 'public']) {
+      expect(await update('PATCH', '/admin/users/' + id, { disabled: true })).toBe(409)
+    }
+  })
+
   it('preserves an unavailable invocation selection across AD power changes', async () => {
     const { root, service, engineeringBaseId } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')

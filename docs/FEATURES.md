@@ -1838,11 +1838,11 @@ never as filesystem paths.
 | `GET /knowledge/usage/timeseries` | `settings` | `days` 1 to 366, default 30 | Zero-filled UTC daily buckets `{date, searches, tokens, totalMs}`. Only `search` events count. |
 | `GET /knowledge/admin/users` | `settings` | none | Array of overview rows plus `disabled` and `storageLimitBytes`. |
 | `GET /knowledge/admin/auth-events` | `settings` | `limit` (1–1,000; default 100) | Array of `{userId, kind, ok, detail, at}` sign-in attempts, newest first. |
-| `PATCH /knowledge/admin/users/:id` | `settings` | `{disabled?, storageLimitBytes?}` | `{userId, disabled, storageLimitBytes}`. 400 for invalid types or no fields. |
+| `PATCH /knowledge/admin/users/:id` | `settings` | `{disabled?, storageLimitBytes?}` | `{userId, disabled, storageLimitBytes}`. 400 for invalid types or no fields. Disabling yourself or a built-in account returns 409. |
 | `GET /knowledge/groups` | `read` | none | Sorted group names. |
-| `POST /knowledge/groups` | `settings` | `{name}` | Sorted group names after creation. A duplicate or empty name raises a generic error (HTTP 500). |
-| `PATCH /knowledge/groups` | `settings` | `{from, to}` | Sorted group names after rename; bases in the old group are updated. Missing source or duplicate target raises a generic error (HTTP 500). |
-| `DELETE /knowledge/groups` | `settings` | `{name}` | `{deleted: true}`. Bases in the group become ungrouped. Deleting a missing group is a no-op. |
+| `POST /knowledge/groups` | `settings` | `{name}` | Sorted group names after creation. 409 for a duplicate and 400 for an empty name. |
+| `PATCH /knowledge/groups` | `settings` | `{from, to}` | Sorted group names after rename; bases in the old group are updated. 400 for an empty name, 404 for a missing source and 409 for a duplicate target. |
+| `DELETE /knowledge/groups` | `settings` | `{name}` | `{deleted: true}`. Bases in the group become ungrouped. Deleting a missing group is a no-op. Empty names return 400. |
 
 ### 7.4 Base routes
 

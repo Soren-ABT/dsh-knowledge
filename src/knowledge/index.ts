@@ -3387,9 +3387,9 @@ export class KnowledgeService extends Service {
   private async createGroupLocked(name: string): Promise<string[]> {
     const store = this.requireStore()
     const trimmed = name.trim()
-    if (trimmed.length === 0) throw new Error('group name is required')
+    if (trimmed.length === 0) throw new InvalidRequestError('group name is required')
     const groups = new Set(store.getGroups())
-    if (groups.has(trimmed)) throw new Error(`group "${trimmed}" already exists`)
+    if (groups.has(trimmed)) throw new ConflictError(`group "${trimmed}" already exists`)
     groups.add(trimmed)
     await store.setGroups([...groups])
     return [...groups].sort((a, b) => a.localeCompare(b))
@@ -3402,10 +3402,10 @@ export class KnowledgeService extends Service {
   private async renameGroupLocked(from: string, to: string): Promise<string[]> {
     const store = this.requireStore()
     const trimmed = to.trim()
-    if (trimmed.length === 0) throw new Error('group name is required')
+    if (!from.trim() || !trimmed) throw new InvalidRequestError('group name is required')
     const groups = new Set(store.getGroups())
-    if (!groups.has(from)) throw new Error(`group "${from}" does not exist`)
-    if (groups.has(trimmed) && from !== trimmed) throw new Error(`group "${trimmed}" already exists`)
+    if (!groups.has(from)) throw new NotFoundError(`group "${from}" does not exist`)
+    if (groups.has(trimmed) && from !== trimmed) throw new ConflictError(`group "${trimmed}" already exists`)
     groups.delete(from)
     groups.add(trimmed)
     for (const base of store.listBases()) {
@@ -3416,6 +3416,7 @@ export class KnowledgeService extends Service {
   }
 
   async deleteGroup(name: string): Promise<void> {
+    if (!name.trim()) throw new InvalidRequestError('group name is required')
     return this.withGroupWrite(() => this.deleteGroupLocked(name))
   }
 
@@ -9185,22 +9186,22 @@ export class KnowledgeService extends Service {
   /** Admin action: disable an account or pin a storage ceiling for it. */
   setUserControls(userId: string, controls: { disabled?: boolean; storageLimitBytes?: number | null }, actor?: SessionUser): void {
     const id = String(userId ?? '').trim()
-    if (id === '') throw new Error('a user id is required')
+    if (id === '') throw new InvalidRequestError('a user id is required')
     const disabled = controls.disabled
     const limit = controls.storageLimitBytes
     if (disabled === undefined && limit === undefined) {
-      throw new Error('nothing to update: pass disabled and/or storageLimitBytes')
+      throw new InvalidRequestError('nothing to update: pass disabled and/or storageLimitBytes')
     }
     if (limit !== undefined && limit !== null) {
-      if (!Number.isFinite(limit) || limit < 0) throw new Error('storageLimitBytes must be zero or a positive number')
+      if (!Number.isFinite(limit) || limit < 0) throw new InvalidRequestError('storageLimitBytes must be zero or a positive number')
     }
     if (disabled === true) {
       // The trusted-local administrator is the only recovery identity in
       // `authMode: none`; disabling it would make the panel unreachable.
       if (id === 'local-admin' || id === 'public') {
-        throw new Error('The built-in local administrator cannot be disabled')
+        throw new ConflictError('The built-in local administrator cannot be disabled')
       }
-      if (actor?.id === id) throw new Error('An administrator cannot disable their own account')
+      if (actor?.id === id) throw new ConflictError('An administrator cannot disable their own account')
     }
     const ledger = this.storageQuotaLedgers.get(id)
     // Enabling a ceiling after an unlimited interval incorporates newly
