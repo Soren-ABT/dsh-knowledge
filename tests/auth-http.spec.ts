@@ -1679,6 +1679,14 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     })
     expect(detect.status, JSON.stringify(detect.body)).toBe(200)
     expect(detect.body.value).toMatchObject({ status: 'conflicts' })
+    const same = (text: string, fileName = 'same.txt') => ({ fileName, contentBase64: Buffer.from(text).toString('base64') })
+    const sequence = (...files: ReturnType<typeof same>[]) => call(root, 'POST', `/bases/${baseId}/files-batch`, {
+      cookie: alice, body: { conflict: 'replace', files },
+    })
+    // Overwriting the same slot releases the previous charge and hash.
+    expect((await sequence(same('version 1'), same('version 2'), same('version 1', 'else.txt'))).status).toBe(413)
+    expect((await sequence(same('version 1'), same('version 2'))).status).toBe(200)
+    expect(service.getDocument(service.listDocuments(baseId)[0]!.id).rawText).toContain('version 2')
     const replace = await call(root, 'POST', `/bases/${baseId}/files-batch`, {
       cookie: alice, body: { conflict: 'replace', files: [{ fileName: 'same.txt', contentBase64: Buffer.from('replace 1').toString('base64') }] },
     })

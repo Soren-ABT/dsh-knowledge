@@ -3828,7 +3828,10 @@ export class KnowledgeService extends Service {
     this.requireLocalUpload(request.baseId, request.parentDirectoryId)
     const store = this.requireStore(), config = this.getConfigFor(request.baseId)
     const strategy = request.conflict ?? config.conflictStrategy
-    const incoming = new Set<string>(), names = new Set<string>(), replaced = new Set<string>()
+    // Batch names are relative to one destination directory. Model the
+    // live occupants, including bytes added and then replaced in this batch.
+    const incoming = new Set<string>(), replaced = new Set<string>()
+    const names = new Map<string, { hash: string; bytes: number }>()
     let growth = 0, peak = 0
     for (const item of request.files) {
       if (item.contentBase64 === undefined) continue
@@ -3839,18 +3842,28 @@ export class KnowledgeService extends Service {
         continue
       }
       if (incoming.has(hash)) continue
-      const old = store.findDocumentByFileName(request.baseId, item.fileName, request.parentDirectoryId)
+      const previous = names.get(item.fileName)
+      const old = previous ? undefined : store.findDocumentByFileName(request.baseId, item.fileName, request.parentDirectoryId)
       if (old && !await this.canAccessDocument(actor, old.id)) throw new NotFoundError('document not found')
-      if (strategy === 'keep' && (old || names.has(item.fileName))) continue
+      if (strategy === 'keep' && (old || previous)) continue
+      let credit = 0
+      if (strategy === 'replace') {
+        if (previous) {
+          incoming.delete(previous.hash)
+          credit = previous.bytes
+        } else if (old) {
+          replaced.add(old.id)
+          const saved = this.quotaCreditOf(old)
+          if (saved?.userId === actor.id) credit = saved.bytes
+        }
+      }
+      const charge = estimateFileStorageBytes(bytes.length, config.chunkSize)
       incoming.add(hash)
-      const credit = old && strategy === 'replace' && !replaced.has(old.id) ? this.quotaCreditOf(old) : undefined
-      if (old && strategy === 'replace') replaced.add(old.id)
-      names.add(item.fileName)
+      names.set(item.fileName, { hash, bytes: charge })
       // Replacements publish and settle before the next item. Only an
       // earlier shrink can pay for later uploads. Never borrow from a
       // replacement that has not yet run.
-      growth += estimateFileStorageBytes(bytes.length, config.chunkSize)
-        - (credit?.userId === actor.id ? credit.bytes : 0)
+      growth += charge - credit
       peak = Math.max(peak, growth)
     }
     return peak
