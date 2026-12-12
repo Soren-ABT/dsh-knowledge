@@ -3824,7 +3824,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore(), config = this.getConfigFor(request.baseId)
     const strategy = request.conflict ?? config.conflictStrategy
     const incoming = new Set<string>(), names = new Set<string>(), replaced = new Set<string>()
-    let growth = 0
+    let growth = 0, peak = 0
     for (const item of request.files) {
       if (item.contentBase64 === undefined) continue
       const bytes = decodeBase64(item.contentBase64), hash = sha256Bytes(bytes)
@@ -3841,11 +3841,14 @@ export class KnowledgeService extends Service {
       const credit = old && strategy === 'replace' && !replaced.has(old.id) ? this.quotaCreditOf(old) : undefined
       if (old && strategy === 'replace') replaced.add(old.id)
       names.add(item.fileName)
-      growth += credit?.userId === actor.id
-        ? Math.max(0, bytes.length + DOCUMENT_ROW_BYTES - credit.bytes)
-        : estimateFileStorageBytes(bytes.length, config.chunkSize)
+      // Replacements publish and settle before the next item. Only an
+      // earlier shrink can pay for later uploads. Never borrow from a
+      // replacement that has not yet run.
+      growth += estimateFileStorageBytes(bytes.length, config.chunkSize)
+        - (credit?.userId === actor.id ? credit.bytes : 0)
+      peak = Math.max(peak, growth)
     }
-    return growth
+    return peak
   }
 
   /**

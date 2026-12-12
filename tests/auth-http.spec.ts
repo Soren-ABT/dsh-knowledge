@@ -1683,6 +1683,29 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(smaller.status).toBe(200)
   }, 30_000)
 
+  it('credits an earlier shrink without spending a later replacement in advance', async () => {
+    const { service, root } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const created = await call(root, 'POST', '/bases', { cookie, body: { name: 'ordered-replacements' } })
+    const id = (created.body.value as { id: string }).id
+    const file = (fileName: string, text: string) => ({ fileName, contentBase64: Buffer.from(text).toString('base64') })
+    const send = (...files: ReturnType<typeof file>[]) => call(root, 'POST', `/bases/${id}/files-batch`, {
+      cookie, body: { conflict: 'replace', files },
+    })
+    service.setUserControls('alice', { storageLimitBytes: 1_000_000 })
+    expect((await send(file('big.txt', 'original content '.repeat(1200)))).status).toBe(200)
+    await service.waitForIdle()
+    const used = (await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes
+    service.setUserControls('alice', { storageLimitBytes: used })
+    const shrink = file('big.txt', 'tiny replacement'), add = file('new.txt', 'new content')
+    expect((await send(add, shrink)).status).toBe(413)
+    expect(service.listDocuments(id)).toHaveLength(1)
+    expect((await send(shrink, add)).body.value).toMatchObject({ status: 'added' })
+    await service.waitForIdle()
+    expect(service.listDocuments(id)).toHaveLength(2)
+    expect((await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes).toBeLessThan(used)
+  })
+
   it('rejects a batch atomically when the whole batch exceeds the quota', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
