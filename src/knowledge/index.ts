@@ -8826,7 +8826,8 @@ export class KnowledgeService extends Service {
     const getProjection = () => projection ??= loadProjection()
     let pageOffset: number | undefined
     let focus: CitationTextWindow['focus']
-    if (chunk?.docId === doc.id) {
+    const currentPassage = chunk?.docId === doc.id && matchesCitationRevision(doc, chunk)
+    if (currentPassage) {
       const quote = citationQuote(chunk.text, options.quote, options.quoteHint)
       if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
@@ -8844,8 +8845,6 @@ export class KnowledgeService extends Service {
     }
     // An ambiguous quote still has a usable page. Navigate without marking
     // text, but never treat a missing or superseded chunk as a page citation.
-    const currentPassage = chunk?.docId === doc.id && (chunk.processingRevision === undefined
-      || chunk.processingRevision === doc.processing?.revision)
     if (!focus && !adjacent && (chunkId === undefined || currentPassage) && options.page !== undefined) {
       const parsed = await getProjection()
       if (parsed?.text === source) {
@@ -8937,10 +8936,7 @@ export class KnowledgeService extends Service {
     const quote = citationQuote(chunkText, exactQuote, quoteHint)
     const explicit = !!quote?.trim()
     const wanted = explicit ? quote!.trim() : chunkText
-    const currentRevision = document.processing?.revision
-    const staleMapping = chunk?.docId === documentId && (
-      (chunk.processingRevision !== undefined && chunk.processingRevision !== currentRevision)
-      || chunk.sourceSpans?.some(span => span.revision !== currentRevision))
+    const staleMapping = chunk?.docId === documentId && !matchesCitationRevision(document, chunk)
     const spans = chunk?.docId === documentId && !staleMapping ? chunk.sourceSpans ?? [] : []
     const range = explicit && wanted && chunkText ? locateCitationText(chunkText, chunkText, () => [], wanted) : undefined
     const relevant = range ? spans.filter(span => span.chunkStart < range.end && span.chunkEnd > range.start) : []
@@ -11057,6 +11053,12 @@ function autoBaseName(fileName?: string): string {
   const stem = basename(fileName, extname(fileName)).trim()
   const cleaned = stem.replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').trim()
   return cleaned.length > 0 ? cleaned.slice(0, 120) : AUTO_BASE_NAME
+}
+
+function matchesCitationRevision(doc: DocumentHeader, chunk: KnowledgeChunk): boolean {
+  const revision = doc.processing?.revision
+  return (chunk.processingRevision === undefined || chunk.processingRevision === revision)
+    && !chunk.sourceSpans?.some(span => span.revision !== revision)
 }
 
 function requiresProcessorRecovery(error: unknown): boolean {

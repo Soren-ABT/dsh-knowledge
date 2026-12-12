@@ -396,6 +396,21 @@ describe('citation view resilience', () => {
     } finally { finish(); ocrState.hold = undefined; raw.mockRestore() }
   })
 
+  it('does not highlight an earlier passage revision even when its text still matches', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const { store } = knowledge as unknown as { store: Store }
+    const chunk = knowledge.listChunks(docId)[0]!
+    const text = knowledge.getDocument(docId).rawText!
+    const legacy = vi.spyOn(store, 'getChunk').mockReturnValue({ ...chunk, text, processingRevision: 'old', sourceSpans: [] })
+    try {
+      const view = await knowledge.getCitationText(docId, { chunkId: chunk.id, page: 0 })
+      expect(view.focus).toBeUndefined()
+      expect(view.pageOffset).toBeUndefined()
+      legacy.mockReturnValue({ ...chunk, text, processingRevision: undefined, sourceSpans: [] })
+      expect((await knowledge.getCitationText(docId, { chunkId: chunk.id })).focus).toEqual({ start: 0, end: text.length })
+    } finally { legacy.mockRestore() }
+  })
+
   it('does not reuse page geometry from an older processing revision', async () => {
     const { knowledge, docId } = await serviceFixture()
     const store = (knowledge as unknown as { store: Store }).store
