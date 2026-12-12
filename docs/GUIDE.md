@@ -1160,8 +1160,11 @@ populated base's embedding model is rejected until the base is rebuilt.
   Small, and the local BGE reranker base (~280 MB).
 - On startup, `autoProvisionLocalModels` downloads the configured local
   embedding model and local reranker if they are missing (background, best
-  effort). A fresh install can therefore begin with no manual download, but the
-  first document/query waits for the weights.
+  effort). Indexing can request installation and wait for the weights. A
+  search can wait for an installed encoder to load. If the model is still
+  downloading, search reports `embedding_unavailable`. Hybrid search can still
+  find matching words. Vector-only search skips the affected model group and
+  may return no results. Retry after the download finishes.
 - Downloads are resumable, integrity-checked against the downloader's reported
   size, cancellable, and not tied to the HTTP request that started them. A
   cancelled download never deletes a complete, validated model.
