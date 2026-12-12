@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep pause status current during document previews and reuse recovered files during a pending reindex.
+- Check the original result after a lost source or model move response. Show partial folder moves and reload the saved source.
+
 - Keep the original AD path permissions on interrupted directory work. Serialize concurrent startup recovery and save queued cancellations during pause.
 - Repair missing vectors on rescans. Check for duplicate text on upload retries and credit already charged storage when retrying failed indexes.
 - Show scan warnings, suspended rebuilds and repair permissions in the pipeline panel.

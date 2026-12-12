@@ -278,6 +278,7 @@ export type KnowledgeKey =
   | 'cacheDirMigrate'
   | 'cacheDirOpen'
   | 'cacheDirSaved'
+  | 'cacheDirMigrating'
   | 'cacheDirMigrateNone'
   | 'ollamaTitle'
   | 'ollamaDesc'
@@ -764,6 +765,7 @@ export const zh: Record<KnowledgeKey, string> = {
   cacheDirTitle: '本地模型缓存目录',
   cacheDirHint: '嵌入 / 重排 / OCR 模型文件下载到这里（支持 ~ 与 DSH_HOME 变量）。注意：「保存」只切换配置指向、不移动文件；要搬动已有模型请点「迁移模型到此处」。',
   cacheDirBrowse: '选择文件夹',
+  cacheDirMigrating: '正在迁移模型…',
   cacheDirMigrate: '迁移模型到此处',
   cacheDirOpen: '打开目录',
   cacheDirSaved: '已保存缓存目录（仅切换配置，文件未移动；如需移动已有模型请点「迁移模型到此处」）',
@@ -1259,6 +1261,7 @@ export const en: Record<KnowledgeKey, string> = {
   cacheDirTitle: 'Local model cache directory',
   cacheDirHint: 'Embedding / rerank / OCR model files download here (~ and DSH_HOME are expanded). Note: "Save" only points the config here — it does NOT move files; use "Migrate models here" to move existing models.',
   cacheDirBrowse: 'Pick folder',
+  cacheDirMigrating: 'Moving models…',
   cacheDirMigrate: 'Migrate models here',
   cacheDirOpen: 'Open folder',
   cacheDirSaved: 'Cache directory saved (config only, files not moved; use "Migrate models here" to move existing models)',

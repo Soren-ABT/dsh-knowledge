@@ -967,11 +967,13 @@ function KnowledgeWorkspace(props: {
     void run(async () => {
       try {
         const result = await api.setBaseSourcePath(selectedBaseId, sourceId, trimmed)
-        setDialog(null)
         notify('success', `${t('sourcePathEdit')}: ${result.set}`)
-        await Promise.all([refreshBases(), reloadDocuments()])
       } catch (err) {
         notify('error', err instanceof Error ? err.message : String(err))
+      } finally {
+        // A directory binding is durable even when some children failed.
+        if (selectedBaseRef.current === selectedBaseId) await reloadDocuments()
+        else await refreshBases()
       }
     })
   }, [api, run, refreshBases, reloadDocuments, notify, selectedBaseId, t])

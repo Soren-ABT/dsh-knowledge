@@ -89,6 +89,23 @@ items missing from the new tree immediately**, including files below nested
 mounts. Inspect the sync result before scheduling another scan. After a
 partial move, verify all child mounts before confirming again.
 
+### Move receipts
+
+For `POST /knowledge/bases/{baseId}/source-path` and `POST /knowledge/local-models/migrate`,
+you can include a fresh `operationId` in the JSON body. Use a random UUID
+or 16 to 80 ASCII letters, digits, underscores or hyphens. The POST still waits
+for completion. If its response is lost, sign in as the same administrator
+with `settings` and call `GET /knowledge/maintenance/{operationId}`. Check
+`value.state`. Wait on `running`, read `value.result` on `completed` and inspect
+`value.message` on `failed`. A partial directory move can save the root even
+when some files fail.
+
+The server remembers up to 128 completed results for up to 15 minutes, subject
+to a size limit. It rejects a reused ID while it holds the entry. A restart,
+expired entry, different account or request rejected before tracking can return
+`unknown`. Inspect the current source and scan result or the configured cache
+before retrying. The ID grants no permissions.
+
 ## Use the API from an integration
 
 The plugin is served under `/knowledge` on the Harness origin. A normal JSON response has `ok` and either `value` or `error`. Check the HTTP status as well. Raw downloads and page images return bytes. All non-GET requests, including login and search, need `x-dsh-knowledge-management: 1`. Browsers must send them from the same origin. An authenticated client must retain its own session cookie. Keep credentials and cookies out of command-line arguments and logs.

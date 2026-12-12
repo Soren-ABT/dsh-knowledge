@@ -1857,7 +1857,8 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
 | `POST /knowledge/bases/:id/import-directory-tree` | `sync` | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
 | `POST /knowledge/bases/:id/import-path` | `sync` | `{path}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
-| `POST /knowledge/bases/:id/source-path` | `settings` plus `sync` in AD | `{sourceId, path}` | `{set: 1}`. Repoints one top-level source. |
+| `GET /knowledge/maintenance/:operationId` | `settings` | Initiating account only | `running`, `completed` with `result`, `failed` with `message`, or `unknown`. See [move receipts](it-runbook.md#move-receipts). |
+| `POST /knowledge/bases/:id/source-path` | `settings` plus `sync` in AD | `{sourceId, path, operationId?}` | `{set: 1}`. Repoints one top-level source. |
 | `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?}` | Created directory container. |
 | `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | Readers see configuration availability and the authorized document count. Full diagnostics require `settings`. |
 | `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | Settings operators receive `SharePointSyncResult` with status, counts, `deltaCommitted`, `truncated`, times and items. Other authorized owners receive `{completed: true}`. |
@@ -1948,7 +1949,7 @@ Additional permission checks apply to the following operations.
 | `POST /knowledge/local-models/self-test` | `models` | `{id}` | Model summary with validation result. |
 | `POST /knowledge/local-models/custom` | `models` | `{id}` | Registers a custom local reranker. |
 | `POST /knowledge/local-models/cache-directory` | `settings` | `{path?}` | `{path}`; creates the directory. |
-| `POST /knowledge/local-models/migrate` | `settings` | `{to}` | `{moved, from, to}`. Refuses active downloads, indexing, conflicting destinations and overlapping MinerU roots. Copies recognized model files before saving the new location. Supply an empty string to use the profile default. Retrying the same interrupted migration verifies any earlier copy. |
+| `POST /knowledge/local-models/migrate` | `settings` | `{to, operationId?}` | `{moved, from, to}`. Refuses active downloads, indexing, conflicting destinations and overlapping MinerU roots. Copies recognized model files before saving the new location. Supply an empty string to use the profile default. Retrying the same interrupted migration verifies any earlier copy. |
 | `GET /knowledge/ocr/install-status` | `settings` | none | `OcrInstallStatus`: state, progress, bytes, root, managed, legacyDetected, message. |
 | `POST /knowledge/ocr/install` | `settings` | none | First status snapshot; 409 `install_running` or `already_installed`, 409 `unsupported_platform`, 400 `invalid_root`. |
 | `POST /knowledge/ocr/install/cancel` | `settings` | none | Status after requesting cancellation. |

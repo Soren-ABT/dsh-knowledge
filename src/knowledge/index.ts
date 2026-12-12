@@ -15,6 +15,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { documentGrep } from './document-grep.js'
+import { MaintenanceReceipts } from './maintenance-receipts.js'
 import { migrateModelFiles } from './model-migration.js'
 import { lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -5305,7 +5306,11 @@ export class KnowledgeService extends Service {
       const bound = await this.bindDocumentSourcePath(source, canonical, true)
       if (bound.relocatingSource) {
         const outcome = await this.syncDirectorySource(bound, canonical, 'rebound', [], undefined, bound.directorySyncUserId ?? bound.importedBy)
-        if (outcome.failed) throw new Error(`Moved directory has ${outcome.failed} unresolved items. Retry the scan.`)
+        if (outcome.status === 'partial') {
+          await this.touchBase(baseId)
+          throw new Error(`Source path saved. Partial scan of ${canonical} found ${outcome.failed} unresolved items. `
+            + `Created ${outcome.created}, updated ${outcome.updated}, deleted ${outcome.deleted}. Check the folder and retry the scan.`)
+        }
       }
     } else {
       if (!st.isFile()) throw new Error('a file source must be repointed to a file')
@@ -7996,6 +8001,7 @@ export class KnowledgeService extends Service {
     return { path: target }
   }
 
+  readonly maintenance = new MaintenanceReceipts()
   private movingModels = false
 
   private assertCacheAvailable(): void {

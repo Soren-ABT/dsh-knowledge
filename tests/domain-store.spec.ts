@@ -1622,7 +1622,7 @@ describe('local-path import source tracking', () => {
       const store = storeOf(service)
       const old = store.listDocuments(base.id).find(d => d.fileName === 'private.txt')!
       const fail = vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('test interruption'))
-      await expect(service.setBaseSourcePath(base.id, result.sourceId!, b)).rejects.toThrow(/unresolved/)
+      await expect(service.setBaseSourcePath(base.id, result.sourceId!, b)).rejects.toThrow(/Source path saved.*unresolved/)
       fail.mockRestore()
       expect(store.getDocument(old.id)?.sourcePath).toBe(old.sourcePath)
       expect(store.getDocument(old.id)?.rawText).toContain('old sensitive')

@@ -2359,7 +2359,17 @@ describe('KnowledgeService', () => {
         })
         expect(response.status).toBe(400)
       }
-      await api.migrateLocalModels(draft)
+      // Drop the acknowledgement after a real move. Reconnect to its
+      // receipt, without issuing a second destructive POST.
+      transport.mockImplementationOnce(async (input, init) => {
+        const response = await nativeFetch(`${origin}${input}`, init)
+        await response.text()
+        throw new TypeError('connection lost')
+      })
+      const moves = vi.spyOn(service, 'migrateLocalModels')
+      expect((await api.migrateLocalModels(draft)).to).toBe(resolve(draft))
+      expect(moves).toHaveBeenCalledTimes(1)
+      expect(transport).toHaveBeenLastCalledWith(expect.stringMatching(/^\/knowledge\/maintenance\//), expect.objectContaining({ method: 'GET' }))
       expect((await api.migrateLocalModels('')).to).toBe(expected)
       expect(service.getConfig().localModelCacheDir).toBe('')
     } finally {

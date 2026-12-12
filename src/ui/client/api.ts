@@ -677,6 +677,31 @@ export class KnowledgeApi {
     return envelope.value
   }
 
+  /** A lost response is ambiguous. Never repeat a move to find out if it worked. */
+  private async move<T>(path: string, body: Record<string, string>): Promise<T> {
+    const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+    try {
+      return await this.call<T>('POST', path, { ...body, operationId }, DOCUMENT_INDEX_TIMEOUT_MS)
+    } catch (error) {
+      if (error instanceof KnowledgeApiError && (error.code || permanentRequestFailure(error))) throw error
+    }
+    type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string } | { state: 'completed'; result: T }
+    const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
+    let failures = 0
+    while (Date.now() < deadline) {
+      const status = await this.call<Status>('GET', '/maintenance/' + operationId, undefined, 10_000).catch(error => {
+        if (permanentRequestFailure(error)) throw error
+        return undefined
+      })
+      if (status?.state === 'completed') return status.result
+      if (status?.state === 'failed') throw new Error(status.message)
+      if (status?.state === 'running') failures = 0
+      else if (++failures >= 3) break
+      await new Promise(resolve => setTimeout(resolve, 2000))
+    }
+    throw new Error('Could not confirm the move. It may still be running. Check the saved location before retrying.')
+  }
+
   authStatus(): Promise<AuthStatus> {
     return this.call('GET', '/auth/status')
   }
@@ -779,7 +804,7 @@ export class KnowledgeApi {
   }
 
   migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {
-    return this.call('POST', '/local-models/migrate', { to })
+    return this.move('/local-models/migrate', { to })
   }
 
   /** Prepare the selected/default cache directory without saving or moving models. */
@@ -1061,7 +1086,7 @@ export class KnowledgeApi {
 
   /** Repoint the base's source path (validated server-side). */
   setBaseSourcePath(baseId: string, sourceId: string, path: string): Promise<{ set: number }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/source-path`, { baseId, sourceId, path })
+    return this.move(`/bases/${encodeURIComponent(baseId)}/source-path`, { baseId, sourceId, path })
   }
 
   getDirectoryImport(jobId: string): Promise<DirectoryImportStatus> {

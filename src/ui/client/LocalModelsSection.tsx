@@ -244,10 +244,13 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      const config = await api.getConfig().catch(() => undefined)
+      if (config && 'localModelCacheDir' in config) setCacheDir(config.localModelCacheDir)
     } finally {
       setMigrating(false)
+      if (canModels) void refresh()
     }
-  }, [api, cacheDir, t])
+  }, [api, cacheDir, t, canModels, refresh])
 
   const refreshOllamaTags = useCallback(async (): Promise<void> => {
     const target = owner.current
@@ -453,15 +456,15 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
             <input
               style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
               placeholder="C:\\Users\\you\\.dsh\\cache\\dsh-knowledge\\local-models"
-              value={cacheDir}
+              value={cacheDir} disabled={migrating}
               onChange={(e) => setCacheDir(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} onClick={() => void browseCacheDir()}><IconFolderSearch size={13} /> {t('cacheDirBrowse')}</button>
+            <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void browseCacheDir()}><IconFolderSearch size={13} /> {t('cacheDirBrowse')}</button>
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <button className="kb-btn" style={style.button} onClick={() => void saveCacheDir()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void saveCacheDir()}>{t('hfMirrorSave')}</button>
             <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void migrateCacheDir()}>
-              <IconFolderInput size={13} /> {t('cacheDirMigrate')}
+              <IconFolderInput size={13} /> {migrating ? t('cacheDirMigrating') : t('cacheDirMigrate')}
             </button>
             <button className="kb-btn" style={style.button} onClick={() => void openCacheDir()}><IconFolderOpen size={13} /> {t('cacheDirOpen')}</button>
           </div>

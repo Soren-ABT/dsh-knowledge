@@ -12,6 +12,27 @@ function stubFetch(): ReturnType<typeof vi.fn> {
   return fetchMock
 }
 
+describe('lost move responses', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+  it('waits for a pending source edit and reports partial publication without replaying it', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn()
+      .mockRejectedValueOnce(new TypeError('lost response'))
+      .mockResolvedValueOnce(Response.json({ ok: true, value: { state: 'running' } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, value: { state: 'failed', message: 'Source path saved. Partial scan.' } }))
+    vi.stubGlobal('fetch', fetch)
+    const check = expect(new KnowledgeApi().setBaseSourcePath('base', 'doc', '/folder')).rejects.toThrow('Partial scan')
+    await vi.advanceTimersByTimeAsync(2001)
+    await check
+    const { operationId } = JSON.parse(fetch.mock.calls[0]![1].body)
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ['/knowledge/bases/base/source-path', 'POST'],
+      ...Array(2).fill(['/knowledge/maintenance/' + operationId, 'GET']),
+    ])
+  })
+})
+
 describe('KnowledgeApi password setup', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 

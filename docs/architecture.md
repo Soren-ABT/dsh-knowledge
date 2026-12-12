@@ -28,6 +28,11 @@ An AD login supplies account identity, permissions and a session lifetime. SMB c
 
 ### How competing operations stay consistent
 
+The panel uses a single pause observer per selected base, including while reading
+a document. A move can outlast a browser request. `maintenance-receipts.ts`
+keeps the response for a reconnecting caller. The source binding, scan result
+and cache configuration remain authoritative after a restart.
+
 A background repair checks the current row again when its turn arrives. A
 manual repair may have finished while the job waited. The storage transaction
 publishes the document, its passages and the charge recorded on the row. If

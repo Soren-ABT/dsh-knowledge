@@ -382,6 +382,8 @@ the files on disk. **Edit source path** on an existing tracked folder reconciles
 the new tree, including removal of tracked files missing from the new location.
 Confirm that the destination contains the expected data before rebinding. Retry
 a partial scan after correcting the reported access or parsing problem.
+A partial move can save the new root before every file has moved. The panel
+reloads the source and reports how many files changed or need attention.
 For a tracked file the plugin keeps the previous content and permission checks
 until it can publish the replacement. Use Graph sync for Graph-backed content.
 
@@ -624,6 +626,10 @@ Open Settings, Local Models to see embedding and reranking models. A model summa
 - progress, message, last check time, load time, and latency.
 
 The model files live under `<DSH_HOME>/cache/dsh-knowledge/local-models/<model-id>/` unless `localModelCacheDir` is set. Cache migration requires `settings`. Use a dedicated directory, stop downloads and indexing, and leave room for a complete second copy. Leave the destination field blank to return to this profile's default cache under `DSH_HOME`. A move into an unrelated existing model directory is refused. A move interrupted by a process exit can be retried with the same source and destination. The plugin checks its private migration journal, the source files, and any models already copied before switching the profile. It preserves the timestamps used by the model self-tests and flushes the copied files. If the filesystem cannot flush its directory entries, the plugin keeps the originals and logs a warning. Unrelated files remain in the old directory.
+
+If the connection drops during a source edit or model move, keep the panel open.
+It checks the original request without starting a second move. If it cannot confirm
+the outcome, check the saved folder or cache location before trying again.
 
 Opening an indexed PDF has its own memory allowance. You can still read and
 scroll it while a large import is paused. Folder rescans pause between
