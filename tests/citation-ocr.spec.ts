@@ -117,6 +117,13 @@ describe('citation OCR boxes', () => {
     expect(matchOcrCitation(page, a + b, { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
   })
 
+  it.each(['/', '⁄', '∕', '／'])('keeps both sides of a fraction with separator %s in an explicit quote', separator => {
+    const page = parseOcrTsv(['header', word('1', 15, 10, 20, 18, 1), word(separator, 36, 10, 15, 18, 1),
+      word('2%', 10, 60, 25, 20, 2)].join('\n'), 200, 100)
+    for (const fragment of ['1', '2%']) expect(matchOcrCitation(page, fragment, { explicit: true })).toEqual([])
+    expect(matchOcrCitation(page, '1' + separator + '2%', { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
+  })
+
   it.each(['Balance', '余额'])('keeps numeric meaning in explicit quotes for %s', label => {
     const scan = (...values: string[]) => parseOcrTsv(['header', ...[label, ...values].map((text, i) => word(text, i*100, 30, 60, 18))].join('\n'), 700, 100)
     const match = (amount: string, ...values: string[]) => matchOcrCitation(scan(...values), label + ' ' + amount, { explicit: true })
