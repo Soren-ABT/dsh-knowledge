@@ -1111,7 +1111,7 @@ the panel.
 | `imageCaptionModel` / `imageCaptionBaseUrl` / `imageCaptionApiKey` | `''` | Off by default. |
 | `localModelCacheDir` | `''` | Empty = `<DSH_HOME>/cache/dsh-knowledge/local-models`; runtime. |
 | `hfEndpoint` | `''` | Hugging Face mirror, e.g. `https://hf-mirror.com`; runtime. |
-| `localWorkerIdleTimeoutMs` | `60000` | Unloads the indexing embedding/rerank models after idle; `0` keeps them hot. The separate query worker is not governed by this. |
+| `localWorkerIdleTimeoutMs` | `60000` | Unloads idle ONNX indexing and reranking models. Set `0` to keep them loaded. Query and multi-device workers have separate lifetimes. |
 
 **Automatic retrieval**
 
@@ -1314,7 +1314,7 @@ processes at the same files.
 | `searchMode` | `lexical` is fastest and model-free; `hybrid` needs vectors; `auto` chooses. |
 | `siblingChunks` | Adds neighbouring context to hits (0–3); higher = more tokens per hit. |
 | `topK` | More results = more context; the tool renderer still caps at 8,192 tokens. |
-| `localWorkerIdleTimeoutMs` | Frees indexing model memory after idle; 0 keeps it hot. The query worker is separate. |
+| `localWorkerIdleTimeoutMs` | Releases idle ONNX indexing and reranking models. Zero keeps them loaded. Use **Pause all** to release query and multi-device workers too. |
 | `autoRetrieveWeight` | Per-base injection seats; 0 excludes a base. |
 | Ingest concurrency | Five uploads per base. Directory imports and reindexes each use one to eight slots. Shared parsers and inference workers can limit throughput. |
 | Vector cache | Per-base brute-force cache; memory scales with total embedded chunks (1024 floats × 4 bytes per chunk by default). |
@@ -1660,7 +1660,7 @@ rescans require access to the bound source.
 | Login returns 503 `auth_unavailable` | AD backend/policy not initialized, missing `adConfigPath`, unreadable policy, Python/Samba missing, LDAP down. | Check DSH logs; run the worker manually; verify `import samba`; check policy path/permissions. |
 | Login returns 401 `invalid_credentials` | Wrong password, wrong realm, account format, clock skew, KDC unreachable. | `kinit` manually; check `krb5.conf`, DNS, time. |
 | Login returns 403 `no_permissions` | User not in any policy group (nested membership not resolved). | Check `tokenGroups` and policy names/SIDs; test with a direct group. |
-| Login returns 429 | 10 failures in a minute for the account or account and peer. | Wait a minute; check for a stale password loop. |
+| Login returns 429 | The account reached 10 outstanding or failed attempts in a minute, the peer reached 30, or 10 sign-ins are running across the service. | Wait and retry. Check for stale saved passwords and bursts from a shared proxy. |
 | Panel signs in but bases are empty | User cannot list the SMB base prefix; base is hidden. | Check share/folder ACLs; test the probe manually. |
 | Documents disappear | Folder/file probe denied; `localRoot` wrong; `verifyFiles` digest missing/changed; SMB error. | Check base source paths; reindex; run the worker with a ticket; inspect the cache window. |
 | All documents hidden with `verifyFiles: true` | Documents lack `sourceHash` (legacy/path edge), or file bytes changed. | Reindex from source; verify digest; temporarily use folder probes only if acceptable. |

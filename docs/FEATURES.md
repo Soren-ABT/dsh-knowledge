@@ -2518,7 +2518,7 @@ parentheses when different. "Base" means the field exists in
 | `imageCaptionApiKey` | string | `''` | Yes | Yes | Caption API key. |
 | `localModelCacheDir` | string | `''` | No | Yes | Model cache root; empty uses `<DSH_HOME>/cache/dsh-knowledge/local-models`. |
 | `ocrInstallDir` | string | `''` | No | Yes | Managed OCR root; empty uses `<DSH_HOME>/storages/knowledge-ocr3/ocr3`. Validated before save. |
-| `localWorkerIdleTimeoutMs` | integer 0 to 86,400,000 | `60000` | No | Yes | Idle release for local embedding and rerank workers; 0 keeps models hot. |
+| `localWorkerIdleTimeoutMs` | integer 0 to 86,400,000 | `60000` | No | Yes | Idle release for ONNX indexing and reranking models. Zero keeps them loaded. This timer excludes the query worker and multi-device pool. |
 | `hfEndpoint` | string | `''` | No | Yes | Hugging Face mirror. |
 | `mineruPythonIndexUrl` | string | `https://pypi.org/simple` | No | Yes | Package index for the managed MinerU environment. |
 
