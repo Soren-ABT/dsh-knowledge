@@ -712,7 +712,7 @@ the AD tool limitations described in §8.6 and the review.
 
 | Tool | Category | Purpose |
 |---|---|---|
-| `knowledge_research` | Research | [Plan and investigate a multi-source question](search-guide.md#asking-for-a-deeper-search) with the selected chat model. |
+| `knowledge_research` | Research | [Plan and investigate a multi-source question](search-guide.md#asking-for-a-deeper-search) with the configured planner on the indexer or in Harness. The selected chat model writes the answer. |
 | `knowledge_search` | Search | Hybrid/lexical search over enabled bases with citations. |
 | `knowledge_list_bases` | Browse | List enabled/visible bases, or outline one base's tree. |
 | `knowledge_list_documents` | Browse | List documents in one base. |

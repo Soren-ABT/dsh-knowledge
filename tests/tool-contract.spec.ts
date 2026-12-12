@@ -812,6 +812,7 @@ describe('model-facing knowledge tool contracts', () => {
       expect(result.isError).toBe(false)
       expect(resultText(result)).toContain('no matches')
       expect(resultText(result)).not.toContain('search unavailable')
+      if (depth === 'deep') expect(result.value).toMatchObject({ research: { notes: ['No passages matched the deep pass.'] } })
     }
   })
 

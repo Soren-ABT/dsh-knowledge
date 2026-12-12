@@ -299,6 +299,8 @@ describe('citation view resilience', () => {
     await store.putChunkBatch([{ ...chunk, text: here, sourceSpans: undefined }])
     pdfState.lines = [tie ? here : 'in a different account, the exact amount remains disputed', here]
     try {
+      const navigation = await knowledge.getCitationView(docId, chunk.id, undefined, undefined, undefined, undefined, undefined, undefined, true)
+      expect(navigation).toMatchObject({ page: tie ? 0 : 1, boxes: [] })
       const found = await knowledge.getCitationView(docId, chunk.id, undefined, 'the exact amount', undefined, 0)
       if (tie) expect(found).toMatchObject({ kind: 'no-match', boxes: [] })
       else {

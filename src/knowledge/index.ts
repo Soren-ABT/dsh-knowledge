@@ -9113,8 +9113,8 @@ export class KnowledgeService extends Service {
           imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
       }
       if (staleMapping) return show(page, first, [], citationReasons.citationEarlier)
-      if (quoteOnly && chunkText && !explicit && !excerpt && !quoteHint) return show(page, first, [])
-      if (chunkId !== undefined && (!chunkText || (quoteOnly && !explicit) || (explicit && !range))) {
+      const navigate = quoteOnly && chunkText && !explicit && !excerpt && !quoteHint
+      if (chunkId !== undefined && (!chunkText || (quoteOnly && !explicit && !navigate) || (explicit && !range))) {
         return show(page, first, [], citationReasons.citationVerify)
       }
       if (spanPage !== undefined && !validPageIndex(spanPage, raw.pageCount) && pageIndex === undefined) {
@@ -9123,13 +9123,18 @@ export class KnowledgeService extends Service {
       if (pageIndex !== undefined && spanPage !== undefined && !anchored.some(span => span.pageIndex === pageIndex)) {
         return show(page, first, [], citationReasons.citationDifferent)
       }
+      // A legacy citation without page coordinates still needs the unique
+      // page lookup. Navigation alone must not mark the whole passage.
+      if (navigate && (pageIndex !== undefined || pageHint !== undefined || spanPage !== undefined || first.pageCount === 1)) {
+        return show(page, first, [])
+      }
       if (wanted && (chunkText || pageIndex === undefined) && spanPage === undefined && first.pageCount > 1) {
         const release = await this.citationScans.acquire(1, signal)
         let found
         try { found = await legacyCitationPage(first, page, wanted, chunkText ?? wanted, explicit, loadMany, signal) }
         finally { release() }
         return found && (pageIndex === undefined || found.page === pageIndex)
-          ? show(found.page, found.text, found.boxes)
+          ? show(found.page, found.text, navigate ? [] : found.boxes)
           : show(page, first, [], citationReasons.citationUnique)
       }
       const match = matchCitation(first, wanted, evidence(page))
@@ -9594,7 +9599,7 @@ export class KnowledgeService extends Service {
     const reranks = results.flatMap(({ rerank }, index) => rerank ? [{
       round: index + 1, status: rerank.status, ...(rerank.error && { errorCode: rerank.error.code }),
     }] : [])
-    if (!hits.length) notes.push(retrieval.lexical.succeeded || retrieval.vector.succeeded
+    if (!hits.length) notes.push(retrieval.emptyScope || retrieval.lexical.succeeded || retrieval.vector.succeeded
       ? 'No passages matched the deep pass.' : 'Search unavailable. No retrieval method completed.')
     return {
       query: request.query,

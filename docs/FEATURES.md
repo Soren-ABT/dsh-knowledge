@@ -2212,7 +2212,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 | Tool | Parameters | Returns | Constraints |
 |---|---|---|---|
-| `knowledge_research` | `question`, `baseId?`, `baseIds[]?`, `maxSteps?` | `status`, `plan`, `steps`, `findings`, `gaps`, optional `answer` | Explicit deep research with the active chat model. |
+| `knowledge_research` | `question`, `baseId?`, `baseIds[]?`, `maxSteps?` | `status`, `plan`, `steps`, `findings`, `gaps`, optional `answer` | The configured planner investigates on the indexer or in Harness. The active chat model answers. |
 | `knowledge_search` | `depth?`, `query?`, `userMessage?`, `keywords[]`, `baseId?`, `baseIds[]`, `topK?`, `mode?`, `docIds[]`, `excludeDocIds[]`, `titleIncludes?`, `titleExcludes[]`, `sourceTypes[]`, `updatedAfter?`, `updatedBefore?`, `extraQueries[]` | `SearchResult` fields plus `citations[]` and, for `depth: deep`, `research` with queries, round count and notes | Requires `query` or `userMessage` (trimmed, 1 to 2,000 chars). `baseId` and `baseIds` are mutually exclusive. At most 3 extra variants. Base scope is the enabled scope. Omitted chunks are excluded from hits and their surrounding evidence. |
 | `knowledge_list_bases` | `baseId?`, `offset?`, `limit?` | `{bases[], totalItems, nextOffset?}` or `{baseId, totalItems, nodes[], nextOffset?}` outline | With no id, lists enabled, service-visible bases with counts. With an id, returns a pre-order outline of that base. |
 | `knowledge_create_base` | `name`, `description?` | `{id, name}` | Creates an unowned base. Blocked in AD mode. |
