@@ -206,8 +206,11 @@ Default filesystem layout (all relative to `DSH_HOME`, which defaults to
 | `cache/dsh-knowledge/local-models/<model>` | default local embedding/rerank cache (`localModelCacheDir` empty) |
 | `storages/knowledge-chunks.sqlite` directory + `mineru-management.json` | managed MinerU state |
 
-`chunkStorePath` changes the chunk SQLite path; `knowledge-raw`,
-`knowledge-artifacts`, and `mineru-management.json` are resolved next to it.
+`chunkStorePath` selects the SQLite file. Its directory contains
+`mineru-management.json` and `knowledge-store-owner.json`. The first
+database keeps originals and artifacts there. Additional databases in that
+directory use `knowledge-stores/<hash>/` with their own ownership receipt,
+originals and artifacts. Keep the database filenames unchanged.
 `localModelCacheDir` changes the model cache root.
 
 ### 2.4 Ingestion pipeline
@@ -369,38 +372,16 @@ to `true` unless the OCR path changes.
 
 ### 3.2 Fresh profile install
 
-**Profile bootstrap gotcha.** A brand-new profile has no `pnpm-workspace.yaml`,
-so the first `dsh plugin --profile <name> add <tarball>` can stop at
-`Run "pnpm approve-builds"` after it has already created the profile and linked
-the package. Write the workspace policy file (section 3.1) into
-`~/.dsh/profiles/<name>/pnpm-workspace.yaml`, then run the same `add` again — it
-then installs cleanly. This was observed with 0.9.1 on a fresh profile.
-
-
-```sh
-# 1. Choose or create a profile.
-dsh plugin --profile kb-test add dsh-knowledge
-
-# 2. If testing a locally packed candidate:
-dsh plugin --profile kb-test add ./dsh-knowledge-0.9.21.tgz
-
-# 3. Start the profile's Web service, then open its URL and refresh the page.
-```
-
-The package's `prepack`/`prepare` build emits `lib/index.js`,
-`lib/knowledge/index.js`, `lib/tool-knowledge/index.js`, `lib/client.js`, and
-`lib/runtime/ad/check_access.py`. Installing from a tarball is the safest way to
-get the built client bundle; a linked source checkout needs `pnpm run build`
-first.
-
-From a source checkout:
-
-```sh
-pnpm install
-pnpm run build          # host bundles + lib/client.js + type declarations + SMB worker
-pnpm run typecheck
-pnpm run test           # full suite; see current failures before releasing
-```
+1. Choose a [staging home and web profile](USAGE.md#11-prerequisites).
+2. [Initialize the profile and merge its build policy](USAGE.md#12-create-the-profile-and-write-the-build-policy).
+   The built-in web template already has a `pnpm-workspace.yaml`. Keep its
+   existing settings and merge `allowBuilds` into that file.
+3. [Prepare the source checkout and install one verified archive](USAGE.md#13-install-from-the-tarball).
+   For a source build, prepare the matching sibling `../dsh` checkout first.
+   The plugin links the host SDK and Zod from that tree. If you already have
+   a verified archive, use its recorded checksum and skip the build.
+4. [Enable the web client](USAGE.md#14-enable-the-web-half) and confirm the
+   panel loads before importing documents.
 
 The plugin's patch inserts the rows; do not edit the profile's
 `cordis.patch.yml` by hand unless you are intentionally overriding deployment
@@ -1371,25 +1352,19 @@ a default install may rerank more candidates than the measurement. See review.
 
 ### 6.9 Backups and restore
 
-Back up **all** of these as one set:
+Use the [backup and restore checklist](USAGE.md#76-backup-and-restore)
+for the full procedure. Stop all writers to the affected stores and back up
+the profile, domain, SQLite databases and sidecars together with the primary
+`knowledge-store-owner.json`, originals, artifacts and every
+`knowledge-stores/` subtree. Include configured external locations and
+`storages/knowledge-resume/` for unfinished jobs. Keep any legacy
+`storages/knowledge-resume.json` pending migration. Protect the backup
+because it may include credentials.
 
-1. The storage-domain metadata for the knowledge domain (with the JSON backend,
-   `<DSH_HOME>/storages/knowledge.json`; confirm your backend/profile).
-2. `knowledge-chunks.sqlite` **plus** `knowledge-chunks.sqlite-wal` and `-shm`
-   (document metadata and chunks), or use a SQLite backup/checkpoint while the
-   service is stopped. Copying only the main file can lose recent WAL commits.
-3. `knowledge-raw/` and `knowledge-artifacts/`.
-4. Deployment config and, if you do not want to re-enter them, the domain
-   secrets (SharePoint client secret, embedding/rerank/MinerU keys). These are
-   stored in the domain, so protect the backup as a secret.
-5. Optionally the local model cache and Ovis/MinerU installs; they can be
-   re-downloaded/reinstalled, but restoring them saves time.
-
-Restore order: stop DSH, restore the domain + SQLite set + raw + artifacts
-together, start DSH, and let startup reconciliation run. Do not mix a domain
-backup from one date with a chunk DB from another: startup may delete orphan
-chunks/raw files that the restored metadata does not reference. Test a restore
-in a separate `DSH_HOME` before relying on it.
+Restore the same snapshot together. Mixing dates can leave the originals
+unreferenced or cause the store to reject the database. Test committed
+content in an isolated profile. Replaying saved jobs requires the original
+absolute paths and access to the intended sources.
 
 ### 6.10 Security hardening
 

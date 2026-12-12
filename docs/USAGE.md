@@ -323,16 +323,19 @@ node -e "const p=require(require('node:path').join(process.env.DSH_HOME,'profile
 
 The `dependencies` map should no longer contain `dsh-knowledge`, and the bundle list should no longer contain it. A known upstream DSH CLI cleanup issue can leave the bundle entry behind when `remove` times out after removing the dependency. If that happens, remove the `dsh-knowledge` string from `dsh.profile.bundles` in the profile package file, or recreate the profile from the shipped template. The repository's `scripts/smoke-packed-lifecycle.mjs` encodes this check.
 
-Uninstalling the package does not delete knowledge data. These paths remain under `DSH_HOME`:
+Uninstalling the package leaves the library, saved jobs and model files in
+place. For a reinstall, keep them together. For a clean start, use a new
+profile home and an empty database directory. Replacing only the SQLite
+file leaves the old ownership receipt and can prevent the new store from
+opening.
 
-- `storages/knowledge-chunks.sqlite`;
-- `storages/knowledge.json`;
-- `storages/knowledge-raw/`;
-- `storages/knowledge-artifacts/`;
-- `cache/dsh-knowledge/local-models/`;
-- `storages/knowledge-ocr3/` if a managed OCR install exists.
-
-Delete them only after a backup, and only with the server stopped.
+Before retiring a library, stop all writers and verify a restorable
+[backup](#76-backup-and-restore). If the database directory is dedicated
+to that library, archive the entire set, including its ownership receipt.
+In a shared directory, preserve the primary receipt, all other databases,
+their `knowledge-stores/` subdirectories and any shared caches, models or
+saved jobs. Never clear a receipt to bypass a mismatch. Confirm ownership
+before removing any files. See [storage identity](durability.md#storage-identity-and-incomplete-restores).
 
 ## 2. First run
 
@@ -1387,12 +1390,16 @@ Back up all of these together:
 | `$DSH_HOME/storages/knowledge-artifacts/` | Parsed artifacts, revisions, and generation staging |
 | `$DSH_HOME/cache/dsh-knowledge/local-models/` | Downloaded local models; optional because they can be downloaded again |
 | `$DSH_HOME/storages/knowledge-ocr3/` | Managed OCR install; optional because it can be reinstalled |
+| `$DSH_HOME/storages/knowledge-resume/` and any legacy `knowledge-resume.json` | Saved import and reindex plans, including legacy work awaiting migration |
+| `mineru-management.json` beside the database, when present | Managed MinerU configuration |
 | Profile files | `package.json`, `pnpm-workspace.yaml`, `cordis.patch.yml`, and any AD config, group policy, or Graph secret referenced by the deployment |
 
 `knowledge.json` can contain the local admin password hash and the Graph client secret in runtime overrides. Treat the backup as sensitive.
 
-For a complete backup, stop the chosen instance, copy its profile and stores
-as one set and record any configured external locations. Include the
+These paths assume the default database location. With `chunkStorePath`,
+include its parent directory and all matching ownership records, originals
+and artifacts. For a complete backup, stop all writers to the selected stores,
+copy the profile and stores as one set and record configured external locations. Include the
 `knowledge-resume` directory if unfinished directory jobs should restart.
 Restore saved imports only with the intended source paths and permissions
 available. SQLite may still have a write-ahead log. Copy the whole stopped

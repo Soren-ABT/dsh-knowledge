@@ -939,8 +939,10 @@ replayed idempotently.
 
 ### 3.5 Startup recovery guards
 
-`openStore` runs `recoverInterruptedImports` with the process start time and
-actual chunk counts.
+`openStore` supplies the actual chunk counts and the time recovery starts,
+after journal cleanup. If the service needs a separate recovery pass it
+takes a fresh cutoff. Only the remaining zero-chunk cases use the cutoff.
+The comparison uses `updatedAt` or, when absent, `createdAt`.
 
 | Condition | Action |
 |---|---|
@@ -949,14 +951,16 @@ actual chunk counts.
 | A durable deletion record exists and its base is absent from the paired catalog | Finish the recorded base deletion. |
 | Published generation is awaiting metadata | Skip; the journal pass owns it. |
 | `sourceType: 'directory'` | Skip. |
+| A completed empty index or a withheld first Graph item without a source digest | Keep for its owning operation. |
 | `errorCode: 'parse_failed'` | Skip settled failures. A legacy incomplete reindex with a staged processing revision resumes. If the saved extraction is missing or its settings changed, the current processor can run again and incur charges. Set `resumeInterruptedOnStartup` to `false` on that base to require manual recovery. |
 | Settled failure (`embeddingError` or other `errorCode`) without `incomplete` | Skip; terminal until an explicit retry. |
 | `incomplete: true` with rawText or rawFilePath | Resume. |
-| Chunk count matches actual chunks, or completed empty index | Skip. |
-| No chunks, no incomplete marker, but rawText or rawFilePath exists and row predates startup | Resume. |
+| Some chunks exist but fewer than recorded, and a stored source is available | Resume regardless of timestamp. |
+| Other rows with chunks | Keep. |
+| Remaining zero-chunk row dated at or after the recovery cutoff | Keep. |
+| Older zero-chunk row with stored text or original bytes | Resume. |
 | No chunks or stored source, but a linked path, URL, Graph identity, staged work, processing record, prior index marker or failure remains | Keep the row for its owning sync or manual recovery. |
-| Empty placeholder without any of those records that predates startup | Remove within the cleanup limit, even if marked incomplete. |
-| Row created after process start | Leave alone; it is part of the current run. |
+| Empty placeholder without any of those records that predates the cutoff | Remove within the cleanup limit, even if marked incomplete. |
 
 After removals, `reconcileChunkCounts` writes the actual chunk count onto any
 document whose metadata drifted.
