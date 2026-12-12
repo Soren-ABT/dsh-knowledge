@@ -14,6 +14,7 @@ import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import type { ImportQuota, KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { PdfViewBusyError } from './pdf-view-workers.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { StorageUnavailableError } from './store.js'
 import { displayUrl, redactBaseConfig } from './base-summary.js'
@@ -223,6 +224,11 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     if (error instanceof AuthError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
+      return
+    }
+    if (error instanceof PdfViewBusyError) {
+      res.setHeader('Retry-After', '1')
+      writeJson(res, 503, { ok: false, error: { code: 'pdf_busy', message: error.message } })
       return
     }
     if (error instanceof SourceUnavailableError) {

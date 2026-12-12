@@ -193,6 +193,24 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('admits four page images at a time and frees the slot on load', async () => {
+    const { window, doc, close } = browser(() => ({
+      kind: 'pdf', page: 12, pageCount: 40, width: 1000, height: 110, revision: 'r1',
+      imageUrl: 'page-image', boxes: [],
+    }))
+    try {
+      window.show()
+      const images = () => Array.from(doc.querySelectorAll('.kb-original-page img'))
+      await vi.waitFor(() => expect(images()).toHaveLength(4))
+      expect(doc.querySelectorAll('.kb-original-page').length).toBeGreaterThan(4)
+      const cited = doc.querySelector('[data-kb-page="12"] img')
+      expect(cited).toBeTruthy()
+      Object.defineProperties(cited, { naturalWidth: { value: 1000 }, naturalHeight: { value: 110 } })
+      cited.dispatchEvent(new window.Event('load'))
+      await vi.waitFor(() => expect(images()).toHaveLength(5))
+    } finally { close() }
+  })
+
   it('anchors the citation while a preceding page grows, then follows the reader', async () => {
     const { window, doc, close } = browser(() => ({
       kind: 'pdf', page: 1, pageCount: 3, width: 500, height: 500, revision: 'r1',
@@ -263,8 +281,17 @@ describe('continuous source viewer', () => {
       cited().dispatchEvent(new window.Event('error'))
       await vi.waitFor(() => expect(doc.querySelector('[role=alert]')).not.toBeNull())
       expect(doc.querySelector('.kb-original-box')).toBeNull()
-      revision++
+      const previous = cited()
+      const scroll = doc.querySelector('.kb-original-scroll')
+      const top = scroll.scrollTop
       doc.querySelector('[role=alert] button').click()
+      await vi.waitFor(() => expect(cited()?.src).toContain('&revision=1'))
+      expect(cited()).not.toBe(previous)
+      expect(scroll.scrollTop).toBe(top)
+      cited().dispatchEvent(new window.Event('error'))
+      await vi.waitFor(() => expect(doc.querySelector('[role=alert]')).not.toBeNull())
+      revision++
+      doc.querySelector('[role=alert] button:last-child').click()
       await vi.waitFor(() => expect(cited()?.src).toContain('&revision=2'))
       expect(doc.querySelector('.kb-original-box')).toBeNull()
     } finally { close() }

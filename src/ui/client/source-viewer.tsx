@@ -1,3 +1,4 @@
+import { Capacity } from '../../knowledge/shared-work.js'
 import { citationFragmentIndex } from '../../knowledge/citations.js'
 import { checkSession, watchSession } from './session-events.js'
 /**
@@ -352,6 +353,9 @@ interface OriginalPageProps {
 
 /** Shared empty array so inactive pages keep a referentially stable prop and
  *  React.memo can skip them when the window moves. */
+// Bound page requests across open viewers. Reserve the remaining server
+// queue for other readers and citation lookups. Only mounted pages wait.
+const pageRequests = new Capacity(4)
 const NO_BOXES: CitationViewResponse['boxes'] = []
 
 /**
@@ -361,24 +365,45 @@ const NO_BOXES: CitationViewResponse['boxes'] = []
  * mixed-size PDF does not stretch other pages to the cited page's dimensions.
  */
 const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, onReload, active, boxes, title, onRatio }: OriginalPageProps): React.ReactElement {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [status, setStatus] = useState<'waiting' | 'loading' | 'ready' | 'error'>('waiting')
+  const [attempt, setAttempt] = useState(0)
+  const release = useRef<() => void>(() => {})
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const start = async () => {
+      // Let the cited page claim a slot before speculative neighbors.
+      if (!active) await Promise.resolve()
+      const free = await pageRequests.acquire(1, signal)
+      if (signal.aborted) { free(); return }
+      const timeout = window.setTimeout(() => { free(); setStatus('error') }, 75_000)
+      release.current = () => { window.clearTimeout(timeout); free() }
+      setStatus('loading')
+    }
+    void start().catch(() => { if (!signal.aborted) setStatus('error') })
+    return () => { controller.abort(); release.current() }
+  }, [docId, revision, page, active, attempt])
   return (
     <>
-      <img
+      {(status === 'loading' || status === 'ready') && <img
+        key={attempt}
         src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}&revision=${revision}`}
         alt={`Page ${page + 1} of ${title}`}
-        loading="lazy"
-        onError={() => setStatus('error')}
+        onError={() => { release.current(); setStatus('error') }}
         onLoad={event => {
+          release.current()
           const image = event.currentTarget
           if (image.naturalWidth <= 0 || image.naturalHeight <= 0) { setStatus('error'); return }
           onRatio(page, image.naturalWidth / image.naturalHeight)
           setStatus('ready')
         }}
-      />
-      {status === 'loading' && <span className="kb-original-placeholder">Loading page {page + 1}…</span>}
+      />}
+      {(status === 'waiting' || status === 'loading') && <span className="kb-original-placeholder">Loading page {page + 1}…</span>}
       {status === 'error' && <div className="kb-original-placeholder" role="alert">
-        <span>Page {page + 1} is unavailable or has changed. <button type="button" onClick={onReload}>Reload citation</button></span>
+        <span>Page {page + 1} could not load. <button type="button" onClick={() => {
+          setStatus('waiting')
+          setAttempt(value => value + 1)
+        }}>Retry page</button>{' '}<button type="button" onClick={onReload}>Reload citation</button></span>
       </div>}
       {status === 'ready' && active && boxes.map((box, index) => (
         <span

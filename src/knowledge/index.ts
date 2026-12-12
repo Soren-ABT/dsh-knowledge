@@ -83,7 +83,7 @@ import * as authSession from './auth/session.js'
 import { MAX_CITATION_PAGE_INDEX, originalCitationFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
-import { PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
+import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { CitationLineIndex, citationQuote, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
@@ -8287,10 +8287,12 @@ export class KnowledgeService extends Service {
     if (early !== undefined) { early.at = Date.now(); return early.image }
     const image = await this.citationImagePending.run(earlyKey, signal, async owner =>
       this.withCitationPdf(documentId, revision, owner, async source => {
-        if (!source || source === 'count_failed' || source.pageCount > MAX_CITATION_PAGE_INDEX + 1 || !validPageIndex(pageIndex, source.pageCount)) return undefined
+        if (source === 'count_failed') throw new PdfViewBusyError()
+        if (!source || source.pageCount > MAX_CITATION_PAGE_INDEX + 1 || !validPageIndex(pageIndex, source.pageCount)) return undefined
         let page: PdfPageImage
         try { page = await renderPdfPage(source.bytes, pageIndex, owner, this.pdfViewWorkers) } catch (error) {
           owner.throwIfAborted()
+          if (error instanceof PdfViewBusyError || (error instanceof Error && error.name === 'TimeoutError')) throw error
           this.ctx.logger.warn(`knowledge: page render failed for ${documentId} page ${pageIndex}: ${error instanceof Error ? error.message : String(error)}`)
           return undefined
         }

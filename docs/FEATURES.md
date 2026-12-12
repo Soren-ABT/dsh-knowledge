@@ -1405,8 +1405,10 @@ The page image comes from `GET /knowledge/documents/:id/page-image?page=N&revisi
 `GET /knowledge/documents/:id/citation-view?chunkId=<id>&page=N`, which returns
 `{kind, page, pageCount, width, height, boxes, reason?, imageUrl?, revision?}`. Both routes
 use the same document read-access check as `/documents/:id`. The viewer
-displays boxes only after a successful image load. If a revision changes
-or a page fails to render, the reader can reload the citation.
+displays boxes only after a successful image load. The panel requests up
+to four images at a time. Choose **Retry page** to keep the reading position
+or **Reload citation** to open the current revision. A saturated renderer
+returns HTTP 503 (`pdf_busy`) with `Retry-After` for image requests.
 
 Matching runs at view time: mupdf extracts the page's line boxes and joins the
 line text; the plugin finds the chunk text exactly, or falls back to the

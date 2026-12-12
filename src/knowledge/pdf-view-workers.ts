@@ -1,7 +1,11 @@
 import { Worker } from 'node:worker_threads'
 import { Capacity } from './shared-work.js'
 
-const capacity = new Capacity(2, 8, () => new Error('Too many PDF page requests are waiting'))
+export class PdfViewBusyError extends Error {
+  constructor() { super('PDF renderer busy. Retry this page shortly.') }
+}
+
+const capacity = new Capacity(2, 8, () => new PdfViewBusyError())
 export function sharePdfBytes(bytes: Uint8Array): Uint8Array {
   if (bytes.buffer instanceof SharedArrayBuffer) return bytes
   const copy = new Uint8Array(new SharedArrayBuffer(bytes.byteLength))
