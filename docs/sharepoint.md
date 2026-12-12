@@ -7,7 +7,9 @@ drive removes the local document on the next delta sync.
 
 Make changes in the connected drive, then run a sync. Direct file uploads,
 pasted text and URL imports require a local base. A drive-backed base needs
-the item identity and permissions supplied by Graph.
+the item identity and permissions supplied by Graph. Attach a drive to a
+new or empty base after local imports finish. Even an empty folder counts
+as a local item.
 
 A current file confirmed as zero bytes is skipped. If it replaced an indexed
 file, the old publication is withdrawn. A short or failed download remains

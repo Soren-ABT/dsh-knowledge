@@ -196,6 +196,19 @@ const toUser = (id: string, groups: string[] = []): SessionUser => ({
 })
 
 describe('SharePoint Graph ingestion', () => {
+  it('does not attach a drive over a local file or an empty directory', async () => {
+    const service = await mountService({})
+    const config = { sharepoint: { target: 'drive', driveId: 'drive' } }
+    const fileBase = await service.createBase({ name: 'File' })
+    await service.addTextDocument({ baseId: fileBase.id, title: 'note', content: 'kept' })
+    const treeBase = await service.createBase({ name: 'Folder' })
+    await service.createDirectory(treeBase.id, 'local')
+    for (const base of [fileBase, treeBase]) {
+      await expect(service.renameBase(base.id, { config })).rejects.toThrow(/empty base/)
+      expect(service.listDocuments(base.id)).toHaveLength(1)
+    }
+  })
+
   it('keeps identical drive items separate and republishes renamed context with its new grant', async () => {
     const service = await mountService({ adMockFile: await adUserFile() })
     const { id: baseId } = await service.createBase({ name: 'items' })
@@ -549,6 +562,8 @@ describe('SharePoint Graph ingestion', () => {
 
     const documents = service.listDocuments(base.id)
     expect(documents.map(doc => doc.title).sort()).toEqual(['handbook.md', 'policy.md', 'secret.md'])
+    await expect(service.importFileFromPath(base.id, '/not-a-source.md')).rejects.toThrow(/Graph sync/)
+    await expect(service.importDirectory({ baseId: base.id, path: '/not-a-source' })).rejects.toThrow(/Graph sync/)
     await expect(service.createDirectory(base.id, 'folder')).rejects.toThrow(/Graph sync/)
     await expect(service.addTextDocument({ baseId: base.id, title: 'manual', content: 'entry' })).rejects.toThrow(/Graph sync/)
     await expect(service.addUrlDocument({ baseId: base.id, url: 'https://example.invalid' })).rejects.toThrow(/Graph sync/)

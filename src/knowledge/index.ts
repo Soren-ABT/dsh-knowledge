@@ -2843,6 +2843,12 @@ export class KnowledgeService extends Service {
           // Only synchronization owns cursors, progress and reconciliation.
           config = { ...config, sharepoint: prior }
         } else if (prior || proposed) {
+          if (proposed && !prior && (this.directorySyncChains.has(id)
+            || [...this.indexing.values()].some(task => task.baseId === id)
+            || [...this.jobSnapshots().values()].some(job => job.baseId === id && (!job.done || job.suspended || job.retainResumeRecord))
+            || documentHeaders(store, id).some(doc => !doc.sharePointItemId))) {
+            throw new ConflictError('Connect a drive to an empty base with no local imports in progress.')
+          }
           if (this.sharePointSyncChains.has(id) || this.hasForeignDriveDocuments(current.id, proposed?.driveId)) {
             throw new ConflictError('Finish synchronization and remove documents from the previous drive before changing this source. A separate base can use the new drive immediately.')
           }
@@ -3967,6 +3973,7 @@ export class KnowledgeService extends Service {
     if (this.deletingBases.has(request.baseId)) {
       throw new Error(`knowledge base is being deleted: ${request.baseId}`)
     }
+    this.requireLocalUpload(request.baseId)
     // Persist the canonical source identity, never the caller's spelling.
     const path = await this.canonicalDirectoryPath(request.path)
     if (this.sourceActor.getStore()) await this.authorizedImportPath(this.sourceActor.getStore()!, request.baseId, request.path)
@@ -3979,32 +3986,36 @@ export class KnowledgeService extends Service {
     // documents committed before the restart stay charged exactly once.
     const quota = await this.beginStorageQuota(request.importedBy)
     await this.processingGate.wait(request.baseId)
-    if (!store.getBase(request.baseId)) throw new NotFoundError('knowledge base no longer exists')
-    this.pruneJobs()
-    await this.rememberResumeJob({
-      jobId,
-      kind: 'flat',
-      baseId: request.baseId,
-      path,
-      ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
-      attempts: resume?.attempts ?? 0,
-      ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
-    })
-    if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
-    this.jobs.set(jobId, {
-      baseId: request.baseId,
-      kind: 'directory',
-      cancelled: false,
-      imported: 0,
-      skipped: 0,
-      total: files.length,
-      current: '',
-      ...(limits.length ? { partial: true } : {}),
-      errors: limits.map(error => ({ file: '.', error })),
-      done: false,
-      startedAt: resume?.startedAt ?? Date.now(), attemptStartedAt: Date.now(),
-      ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
-      ...(quota !== undefined ? { quota } : {}),
+    // Bind the durable intent and the live job to the same local source.
+    await this.withBaseWriteLock(request.baseId, async () => {
+      this.requireLocalUpload(request.baseId)
+      if (!store.getBase(request.baseId)) throw new NotFoundError('knowledge base no longer exists')
+      this.pruneJobs()
+      await this.rememberResumeJob({
+        jobId,
+        kind: 'flat',
+        baseId: request.baseId,
+        path,
+        ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
+        attempts: resume?.attempts ?? 0,
+        ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
+      })
+      if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
+      this.jobs.set(jobId, {
+        baseId: request.baseId,
+        kind: 'directory',
+        cancelled: false,
+        imported: 0,
+        skipped: 0,
+        total: files.length,
+        current: '',
+        ...(limits.length ? { partial: true } : {}),
+        errors: limits.map(error => ({ file: '.', error })),
+        done: false,
+        startedAt: resume?.startedAt ?? Date.now(), attemptStartedAt: Date.now(),
+        ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
+        ...(quota !== undefined ? { quota } : {}),
+      })
     })
     const done = this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }).finally(() => { this.flatCompletions.delete(jobId) })
     this.flatCompletions.set(jobId, done)
@@ -4665,6 +4676,7 @@ export class KnowledgeService extends Service {
   ): Promise<{ root: KnowledgeDocument; sourcePath: string; mode: 'created' | 'synced' }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
+    this.requireLocalUpload(baseId, parentDirectoryId)
     const sourcePath = await this.canonicalDirectoryPath(path)
     const actor = this.sourceActor.getStore()
     if ((resumed || actor) && !this.sameSourcePath(path, sourcePath)) throw new Error('Directory source changed')
@@ -4893,6 +4905,7 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
+    this.requireLocalUpload(baseId)
     // The user-facing name keeps the spelling they chose; the stored source
     // identity is the resolved real path, so the same file reached twice
     // through different spellings is still one source.
@@ -6679,7 +6692,7 @@ export class KnowledgeService extends Service {
       await this.withProcessingPublication(baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
         this.assertSourceSession()
-        this.requireUploadParent(baseId, parentDirectoryId)
+        this.requireLocalUpload(baseId, parentDirectoryId)
         if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
         const initial = storedDocumentBytes(rawFilePath ? fileSize : undefined, 0, 0)
         const placeholder: KnowledgeDocument = { id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
