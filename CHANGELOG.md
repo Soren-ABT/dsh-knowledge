@@ -1,249 +1,34 @@
 ## Unreleased
 
-- Retain only visible Active Directory selections. Preserve exact group names and restore membership after interrupted changes.
-- Resume cleanup when a locked document becomes available. Keep storage totals and scheduled work consistent after failed deletion.
-- Settle fast uploads, reflect background repairs in the document list and let readers see their quota notices.
-- Check embedding dimensions with the selected base’s saved connection. Keep late Ollama replies from replacing a newer model choice.
-- Preserve escaped table cells and Windows heading lines in the citation viewer.
+### Before upgrading
 
-- Keep pause status current during document previews and reuse recovered files during a pending reindex.
-- Check the original result after a lost source or model move response. Show partial folder moves and reload the saved source.
+- Back up the stopped profile, database, originals, artifacts and job records together. Keep the database filename. Resuming unfinished directory imports and reindexes requires the same absolute profile home and database path. See [backup and restore](docs/USAGE.md#76-backup-and-restore).
+- Check [AD account migration](docs/authentication.md#existing-domain-accounts) before switching from account names to verified SIDs. Give panel users `read` in addition to any operator permissions. Reapprove older delegated schedules before relying on them.
+- Check vector coverage after upgrading. Rebuild vectors whose encoder, weights, tokenizer or endpoint cannot be verified. See [local model compatibility](docs/local-embeddings.md).
+- Keep trusted-local access on loopback. Check the proxy Host and `DSH_KNOWLEDGE_TRUSTED_HOSTS` if applicable. Include `x-dsh-knowledge-management: 1` on management writes. The [IT runbook](docs/it-runbook.md) covers staging, sign-in, API use, auditing and recovery.
 
-- Keep the original AD path permissions on interrupted directory work. Serialize concurrent startup recovery and save queued cancellations during pause.
-- Repair missing vectors on rescans. Check for duplicate text on upload retries and credit already charged storage when retrying failed indexes.
-- Show scan warnings, suspended rebuilds and repair permissions in the pipeline panel.
+### Reading and search
 
-- Keep exact lexical hits in place during diversity ranking. Prepare all distinct local encoder routes after a model cache restore.
-- Show keyword-only warnings after failed embedding repairs. Respect separate model and settings permissions when displaying controls and polling.
-- Keep clause numbers as written and avoid highlighting fragments of grouped amounts and scientific notation.
+- Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
+- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, comparisons and units. Leave ambiguous evidence unhighlighted.
+- Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking.
+- Respect source permissions, omitted passages and document revisions across automatic retrieval, follow-up searches and neighboring passages. See the [search guide](docs/search-guide.md) for examples and limits.
 
-- Share a fixed worker limit across nested reindex files. Stop duplicate repairs at quota and credit a deleted placeholder only once.
-- Preserve uncertain MinerU submissions across automatic scans and new path document IDs. Only explicit reparse can retry an uncertain submission of the same source.
+### Import, OCR and acceleration
 
-- Preserve stored-text rechunk and backfill intent across crashes, including uploads after a processor change.
+- **Pause all** blocks new work across bases, lets admitted writes settle and releases local workers. The panel distinguishes stopping, failed shutdown and completed pause. **Retry stop** keeps admission closed. **Resume all** continues retained work.
+- Share embedding work across CPU, Intel GPU, Intel NPU and a qualified Blackwell GPU. The CUDA lane claims work after waking, yields to interactive work and coordinates memory use with OCR. See [performance measurements](docs/performance.md).
+- Bound concurrent parsing, source bytes and document work across imports and rebuilds. Publish complete document revisions in SQLite, checkpoint in the background and reuse compatible vectors during repair.
+- Preserve native PDF page numbers, recognize scanned pages in mixed PDFs and cache OCR by source and language. Retain accepted remote task IDs to avoid duplicate submissions.
+- Keep folder structure during interrupted browser uploads. Show accepted, skipped and unsubmitted files separately. After a lost response, check the original [operation receipt](docs/it-runbook.md#operation-receipts).
 
-- Keep streamed citation links and table text intact. Stop watching a directory scan after permanent request errors.
-- Preserve local generation priority when a worker pool starts mid-turn. Keep completed Graph item details when a sync restarts.
+### Recovery and administration
 
-- Keep interrupted AD reindexes pending until the requester can resume. Show sign-in waits in the pipeline panel and count each recovered revision once.
-
-- Retain the original administrator's stored-text rechunk mode through restart. AD administrators need sync permission for live source reads.
-- Avoid repeating vector comparisons in MMR. Clarify the three alternative search phrasings used from up to 16 API inputs and the permissions that affect status responses.
-
-- Reject incomplete batches before creating a library. Stop folder uploads on pause and show the number of files left.
-- Show rescan status without misleading counts for delegated users. Preserve signed leading decimals when matching citations.
-
-- Keep quota exemptions through restart, distinguish POSIX backslashes in source names and cancel PDF fallback page counts during pause.
-- Preserve list numbering and tabular rows while scrolling. Match complete OCR amounts even when punctuation has its own box.
-- Reserve room for automatic search excerpts and remember only passages that appeared in the message.
-
-- Publish recovery locks only after the full record is ready. Refresh expired SharePoint sign-in after a pause and use the recorded charge when a rescan restores a missing original.
-
-- Recover administrator SMB imports with their original access mode. Preserve accepted MinerU jobs across shutdown and uncertain submission outcomes during automatic recovery.
-- Exclude omitted passages before candidate limits and skip unrelated lexical results. Verify numeric citations against complete amounts and reject invalid page links.
-- Use a temporary CPU reference to calibrate CUDA-only layouts. Report unavailable main GPU controls accurately.
-- Preserve Graph progress across reordered response fields, account for reconciliation removals, and report partial uploads and quota pauses.
-- Honor HTML encoding declarations and report missing EPUB chapters.
-
-- Save every vector backfill job before applying new embedding settings. Estimate remaining work from the current attempt after a restart.
-- Keep omitted passages out of neighboring search evidence, combine deep search rounds by rank and preserve literal text on long citation lines.
-- Report missing local models and the selected embedding backend. Reject invalid worker layouts before switching pools.
-- Verify and install one archive by digest. Include runtime dependencies in the managed MinerU package check.
-
-- Stop a same-name file on disk from overwriting an independent upload. Report a conflict when the originals differ.
-- Keep manual text and URLs out of drive-backed bases and share Graph limits across restarts of the same scan.
-- Reject an explicit citation page outside the document before attempting a quote match.
-
-- Keep citations centered when a hidden pane opens. Preserve cached pages during quote matching and discard retired passages during search.
-- Park provider retries, legacy embedding requests and Graph permission pages during pause. Checkpoint MinerU submissions before upload. Report uncertain outcomes for manual review.
-- Protect running scans during OCR setup and serialize installation and removal. Verify browser bundles before announcing a successful install.
-- Preserve distinct files with identical text through restore, reconcile owner storage, and report committed work after a failed sync.
-- Publish text-only results consistently after embedding failure. Recheck cached query dimensions and show when CPU workers are reserved for queries.
-
-- Stop recovery when one base has lost its document inventory. Reconcile quota balances for drive revisions, retained uploads and folders.
-- Apply parser limits to queued work, preserve CPU priority during reranks and announce reindex results after saving the final checkpoint.
-- Restore setup progress after sign-in. Clear resolved embedding failures on rename. Open unique quote-only citations in long documents.
-- Reject occupied ports in packed-install tests. Check declared folder counts and explain which files qualify for automatic repair.
-
-- Keep cancelled uploads stopped across restarts. Recover the latest staged URL snapshot and rebuild lost or outdated processing artifacts from verified saved files.
-- Retain tracked files restored during a rescan. Retry interrupted folders and notify uploaders when extraction exceeds quota. Restore missing Graph originals and account for exempt storage in future quota checks.
-- Keep the reading position when resizing late PDF pages. Keep title search and embeddings in sync with document renames while preserving citation IDs.
-- Use server permissions when offering imports. Report partial drive syncs, retry saturated local OCR without repeating a remote submission and count delivered work in worker rates.
-- Exclude stale vectors from diversity ranking. Reject empty verification scopes and check full guide routes.
-
-- Keep Graph drive identity and access checks consistent across cursor failures, empty files, local upload conflicts and multiple events for the same item.
-- Apply managed-processor permissions to planning, expire idle viewer caches on read and require saved page geometry to agree with a highlighted quote.
-- Settle storage charges after publication even if journal acknowledgement must wait. Share the source memory limit across upload replacements and skip completed manual repairs during startup recovery.
-- Check relative TypeScript declaration dependencies in the package and document the full Wikipedia import and CUDA tuning trials.
-
-- Raise the native CUDA bulk default to 32, bound tokenizer parallelism and validate graph replay with real mixed-length batches. Keep the eight-input limit for warm OCR sharing.
-
-- Preserve previous documents and saved originals across interrupted reindexes, quota refusals and partial tree rescans. Verify mounted directories before removing missing files. Count completed markup-only files as unchanged on subsequent scans.
-- Recover Graph pagination after a changed page prefix and protect private restore files during interruption. Recheck delegated recovery eligibility and serialize local administrator setup and password changes.
-- Avoid splitting Unicode characters in overlapping passages. Locate heading duplicates in body text and leave ambiguous highlights off. Improve continuous scrolling through sparse documents.
-- Use short private socket paths when required by the offline OCR engine. Check the selected NVIDIA device before launching OCR. Verify Intel iGPU identity before assigning GPU.0.
-
-- Stop recovery when a partial restore omits an indexed base. Pair the catalog with its database and finish only recorded base deletions. Protect newly created local files and count parallel artifact removals accurately.
-- Limit concurrent Graph downloads to the shared source memory budget. Release original bytes before embedding and follow package relationships to relocated spreadsheet and presentation parts.
-- Keep legacy PDF citations readable when switching to extracted text. Preserve the underlying processor error when a failed import has no saved text.
-- Match the OpenVINO fallback to the selected NVIDIA adapter, verify the complete tokenizer inventory on explicit restore and recognize both Linux NPU device paths.
-
-- Verify the current edited file when a delegated SMB rescan or recovery replaces an older revision. A later definitive Graph change can settle an earlier failed event for the same file, including across bounded sync runs.
-- Tie originals and parsed artifacts to the SQLite database that owns them. Incomplete metadata no longer discards saved jobs, defaults or evidence. Large orphan cleanup passes are withheld.
-- Resolve the physical CUDA device before admitting a memory-sensitive embedding or OCR worker. The embedding worker uses that UUID. OCR uses the verified numeric device index in PCI bus order.
-- Run PDF viewing on cancellable page workers. Legacy citations use the published parsed text when available and label passage-only positions when the original cannot be recovered. Single-chunk previews omit the stored vector unless requested.
-- Resolve XLSX shared strings from workbook relationships. The local embedding installer verifies immutable model, tokenizer and Python package versions.
-
-- Recheck delegated SMB file and digest permissions after pause, before a new provider request and before publication. Recovery can inspect a staged source without loading all its vectors.
-- Checkpoint large SQLite write-ahead logs on a short-lived worker. Pause drains scheduled maintenance and shutdown retains its final synchronous checkpoint.
-
-- Pause now waits for admitted document writes to finish. An upload, restore, or rebuild waiting on authorization checks again after resume.
-- The document panel and keyword search remain available when local model files change or disappear. Local dimension checks use the model selected for the probe.
-- Model moves flush files and directory entries before retiring originals. If the filesystem cannot flush its directories, the move keeps the original files.
-- A failed SQLite health check stops startup before any migration. Completed upgrades remember the retired JSON import even after passages are rebuilt or deleted.
-- Read Office and EPUB XML parts in their declared encodings, including UTF-16. Active Ollama pulls distinguish separate endpoints routed through the same origin.
-- Decode and check each binary embedding in a single pass. This preserves float values and reduces CPU time spent reading worker replies.
-
-- Detect outlined PDF body text even when several header lines are selectable. Local embedding loads keep a separate timeout per request and accept queued IPC messages during backpressure.
-- Block restore of withheld Graph content in every sign-in mode. Pause waits for local Graph writes and renews interrupted grants. Deleted bases no longer appear in import-job listings.
-- Preserve model readiness when moving the cache, resume interrupted copies and resolve the profile default from `DSH_HOME`. Ollama inventory, delete confirmations and pull attempts follow the selected server. A failed cancellation remains visible.
-- Stop startup cleanup if the legacy chunk file cannot be read or validated.
-
-- Reader responses keep administrator diagnostics and drive configuration private. A source update withholds the previous drive revision through verification, including in shared bases. HTTP search validates its options and reports both the requested and effective mode during a pause.
-- Model pulls have separate jobs for each server and model. A completed stream or an installed-model check confirms success. Validated public endpoints retain their approved addresses even on a host configured with a forward proxy.
-- Legacy SQLite upgrades backfill hashes and migrate bundles in bounded transactions. The package includes the reader and IT guides and checks their links after installation.
-
-- Bind delegated source processing, upload replacement, and model dispatch to the current permission grant. Verify interrupted delegated work with a new sign-in from the original account.
-- Read quoted rows from their stored table-block offsets and keep vector ranking consistent when a document is reindexed mid-search.
-- Add a [plain-English search guide](docs/search-guide.md) and an [IT operations runbook](docs/it-runbook.md) covering deployment, AD, the API and audit limits.
-
-### Processing and indexing
-
-- SharePoint rows retain their drive identity during access checks. Changing an active drive requires a separate base or removal of the previous documents. A private owner receives a completion acknowledgment for sync.
-- Directory quota estimates follow each import mode’s file selection. A disconnected or signed-out reader releases active SMB probes. Restart recovery can publish a smaller replacement after a quota reduction.
-- PDF previews inspect the first KiB before allocating the original. Legacy citations compare matching pages and leave unresolved quotes unmarked. Spreadsheet extraction retains uncached shared formulas and identifies expressions it cannot translate.
-
-- Rare lexical searches read transactionally maintained passage totals. Model inventories and outlines support bounded pages. Reading selected chunks avoids loading their vectors and full source text.
-- The PDF viewer uses surrounding text or block geometry for repeated quotes, including OCR rows. It leaves the passage unhighlighted when its position is ambiguous. Large original downloads verify and transmit bounded blocks.
-- Restore rechecks Active Directory source access before embedding batches and publication. SharePoint sync reconciles folder changes and removes old indexed copies of files that exceed the size limit.
-- Batch uploads honor an explicit `keep`. Confirmed duplicates and smaller replacements can complete at the account ceiling. Sparse text on a verified white raster remains readable without OCR. Uncached spreadsheet formulas retain their expression.
-
-- Uploads, reindexing and recovery share the source byte budget. Downloads and base restores verify saved originals against their recorded digest. A changed original is withheld.
-- Worksheet limits include empty columns and rows. PDF inspection recognizes blank duplex scans and solid stationery behind selectable prose. Text downloads preserve the original encoding.
-- Multi-round search and automatic retrieval recheck source permissions before delivering evidence. Canceling a tool invocation cancels the search, and shutdown drains active searches before closing storage. Model listings omit SharePoint items awaiting reconciliation.
-- The release check runs the packaged retrieval stress scenarios. Published documentation and screenshots are explicitly listed in the package manifest.
-
-- Overlapping service mounts keep separate model settings, queues and native workers. OCR shares one physical GPU allocation and frees the previous model before switching mounts.
-- Whole-base reindex rebuilds document trees through both the panel and the agent tool. An administrator's rebuild reconciles the storage charged to the document owner. Deleting a publication removes its passages atomically.
-- Import benchmarks check the physical model and architecture reported by each Intel worker. See the [matched Blackwell results](docs/performance.md#hardware-counters-and-standalone-cpu-queries).
-
-- Concurrent imports of one mapped source preserve its document ID. Separate files with identical bytes retain their own access rules. A second interruption during OCR recovery preserves the remote job ID.
-- Standalone CPU vector searches validate the query result and stop abandoned inference. Search and permission checks read indexed document metadata, including a newly published revision, without loading the original text per passage.
-
-- Local path imports share a byte budget. Rescans stream hashes, and quota-stopped jobs report the number of files still waiting. Imports and reindexes acknowledge a job only after saving its recovery record.
-- The standalone CPU worker binds stored vectors to its ONNX files and tokenizer. Changing the selected encoder on a populated base requires a rebuild. OpenVINO setup validates the export before it publishes it.
-- EPUB imports follow the spine. Spreadsheet columns retain their positions, slide paragraphs retain their order and UTF-16 text with a byte order mark is decoded correctly. White separator pages and repeated logos no longer make an otherwise readable PDF require OCR.
-
-- Uploaded files count against the owner’s storage limit while queued and after a parse failure. Publishing or deleting them settles the remaining balance.
-
-- Native PDF page numbers survive extraction and reassembly. Mixed PDFs send scanned pages to OCR, require a complete recognition response and preserve the native pages. Canceling a queued scan releases its input. Each parser thread owns one active PDF.
-- The embedding pool loads saved model settings before provisioning. A damaged accelerator inventory leaves the settings panel available. Queries include startup in their deadlines.
-- Cold vector searches yield between reads. A shared byte budget bounds cached vectors, and over-budget data still participates in scoring. Durable lexical searches run on a read-only SQLite worker.
-- The hardware benchmark verifies its disposable profile, shared model artifacts, worker runtime versions and CPU affinity before comparing results.
-- SQLite now looks up old passages by document when publishing a replacement. Large bases use segmented vector caches that update after imports and enforce access filters before ranking.
-- Whole-base reindex plans survive restart. Upload replacements retain the prior version until publication, including when parsing or quota checks fail. Changed tracked files retain their IDs.
-- The panel reports published vector coverage, skipped items and full failure counts. Only repairable rows trigger the missing-chunks action.
-- Administrators can pause the whole profile from the panel. Pause drains local parsers and inference workers, preserves accepted remote jobs and suspends polling budgets. A failed shutdown can be retried. A failed resume releases partially started workers.
-- Mixed PDF imports verify coverage of scanned pages before using native text. Malformed or oversized worker replies retire the child. Local queue and GPU pressure now cause cancellable waits.
-- Embedding reuse and search respect the encoder fingerprint and server endpoint. Rebuild older remote and untagged vectors after upgrading.
-- The Blackwell lane now claims pending work after waking. The optional native CUDA worker loads local Qwen3 weights, checks passage isolation and replays validated graph shapes. Intel GPU, NPU and CPU workers share the queue. Long NPU inputs go to full-length inference without truncation.
-- Cold OCR takes priority. A warm OCR engine can share the NVIDIA card with one memory-limited CUDA worker. The scheduler still yields to local interactive generation.
-- Directory scanning, import and reindex use bounded concurrency. Reindex visits files under manual folders. Recovery honors each base’s startup preference and applies per-base and profile limits to affected rows.
-- SQLite batches checkpoint writes, publishes complete generations and caches document metadata without retaining full article text. The corpus verifier checks the published rows and flags incomplete or duplicated sources.
-
-### Reading and access
-
-- Folder rescans move manual uploads and notes to a surviving parent when their tracked folder disappears. Legacy migration checks every source ID before removing the old copy. A newer SQLite document keeps its metadata.
-- Explicit citation quotes require matching text. A page hint can lead the viewer to an adjacent cited page. Structured headings and body text on different PDF pages retain separate mappings.
-- Pausing or signing out cancels source permission probes. Single-document retrieval checks only the requested scope. SQLite updates metadata and acknowledges an interrupted publication in one transaction.
-
-- Citation text windows reuse one revision of the extracted document. Original-file recovery verifies its byte hash. Sparse PDF footers can no longer hide a page of outlined text from OCR.
-- An expired Microsoft Graph delta cursor triggers a complete rescan. A restricted drive stays closed until permission reconciliation finishes. Files removed during the expired interval or renamed to unsupported formats are unpublished.
-
-- Adjacent citation pages share their source PDF. Closing the last viewer cancels outstanding OCR and stops the search for a matching page. Protected downloads check for session or source-policy changes before returning bytes.
-
-- Document previews page through chunks without fetching embeddings. The explicit vector export page size is 128. Document pattern searches time out in a separate worker.
-- Delegated imports wait for the original user after logout. Live storage quotas follow changes in policy and credit historical files on removal.
-- Managed Python, MinerU and cache migration require settings access. The driver installer verifies three pinned packages. Proxy bypasses retain validated DNS addresses.
-
-- Extracted text opens at the cited occurrence, including beyond the document preview limit. PDF images and text windows stay on one revision. Reloading an unavailable page refreshes its coordinates.
-- Samba accounts use stable SID-derived IDs. Existing deployments should [bind legacy accounts](docs/authentication.md#existing-domain-accounts) before sign-in. Disabling an account or changing a local password revokes its existing sessions.
-- Restricted Graph sources accept direct, non-expiring grants. Large syncs save continuations separately from their committed delta. Reader responses omit private ACL, storage and upstream diagnostics.
-
-- Delegated SMB imports verify each descendant with the caller's ticket. File moves publish new permissions and content together. Tracked folder moves reconcile descendants, including removals.
-- Restore checks every source grant and retains folder structure, source paths, parsing evidence and access controls. Reader statistics and search results follow document permissions.
-- Changed Graph items publish new permissions, file content and passages together. A failed replacement stays inaccessible until a successful retry.
-- PDF citations open a continuous, scrollable document at the match. Page-local boxes move with the text while scrolling and resizing. **Return to citation** jumps back to the original evidence.
-- Samba AD resolves verified user and nested group SIDs. Restricted SharePoint sync maps synchronized Graph grants, refreshes old snapshots and clears stale grants on failed permission refresh. Ticketless tools exclude private and restricted sources.
-- The panel respects administrative permissions, scopes acknowledgement and automatic retrieval by base, and disables invocation when the last base is unchecked. Upload requests split at 90 MiB of raw files.
-- The installer preserves existing profile policies and rejects unsafe paths. The package includes only named benchmark and script inputs. Release checks verify packed exports and native build decisions. See [performance measurements](docs/performance.md) and [operating instructions](docs/USAGE.md).
-
-### Additional fixes
-
-- Storage charges persist the account and byte count on each published document. Rebuild and removal use the amount the current account ledger actually counted, including rows seeded before a policy change. Failed uploads retain their outstanding charge while the source remains stored. Whole-base and selected deletes, replacements and SharePoint removals settle credits once under the base write lock.
-- `GET`/`POST /knowledge/documents/:id/rescan` now return a redacted `lastDirectorySync` to non-`settings` callers: counts, status and active progress remain, but the free-form error (which can embed an absolute server path) is removed. Administrators keep the diagnostic. A reader-vs-settings HTTP regression covers both methods.
-- `/import-directory/:jobId` and `/reindex/:jobId` are now kind-scoped: each route resolves only its own job kind, and the matching cancel routes cannot cancel the other kind. A non-settings reindex response also strips `importedBy`/`quota` defensively. Cross-route HTTP regressions cover status lookup, reader redaction and cancel isolation.
-- Tree sync enforces the same `DIRECTORY_MAX_FILES` (60,000) and `DIRECTORY_MAX_DEPTH` (8) bounds as `scanDirectory`/`estimatePathImport`. The file budget counts only rows this pass creates or updates, so unchanged files no longer consume cap slots and a large unchanged tree can still pick up a later change; a directory beyond the depth cap is reported as `max_depth` and no longer creates an empty container row. A regression lowers the cap below a set of unchanged files and asserts a changed last file is still updated.
-- Tesseract binary availability is single-flight again: concurrent callers share one `--version` child while it belongs to the current cache generation, but a probe started before an install/removal reset is never joined. A regression asserts two concurrent lookups spawn one probe and one language probe.
-- The pipeline panel no longer aborts the in-flight request on every 2-second tick. A tick that finds a request pending skips it, a request has a 10-second timeout, and only unmount or a base change aborts; the sequence guard still prevents a slow older response from overwriting a newer snapshot. A source-policy regression guards the skip/timeout wiring and the jsdom harness asserts the in-flight signal is left alone; it remains environment-gated.
-- Quota enforcement now uses one service-level actual-storage ledger per account instead of a per-job counter seeded independently. Every job for a user shares the ledger and a commit lock; actual bytes are checked and charged under that lock, so parallel uploads or directory jobs can no longer both spend the same remaining allowance. The ledger seeds lazily from `usageOverview` once per user and is updated by every commit. A regression runs two parallel 20k-character uploads under a 100k limit and asserts at least one 413 with final usage at or below the limit.
-- Directory rescans charge a changed file only for its storage DELTA (`new actual - replaced document bytes`) and credit a smaller rebuild after the commit succeeds, updating the document's exact `quotaChargedBytes` marker by the same delta. The reservation is threaded through `syncDirectoryFile -> reindexDocument -> commitRebuiltDocument`; an over-limit change returns 413, discards the staged candidate raw copy/generation, keeps the previous committed document and its marker, and never adds the new bytes to the ledger. Tree imports also charge each 512-byte directory row through the same ledger, including roots and recording the row's marker, and rescans enforce the row charge. Regressions cover a changed compressed DOCX over the limit and directory-row limits during import and rescan.
-- `PATCH /knowledge/bases/:id` now returns a redacted base config to non-`settings` callers. The owner rename response no longer exposes `embeddingApiKey`/`rerankApiKey`, `notificationWebhookUrl`, the SMB `localRoot`, or the SharePoint `deltaToken`; administrators still receive the raw config for maintenance. A regression checks the reader response bytes and confirms the admin path is unchanged.
-- An old resume lock without a recorded process start identity now falls through to the 24-hour age fallback when its PID is still alive, so a recycled PID cannot hold the lease forever. Exact start-identity matching is unchanged on Linux. Tests cover an aged live-PID lock without `startId` being reclaimed and a fresh one being kept.
-- `estimatePathImport` now uses the same `DIRECTORY_MAX_FILES`/`DIRECTORY_MAX_DEPTH` bounds as `scanDirectory` and stops counting directory rows past the depth cap, so a bounded import cannot be rejected by an unbounded pre-scan. The depth-cap behavior is covered by a regression.
-- Reader document/base summaries now omit the free-form `lastDirectorySync.error` text, which could embed absolute server paths; counts and status remain visible. Administrators keep the diagnostic, covered by an HTTP regression.
-- Re-importing an unchanged single file through `POST /knowledge/bases/:id/import-path` is now an idempotent 200 (`imported: 0`) when the source path/stat or content hash matches a complete document, instead of falling into the duplicate-content guard and returning 500. The stat fields are refreshed when only the timestamp changed.
-- Tesseract binary probes carry a generation token: a probe that was in flight when the install/removal hook reset the cache no longer repopulates the old result, and an older probe cannot clear a newer single-flight slot. A regression resets the cache mid-probe and asserts the next lookup probes again.
-- Documented the existing settings-administrator maintenance capability over private bases (rename, reconfigure, publish, delete) as intentional and explicitly not a content-read path; behavior is unchanged.
-
-- Storage quotas are now enforced on ACTUAL bytes before a document commits, not only by the import estimate. A per-job running total is seeded from `usageOverview(importedBy)` and charged with raw bytes + source chars + `chunks * (1024 * 4 + 256)` + the 512-byte row after chunking; exceeding the limit throws 413 `storage_quota_exceeded` and removes the staged raw copy, chunks and placeholder row. This closes the compressed-DOCX/PDF undercharge: a ~2 KB file that extracts to 210k characters used to pass the pre-check, and a new regression asserts the actual-storage 413 for both formats. Queued uploads reject at background commit and leave no charged row.
-- The path-import pre-check now charges only new or changed files: it scans supported files, matches stored documents by `sourcePath` plus `fileSize`/`fileMtime` (complete index required), and treats an unchanged file as zero. An identical re-sync returns 200 without adding storage; a new file that fits still succeeds. New directory containers add 512 bytes each, and chunk estimates sum a per-file ceiling instead of rounding one aggregate, removing the undercount for many medium files.
-- `authMode: none` accepts same-host reverse proxies: besides loopback names, the trusted-local Host guard matches an exact `host[:port]` from the comma-separated `DSH_KNOWLEDGE_TRUSTED_HOSTS` environment variable. The peer must still be loopback, so a proxy should either rewrite `Host` to a loopback name or list its external host explicitly. Docs and an HTTP regression cover the listed/unlisted cases.
-- Readers no longer receive the importing account: the import-job status route strips `importedBy` (and its live quota reservation) alongside file names and errors, and `redactDocumentForReader` drops `importedBy` from any document DTO a non-settings caller receives. Administrators keep the field for attribution.
-- Installing or removing the managed OCR pipeline now invalidates both cached tesseract probes (binary availability and installed languages) instead of leaving the pre-install state visible for up to the 60-second TTL. The combined reset hook has a regression that reruns both probes.
-- Docs: the orphan-raw cleanup notes now match the code (empty-document and empty-base guards, `max(50, 10% of documents)` cap) instead of claiming no empty-library guard; the quota, path-estimate and trusted-local proxy behavior are documented in FEATURES/USAGE.
-- Startup chunkless repair now uses the damage-candidate predicate instead of every `chunkCount === 0` row. Completed-empty indexes and terminal `parse_failed`/embedding failures no longer trigger a whole-base reindex on every boot, and interrupted (`incomplete`) rows stay with the recovery pass.
-- The directory-import resume lock records the owner process start identity (Linux `/proc/<pid>/stat` starttime). A live PID only holds the lease when that identity matches, so a PID reused after a crash is reclaimed; hosts without `/proc` keep the PID/24-hour fallbacks.
-- Quota pre-checks now include the per-chunk vector/row term (`chunkCount * (1024 * 4 + 256)`), with chunks estimated from characters rather than treating the `chunkSize` token budget as a byte count (`ceil(bytes / (3.5 * chunkSize))`). The per-file row charge matches the dashboard's 512-byte formula, and an 8 KiB text document plus a 1 MiB binary estimate stay within 0.5x-1.7x of `usageOverview`, on both `files-batch` and server-side path imports.
-- Directory/path imports persist the importing user as the document's optional `importedBy`. `usageOverview` charges that document's storage to the importer, falling back to the base owner (or `public`) for older/upload/URL/SharePoint rows, so a sync operator's repeated imports into an unowned base accumulate against their own quota.
-- In `authMode: none`, every `/knowledge/*` request must come from a loopback peer with a loopback `Host` (`localhost`, `127.0.0.1`, or `::1`, optional port); a rebinding hostname plus matching `Origin` is 403 on reads as well. Non-GET requests must carry `x-dsh-knowledge-management: 1`; cross-site fetch metadata and foreign `Origin` values are 403. The browser API helper sends the header on every mutating call, closing the empty-body cross-origin state-change path.
-- The continuous Original viewer is windowed and memoized: only pages near the reading position mount an image, page offsets drive Prev/Next and scroll tracking, and `setDisplayPage` only runs when the page changes. Each page uses its own image aspect ratio, so mixed-size PDFs are not stretched to the cited page's dimensions.
-- OCR page caching keys on the installed language set actually passed to tesseract, and `ocrPageWords` records that selection on the returned `OcrPage`. A host with only `eng` installed reuses one recognition for English and CJK quotes; installed CJK traineddata still gets a separate entry, so script-specific recognition is never hidden by an English-only page.
-- Citation quote extraction checks the containing blockquote (tool layout) as well as previous siblings, cuts the source line and strips link labels; the backward scan now stops at the last source-like child, so source-like text inside an earlier quoted paragraph cannot truncate the quote. DOM fixtures cover both layouts and the earlier-paragraph case.
-- Docs: all non-GET `/knowledge/*` curl examples carry `x-dsh-knowledge-management: 1`; the trusted-local section states the loopback peer/`Host` requirement on every request, and the quota section documents `importedBy` attribution and the character-based chunk estimate.
-- Docs: directory-import resume is documented as gated only by `resumeInterruptedOnStartup` (not `autoRepairMaxDocuments`), and the quota, CSRF, repair, lock and viewer behavior are described in USAGE/GUIDE/FEATURES.
-- Flat-import resume and tree sync only treat a byte-identical document as "unchanged" when its index is complete (`chunkCount > 0`, no `incomplete`/`embeddingError`/`errorCode`); a crash remnant is reindexed from the persisted raw source instead of being skipped forever. A repair failure keeps the resume record for the next boot.
-- A missing `storageDomain` now reports 503 `storage_unavailable` instead of silently opening an in-memory library. The memory fallback is opt-in through `DSH_KNOWLEDGE_ALLOW_MEMORY=1` (set by the vitest config); deployment config keeps setup/status answerable while the store is unavailable.
-- A graceful host shutdown no longer deletes a running flat import's resume record; the next boot resumes it. Explicit `cancelDirectoryImport` still removes it, and a base delete publishes a tombstone so a boot-resumed flat import cannot start behind it.
-- Resume-lock reclamation renames the judged-stale lock aside and verifies its inode/bytes before use, so a concurrent boot's fresh lease is never removed by an unconditional `rm`.
-- The resume record directory is lstat-checked on every use: a symlink or non-directory is refused, newly created directories are chmodded 0700, and group/other-accessible directories log a warning.
-- Tree-import resume verifies the persisted `sourceId` still exists, is a directory, and has the recorded canonical path before re-entering the sync; a stale root drops the record instead of importing into the wrong tree.
-- HTTP document list/detail and base-summary source lines omit absolute `sourcePath` values for callers without the `settings` permission; administrators and model tools keep them.
-- Non-settings sync operators must pass a pre-scan quota estimate before a server-side path import starts, closing the `files-batch`-only quota bypass. SharePoint/OneDrive sync remains explicitly exempt and the admin usage panel states that scope.
-- One OCR document failure no longer disposes the shared OvisOCR3 worker: only a genuinely dead child is replaced, the failed request rejects alone, and queued callers are retried on the replacement.
-- Removed the retired `aclMode` key from the shipped `cordis.patch.yml` (the schema had already dropped it), and corrected `docs/FEATURES.md` §1.2/§12.4 to match the storage policy, quota scope, and the global-versus-base split for startup flags.
-- Tests: added resume repair/teardown/tombstone/stale-root coverage, resume-store hardening and lock-reclamation races, missing-storage 503, reader path redaction, cumulative path-import quota in an unowned base, quota-estimate tolerance against `usageOverview` for 8 KiB text and a 1 MiB binary, DNS-rebinding Host rejection beside a working loopback request, installed-language OCR keying, and an earlier-source-like-paragraph quote regression.
-
-- Directory imports now resume after a hard kill for both the flat `POST /bases/:id/import-directory` job and the panel's tree/Path import, not only the flat job. Each job writes one record under `<DSH_HOME>/storages/knowledge-resume/<jobId>.json` with its kind, canonical path, base and store identity; boot waits for document recovery, gates on the base's `resumeInterruptedOnStartup` (not the chunkless-repair ceiling), and keeps the record for a later boot on transient failures. Completion removes only that job's record, and a per-store lock plus a three-attempt cap prevents duplicate or endless retries.
-- Import resume records are written with `O_EXCL|O_NOFOLLOW` temp files, mode 0600, and atomic rename; corrupt JSON is quarantined and stale temp files are removed.
-- `importConcurrency` accepts 1–64 at the durable boundary and clamps to the effective 1–8 at runtime, so a legacy store with a higher value still opens.
-- `POST /bases/:id/sharepoint/sync` now requires the `settings` permission or ownership of the base; the status GET remains readable.
-- Removed the dead `aclMode` schema key, declared `fileSize`/`fileMtime` on the legacy document schema instead of relying on passthrough, and removed the stray passthroughs from the runtime and legacy document schemas.
-- Scanned PDF citations preserve Ovis page boundaries through parsing and chunking: page-2 text now opens page index 1 instead of page 1, and page markers never appear in chunk text or rawText.
-- Citation OCR caches the recognized page rather than one chunk's boxes, so overlapping requests for different chunks each get their own highlight; CJK scans match character-by-character.
-- A rejected PDF page-text batch no longer turns the citation viewer into HTTP 500; it degrades to `unsupported` with a static reason. A full OCR queue answers 429 `ocr_busy`, and an absent `tesseract` is probed once and cached.
-- Embedding and caption JSON bodies are read through an 8 MiB cap instead of unbounded `response.json()`.
-- A successful sign-in clears the account-wide login failure counter as well as the peer counter.
+- Recover flat and tree imports, reindexes, stored-text repairs and pending cleanup. Preserve cancellation and the original account. Show jobs waiting for sign-in. Reject mismatched storage inventories before cleanup.
+- Charge actual storage across concurrent imports, replacements and deletions. Apply quota credits in publication order. Readers can open their own notices.
+- Verify AD group membership, delegated SMB access and restricted drive permissions. Recheck permissions on recovery. Invalidate obsolete scheduled scans and retain Graph continuation state.
+- Separate model, sync, settings and policy controls. Use the selected connection for dimension checks. Keep delayed model lists and scheduled refreshes from overwriting newer choices.
+- Verify the packed artifact by digest before staging. Include user and operator guides, check installed links and exercise worker protocols during release verification.
 
 ## 0.9.21
 
