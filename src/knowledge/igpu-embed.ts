@@ -62,6 +62,7 @@ export class IgpuEmbedder {
   runtime?: { versions: Record<string, string>; affinity: number[]; execution?: { attention: string; fused: boolean; graphs: boolean; replayedTexts: number } }
   private sequence = 0
   private incarnation = 0
+  private interruptEpoch = 0
   private readonly retiring = new ChildShutdown('Accelerator embedding')
 
   /** A calibration belongs to one live child, never to its replacement. */
@@ -188,7 +189,13 @@ export class IgpuEmbedder {
   async embed(texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
     signal?.throwIfAborted()
     if (texts.length === 0) return []
-    while (this.retiring.pending) await untilAbort(this.retiring.drain(), signal)
+    // A second park can arrive while the previous process is still
+    // exiting, before this request has a child or a pending RPC to cancel.
+    const epoch = this.interruptEpoch
+    while (this.retiring.pending) {
+      await untilAbort(this.retiring.drain(), signal)
+      if (epoch !== this.interruptEpoch) throw new Error('Embedding interrupted during worker shutdown')
+    }
     signal?.throwIfAborted()
     const child = this.ensure()
     const id = ++this.sequence
@@ -224,6 +231,7 @@ export class IgpuEmbedder {
    * the next embed() spawns a fresh worker.
    */
   interrupt(reason: string): void {
+    this.interruptEpoch++
     this.failAll(new Error(reason))
     const child = this.child
     this.child = undefined

@@ -75,6 +75,23 @@ describe('IgpuEmbedder child generations', () => {
     }
   })
 
+  it('does not start a new child when parked again during retirement', async () => {
+    const embedder = new IgpuEmbedder({ python: process.execPath, modelDir: '.', workerPath: worker, device: 'GPU.1' })
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: vi.fn(() => true) })
+    const state = embedder as unknown as { child: ChildProcess; retiring: ChildShutdown }
+    state.child = child as unknown as ChildProcess
+    state.retiring.observe(state.child)
+    try {
+      embedder.interrupt('first park')
+      const queued = embedder.embed(['fast'])
+      embedder.interrupt('second park')
+      child.emit('exit')
+      await expect(queued).rejects.toThrow(/interrupted/)
+      expect(embedder.generation).toBeUndefined()
+      await expect(embedder.embed(['fast'])).resolves.toHaveLength(1)
+    } finally { await embedder.dispose() }
+  })
+
   it('ignores a superseded child exit after a replacement spawned', async () => {
     const embedder = new IgpuEmbedder({
       python: process.execPath,
