@@ -355,6 +355,20 @@ describe('AuthService AD mode', () => {
     await expect(service.login('alice', 'alice-pw')).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' })
   })
 
+  it.each(['missing', 'malformed'])('leaves mock AD unavailable with a %s policy file', async state => {
+    const dir = await tempDir()
+    const mock = join(dir, 'users.json')
+    const policy = join(dir, 'policy.json')
+    await writeFile(mock, JSON.stringify({ users: { alice: { password: 'alice-pw', groups: ['KB-Readers'], paths: [] } } }))
+    if (state === 'malformed') await writeFile(policy, '{')
+    const { service } = await authService({
+      authMode: 'ad', adBackend: 'mock', adMockFile: mock, adGroupPolicyFile: policy,
+    })
+    expect(service.unavailableReason).toBeTruthy()
+    expect(service.backend).toBeUndefined()
+    await expect(service.login('alice', 'alice-pw')).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' })
+  })
+
   it('reports AuthError for a missing session', async () => {
     const { service } = await adSetup()
     expect(() => service.requirePermission({ headers: {} }, 'read')).toThrow(AuthError)

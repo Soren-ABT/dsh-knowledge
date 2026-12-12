@@ -144,8 +144,9 @@ export class AuthService {
       if ((config.adBackend ?? 'samba') === 'mock') {
         const file = (config.adMockFile ?? '').trim()
         if (file === '') throw new Error('adBackend is "mock" but adMockFile is empty')
-        this.ad = await MockAdBackend.load(file)
+        const backend = await MockAdBackend.load(file)
         this.policy = await this.loadPolicyFile(config.adGroupPolicyFile)
+        this.ad = backend
         return
       }
       const path = (config.adConfigPath ?? '').trim()
