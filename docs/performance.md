@@ -45,6 +45,35 @@ profile uses eight concurrent files, one native CUDA worker and batch 32.
 Larger file queues increased memory exposure without a repeatable enough
 benefit to raise the cap.
 
+## Matched comparison with the selected settings
+
+Revision `b37d1c8` used the same unmodified 704 files (21,264,660 bytes)
+in fresh bases on the same host. Both arms used eight file slots, five
+four-core CPU workers, the Intel GPU and the Intel NPU. A also enabled
+Blackwell CUDA with batches of 32. Times run from warm submission through
+publication and include parsing, chunking, inference, storage and polling.
+
+| Run | Seconds | Documents/min | Chunks/min | Blackwell texts and share | Intel GPU | NPU | CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A, Blackwell enabled | 141.12 | 299.31 | 21,387.13 | 48,868 (97.28%) | 361 | 611 | 395 |
+| B, Blackwell disabled | 3,632.89 | 11.63 | 830.81 | 0 (0%) | 17,278 | 21,393 | 11,564 |
+
+Blackwell increased throughput **25.74×** on this sample. All eight workers
+made progress together in 18 polling intervals. The scheduler lets faster
+devices take more work. Forcing equal shares would make each batch wait on
+slower workers. The share counts 50,235 new embeddings per run, excluding
+69 reused passages. Throughput counts all 50,304 stored passages.
+
+Both runs found 40 of 40 labeled answers in the first three results, with
+mean reciprocal rank 0.975. The leading file agreed for 256 of 256 sampled
+vector searches. Top-ten overlap was 99.53%. Mean paired cosine was
+0.999982 and the minimum was 0.999718. This measures agreement on the
+sample. Other libraries, cold starts and OCR-heavy workloads can differ.
+Verification tasks overlapped on four cores outside the CPU worker budget.
+
+The sample manifest SHA-256 was
+`6e4837744579bdc188aa6b4523bdf5a0b0cd2a7b7f72d203ef9c107a8856626f`.
+
 ## Earlier matched Wikipedia comparisons
 
 A fourth matched run at `b89fe54` checked the devices reported by the running
