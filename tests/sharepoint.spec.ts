@@ -40,7 +40,7 @@ const FILES = {
 } as const
 
 /** Local stand-in for the subset of Microsoft Graph this feature uses. */
-function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean, empty = new Set<string>()): {
+function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean, empty = new Set<string>(), currentNames = new Map<string, string>()): {
   server: Server
   seen: { deltaTokens: Array<string | null>; downloads: string[]; permissions: string[]; tokenRequests: number }
 } {
@@ -112,7 +112,7 @@ function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => 
     const metadata = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)$/.exec(pathname)
     if (metadata) {
       const id = metadata[1] as keyof typeof FILES
-      return json({ id, name: FILES[id].name, ...(empty.has(id) ? { size: 0 } : {}), eTag: 'version-1', file: { mimeType: 'text/markdown' },
+      return json({ id, name: currentNames.get(id) ?? FILES[id].name, ...(empty.has(id) ? { size: 0 } : {}), eTag: 'version-1', file: { mimeType: 'text/markdown' },
         parentReference: { path: '/drives/drive-hr/root:/' + ({ item1: 'Policies', item2: 'Engineering', item3: 'Board' })[id] } })
     }
     const content = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)\/content$/.exec(pathname)
@@ -426,6 +426,7 @@ describe('SharePoint Graph ingestion', () => {
 
   it('withholds stale grants after an expired cursor, reconciles missing items and preserves opaque delta URLs', async () => {
     let stage = 0
+    const currentNames = new Map<string, string>()
     let reached!: (send: () => void) => void
     const rebuilding = new Promise<() => void>(resolve => { reached = resolve })
     const { server } = startFakeGraph((url, res) => {
@@ -437,9 +438,10 @@ describe('SharePoint Graph ingestion', () => {
         return true
       }
       expect(url.searchParams.get('opaque')).toBe('next')
-      res.end(JSON.stringify({ value: [{ id: 'item1', name: 'renamed.bin', file: {} }], '@odata.deltaLink': link }))
+      res.end(JSON.stringify({ value: [{ id: 'item1', name: 'renamed.bin', file: {} },
+        ...(stage === 2 ? [{ id: 'item1', name: 'policy.md', file: {} }] : [])], '@odata.deltaLink': link }))
       return true
-    })
+    }, new Set(), currentNames)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
     const address = server.address()
@@ -461,7 +463,12 @@ describe('SharePoint Graph ingestion', () => {
     expect(await syncing).toMatchObject({ deleted: 2, deltaCommitted: true })
     expect(service.listDocuments(id).map(doc => doc.id)).toEqual([original.id])
     expect(await service.canAccessDocument(toUser('u-alice'), original.id)).toBe(true)
+    await service.renameDocument(original.id, 'Custom policy title')
     stage = 2
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 0, deltaCommitted: true })
+    expect(service.getDocument(original.id).title).toBe('Custom policy title')
+    currentNames.set('item1', 'renamed.bin')
+    stage = 3
     expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
     expect(service.listDocuments(id)).toEqual([])
   })

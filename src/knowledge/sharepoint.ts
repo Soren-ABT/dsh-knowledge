@@ -555,11 +555,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         if (item.id && !await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
         continue
       }
-      if (item.folder !== undefined || !item.file || !item.name) continue
-      if (!isSupportedSharePointFile(item.name)) {
-        await withdraw('Unsupported file type')
-        continue
-      }
+      if (item.folder !== undefined || !item.file) continue
       try {
         // A delta page may be old. Bind the download and permission pages
         // to the current drive item, never to the event's stale name or path.
