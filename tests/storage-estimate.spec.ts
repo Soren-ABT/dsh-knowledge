@@ -109,6 +109,9 @@ describe('storage estimate', () => {
     // `chunkSize` is a token budget: 800 tokens × 3.5 chars/token = 2,800
     // characters per chunk, so 4,000 bytes need two chunks, not five.
     expect(estimateFileChunkCount(4000, 800)).toBe(2)
+    // Round a half-character upward before taking the per-file ceiling.
+    expect(estimateFileChunkCount(1796, 513)).toBe(1)
+    expect(estimateFileChunkCount(1797, 513)).toBe(2)
     expect(estimateFileStorageBytes(4000, 800))
       .toBe(8000 + 2 * CHUNK_STORAGE_BYTES + 512)
     // Ten 1,000-byte files: the per-file chunk floor is not added on top of

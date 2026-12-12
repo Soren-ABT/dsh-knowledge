@@ -1810,7 +1810,7 @@ Signing in alone adds a sign-in event. It does not create a usage row.
   The pre-checks run under the per-user quota lock. The batch estimate covers the decoded upload bytes plus
   extracted text, its chunks (`estimated chunks * (1024 * 4 + 256)`) and a
   512-byte document row per file. Because `chunkSize` is a token budget, chunks
-  are estimated from characters (`ceil(bytes / (3.5 * chunkSize))`). A path
+  are estimated from characters (`ceil(bytes / round(3.5 * chunkSize))`). A path
   pre-scan charges only new or changed files (an unchanged `sourcePath` with
   matching `fileSize`/`fileMtime` and a complete index contributes nothing),
   adds 512 bytes per new directory container, and sums a chunk ceiling per file

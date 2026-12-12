@@ -753,9 +753,10 @@ stored raw bytes (or source chars when no raw file exists)
 
 That formula assumes 1024-dimensional float vectors. Quota pre-checks use the
 same chunk term and estimate chunks from characters, because `chunkSize` is a
-token budget: each chunk holds about `3.5 * chunkSize` characters, and the
-incoming source is charged as raw bytes plus extracted text (the byte count is
-the character proxy). The estimate also adds the 512-byte document row. A path
+token budget. The estimate rounds `3.5 * chunkSize` to the nearest whole
+character, rounding halves up. For example, a 513-token chunk gives a budget
+of 1,796 characters. The incoming charge includes raw bytes and estimated
+extracted text. The estimator uses the byte count as a proxy for characters. The estimate also adds the 512-byte document row. A path
 pre-scan estimates storage for new or changed files and adds 512 bytes per
 new folder plus a chunk allowance for each file. It can skip an already
 indexed path with matching size and modification time for this estimate.
@@ -839,7 +840,7 @@ The following rules apply.
 
 - Uploads through `POST /knowledge/bases/<id>/files-batch` count against the owner's limit when the owner lacks `settings`. The single-file handler at `POST /knowledge/bases/<id>/documents` uses the same ownership and role check, but the HTTP route itself requires `settings`. Readers should use the batch route even for a single file.
 - New files and directories from a server-side path import charge the importing account, including accounts with `settings`. A refresh of a tracked file keeps its original payer. If another operator starts the sync, the estimate excludes both the cost and the credit for that file. Actual storage is still checked against the payer’s account. A sync operator without `settings` also has to pass a source estimate before the job starts. An administrator skips that estimate and can still reach the limit during the import.
-- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / (3.5 * chunkSize))`), and the 512-byte document row per file; a path pre-scan charges only new/changed files, adds 512 bytes per new directory, and sums a per-file chunk ceiling;
+- the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / round(3.5 * chunkSize))`), and the 512-byte document row per file; a path pre-scan charges only new/changed files, adds 512 bytes per new directory, and sums a per-file chunk ceiling;
 - the used value is the same storage estimate shown in the usage dashboard;
 - Uploads reserve the raw file and 512-byte row before parsing. A failed upload keeps its source for reindexing and counts against the same limit. Extracted text is charged when it is saved. Publication charges the additional chunk storage. A quota rejection removes the candidate and returns the bytes released.
 - each successful actual-bytes charge records its exact account and amount on the document (`quotaUserId`/`quotaChargedBytes`);
