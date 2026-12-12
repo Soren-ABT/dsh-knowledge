@@ -1152,6 +1152,15 @@ describe('SharePoint Graph vocabulary', () => {
     expect(oneDriveUpn('https://contoso.sharepoint.com/sites/HR')).toBeUndefined()
   })
 
+  it('bounds decoded Graph bytes independently of the compressed wire length', async () => {
+    const client = new GraphClient({ tenantId: 'test', clientId: 'client', clientSecret: 'fixture' }, async url =>
+      String(url).includes('/oauth2/') ? Response.json({ access_token: 'fixture', expires_in: 3600 }) :
+        new Response('hello', { headers: { 'content-encoding': 'gzip', 'content-length': '25' } }))
+    const bytes = await client.downloadItem('drive', 'item', undefined, 5, true)
+    expect(new TextDecoder().decode(bytes)).toBe('hello')
+    await expect(client.downloadItem('drive', 'item', undefined, 4, true)).rejects.toThrow(/reserved size/)
+  })
+
   it.each([206, 200])('rejects a partial HTTP %i response even without a known drive size', async status => {
     const client = new GraphClient({ tenantId: 'test', clientId: 'client', clientSecret: 'fixture' }, async url =>
       String(url).includes('/oauth2/') ? Response.json({ access_token: 'fixture', expires_in: 3600 }) :

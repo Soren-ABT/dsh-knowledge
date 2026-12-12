@@ -3,7 +3,10 @@ export async function readResponseBytes(
   response: Response, maximum: number, signal: AbortSignal, tooLarge: () => Error, preallocated = false,
 ): Promise<Uint8Array> {
   signal.throwIfAborted()
-  const declared = response.headers.get('content-length')
+  // Fetch decodes compressed bodies but keeps their wire length. Only
+  // identity lengths are comparable with the decoded byte budget below.
+  const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
+  const declared = !encoding || encoding === 'identity' ? response.headers.get('content-length') : null
   if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maximum)) {
     await response.body?.cancel().catch(() => {})
     throw tooLarge()
