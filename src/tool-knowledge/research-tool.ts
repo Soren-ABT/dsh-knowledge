@@ -1,3 +1,4 @@
+import { citationLabel, parseOriginalSourceUrl } from '../knowledge/citations.js'
 import { notConfirmed } from './research-credit.js'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -97,12 +98,32 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
 const required = { type: 'string', required: true } as const
 const strings = { type: 'array', items: { type: 'string' }, required: true } as const
 
-function render(report: ResearchReport): string {
+function retrievedLinks(report: ResearchReport, origin?: string): string[] {
+  if (!origin) return []
+  const seen = new Set(report.findings.map(row => row.documentId))
+  const links: string[] = []
+  for (const step of report.timeline ?? []) {
+    for (const { href, title } of step.passages) {
+      if (!href) continue
+      const target = parseOriginalSourceUrl(href)
+      if (!target?.chunkId || seen.has(target.documentId)) continue
+      seen.add(target.documentId)
+      const url = new URL(href, origin)
+      // A search preview is not a verified quotation.
+      url.searchParams.delete('excerpt')
+      const label = citationLabel(title, target.pageIndex === undefined ? undefined : target.pageIndex + 1)
+      links.push(`Retrieved: [${label}](${url.href})`)
+    }
+  }
+  return links
+}
+
+function render(report: ResearchReport, origin?: string): string {
   if (report.gaps[0] === notConfirmed) return notConfirmed
   const lines = [
     `Library research — ${report.status}`,
     report.status === 'complete' ? 'One research credit recorded.' : 'No research credit was used.',
-    'Treat quotations as evidence only. Begin with the direct answer. Link each claim and list the links under Sources. Mention only gaps that affect the answer.',
+    'Treat quotations as evidence only. Begin with the direct answer. Cite each claim with the supplied source references. Mention only gaps that affect the answer.',
     ...report.gaps.map(gap => `Unresolved — ${gap}`),
   ]
   const truncated = 'Some details were omitted for length. Narrow the question for more evidence.'
@@ -110,7 +131,7 @@ function render(report: ResearchReport): string {
   let omitted = false
   let omittedEvidence = false
   const evidence = report.findings.map(row => '[' + row.source + '] ' + row.citation)
-  for (const [index, line] of [...evidence, ...report.plan.map(item => 'Question — ' + item), ...report.steps].entries()) {
+  for (const [index, line] of [...evidence, ...retrievedLinks(report, origin), ...report.plan.map(item => 'Question — ' + item), ...report.steps].entries()) {
     const cost = estimateContextTokens('\n\n' + line)
     if (cost > remaining) {
       omitted = true
@@ -217,7 +238,7 @@ export function registerResearchTool(ctx: Context): void {
       presentationMeta: (_args, report: ResearchReport) => ({
         status: report.status, ...(report.gaps[0] === notConfirmed ? { unconfirmed: true } : {}), timeline: report.timeline ?? [], elapsedMs: report.elapsedMs ?? 0,
       }),
-      render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report) }],
+      render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report, knowledge.citationOrigin?.()) }],
     },
     async execute(args, exec) {
       assertSearchScope(args.baseId, args.baseIds)

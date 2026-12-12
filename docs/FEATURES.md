@@ -2034,9 +2034,9 @@ never as filesystem paths.
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same count, path and error redaction. It starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `settings` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `publication?`, `processingRevision?`, `inline=1` | Original bytes. See section 5.3. |
-| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `processingRevision?`, `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
+| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `processingRevision?`, `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?`, `excerpt?`, `quoteOnly=1` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
-| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `page?` (zero-based), `processingRevision?`, `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `page?` (zero-based), `processingRevision?`, `chunkId?`, `quote?`, `quoteHint?`, `excerpt?`, `quoteOnly=1` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
 
 For `citation-view`, `hint` is a zero-based starting page (0–100,000).
 Invalid hints are ignored. An invalid explicit `page` returns an error.
@@ -2255,6 +2255,13 @@ and can use one remaining decision to retry with thinking off. This keeps
 the existing time limit and leaves the final chat response settings intact.
 Verified quotation links carry offsets in the cited revision so a PDF
 can highlight the same passage from an inline citation or the Sources list.
+Chat supplies `quoteOnly=1` on citation and text requests so a missing
+quotation never highlights an entire chunk. The chat plugin builds a
+document list from links in this turn's library evidence, including
+retrieved research passages. It groups the links by whether the answer
+cited the document, with one representative link per document. Use the
+inline links for additional passages in the same document. Directory
+listings and failed calls do not contribute links.
 
 The structured result lists a plan, actions, up to eight findings and
 remaining gaps. Each finding has a claim, a source handle such as `S1`,

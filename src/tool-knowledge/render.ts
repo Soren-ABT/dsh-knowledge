@@ -10,7 +10,7 @@ import type { AutoRetrieveCandidate } from './auto-retrieve-selection.js'
 /** Hard ceiling for the complete model-visible native search rendering. */
 export const SEARCH_RENDER_MAX_TOKENS = 8192
 
-export const CITATION_GUIDANCE = 'Use the supplied source link when available. Otherwise cite the source label and any supplied document and chunk IDs. Never invent a link.'
+export const CITATION_GUIDANCE = 'Use the supplied source link when available. Otherwise cite the source label. Keep internal IDs out of the answer. Never invent a link.'
 
 const AUTO_RETRIEVE_HIT_MAX_TOKENS = 180
 const AUTO_RETRIEVE_TOTAL_MAX_TOKENS = 640

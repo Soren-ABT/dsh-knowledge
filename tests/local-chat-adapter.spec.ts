@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { BlockAssembler, ReasoningEffortId, ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, ReasoningEffortId, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { notConfirmed } from '../src/tool-knowledge/research-credit.js'
-import { LocalChatAdapter } from '../src/tool-knowledge/local-chat-adapter.js'
+import { appendSourceList, LocalChatAdapter } from '../src/tool-knowledge/local-chat-adapter.js'
 import { originalSourceUrl } from '../src/knowledge/citations.js'
 
 const origin = 'http://127.0.0.1:3098'
@@ -17,7 +17,7 @@ function read(index: number, name: string, content = link(index)) {
     { role: 'tool', toolCallId: id, content: [{ type: 'text', text: content }] },
   ]
 }
-async function run(messages: unknown[], response: string, thinking = true, purpose?: 'session-title') {
+async function run(messages: unknown[], response: string, thinking = true, purpose?: 'session-title', passages?: string[]) {
   let payload = ''
   const adapter = new LocalChatAdapter({
     async request(data, _, emit) {
@@ -26,7 +26,7 @@ async function run(messages: unknown[], response: string, thinking = true, purpo
       for (const content of response) emit({ choices: [{ delta: { content } }] })
       emit({ choices: [{ finish_reason: 'stop' }] })
     },
-  }, () => origin)
+  }, () => origin, undefined, (_doc, id, revision) => revision === 'rev' ? passages?.[Number(id.split('-')[1])] : undefined)
   const assembled = new BlockAssembler()
   let streamed = ''
   for await (const chunk of adapter.stream({
@@ -61,7 +61,7 @@ describe('LFM3 chat', () => {
     const messages = [question, { role: 'assistant', content: [
       { type: 'tool-call', name: 'knowledge_search', arguments: '{"baseId":"aster"}', id },
     ] }, { role: 'tool', toolCallId: id, content: [{ type: 'text', text: link(0) }] },
-    { role: 'assistant', content: [{ type: 'text', text: 'Would you like me to do deep research for one research credit?' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Would you like me to do deep research for one research credit?\n\n**Sources**\n\n- ' + link(0) }] },
     user(response)]
     const adapter = new LocalChatAdapter({ async request() { throw new Error('Expected a direct follow-up') } })
     const assembled = new BlockAssembler()
@@ -103,7 +103,7 @@ describe('LFM3 chat', () => {
     const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
     const draft = 'Based on the evidence:\n\n- Signed [S1].\n\n**Sources:**\n- [S1]\n\n---\n\n**Direct answer:** May 16 [S1].'
     const { streamed } = await run(message, draft)
-    expect(streamed).toBe('**Direct answer:** May 16 ' + link(0) + '.\n\nBased on the evidence:\n\n- Signed ' + link(0) + '.\n\n**Sources:**\n- ' + link(0))
+    expect(streamed).toBe('May 16 ' + link(0) + '.\n\nBased on the evidence:\n\n- Signed ' + link(0) + '.\n\n**Sources**\n\n- ' + link(0))
     const fenced = 'Evidence:\n\n```\nAnswer: example\n```'
     expect((await run(message, fenced)).streamed).toMatch(/^Evidence:/)
   })
@@ -112,7 +112,7 @@ describe('LFM3 chat', () => {
     const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
     const draft = 'May 16 [S1].\n**Sources:**\n- [S1] — signed\n**Sources:**\n [S1], p. 1 — https://.../Handover.txt (p. 1)\n- [S1] — conditional'
     const { streamed } = await run(message, draft)
-    expect(streamed.match(/Sources:/g)).toHaveLength(1)
+    expect(streamed.match(/Sources/g)).toHaveLength(1)
     expect(streamed).not.toContain('https://...')
     expect(streamed).toContain('conditional')
   })
@@ -151,7 +151,7 @@ describe('LFM3 chat', () => {
 
   it('resolves handles split across frames with the exact revision, chunk and page', async () => {
     const { payload, streamed } = await run([question, ...read(2, 'knowledge_search')], 'May 16 [K1].')
-    expect(payload).toContain('First line of your final reply: the direct answer')
+    expect(payload).toContain('Give the answer first')
     expect(payload).toContain('Clearance.txt [K1]')
     expect(streamed).toBe('May 16 ' + link(2) + '.\n\n**Sources**\n\n- ' + link(2))
   })
@@ -188,12 +188,129 @@ describe('LFM3 chat', () => {
     expect(streamed.split('\n')[0]).toBe('Conflicting reports [S1].')
   })
 
-  it('links the existing Sources list once and fills in missing entries without citing unused search hits', async () => {
+  it('replaces a model bibliography with one catalogue distinguishing unused hits', async () => {
     const evidence = [0, 1, 2].map(link).join('\n')
     const { streamed } = await run([question, ...read(3, 'knowledge_search', evidence)],
       'Signed [K1]. Three days [K2].\n\n**Sources:**\n\n- [Handover.txt] — Signed. ([source: Aster; id=doc-0])')
-    expect(streamed).toBe('Signed ' + link(0) + '. Three days ' + link(1) + '.\n\n**Sources:**\n\n- ' +
-      link(0) + ' — Signed.\n- ' + link(1))
+    expect(streamed).toBe('Signed ' + link(0) + '. Three days ' + link(1) + '.\n\n**Sources**\n\n**Cited**\n\n- ' +
+      link(0) + '\n- ' + link(1) + '\n\n**Also retrieved**\n\n- ' + link(2))
+  })
+
+  it('matches only visible words, removes copied metadata and uses the actual chunk page in both link locations', async () => {
+    const facts = ['The Aster site handover was signed on May 10, 2026.', 'The site may open three calendar days after handover.', 'The Cedar clearance takes effect on May 16, 2026.']
+    const passages = facts.map(f => 'Header and unrelated paragraphs.\n' + f + '\nFooter.')
+    const rows = facts.map((fact, i) => `[source: demo; docId=doc-${i}; chunkId=passage-${i}; chunkIndex=0; title=${files[i]}] ${fact} [${files[i]}, p. ${i+1}](${href(i)})`)
+    const messages = [question, { role: 'user', source: { kind: 'dsh-knowledge' }, content: [{ type: 'text', text: rows[0] }] },
+      ...read(3, 'knowledge_search', rows.slice(1).join('\n'))]
+    const draft = [
+      '**Answer (bold):** May 16.',
+      'Handover was signed on **May 10, 2026** [Handover.txt p.1, docId=doc-0, chunkIndex=0] [K1].',
+      'The site “may open three calendar days after handover” [Commissioning.txt, p.2 K2].',
+      'The Cedar clearance takes effect on May 16, 2026 [Clearance.txt p.2, docId=doc-2, chunk passage-2] [K5/K3].',
+      '**Sources:**', '- [Handover.txt p.1] K1 — "Fact."',
+      '**Answer in one bold sentence:** May 16.',
+    ].join('\n')
+    const { streamed, payload } = await run(messages, draft, true, undefined, passages)
+    expect(payload).not.toContain('chunkIndex=')
+    expect(streamed).toMatch(/^May 16\./)
+    expect(streamed).not.toMatch(/bold|docId|chunkIndex|\[K\d/)
+    for (const [i, phrase] of ['handover was signed on May 10, 2026', 'may open three calendar days after handover', 'The Cedar clearance takes effect on May 16, 2026'].entries()) {
+      const start = passages[i]!.indexOf(phrase)
+      expect(streamed.split('excerpt=' + start + '-' + (start + phrase.length) + '#page=' + (i + 1))).toHaveLength(3)
+    }
+    const embedded = await run(messages, 'The record says “the Aster site handover was signed on May 10, 2026” [K1].', true, undefined, passages)
+    expect(embedded.streamed.match(/excerpt=/g)).toHaveLength(2)
+    const bare = await run(messages, 'The Aster site handover was signed on **May 10, 2026** (Handover.txt, p.1 [K1]).', true, undefined, passages)
+    expect(bare.streamed.match(/excerpt=/g)).toHaveLength(2)
+    expect(bare.streamed).not.toContain(', p.1')
+    for (const separator of [' ', '\n\n']) {
+      const output = await run(messages, '> ' + facts[0] + separator + '[K1]', true, undefined, passages)
+      expect(output.streamed.match(/excerpt=/g)).toHaveLength(2)
+    }
+    for (const quote of ['Header and unrelated paragraphs.', 'The Aster site handover was signed on May 9, 2026.']) {
+      const output = await run(messages, '"' + quote + '" [K1]', true, undefined, passages)
+      expect(output.streamed).not.toContain('excerpt=')
+    }
+  })
+
+  it('recovers a quoted passage from a named document with an invented page and leads with the answer', async () => {
+    const fact = 'The Cedar clearance takes effect on May 16, 2026.'
+    const messages = [question, ...read(4, 'knowledge_search', [1, 2].map(i =>
+      `[source: demo; docId=doc-2; chunkId=passage-${i}; chunkIndex=0; title=Clearance.pdf] ${i === 1 ? 'Unrelated' : fact} [Clearance.pdf, p. ${i+1}](${href(i).replace('doc-1', 'doc-2')})`).join('\n'))]
+    const { streamed } = await run(messages,
+      'Based on the records:\n\n"' + fact + '" [Clearance.pdf, p.11].\n\n**Answer: May 16.**', true, undefined, ['', 'Unrelated', fact])
+    expect(streamed.startsWith('**May 16.**')).toBe(true)
+    expect(streamed.match(/excerpt=0-49#page=3/g)).toHaveLength(2)
+  })
+
+  it('runs one scoped light search on cancellation and never reopens the credit prompt', async () => {
+    const result = read(1, 'knowledge_research', notConfirmed)
+    const tools = ['knowledge_research', 'knowledge_search'].map(name => ({ name, description: '', parameters: {} }))
+    const args = { question: 'When can Aster open?', baseIds: ['aster'] }
+    const call = { role: 'assistant', content: [{ type: 'tool-call', name: 'knowledge_research', id: ToolCallId('call-1'), arguments: JSON.stringify(args) }] }
+    const messages = [question, call, result[1]] as GenerateOptions['messages']
+    const adapter = new LocalChatAdapter({ async request() { throw Error('unnecessary generation') } })
+    const blocks = new BlockAssembler()
+    for await (const chunk of adapter.stream({ provider: 'knowledge-local', model: 'lfm3-1.7b', tools, messages })) blocks.push(chunk)
+    expect(blocks.blocks()).toMatchObject([{ type: 'tool-call', name: 'knowledge_search',
+      arguments: JSON.stringify({ query: args.question, depth: 'light', baseIds: args.baseIds }) }])
+    const { streamed } = await run([...messages, ...read(2, 'knowledge_search', link(0))], 'Fact [K1].\n\nSources: [K1].')
+    expect(streamed).toBe('Fact ' + link(0) + '.\n\n**Sources**\n\n- ' + link(0))
+  })
+
+  it('narrows a longer verified research finding to the exact words quoted by the answering model', async () => {
+    const phrase = 'The handover happened on May 10.'
+    const text = 'Unrelated first sentence. ' + phrase
+    const finding = link(0).replace('#page', '&excerpt=0-' + text.length + '#page')
+    const { streamed } = await run([question, ...read(3, 'knowledge_research', '[S1] ' + finding + '\n> ' + text)],
+      '"' + phrase + '" [S1]', true, undefined, [text])
+    expect(streamed.split('excerpt=' + text.indexOf(phrase) + '-' + text.length)).toHaveLength(3)
+  })
+
+  it('keeps retrieved research documents in the footer only and ignores directory listings', async () => {
+    const messages = [question, ...read(1, 'knowledge_list_documents', link(2)),
+      ...read(2, 'knowledge_research', '[S1] ' + link(0) + '\n\nRetrieved: ' + link(1))]
+    const { streamed, payload } = await run(messages, 'May 16 [S1].')
+    expect(payload).not.toContain('Retrieved:')
+    expect(streamed).toBe('May 16 ' + link(0) + '.\n\n**Sources**\n\n**Cited**\n\n- ' + link(0) + '\n\n**Also retrieved**\n\n- ' + link(1))
+  })
+
+  it('appends sources to a configured provider only on a completed answer', async () => {
+    const messages = [question, ...read(3, 'knowledge_search', [link(0), link(1)].join('\n'))]
+    const options = { provider: 'configured', model: 'big', messages } as GenerateOptions
+    const text = 'Answer ' + link(1)
+    for (const kind of ['stop', 'max-tokens'] as const) {
+      async function* fixture(): AsyncIterable<StreamChunk> {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind } }
+      }
+      const blocks = new BlockAssembler()
+      for await (const chunk of appendSourceList(options, fixture(), origin)) blocks.push(chunk)
+      expect(blocks.blocks().map(b => b.type === 'text' && b.text)).toEqual(kind === 'stop'
+        ? [text, '\n\n**Sources**\n\n**Cited**\n\n- ' + link(1) + '\n\n**Also retrieved**\n\n- ' + link(0)] : [text])
+    }
+  })
+
+  it.each([
+    [{ baseId: 'aster', baseIds: [] }, { baseId: 'aster' }],
+    [{ baseIds: [] }, { baseIds: [] }],
+    [{ baseId: 'aster', baseIds: ['different'] }, { baseId: 'aster', baseIds: ['different'] }],
+  ])('normalizes only redundant library selectors %j', async (selection, expected) => {
+    const tools = [{ name: 'knowledge_research', description: '', parameters: { properties: { baseId: {}, baseIds: {}, maxSteps: {} } } }]
+    const adapter = new LocalChatAdapter({ async request(input, _, emit) {
+      expect(Object.keys(JSON.parse(JSON.stringify(input)).tools[0].function.parameters.properties)).toEqual(['baseIds'])
+      emit({ choices: [{ delta: { tool_calls: [{ index: 0, function: {
+        name: 'knowledge_research', arguments: JSON.stringify({ question: 'Guessed?', ...selection }),
+      } }] }, finish_reason: 'tool_calls' }] })
+    } })
+    const blocks = new BlockAssembler()
+    for await (const chunk of adapter.stream({
+      provider: 'knowledge-local', model: 'lfm3-1.7b', tools,
+      messages: [user('When can Aster open? Please do a deep research')] as unknown as GenerateOptions['messages'],
+    })) blocks.push(chunk)
+    expect(blocks.blocks()).toMatchObject([{ type: 'tool-call', arguments: JSON.stringify({ question: 'When can Aster open?', ...expected }) }])
   })
 
   it('requires a handle to disambiguate matching filenames', async () => {

@@ -10,7 +10,9 @@
 
 - Chat now asks for the direct answer first, followed by supporting evidence. Pre-search acknowledgements default to off. Explicit settings still apply.
 
-- LFM3 links claims and lists the cited passages under Sources. Saved lists can reuse matching links from the same answer. The research timer follows the Harness text size.
+- LFM3 uses a single library selector for local research. A redundant empty list no longer blocks confirmation.
+- The chat plugin builds Sources from the current turn and separates cited documents from other retrieved evidence. Unverified PDF passages open without a full-page highlight.
+- LFM3 places links beside claims. Saved lists can reuse matching links from the same answer. The research timer follows the Harness text size.
 
 - Ordinary web chat generation stops when the last viewer disconnects. Deep research keeps running after the page closes. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
 

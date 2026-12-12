@@ -1,3 +1,5 @@
+import { requireDocumentEnabled } from './tool-access.js'
+import type { PassageReader } from './citation-passages.js'
 import { notConfirmed } from './research-credit.js'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
@@ -38,7 +40,7 @@ function researchRequest(options: GenerateOptions) {
   const previous = currentTurn({ ...options, messages: options.messages.slice(0, -turn.length) })
   if (accepted) {
     const reply = [...previous].reverse().find(m => m.role === 'assistant')
-    const offer = reply && textOf(reply).trim().split('\n').at(-1)
+    const offer = reply && textOf(reply).split('\n\n**Sources**\n\n', 1)[0]!.trim().split('\n').at(-1)
     if (!offer || !/deep research/i.test(offer) || !/research credit/i.test(offer) || !offer.endsWith('?')) return
   }
   if (!previous[0]) return
@@ -64,6 +66,31 @@ function researchRequest(options: GenerateOptions) {
 
 function textOf(m: GenerateOptions['messages'][number]) {
   return m.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
+}
+
+// Only the local model needs a single scope selector. The host still
+// validates the full tool contract and intersects it with library access.
+function localTool(tool: NonNullable<GenerateOptions['tools']>[number]) {
+  if (tool.name !== 'knowledge_research' && tool.name !== 'knowledge_search') return tool
+  const schema = tool.parameters as { properties?: Record<string, unknown> }
+  if (!schema.properties?.baseIds) return tool
+  const properties = { ...schema.properties }
+  delete properties.baseId
+  properties.baseIds = { type: 'array', items: { type: 'string' },
+    description: 'Optional subset of selected library IDs. Omit for the current selection. An empty list searches nothing.' }
+  if (tool.name === 'knowledge_research') delete properties.maxSteps
+  return { ...tool, parameters: { ...schema, properties } }
+}
+
+function repairLocalScope(raw: string): string {
+  let args
+  try { args = JSON.parse(raw) } catch { return raw }
+  // Older templates sometimes emit the unused plural field as [].
+  // A standalone [] still means no libraries. Never guess between conflicts.
+  if (typeof args?.baseId !== 'string' || !args.baseId.trim() || !Array.isArray(args.baseIds) ||
+      !args.baseIds.every((id: unknown) => id === args.baseId)) return raw
+  delete args.baseIds
+  return JSON.stringify(args)
 }
 
 function* emitCall(index: number, name: string, args: string, callId?: string): Generator<StreamChunk> {
@@ -98,16 +125,18 @@ function toPrompt(options: GenerateOptions, citations: LocalCitations) {
     messages.push({ role: entry.role, content, ...(calls.length ? { tool_calls: calls } : {}),
       ...(entry.role === 'tool' ? { tool_call_id: entry.toolCallId } : {}) })
   }
-  const system = [options.system, citations.instructions].filter(Boolean).join('\n')
+  const systemText = options.system
+  const system = [systemText, citations.instructions].filter(Boolean).join('\n')
   if (system && messages[0]?.role === 'system') {
-    messages[0].content = [options.system, messages[0].content, citations.instructions].filter(Boolean).join('\n')
+    messages[0].content = [systemText, messages[0].content, citations.instructions].filter(Boolean).join('\n')
   } else if (system) messages.unshift({ role: 'system', content: system })
   return messages
 }
 
 export class LocalChatAdapter extends LlmAdapter {
   constructor(private readonly chat: Pick<LocalChat, 'request'>, private readonly origin?: () => string | undefined,
-    private readonly auxiliary?: (session: string) => AbortSignal | undefined) { super() }
+    private readonly auxiliary?: (session: string) => AbortSignal | undefined,
+    private readonly read?: PassageReader) { super() }
   override providerInfo(id: string) { return { id, name: 'Knowledge · Local' } }
   override async listModels() { return [model] }
   override async resolveModel(provider: string, id: string) {
@@ -130,26 +159,53 @@ export class LocalChatAdapter extends LlmAdapter {
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
       return
     }
-    const completed = turn.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call' &&
-      b.name === 'knowledge_research' && turn.some(r => r.role === 'tool' && r.toolCallId === b.id && !r.isError)))
-    const declined = completed && turn.some(m => m.role === 'tool' && textOf(m) === notConfirmed)
+    const attempts = turn.flatMap(m => m.role === 'assistant' ? m.content.flatMap(b =>
+      b.type === 'tool-call' && b.name === 'knowledge_research' ? [b] : []) : [])
+    const results = turn.filter(m => m.role === 'tool' && attempts.some(b => b.id === m.toolCallId))
+    const last = results.at(-1)
+    const failed = last?.role === 'tool' && (last.isError || /^Library research — unavailable\b/.test(textOf(last)))
+    const completed = !!last && !failed
+    const declined = completed && textOf(last!) === notConfirmed
+    // A stale call rejected before confirmation can be repaired once. Never
+    // repeat a confirmed, cancelled or possibly running investigation.
+    if (failed && attempts.length === 1 && /^(?:Error: )?use either baseId or baseIds$/.test(textOf(last!).trim()) &&
+        options.tools?.some(t => t.name === 'knowledge_research')) {
+      const raw = attempts[0]!.arguments
+      const fixed = repairLocalScope(raw)
+      if (fixed !== raw) {
+        yield* emitCall(0, 'knowledge_research', fixed)
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+    }
+    // On a follow-up the current turn may have no evidence at all. Ask the
+    // ordinary tool once in the same scope rather than citing stale history.
+    if (declined && last === turn.at(-1) && attempts.length === 1 && options.tools?.some(t => t.name === 'knowledge_search')) {
+      const { question, baseId, baseIds } = JSON.parse(attempts[0]!.arguments)
+      if (typeof question === 'string' && question.trim()) {
+        yield* emitCall(0, 'knowledge_search', JSON.stringify({ query: question, depth: 'light', baseId, baseIds }))
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+    }
     // Cancellation returns to standard retrieval, never a second credit
     // prompt or the legacy multi-round search in the same turn.
     const prompt = turn[0] && textOf(turn[0]).trim()
     const direct = prompt && !turn.some(m => m.role === 'assistant' || m.role === 'tool') &&
-      /^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)\b/i.test(prompt) &&
+      /(?:^|[.!?]\s*)(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)\b/i.test(prompt) &&
       options.tools?.some(tool => tool.name === 'knowledge_research')
-    const tools = completed && !declined ? undefined : options.tools?.flatMap(tool => {
+    const tools = completed && !declined ? undefined : options.tools?.flatMap(declaration => {
+      const tool = localTool(declaration)
       if (direct && tool.name !== 'knowledge_research') return []
-      if (declined && tool.name === 'knowledge_research') return []
-      if (declined && tool.name === 'knowledge_search') {
+      if ((declined || failed) && tool.name === 'knowledge_research') return []
+      if ((declined || failed) && tool.name === 'knowledge_search') {
         const schema = tool.parameters as { properties?: Record<string, unknown> }
         const properties = { ...schema.properties, depth: { type: 'string', enum: ['light'] } }
         return [{ type: 'function', function: { ...tool, parameters: { ...schema, properties } } }]
       }
       return [{ type: 'function', function: tool }]
     })
-    const citations = new LocalCitations(turn, this.origin?.())
+    const citations = new LocalCitations(turn, this.origin?.(), this.read)
     const input = {
       model: LOCAL_CHAT_ID, stream: true, stream_options: { include_usage: true },
       temperature: options.temperature ?? 0,
@@ -213,15 +269,10 @@ export class LocalChatAdapter extends LlmAdapter {
       yield { type: 'text-delta', index, text: tail }
     }
     if (answer) {
-      const sources = !calls.size && finish === 'stop' && citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!)))
-      if (sources) {
-        yield { type: 'text-delta', index, text: sources }
-        answer += sources
-      }
       const fromLibrary = turn.some(m => String(m.source?.kind) === 'dsh-knowledge' || (m.role === 'assistant' &&
         m.content.some(b => b.type === 'tool-call' && ['knowledge_search', 'knowledge_get_document', 'knowledge_read_document', 'knowledge_read_evidence'].includes(b.name))))
       const alreadyAsked = /research credit|深度研究额度/i.test(answer)
-      if (!calls.size && finish === 'stop' && !completed && fromLibrary && !alreadyAsked &&
+      if (!calls.size && finish === 'stop' && !completed && !failed && fromLibrary && !alreadyAsked &&
         options.tools?.some(t => t.name === 'knowledge_research') && !/deep research/i.test(textOf(turn[0]!))) {
         const offer = /[\u3400-\u9fff]/.test(textOf(turn[0]!))
           ? '\n\n是否使用一次深度研究额度进一步核实？'
@@ -229,21 +280,35 @@ export class LocalChatAdapter extends LlmAdapter {
         yield { type: 'text-delta', index, text: offer }
         answer += offer
       }
+      if (!calls.size && finish === 'stop' && failed) {
+        const notice = /[\u3400-\u9fff]/.test(textOf(turn[0]!))
+          ? '\n\n深度研究未完成。以上回答使用了普通检索。'
+          : '\n\nDeep research did not finish. This is a standard answer.'
+        yield { type: 'text-delta', index, text: notice }
+        answer += notice
+      }
+      const sources = turn.length > 0 && !calls.size && finish === 'stop' && citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!)))
+      if (sources) {
+        yield { type: 'text-delta', index, text: sources }
+        answer += sources
+      }
       yield { type: 'block-end', index: index++, block: { type: 'text', text: answer } }
     }
     if (finish !== 'length') for (const call of calls.values()) {
       if (!tools?.some(tool => tool.function.name === call.name)) throw new Error('Invalid local model tool call')
       let args = call.args || '{}'
+      if (call.name === 'knowledge_research' || call.name === 'knowledge_search') args = repairLocalScope(args)
       // The small model sometimes substitutes an inferred subquestion from
       // auto-retrieved context. Keep the user's actual question and tool scope.
       if (direct && prompt && call.name === 'knowledge_research') {
-        const question = prompt.replace(/^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)[.!?]\s+/i, '').trim()
+        const question = prompt.replace(/^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)[.!?]\s+/i, '')
+          .replace(/([.!?])\s*(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)[.!?]*$/i, '$1').trim()
         const research = JSON.parse(args)
         if (question && question.length <= 2000 && research && typeof research.question === 'string') {
           args = JSON.stringify({ ...research, question })
         }
       }
-      if (declined && call.name === 'knowledge_search') {
+      if ((declined || failed) && call.name === 'knowledge_search') {
         const search = JSON.parse(args)
         if (search?.depth === 'deep') args = JSON.stringify({ ...search, depth: 'light' })
       }
@@ -258,14 +323,55 @@ export class LocalChatAdapter extends LlmAdapter {
   }
 }
 
+// Configured providers keep their native inline links and streaming format.
+// Inject the same catalogue only on a successful final conversational step.
+export async function* appendSourceList(options: GenerateOptions, stream: AsyncIterable<StreamChunk>, origin?: string): AsyncIterable<StreamChunk> {
+  const turn = currentTurn(options)
+  const citations = new LocalCitations(turn, origin)
+  for (const message of turn) citations.prompt(message, textOf(message))
+  if (!citations.instructions) { yield* stream; return }
+  let answer = ''
+  let calls = false
+  let index = 0
+  for await (const chunk of stream) {
+    if (chunk.type === 'block-end') {
+      index = Math.max(index, chunk.index + 1)
+      if (chunk.block.type === 'text') answer += chunk.block.text
+      if (chunk.block.type === 'tool-call') calls = true
+    }
+    if (chunk.type === 'finish' && chunk.reason.kind === 'stop' && answer && !calls) {
+      const text = citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!)))
+      if (text) {
+        yield { type: 'block-start', index, blockType: 'text' }
+        yield { type: 'text-delta', index, text }
+        yield { type: 'block-end', index, block: { type: 'text', text } }
+      }
+    }
+    yield chunk
+  }
+}
+
 /** Prefer any user-configured route over local fallback. Never edit the profile's default. */
 export function registerLocalChat(ctx: Context): void {
   const knowledge = ctx.knowledge
+  const read: PassageReader = (doc, id, revision) => {
+    try {
+      if (!knowledge.isEnabled() || requireDocumentEnabled(knowledge, doc).processing?.revision !== revision) return
+      const chunk = knowledge.listChunks(doc, undefined, undefined, id, false)[0]
+      if (chunk?.id !== id || chunk.docId !== doc || (chunk.processingRevision && chunk.processingRevision !== revision)
+          || chunk.sourceSpans?.some(span => span.revision !== revision)) return
+      return chunk.text
+    } catch { return undefined }
+  }
+  ctx.on('llm/stream', (options, next) => {
+    if (options.provider === LOCAL_CHAT_PROVIDER || options.purpose !== undefined) return next()
+    return appendSourceList(options, next(), knowledge.citationOrigin())
+  })
   const chat = knowledge.localChat
   if (!chat) return
   ctx.inject(['llm'], child => {
     const llm = child.llm
-    const adapter = new LocalChatAdapter(chat, () => knowledge.citationOrigin(), id => knowledge.chatPresence.auxiliarySignal(id))
+    const adapter = new LocalChatAdapter(chat, () => knowledge.citationOrigin(), id => knowledge.chatPresence.auxiliarySignal(id), read)
     llm.registerAdapter([LOCAL_CHAT_PROVIDER], adapter)
     child.on('agent/created', async ({ agent, signal }) => {
       const selection = agent.model.current()
