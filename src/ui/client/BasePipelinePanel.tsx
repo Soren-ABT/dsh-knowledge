@@ -280,7 +280,7 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
       {baseId !== '' && <>
       <Line label="Scanning folders" detail={`${snapshot.scanning.total} files${job?.done ? ' · done' : ''}`} value={scanningPct} color="#6366f1" />
       <Line label="Importing documents" detail={job === null ? 'idle' : progressDetail(job)} value={importPct} color="#2563eb" />
-      {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
+      {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
         <Line
           label="Rebuilding index"
           detail={progressDetail(snapshot.reindex)}

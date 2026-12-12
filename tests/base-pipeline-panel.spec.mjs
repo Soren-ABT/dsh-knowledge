@@ -102,6 +102,25 @@ describe('BasePipelinePanel polling', () => {
     }
   })
 
+  it.each([true, false])('keeps a partial reindex visible even with zero failures (suspended=%s)', async suspended => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const value = snapshot(4)
+    value.reindex = { total: 4, imported: 1, skipped: 0, failed: 0, doneCount: 1, etaSeconds: null,
+      done: true, cancelled: false, suspended, partial: true, unprocessed: 3, errors: [] }
+    page.window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value }) })
+    page.window.eval(fixture)
+    page.window.renderPipeline(true)
+    try {
+      const doc = page.window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Rebuilding index'))
+      expect(doc.body.textContent).toContain(suspended ? 'suspended until sign-in' : 'partial')
+      expect(doc.body.textContent).toContain('3 not started')
+    } finally {
+      page.window.unmountPipeline()
+      page.window.close()
+    }
+  })
+
   it('shows actual vectors, skips and all failures without offering to repair terminal rows', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
     const value = snapshot(105)
