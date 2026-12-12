@@ -1092,16 +1092,7 @@ Fail-closed outcomes:
 | `The domain does not match this reader` | User typed `alice@OTHER` | Compare the suffix with `realm` | Use the configured realm or omit the suffix |
 | `adBackend is "mock" but adMockFile is empty` | Mock backend selected without a file | Check `adBackend` and `adMockFile` | Set the path or use `adBackend: samba` |
 
-Manual worker check:
-
-```sh
-KRB5CCNAME=/tmp/krb5cc_test \
-python3 /path/to/lib/runtime/ad/check_access.py <<'JSON'
-{"action":"access","items":[{"server":"files01.corp.example","share":"Data","parts":["Engineering"],"directory":true}]}
-JSON
-```
-
-The response is `{"allowed":[true]}` or `{"allowed":[false]}`. A malformed input yields one `false` per item so the caller's index alignment stays intact.
+Use the [manual worker check](GUIDE.md#710-troubleshooting-ad) to verify group membership and folder access with a single test sign-in. Each item in the access request has a corresponding Boolean result in `allowed`, in the same order.
 
 ## 6. SharePoint and OneDrive
 

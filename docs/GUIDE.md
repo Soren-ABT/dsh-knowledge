@@ -1084,7 +1084,7 @@ the panel.
 | `mmrDiversity` | `0` | 0–1; needs vectors. |
 | `rrfVectorWeight` | `1` | 0.1–5; hybrid fusion weight. |
 | `siblingChunks` | `1` | 0–3; context window neighbours. |
-| `embeddingBatchSize` | `32` | Local capped at 8; remote providers may accept fewer and are auto-halved. |
+| `embeddingBatchSize` | `32` | The pool accepts up to 128 passages per dispatch. A single local worker accepts up to eight. The service halves a remote batch after a batch-limit rejection. |
 | `chunkSize` | `1024` | Patch `800`; token budget, not characters. |
 | `chunkOverlap` | `200` | Patch `100`; token budget. |
 | `smartChunk` | `true` | Heading-aware; off = separator-only. |
@@ -1290,9 +1290,9 @@ Consequences:
   other's metadata. The chunk DB uses WAL and `busy_timeout=5000`, and the
   vector lane uses `PRAGMA data_version` to notice other connections' commits,
   but the domain metadata has no cross-process version check. Last writer wins.
-- **Duplicates:** directory/SharePoint schedulers can run in both processes;
-  the per-base write chains and SQLite busy timeout reduce, but do not remove,
-  duplicate work.
+- **Duplicates:** both processes can schedule directory sync and URL
+  refreshes for the same files. SharePoint and OneDrive sync runs on
+  request. Per-base queues only coordinate work within one process.
 - **Sessions/tickets:** process-local. Restarting one profile signs out its own
   AD users only; it does not affect the other process, but both share the
   library.
@@ -1309,7 +1309,7 @@ processes at the same files.
 | `smartChunk` | Heading-aware; usually better for Markdown/structured docs. |
 | `semanticChunk` + threshold | More coherent chunks but an extra paragraph-embedding pass; falls back to regular chunking if embeddings fail. |
 | `chunkTokenLimit` | Hard cap; set within the local model's context window. |
-| `embeddingBatchSize` | Remote request size; local capped at 8 and auto-reduced on OOM. |
+| `embeddingBatchSize` | Sets the remote request or local dispatch size. The multi-device pool accepts up to 128 passages and splits work by device. CUDA defaults to 32 per batch, with a maximum of 64 or eight under memory pressure or while OCR is active or resident. A single local worker caps batches at eight and can shrink them after an allocation failure. See [scheduling](SCHEDULER.md). |
 | `rerankModel`/`rerankCandidates` | To reduce reranking time, set a positive candidate limit and keep `topK` at or below it, including per-request overrides. |
 | `searchMode` | `lexical` is fastest and model-free; `hybrid` needs vectors; `auto` chooses. |
 | `siblingChunks` | Adds neighbouring context to hits (0–3); higher = more tokens per hit. |
@@ -1659,7 +1659,7 @@ rescans require access to the bound source.
 |---|---|---|
 | Login returns 503 `auth_unavailable` | AD backend/policy not initialized, missing `adConfigPath`, unreadable policy, Python/Samba missing, LDAP down. | Check DSH logs; run the worker manually; verify `import samba`; check policy path/permissions. |
 | Login returns 401 `invalid_credentials` | Wrong password, wrong realm, account format, clock skew, KDC unreachable. | `kinit` manually; check `krb5.conf`, DNS, time. |
-| Login returns 403 `no_permissions` | User not in any policy group (nested membership not resolved). | Check `tokenGroups` and policy names/SIDs; test with a direct group. |
+| Login returns 403 `no_permissions` | No effective group grants access under the policy. | Check the group names or SIDs against the policy. Nested memberships count when present in both the sign-in token and the current directory lookup. |
 | Login returns 429 | The account reached 10 outstanding or failed attempts in a minute, the peer reached 30, or 10 sign-ins are running across the service. | Wait and retry. Check for stale saved passwords and bursts from a shared proxy. |
 | Panel signs in but bases are empty | User cannot list the SMB base prefix; base is hidden. | Check share/folder ACLs; test the probe manually. |
 | Documents disappear | Folder/file probe denied; `localRoot` wrong; `verifyFiles` digest missing/changed; SMB error. | Check base source paths; reindex; run the worker with a ticket; inspect the cache window. |
@@ -1669,16 +1669,28 @@ rescans require access to the bound source.
 | SMB signing/encryption error | Server policy mismatch. | Enable SMB signing/encryption on the share/server; test with `smbclient -k`. |
 | Tools cannot see SMB base | Expected: no ticket in tool context. | Use the panel to search; or mark the base shared only if it is truly public. |
 
-Manual worker smoke (no password in shell history):
+Run this check from the installed plugin directory, substituting your test
+account, domain controller, group and share. Use Python with the Samba
+bindings. The subshell uses a private temporary cache for both checks
+and removes it on exit. Enter the password at the prompt.
 
 ```sh
+(
+set -eu
+cache_dir=$(mktemp -d)
+export KRB5CCNAME="FILE:$cache_dir/ticket"
+trap 'rm -f "$cache_dir/ticket" && rmdir "$cache_dir"' EXIT
 kinit user@KB.EXAMPLE
-export KRB5CCNAME=FILE:/tmp/krb5cc_test
 printf '%s' '{"action":"groups","dc":"dc1.kb.example","groups":["KB-Readers"]}' \
   | python3 lib/runtime/ad/check_access.py
 printf '%s' '{"action":"access","items":[{"server":"files01","share":"Data","parts":["Engineering"],"directory":true}]}' \
   | python3 lib/runtime/ad/check_access.py
+)
 ```
+
+The first response lists the matching groups and effective SIDs. The
+second returns `{"allowed":[true]}` when that user can list the folder
+and its parents. Check the folder permissions if it returns `false`.
 
 ### 7.11 AD limitations and untested claims
 
