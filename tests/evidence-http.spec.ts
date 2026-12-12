@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
+import { renderKnowledgeEvidence } from '../src/tool-knowledge/render.js'
 import { composeDocumentEvidence } from '../src/knowledge/evidence.js'
 import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
 import { vi } from 'vitest'
@@ -37,6 +38,31 @@ describe('evidence HTTP boundary', () => {
     }
     expect(retained).toBe(text.slice(3))
     expect(parsed.text).toBe(text)
+  })
+
+  it('keeps page zero and the same budget when following the rendered evidence cursor', () => {
+    const text = 'abc '.repeat(300)
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
+    const original = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
+    const parsed = { ...original, blocks: [0, 1].map(pageIndex => ({
+      ...original.blocks[0]!, pageIndex, id: 'block-' + pageIndex,
+    })) }
+    const selection = { pageIndex: 0, maxTokens: 128 }
+    let page = composeDocumentEvidence(doc, parsed, selection)
+    expect(page.next).toBeDefined()
+    for (let step = 0; page.next; step++) {
+      expect(step).toBeLessThan(12)
+      const rendered = renderKnowledgeEvidence(page, selection)
+      const cursor = rendered.split('continue knowledge_read_evidence with ')[1]!
+      expect(cursor).toContain('pageIndex=0, maxTokens=128')
+      const options = Object.fromEntries(cursor.slice(0, -1).split(', ').map(arg => {
+        const [key, value] = arg.split('=')
+        return [key, JSON.parse(value!)]
+      }))
+      page = composeDocumentEvidence(doc, parsed, options)
+      expect(page.estimatedTokens).toBeLessThanOrEqual(selection.maxTokens)
+      expect(page.blocks.map(block => block.pageIndex)).toEqual([0])
+    }
   })
 
   it('protects managed preflight before invoking filesystem work', async () => {

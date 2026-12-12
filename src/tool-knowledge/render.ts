@@ -52,7 +52,7 @@ export function renderKnowledgeDocumentPage(value: {
     + (value.truncated ? `\n\n[truncated; continue with chunkOffset=${value.nextChunkOffset}]` : '\n\n[complete]'))
 }
 
-export function renderKnowledgeEvidence(value: DocumentEvidence): string {
+export function renderKnowledgeEvidence(value: DocumentEvidence, selection: { pageIndex?: number; maxTokens?: number } = {}): string {
   const processing = value.processing
   const metadata = processing === undefined ? '[no structured processing metadata]' : `[processor=${processing.provider}; completeness=${processing.completeness}; revision=${safeLabelValue(processing.revision)}]`
   const warnings = processing?.warnings.map(warning => `[warning ${safeLabelValue(warning.code)}: ${safeLabelValue(warning.message)}]`).join('\n') ?? ''
@@ -62,7 +62,15 @@ export function renderKnowledgeEvidence(value: DocumentEvidence): string {
     const assets = block.assetIds?.length ? `; assets=${block.assetIds.map(safeLabelValue).join(',')}` : ''
     return `[${page}; block=${safeLabelValue(block.id)}; type=${block.type}${region}${assets}]\n${block.text}`
   }).join('\n\n')
-  const continuation = value.truncated && value.next ? `[truncated; continue knowledge_read_evidence with documentId=${JSON.stringify(value.documentId)}, revision=${JSON.stringify(processing?.revision)}, blockId=${JSON.stringify(value.next.blockId)}, blockOffset=${value.next.blockOffset}]` : '[complete evidence selection]'
+  const cursor = value.next && {
+    documentId: value.documentId, revision: processing?.revision,
+    blockId: value.next.blockId, blockOffset: value.next.blockOffset,
+    pageIndex: selection.pageIndex, maxTokens: selection.maxTokens,
+  }
+  const continuation = value.truncated && cursor
+    ? `[truncated; continue knowledge_read_evidence with ${Object.entries(cursor)
+      .filter(([, field]) => field !== undefined).map(([key, field]) => `${key}=${JSON.stringify(field)}`).join(', ')}]`
+    : '[complete evidence selection]'
   return ensureWellFormed([`document "${safeLabelValue(value.title)}"`, metadata, warnings, blocks, continuation].filter(Boolean).join('\n\n'))
 }
 

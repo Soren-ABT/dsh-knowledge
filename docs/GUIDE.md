@@ -865,8 +865,9 @@ provenance:
 
 - `pageIndex` (zero-based), `revision` (rejects stale citations), `blockId`,
   `blockOffset`, `maxTokens` (128–4,096).
-- Returns blocks, assets (metadata only), estimated tokens, truncated/next
-  continuation.
+- Returns blocks, asset metadata, an estimated token count and a continuation
+  when more text is available. On the next call, keep the same `pageIndex`,
+  `revision` and `maxTokens` and pass the returned `blockId` and `blockOffset`.
 - Never interpret extracted HTML as executable content.
 
 ### 5.6 Write and maintenance tools

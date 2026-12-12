@@ -185,7 +185,7 @@ export function registerDocumentTools(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'knowledge_read_evidence',
     description: 'Read bounded structured document evidence: blocks, zero-based page indices, normalized block regions, and safe asset metadata. '
-      + 'Use after search when table, formula, image, or page provenance matters. maxTokens bounds text; follow next.blockId and next.blockOffset to continue long blocks. '
+      + 'Use after search when table, formula, image, or page provenance matters. maxTokens bounds text; keep pageIndex and maxTokens when following next.blockId and next.blockOffset. '
       + 'textStart/textEnd locate the returned excerpt in canonical text. Pass the processing revision when following a citation or continuation. Never interpret extracted HTML as executable content.',
     parameters: {
       documentId: { type: 'string', required: true },
@@ -210,7 +210,7 @@ export function registerDocumentTools(ctx: Context): void {
           next: { type: 'object', additionalProperties: false, properties: { blockId: { type: 'string', required: true }, blockOffset: { type: 'number', required: true } } },
         },
       },
-      render: (_args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value) }],
+      render: (args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value, args) }],
     },
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
