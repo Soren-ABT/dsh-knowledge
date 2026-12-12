@@ -8687,13 +8687,15 @@ export class KnowledgeService extends Service {
       if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
       return parsed
     }
+    let projection: ReturnType<typeof loadProjection> | undefined
+    const getProjection = () => projection ??= loadProjection()
     let pageOffset: number | undefined
     let focus: CitationTextWindow['focus']
     if (chunk?.docId === doc.id) {
       const quote = citationQuote(chunk.text, options.quote, options.quoteHint)
       if (chunk.sourceSpans?.length) {
         if (doc.processing && chunk.processingRevision === doc.processing.revision) {
-          const parsed = await loadProjection()
+          const parsed = await getProjection()
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
       } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
@@ -8704,8 +8706,13 @@ export class KnowledgeService extends Service {
       if (start >= 0 && exactCitationOffset(source, options.quote, start + 1) === -1) {
         focus = { start, end: start + options.quote.length }
       }
-    } else if (!adjacent && chunkId === undefined && options.page !== undefined) {
-      const parsed = await loadProjection()
+    }
+    // An ambiguous quote still has a usable page. Navigate without marking
+    // text, but never treat a missing or superseded chunk as a page citation.
+    const currentPassage = chunk?.docId === doc.id && (chunk.processingRevision === undefined
+      || chunk.processingRevision === doc.processing?.revision)
+    if (!focus && !adjacent && (chunkId === undefined || currentPassage) && options.page !== undefined) {
+      const parsed = await getProjection()
       if (parsed?.text === source) {
         const block = parsed.blocks.find(item => item.pageIndex === options.page && item.text.trim())
         if (block && block.textStart >= 0 && source.slice(block.textStart, block.textEnd) === block.text

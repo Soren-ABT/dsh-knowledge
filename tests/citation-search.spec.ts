@@ -67,7 +67,7 @@ function makeTestPdf(text: string): Buffer {
   add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>')
   add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
-  const second = 'BT /F1 24 Tf 72 720 Td (Appendix) Tj ET'
+  const second = 'BT /F1 24 Tf 72 720 Td (Appendix original scan) Tj ET'
   add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>')
   add(`<< /Length ${second.length} >>\nstream\n${second}\nendstream`)
   const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n')]
@@ -144,6 +144,17 @@ describe('search citation -> original raw route', () => {
     expect(appendix.text).toMatch(/^Appendix/)
     expect(appendix).not.toHaveProperty('focus')
     expect(await pageText(42)).not.toHaveProperty('pageOffset')
+    transcript.searchParams.set('quote', 'original scan')
+    const repeated = await pageText(1)
+    expect(repeated.start).toBe(appendix.pageOffset)
+    expect(repeated.focus).toBeUndefined()
+    transcript.searchParams.set('quote', 'absent phrase')
+    transcript.searchParams.set('chunkId', hit.chunkId)
+    const unverified = await pageText(1)
+    expect(unverified.start).toBe(appendix.pageOffset)
+    expect(unverified.focus).toBeUndefined()
+    transcript.searchParams.set('chunkId', 'missing')
+    expect(await pageText(1)).not.toHaveProperty('pageOffset')
 
     const companion = new URL(citation!.href)
     companion.searchParams.delete('chunk')
