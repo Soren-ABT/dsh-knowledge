@@ -1235,8 +1235,8 @@ Imports are resumable when the document carries an `incomplete` marker and a raw
 2. For each base, the service checks its effective `resumeInterruptedOnStartup` value (default `true`). The directory job journal uses the same preference.
 3. Each base’s `autoRepairMaxDocuments` ceiling applies to its unfinished rows. The profile ceiling then applies to all remaining eligible rows combined. The default is 2,000. A value of 0 removes that ceiling.
 4. Eligible rows resume in the background at that base’s `importConcurrency`. A single recovery pass covers interrupted work and older chunkless rows with surviving sources. Healthy documents stay indexed.
-5. If `resumeInterruptedOnStartup` is `false`, it marks the documents failed with the message `import was interrupted by a shutdown; reindex to resume` and does not re-spend embedding work.
-6. If the ceiling is exceeded, it logs the skip and waits for a manual reindex.
+5. If `resumeInterruptedOnStartup` is `false`, local documents are marked interrupted and need a manual **Reindex**. An import tied to an AD account stays incomplete and retains its original importer. For that case, enable recovery, restart the profile and sign back in as the original importer. Follow the [AD recovery steps](#77-recovery-from-an-interrupted-import).
+6. If the ceiling is exceeded, the startup log identifies the skipped work.
 
 A stored-text rechunk, including an embedding backfill, keeps that mode across a restart. It uses saved text and available layout evidence even if you changed the parser. It fails if the stored evidence is insufficient. For work that allows parsing, recovery reuses the parse artifact when the source hash and processor fingerprint match. Otherwise it re-parses the stored raw source or re-reads the live path. Embedding reuse means only missing batches are re-embedded. If the retained raw copy is unavailable, recovery can rebuild a path import from bytes matching its original digest. Otherwise an interrupted file with a recorded raw path is retained for repair. See [index durability](durability.md) for the separate startup cleanup of placeholders that never had a recoverable source.
 
@@ -1257,7 +1257,7 @@ A hard stop may replay work since the last checkpoint. A normal shutdown
 drains active writers and saves the pending roots. A paused server starts
 unpaused after a restart.
 
-If recovery was skipped because of the ceiling, raise the ceiling in config and restart, or reindex the affected documents manually. Reindexing a document with a stored raw copy does not require the original source path.
+If the ceiling blocked recovery, raise the relevant base or profile ceiling and restart. You can also reindex local files manually from a saved copy. An AD path import still needs the original account and access to the source. See [Recovery from an interrupted import](#77-recovery-from-an-interrupted-import).
 
 ### 7.5 Disk usage and capacity
 
@@ -1340,7 +1340,7 @@ When the viewer says **Saved passages**, the original text and a matching parsed
 1. Read the startup log for `resuming`, `marked ... failed`, or `exceed autoRepairMaxDocuments`.
 2. Open the base and check the pipeline panel for active work and `Index incomplete`.
 3. For a local document marked interrupted while automatic recovery was off, choose **Reindex**. Re-enabling recovery alone leaves this settled error in place. For an interrupted path import tied to an AD account, enable `resumeInterruptedOnStartup` for the base, restart the profile, then sign in as the original importer with Sync permission. The live source must still be accessible. An administrator signing in as a different user cannot take over that import. Explicitly cancelled work stays stopped.
-4. If the log says the document-recovery ceiling was exceeded, reindex the document or base manually, or raise `autoRepairMaxDocuments` and restart. This ceiling does not apply to directory-import resume.
+4. If the log says the document-recovery ceiling was exceeded, raise `autoRepairMaxDocuments` and restart, then follow the sign-in instructions above for AD imports. For local documents, manual reindex is also available. This ceiling does not apply to directory-import resume.
 5. If the log says `raw source missing ... dropping it`, the source bytes were never persisted. Re-import the file.
 6. If an import fails with `document_generation_target_missing`, the target base or document row disappeared or changed during ingest. Confirm the base still exists, then retry the import. Do not delete a base or document while its import is running.
 7. If an import fails with `ocr_incomplete`, check the OCR installation, page

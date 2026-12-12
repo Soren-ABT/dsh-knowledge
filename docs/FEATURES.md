@@ -874,7 +874,10 @@ the base’s import concurrency. Healthy files do not need a new generation.
 `resumeInterruptedDocuments` runs in the background. A document with only a
 raw file is re-parsed through the base's configured processor chain and
 re-ingested. A document with rawText or a staged generation is resumed; hash
-reuse re-embeds only the batches that never landed. A resume failure records
+reuse re-embeds only the batches that never landed. An AD import awaiting its original account remains incomplete. If startup
+recovery was disabled, enable it, restart the profile and sign in with that
+account. See the [recovery guide](USAGE.md#77-recovery-from-an-interrupted-import).
+A terminal processing failure records
 `errorCode: parse_failed` when there is no rawText, otherwise
 `embedding_provider`, and clears `incomplete` so the row is not retried every
 boot.
