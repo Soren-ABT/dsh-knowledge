@@ -8649,11 +8649,12 @@ export class KnowledgeService extends Service {
       })
       return { ...result, hits }
     }
+    const topK = clampInt(request.topK, 1, 50, 20)
     const queries = deepResearchQueries(request.query, request.queries)
     const first = await run({
       ...request,
       ...(queries.length > 1 ? { queries: queries.slice(1) } : { queries: undefined }),
-      topK: Math.max(12, request.topK ?? 12),
+      topK: Math.max(12, topK),
     })
     const results = [first]
     const followed: SearchHit[] = []
@@ -8674,7 +8675,7 @@ export class KnowledgeService extends Service {
     const visible = await this.filterDocumentIds(user, ids, execution.signal)
     execution.signal?.throwIfAborted()
     const stillVisible = (hit: SearchHit) => visible.has(hit.docId) && guards.get(hit)?.() === true
-    const hits = mergeDeepHits(rounds.map(round => round.filter(stillVisible)), request.topK ?? 20)
+    const hits = mergeDeepHits(rounds.map(round => round.filter(stillVisible)), topK)
     const notes = followed.filter(stillVisible).map(hit => `Follow-up inside "${hit.documentTitle}"`)
     const retrieval = combineRetrievalStatus(first.retrieval?.requestedMode ?? first.mode, results)
     return {

@@ -262,6 +262,20 @@ describe('model-facing knowledge tool contracts', () => {
     expect(result.hits.length).toBeGreaterThan(0)
   })
 
+  it('clamps deep-search limits before the first round and after fusion', async () => {
+    const { ctx, knowledge, primaryBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    for (const title of ['one', 'two']) await knowledge.addTextDocument({
+      baseId: primaryBase.id, title, content: 'needle invoice policy ' + title,
+    })
+    const spy = vi.spyOn(knowledge, 'searchAuthorized')
+    const request = { query: 'needle invoice policy', mode: 'lexical' as const, baseId: primaryBase.id }
+    const many = await knowledge.deepResearch({ ...request, topK: 100 })
+    expect(many.hits.length).toBeGreaterThan(1)
+    expect(spy.mock.calls[0]?.[1].topK).toBe(50)
+    expect((await knowledge.deepResearch({ ...request, topK: 1.5 })).hits).toHaveLength(1)
+  })
+
   it('drops first-round evidence and follow-up notes after its publication changes', async () => {
     const { ctx, knowledge, primaryDoc, primaryBase } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())

@@ -563,7 +563,7 @@ function retrievalStatus(
 ): RetrievalStatus {
   const effectiveMode: SearchMode = lexical.succeeded && vector.succeeded
     ? 'hybrid'
-    : vector.succeeded || requestedMode === 'vector'
+    : vector.succeeded || (!lexical.succeeded && requestedMode === 'vector')
       ? 'vector'
       : 'lexical'
   return { requestedMode, effectiveMode, lexical, vector }
@@ -600,7 +600,9 @@ export function combineRetrievalStatus(requestedMode: SearchMode, results: reado
   const vectorSucceeded = results.some(result => result.retrieval?.vector.succeeded === true)
   const lexicalError = results.find(result => result.retrieval?.lexical.errorCode !== undefined)?.retrieval?.lexical.errorCode
   const vectorError = results.find(result => result.retrieval?.vector.errorCode !== undefined)?.retrieval?.vector.errorCode
-  return retrievalStatus(requestedMode, {
+  // A paused search may have executed only lexical rounds despite a
+  // vector request. Use the first executed mode for the no-attempt case.
+  const combined = retrievalStatus(results[0]?.mode ?? requestedMode, {
     attempted: lexicalAttempted,
     succeeded: lexicalSucceeded,
     returnedCount: lexical,
@@ -611,6 +613,7 @@ export function combineRetrievalStatus(requestedMode: SearchMode, results: reado
     returnedCount: vector,
     ...(vectorError !== undefined ? { errorCode: vectorError } : {}),
   })
+  return { ...combined, requestedMode }
 }
 
 function scoreKindForMode(mode: SearchMode): SearchScoreKind {

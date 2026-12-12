@@ -300,6 +300,12 @@ describe('processing pause (service)', () => {
       const result = await service.search({ baseId: base.id, query: 'seed', mode })
       expect(result.retrieval).toMatchObject({ requestedMode: mode ?? 'auto', effectiveMode: 'lexical', vector: { attempted: false } })
       expect(result.hits[0]?.docId).toBe(doc.id)
+      for (const baseIds of [[base.id], []]) {
+        const deep = await service.deepResearch({ baseIds, query: 'seed', mode })
+        expect(deep.mode).toBe('lexical')
+        expect(deep.retrieval).toMatchObject({ requestedMode: mode ?? 'auto', effectiveMode: 'lexical', vector: { attempted: false } })
+        expect(deep.hits.length).toBe(baseIds.length)
+      }
     }
     await expect(service.addTextDocument({ baseId: base.id, title: 'blocked', content: 'blocked' })).rejects.toBeInstanceOf(ProcessingPausedError)
     await expect(service.addFileDocument({ baseId: base.id, fileName: 'x.md', contentBase64: Buffer.from('x').toString('base64') }))
