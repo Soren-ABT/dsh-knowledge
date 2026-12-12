@@ -9,7 +9,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { KnowledgeApi } from './api.js'
 import { KnowledgePanel, SidebarKnowledgeAction } from './KnowledgeSection.js'
-import type { Translate } from './KnowledgeSection.js'
 import { LocalModelsSection } from './LocalModelsSection.js'
 import { en, zh } from './locales.js'
 import { createKnowledgePanelStore } from './panel-store.js'
@@ -35,21 +34,13 @@ export const inject = ['slots', 'locale']
 
 /** Register the knowledge sidebar action and its overlay panel. */
 export function apply(ctx: Context): void {
-  installKnowledgeSource(ctx)
   const slots = ctx.get('slots') as SlotsService | undefined
   const locale = ctx.get('locale') as LocaleService | undefined
-  if (slots === undefined || locale === undefined) {
-    // The collapse observer is independent of the panel slots; keep it active
-    // even on an app generation that lacks the settings services.
-    installWorkingCollapse(ctx)
-    return
-  }
-
-  ctx.effect(() => locale.register(NS, { zh, en }), 'ui-knowledge: dictionaries')
-  const t = locale.bind(NS) as Translate
-  // Always loaded, independent of the panel: hides per-turn metadata rows and
-  // exposes the per-conversation "Show working details" menu entry.
+  if (locale) ctx.effect(() => locale.register(NS, { zh, en }), 'ui-knowledge: dictionaries')
+  const t = locale?.bind(NS)
+  installKnowledgeSource(ctx, t)
   installWorkingCollapse(ctx, t)
+  if (!slots || !t) return
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()
 

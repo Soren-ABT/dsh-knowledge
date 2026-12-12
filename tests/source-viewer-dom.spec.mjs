@@ -13,9 +13,12 @@ beforeAll(async () => {
         import { flushSync } from 'react-dom'
         import { EvidenceInspector, SourceReferences } from './src/ui/client/processing-evidence'
         import { installKnowledgeSource, KnowledgeOriginal, KnowledgeSource } from './src/ui/client/source-viewer'
+        import { zh, en } from './src/ui/client/locales'
+        const views = {}
         const root = createRoot(document.getElementById('root'))
         window.show = (original = true, href = '/knowledge/documents/doc/raw?chunk=c1#page=2') => {
-          const Viewer = original ? KnowledgeOriginal : KnowledgeSource
+          const Viewer = original ? views['dsh-knowledge-original'] ?? KnowledgeOriginal
+            : views['dsh-knowledge-source'] ?? KnowledgeSource
           const params = { href, title: 'Plan' }
           flushSync(() => root.render(<Viewer useTabInfo={() => ({ tab: { navigation: { params } } })} />))
         }
@@ -29,10 +32,11 @@ beforeAll(async () => {
             : <SourceReferences {...props} spans={[{ revision: 'rev', blockId: 'b', pageIndex: 4 }]} />))
         }
         const cleanups = []
-        window.setup = () => installKnowledgeSource({ inject: (_, install) => install({
+        window.setup = lang => installKnowledgeSource({ inject: (_, install) => install({
           sidebarRightTabs: { register: () => () => {} }, sidebarRight: { openTab: (_, options) => { window.openedHref = options.params.href; window.openedChunk = options.params.chunkId } },
-          slots: { inject: () => {} }, effect: work => cleanups.push(work()),
-        }) })
+          slots: { inject: (_, run) => run(), register: ({key}, component) => { views[key] = component } },
+          effect: work => cleanups.push(work()),
+        }) }, lang ? key => (lang === 'zh' ? zh : en)[key] : undefined)
         window.cleanup = () => { cleanups.forEach(stop => stop()); root.unmount() }
       `,
     },
@@ -58,6 +62,40 @@ function browser(api, width = () => 524) {
 }
 
 describe('continuous source viewer', () => {
+  it.each([
+    ['en', 'Original document', 'Page 2 of 3', 'Page 2 of Plan', 'Return to citation', 'Extracted text', 'Retry page'],
+    ['zh', '原始文档', '第 2 页，共 3 页', '《Plan》第 2 页', '返回引用位置', '提取的文本', '重试此页'],
+  ])('localizes registered original and transcript viewers in %s', async (lang, label, page, alt, back, text, retry) => {
+    const { window, doc, close } = browser(url => {
+      if (url.pathname === '/knowledge/auth/status') return { signedIn: true }
+      if (url.pathname.endsWith('/citation-view')) return {
+        kind: 'no-match', reason: 'The cited passage belongs to a different page.',
+        page: 1, pageCount: 3, width: 500, height: 690, revision: 'r1', imageUrl: 'page-image', boxes: [],
+      }
+      return { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Plan', revision: 'r1', focus: { start: 0, end: 8 } }
+    })
+    try {
+      window.setup(lang)
+      window.show()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(page))
+      expect(doc.querySelector('.kb-original-note').textContent).toBe(lang === 'zh'
+        ? '引用的段落位于其他页面。' : 'The cited passage belongs to a different page.')
+      expect(doc.querySelector('[role=region]').getAttribute('aria-label')).toBe(label)
+      expect(doc.body.textContent).toContain(back)
+      const img = () => [...doc.images].find(image => image.alt === alt)
+      await vi.waitFor(() => expect(img()).toBeTruthy())
+      img().dispatchEvent(new window.Event('error'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(retry))
+      const transcript = () => expect(doc.querySelector('[role=region]').getAttribute('aria-label')).toBe(text)
+      ;[...doc.querySelectorAll('button')].find(el => el.textContent === text).click()
+      await vi.waitFor(transcript)
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(back))
+      window.show(false)
+      await vi.waitFor(transcript)
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(back))
+    } finally { close() }
+  })
+
   it.each(['evidence', 'chunks'])('keeps %s page links in Preview while the chat viewer is active', async panel => {
     const { window, doc, close } = browser(() => ({ ready: true }))
     try {

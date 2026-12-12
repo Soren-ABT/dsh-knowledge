@@ -46,6 +46,29 @@ export const ORIGINAL_SOURCE_ROUTE = '/knowledge/documents'
 
 export const MAX_CITATION_PAGE_INDEX = 100_000
 
+// The API keeps its readable reason strings. The viewer uses the same
+// dictionary to translate known reasons and preserves unfamiliar messages.
+export const citationReasons = {
+  citationCount: 'Could not count the PDF pages. Retry the original or use the extracted text.',
+  citationUnsupported: 'The original could not be opened in the PDF viewer. Use the extracted text or download the original file.',
+  citationLimit: `The PDF exceeds the viewer limit of ${MAX_CITATION_PAGE_INDEX + 1} pages. Use extracted text or open the original file.`,
+  citationRender: 'The PDF page could not be rendered.',
+  citationEarlier: 'The passage belongs to an earlier revision. Search the current document again.',
+  citationVerify: 'The quoted passage could not be verified in the cited chunk.',
+  citationBounds: 'The stored citation points outside this PDF.',
+  citationDifferent: 'The cited passage belongs to a different page.',
+  citationUnique: 'The passage could not be verified uniquely across the document.',
+  citationOcr: 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.',
+  citationOcrLimit: 'This page exceeds the OCR word limit. Verify the passage in the original.',
+  citationMultiple: 'The passage occurs more than once here. Its exact location could not be verified.',
+  citationOcrPaused: 'OCR is paused. Resume processing and reopen the citation to locate the passage.',
+  citationScroll: 'The cited passage could not be located on this page. Scroll the document or use the extracted text.',
+  citationScan: 'This page has no text layer. Use the extracted text for a transcript.',
+  citationChunk: 'No cited chunk was supplied.',
+  citationRegion: 'No native match in the cited region.',
+  citationCheck: 'The cited passage could not be located on this page. Use the extracted text to inspect it.',
+} as const
+
 /** Browser fragments are one-based. The viewer API uses zero-based indices. */
 export function citationFragmentIndex(hash: string): number | undefined {
   const match = /^#page=([1-9][0-9]{0,5})$/.exec(hash)

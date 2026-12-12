@@ -1,3 +1,4 @@
+import { citationReasons } from './citations.js'
 import { completeCitationRange, normalizeCitationGlyphs } from '../../shared/quantity-boundaries.mjs'
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
@@ -74,7 +75,7 @@ export interface CitationMatch {
 }
 
 export function matchCitation(page: PdfPageText, chunkText: string | undefined, evidence: CitationEvidence = {}): CitationMatch {
-  if (!page.lines.length) return { kind: 'scan', boxes: [], reason: 'This page has no text layer. Use the extracted text for a transcript.' }
+  if (!page.lines.length) return { kind: 'scan', boxes: [], reason: citationReasons.citationScan }
   // Explicit evidence is case-sensitive (e.g. mW and MW). Keep
   // case-insensitive lookup for ordinary chunk fallback.
   const normalized = (text: string) => {
@@ -82,7 +83,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
     return evidence.explicit ? value : value.toLowerCase()
   }
   const wanted = normalized(chunkText ?? '')
-  if (!wanted) return { kind: 'no-match', boxes: [], reason: 'No cited chunk was supplied.' }
+  if (!wanted) return { kind: 'no-match', boxes: [], reason: citationReasons.citationChunk }
   const lines: Array<{ start: number; end: number; text: string; rect?: CitationRect }> = []
   let at = 0
   for (const l of page.lines) {
@@ -128,9 +129,9 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
     // Leave OCR eligible when no native occurrence is in the cited block.
     const eligible = evidence.regions?.length && matches.length <= 128
       ? matches.filter(m => boxesAt(m).some(box => inRegion(box, evidence.regions))) : matches
-    if (!eligible.length) return { kind: 'no-match', boxes: [], reason: 'No native match in the cited region.' }
+    if (!eligible.length) return { kind: 'no-match', boxes: [], reason: citationReasons.citationRegion }
     const pick = eligible.length > 128 ? undefined : chooseOccurrence(pageText, normalized(evidence.context ?? ''), eligible)
-    if (pick === undefined) return { kind: 'no-match', boxes: [], ambiguous: true, reason: 'The passage occurs more than once here. Its exact location could not be verified.' }
+    if (pick === undefined) return { kind: 'no-match', boxes: [], ambiguous: true, reason: citationReasons.citationMultiple }
     const boxes = boxesAt(eligible[pick]!)
     if (boxes.length) {
       const { start, end } = eligible[pick]!
@@ -139,7 +140,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
       } : {}) }
     }
   }
-  return { kind: 'no-match', boxes: [], reason: 'The cited passage could not be located on this page. Use the extracted text to inspect it.' }
+  return { kind: 'no-match', boxes: [], reason: citationReasons.citationCheck }
 }
 
 /** A legacy chunk without a recorded page needs a unique winner across the

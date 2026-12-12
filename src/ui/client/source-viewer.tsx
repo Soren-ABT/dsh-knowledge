@@ -4,8 +4,9 @@
  * @module dsh-knowledge/client/source-viewer
  */
 
+import { en, type Translate } from './locales.js'
 import { Capacity } from '../../knowledge/shared-work.js'
-import { citationFragmentIndex } from '../../knowledge/citations.js'
+import { citationFragmentIndex, citationReasons } from '../../knowledge/citations.js'
 import { checkSession, sessionChanged, watchSession } from './session-events.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -44,6 +45,15 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-line-badge{position:absolute;right:100%;white-space:nowrap;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
 .kb-setup-banner{position:fixed;right:16px;bottom:16px;z-index:9999;max-width:340px;padding:10px 12px;border:1px solid #2563eb44;border-radius:10px;background:#ffffffee;box-shadow:0 8px 24px #0002;color:#111;font:12px/1.6 system-ui,sans-serif}
 `
+
+const english: Translate = key => en[key]
+const ViewerLocale = React.createContext<Translate>(english)
+
+const reasonKeys = Object.keys(citationReasons) as Array<keyof typeof citationReasons>
+function viewerReason(reason: string, t: Translate): string {
+  const key = reasonKeys.find(key => citationReasons[key] === reason)
+  return key ? t(key) : reason
+}
 
 interface TabInfo { tab: { navigation: { params?: { href?: string; title?: string } } } }
 interface SourceProps { useTabInfo: () => TabInfo }
@@ -93,7 +103,7 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   checkSession(response)
   const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string; reason?: string } }
   if (response.status === 409 && body.error?.reason === 'superseded_citation') {
-    throw new SupersededCitation(body.error.message ?? 'Search again to open the current source.')
+    throw new SupersededCitation()
   }
   if (!response.ok || body.ok !== true) throw new Error(body.error?.message ?? `HTTP ${response.status}`)
   return body.value as T
@@ -110,6 +120,7 @@ const MAX_TEXT_WINDOWS = 5
 const TextSegment = React.memo(function TextSegment({ part, focus }: {
   part: CitationTextWindow; focus?: TextRange
 }): React.ReactElement {
+  const t = React.useContext(ViewerLocale)
   const offsets = useMemo(() => {
     const offsets = [0]
     for (const match of part.text.matchAll(lineBreaks)) offsets.push(match.index! + match[0].length)
@@ -179,7 +190,7 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
             style={{ position: 'relative', padding: '2px 8px', borderRadius: 6 }}>
             {hover?.block === line && <span className="kb-line-badge" style={{
               top: hover.top, ...(range ? { right: 'auto', left: -58, zIndex: 1 } : {}),
-            }}>{range ? `Lines ${line}–${part.line + end - 1}` : `L${hover.line}`}</span>}
+            }}>{range ? t('viewerLines').replace('{from}', String(line)).replace('{to}', String(part.line + end - 1)) : t('viewerLine').replace('{line}', String(hover.line))}</span>}
             {precise ? <div style={{ whiteSpace: 'pre-wrap' }}>
               {part.text.slice(left - part.start, Math.max(left, focus.start) - part.start)}
               <mark className="kb-cited">{part.text.slice(Math.max(left, focus.start) - part.start, Math.min(right, focus.end) - part.start)}</mark>
@@ -204,13 +215,14 @@ function useViewerSession(): number {
 }
 
 export function KnowledgeSource(props: SourceProps & { revision?: string; onReload?: () => void }): React.ReactElement {
+  const t = React.useContext(ViewerLocale)
   const params = props.useTabInfo().tab.navigation.params
   const href = params?.href ?? ''
   const [attempt, setAttempt] = useState(0)
   const target = useMemo(() => parseTarget(href), [href])
   const session = useViewerSession()
-  if (!session) return <p>Sign in to view this source.</p>
-  if (!target) return <p>This citation is not a document source.</p>
+  if (!session) return <p>{t('viewerLogin')}</p>
+  if (!target) return <p>{t('viewerNotDocument')}</p>
   return <TextDocument key={JSON.stringify([session, href, props.revision, attempt])}
     target={target} title={params?.title} revision={props.revision}
     reload={props.onReload ?? (() => setAttempt(value => value + 1))} />
@@ -249,6 +261,7 @@ function textReadingPosition(panel: HTMLElement): { range: Range; top: number } 
 function TextDocument({ target, title, revision, reload }: {
   target: CitationTarget; title?: string; revision?: string; reload: () => void
 }): React.ReactElement {
+  const t = React.useContext(ViewerLocale)
   const [parts, setParts] = useState<CitationTextWindow[]>([])
   const [error, setError] = useState<Error>()
   const [loading, setLoading] = useState(true)
@@ -312,7 +325,7 @@ function TextDocument({ target, title, revision, reload }: {
     void fetchJson<CitationTextWindow>(`${path}?${query}`, request.signal).then(part => {
       if (request.signal.aborted) return
       if (part.revision !== first.revision || part.end <= part.start || (up ? part.end !== first.start : part.start !== last.end)) {
-        throw new Error('The source changed. Reload the citation.')
+        throw new Error(t('viewerChanged'))
       }
       // Anchor a retained element just before committing. This also works when
       // the user moves or resizes the sidebar while a request is in flight.
@@ -330,7 +343,7 @@ function TextDocument({ target, title, revision, reload }: {
         if (movedWhileLoading.current) setEdgeRetry(value => value + 1)
       }
     })
-  }, [error, first, last, loading, parts, path])
+  }, [error, first, last, loading, parts, path, t])
 
   useLayoutEffect(() => {
     const panel = scroller.current
@@ -393,18 +406,18 @@ function TextDocument({ target, title, revision, reload }: {
   return (
     <section style={{ display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minHeight: 0 }}>
       <header className="kb-original-bar">
-        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{first?.title ?? title ?? 'Source'}</strong>
-        {first?.approximate && <span>Saved passages · original text positions unavailable</span>}
-        {(focus || initial.current?.pageOffset !== undefined) && <button type="button" onClick={back}>Return to citation</button>}
-        {loading && <span role="status">Loading text…</span>}
-        {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>}
+        <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{first?.title ?? title ?? t('viewerSource')}</strong>
+        {first?.approximate && <span>{t('viewerApproximate')}</span>}
+        {(focus || initial.current?.pageOffset !== undefined) && <button type="button" onClick={back}>{t('viewerReturn')}</button>}
+        {loading && <span role="status">{t('viewerLoadingText')}</span>}
+        {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>{t('viewerOpenOriginal')}</a>}
       </header>
-      {error && <p role="alert" className="kb-original-note">{error.message} {!(error instanceof SupersededCitation) && <button type="button" onClick={reload}>Reload citation</button>}</p>}
-      {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
-      {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
+      {error && <p role="alert" className="kb-original-note">{error instanceof SupersededCitation ? t('viewerSuperseded') : error.message} {!(error instanceof SupersededCitation) && <button type="button" onClick={reload}>{t('viewerReload')}</button>}</p>}
+      {first && first.total === 0 && <p>{t('viewerEmpty')}</p>}
+      {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">{t('viewerMissing')}</p>}
       {first && first.total > 0 && !target.chunkId && !target.quote && target.page !== undefined && initial.current?.pageOffset === undefined &&
-        <p className="kb-original-note">Page {target.page + 1} could not be located in the extracted text. Opened at the beginning.</p>}
-      <div ref={scroller} onScroll={onTextScroll} role="region" aria-label="Extracted text" tabIndex={0}
+        <p className="kb-original-note">{t('viewerMissingPage').replace('{page}', String(target.page + 1))}</p>}
+      <div ref={scroller} onScroll={onTextScroll} role="region" aria-label={t('viewerText')} tabIndex={0}
         style={{ overflow: 'auto', overflowAnchor: 'none', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif' }}>
         {parts.map(part => <TextSegment key={part.start} part={part} focus={focus} />)}
       </div>
@@ -453,6 +466,7 @@ const NO_BOXES: CitationViewResponse['boxes'] = []
  * mixed-size PDF does not stretch other pages to the cited page's dimensions.
  */
 const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, onReload, active, boxes, title, onRatio }: OriginalPageProps): React.ReactElement {
+  const t = React.useContext(ViewerLocale)
   const [status, setStatus] = useState<'waiting' | 'loading' | 'ready' | 'error'>('waiting')
   const [attempt, setAttempt] = useState(0)
   const release = useRef<() => void>(() => {})
@@ -476,7 +490,7 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
       {(status === 'loading' || status === 'ready') && <img
         key={attempt}
         src={`/knowledge/documents/${encodeURIComponent(docId)}/page-image?page=${String(page)}&revision=${revision}`}
-        alt={`Page ${page + 1} of ${title}`}
+        alt={t('viewerPageTitle').replace('{page}', String(page + 1)).replace('{title}', () => title)}
         onError={() => { release.current(); setStatus('error') }}
         onLoad={event => {
           release.current()
@@ -486,12 +500,12 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
           setStatus('ready')
         }}
       />}
-      {(status === 'waiting' || status === 'loading') && <span className="kb-original-placeholder">Loading page {page + 1}…</span>}
+      {(status === 'waiting' || status === 'loading') && <span className="kb-original-placeholder">{t('viewerLoadingPage').replace('{page}', String(page + 1))}</span>}
       {status === 'error' && <div className="kb-original-placeholder" role="alert">
-        <span>Page {page + 1} could not load. <button type="button" onClick={() => {
+        <span>{t('viewerFailedPage').replace('{page}', String(page + 1))} <button type="button" onClick={() => {
           setStatus('waiting')
           setAttempt(value => value + 1)
-        }}>Retry page</button>{' '}<button type="button" onClick={onReload}>Reload citation</button></span>
+        }}>{t('viewerRetryPage')}</button>{' '}<button type="button" onClick={onReload}>{t('viewerReload')}</button></span>
       </div>}
       {status === 'ready' && active && boxes.map((box, index) => (
         <span
@@ -505,14 +519,16 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
 })
 
 export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
+  const t = React.useContext(ViewerLocale)
   const info = useTabInfo()
   const params = (info.tab.navigation.params ?? {}) as OriginalParams
   const session = useViewerSession()
-  if (!session) return <p>Sign in to view this source.</p>
+  if (!session) return <p>{t('viewerLogin')}</p>
   return <CitationDocument key={JSON.stringify([session, params.href, params.page, params.chunkId])} params={params} />
 }
 
 function CitationDocument({ params }: { params: OriginalParams }): React.ReactElement {
+  const t = React.useContext(ViewerLocale)
   const target = params.href === undefined ? undefined : parseTarget(params.href)
   const docId = target?.docId
   const requestedPage = params.page ?? target?.page
@@ -548,8 +564,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const displayPageRef = useRef(0)
   const pendingScroll = useRef<'citation' | 'reading' | undefined>(undefined)
   useEffect(() => {
-    if (docId === undefined) { setError(new Error('The citation did not include a document.')); return }
-    if (target?.invalidPage && !chunkId) { setError(new Error('Invalid page number. Use a positive whole number.')); return }
+    if (docId === undefined) { setError(new Error(t('viewerNoDocument'))); return }
+    if (target?.invalidPage && !chunkId) { setError(new Error(t('viewerInvalidPage'))); return }
     const request = new AbortController()
     const query = new URLSearchParams()
     if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
@@ -575,7 +591,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       })
       .catch((failure: unknown) => { if (!request.signal.aborted) setError(citationFailure(failure)) })
     return () => request.abort()
-  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.invalidPage, reload])
+  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.invalidPage, reload, t])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)
   const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1
@@ -677,10 +693,10 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   }, [])
 
   if (error !== undefined) {
-    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error.message}</p>{!(error instanceof SupersededCitation) && <button type="button" onClick={retry}>Reload citation</button>}</section>
+    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error instanceof SupersededCitation ? t('viewerSuperseded') : error.message}</p>{!(error instanceof SupersededCitation) && <button type="button" onClick={retry}>{t('viewerReload')}</button>}</section>
   }
   if (view === undefined) {
-    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>Loading original page…</section>
+    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>{t('viewerLoadingOriginal')}</section>
   }
   if (view.kind === 'unsupported' || view.imageUrl === undefined || !view.revision || showText) {
     const url = new URL(params.href!, window.location.origin)
@@ -694,13 +710,13 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     return (
       <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
         {view.kind === 'unsupported' && view.reason && <div className="kb-original-bar" role={view.retryable ? 'alert' : 'status'}>
-          <span>{view.reason}</span>
-          {view.retryable && <button type="button" onClick={retry}>Retry original</button>}
+          <span>{viewerReason(view.reason, t)}</span>
+          {view.retryable && <button type="button" onClick={retry}>{t('viewerRetryOriginal')}</button>}
         </div>}
         {showText && <div className="kb-original-bar"><button type="button" onClick={() => {
           pendingScroll.current = 'reading'
           setShowText(false)
-        }}>Back to original</button></div>}
+        }}>{t('viewerBack')}</button></div>}
         <KnowledgeSource revision={view.revision} onReload={view.revision ? () => { setShowText(false); retry() } : undefined} useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
       </section>
     )
@@ -713,16 +729,16 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   return (
     <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div className="kb-original-bar">
-        <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{(params.title ?? 'Original').replace(/,\s*p\.\s*\d+$/i, '')}</span>
-        <span style={{ opacity: .7 }}>Page {displayPage + 1} of {Math.max(1, view.pageCount)}</span>
-        <button type="button" onClick={toCitation}>Return to citation</button>
-        <button type="button" onClick={() => setShowText(true)}>Extracted text</button>
-        {target && view.publication && <a href={publishedOriginal(target, view.publication, displayPage)} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
+        <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{(params.title ?? t('viewerOriginal')).replace(/,\s*p\.\s*\d+$/i, '')}</span>
+        <span style={{ opacity: .7 }}>{t('viewerPageOf').replace('{page}', String(displayPage + 1)).replace('{total}', String(Math.max(1, view.pageCount)))}</span>
+        <button type="button" onClick={toCitation}>{t('viewerReturn')}</button>
+        <button type="button" onClick={() => setShowText(true)}>{t('viewerText')}</button>
+        {target && view.publication && <a href={publishedOriginal(target, view.publication, displayPage)} target="_blank" rel="noreferrer" data-knowledge-source-external>{t('viewerOpenFile')}</a>}
       </div>
       {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
-        <p className="kb-original-note">{view.reason}</p>
+        <p className="kb-original-note">{viewerReason(view.reason, t)}</p>
       )}
-      <div ref={scroller} className="kb-original-scroll" role="region" aria-label="Original document" tabIndex={0} onErrorCapture={verifySession} onScroll={event => {
+      <div ref={scroller} className="kb-original-scroll" role="region" aria-label={t('viewerDocument')} tabIndex={0} onErrorCapture={verifySession} onScroll={event => {
         // Programmatic jumps record the actual scrollTop synchronously.
         // Only a subsequent move by the reader releases the citation anchor.
         const panel = event.currentTarget
@@ -745,7 +761,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
                 className="kb-original-page"
                 style={{ aspectRatio: String(ratio) }}
                 data-kb-page={page}
-                aria-label={`Page ${page + 1}`}
+                aria-label={t('viewerPage').replace('{page}', String(page + 1))}
               >
                 <OriginalPage
                   docId={docId ?? ''}
@@ -754,7 +770,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
                   page={page}
                   active={page === view.page}
                   boxes={page === view.page ? view.boxes : NO_BOXES}
-                  title={params.title ?? 'the original document'}
+                  title={params.title ?? t('viewerPageTitleFallback')}
                   onRatio={onRatio}
                 />
               </div>
@@ -766,15 +782,18 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   )
 }
 
-export function installKnowledgeSource(ctx: Context): void {
+export function installKnowledgeSource(ctx: Context, t: Translate = english): void {
   ctx.inject(['sidebarRight', 'sidebarRightTabs'], scope => {
     const sidebar = (scope as unknown as { sidebarRight: { mounted: { getSnapshot(): unknown }; openTab(kind: string, options: { params: { href: string; title: string } }): void } }).sidebarRight
     const tabs = (scope as unknown as { sidebarRightTabs: { register(value: unknown): () => void } }).sidebarRightTabs
     const slots = (scope as unknown as { slots: { inject(name: string, callback: () => void): void; register(options: unknown, component: unknown): unknown } }).slots
-    scope.effect(() => tabs.register({ id: TAB_ID, kind: TAB_ID, title: () => 'Source', guide: [] }))
-    slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, KnowledgeSource))
-    scope.effect(() => tabs.register({ id: ORIGINAL_TAB_ID, kind: ORIGINAL_TAB_ID, title: () => 'Original', guide: [] }))
-    slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key: ORIGINAL_TAB_ID }, KnowledgeOriginal))
+    function registerViewer(key: string, title: () => string, Viewer: React.ComponentType<SourceProps>): void {
+      scope.effect(() => tabs.register({ id: key, kind: key, title, guide: [] }))
+      slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key },
+        (props: SourceProps) => <ViewerLocale.Provider value={t}><Viewer {...props} /></ViewerLocale.Provider>))
+    }
+    registerViewer(TAB_ID, () => t('viewerSource'), KnowledgeSource)
+    registerViewer(ORIGINAL_TAB_ID, () => t('viewerOriginal'), KnowledgeOriginal)
     scope.effect(() => {
       const style = document.createElement('style')
       style.textContent = SOURCE_CSS
@@ -798,7 +817,7 @@ export function installKnowledgeSource(ctx: Context): void {
             sidebar.openTab(ORIGINAL_TAB_ID, {
               params: {
                 href: target.href,
-                title: ((chunkTarget && chunkAnchor?.textContent) ?? anchor.textContent ?? 'Original').trim() || 'Original',
+                title: ((chunkTarget && chunkAnchor?.textContent) ?? anchor.textContent ?? t('viewerOriginal')).trim() || t('viewerOriginal'),
                 ...(chunkTarget?.chunkId !== undefined ? { chunkId: chunkTarget.chunkId } : {}),
                 ...(target.page !== undefined ? { page: target.page } : {}),
               },
@@ -813,7 +832,7 @@ export function installKnowledgeSource(ctx: Context): void {
         try {
           const href = new URL(target.href)
           applyCitationHint(href, anchor as HTMLAnchorElement)
-          sidebar.openTab(ORIGINAL_TAB_ID, { params: { href: href.href, title: anchor.textContent ?? 'Knowledge source' } })
+          sidebar.openTab(ORIGINAL_TAB_ID, { params: { href: href.href, title: anchor.textContent ?? t('viewerKnowledgeSource') } })
         } catch {
           window.open(target.href, '_blank', 'noopener,noreferrer')
         }
@@ -876,7 +895,7 @@ export function installKnowledgeSource(ctx: Context): void {
             link.className = 'kb-original-link'
             link.target = '_blank'
             link.rel = 'noreferrer'
-            link.textContent = '↗ original'
+            link.textContent = t('viewerLink')
             anchor.after(link)
           }
           if (link.href !== expected) link.href = expected
@@ -920,7 +939,7 @@ export function installKnowledgeSource(ctx: Context): void {
         }
         banner.replaceChildren()
         const title = document.createElement('strong')
-        title.textContent = 'Setting up the knowledge base…'
+        title.textContent = t('viewerSetup')
         banner.append(title)
         for (const step of required) {
           banner.append(document.createElement('br'))
@@ -929,7 +948,7 @@ export function installKnowledgeSource(ctx: Context): void {
           ))
         }
         if (value.canStart && required.some(step => step.unregistered)) {
-          banner.append(document.createElement('br'), 'Select a registered model in Settings before retrying setup.')
+          banner.append(document.createElement('br'), t('viewerChooseModel'))
         }
         if (!value.canStart || required.every(step => step.unregistered || step.state === 'ready')) {
           feedback = ''
@@ -938,7 +957,7 @@ export function installKnowledgeSource(ctx: Context): void {
         const action = document.createElement('button')
         action.type = 'button'
         action.disabled = !!starting
-        action.textContent = starting ? 'Starting…' : 'Set up missing models'
+        action.textContent = starting ? t('viewerStarting') : t('viewerSetupModels')
         action.addEventListener('click', async () => {
           if (starting || disposed) return
           const owner = starting = new AbortController()
@@ -951,11 +970,11 @@ export function installKnowledgeSource(ctx: Context): void {
             })
             if (owner.signal.aborted) return
             if (response.status === 401) return checkSession(response)
-            if (response.status === 403) feedback = 'Sign in with settings permission.'
-            else if (response.status === 409) feedback = 'Processing is paused. Resume processing and try again.'
-            else if (!response.ok) feedback = 'Could not start setup. Please retry.'
+            if (response.status === 403) feedback = t('viewerSettings')
+            else if (response.status === 409) feedback = t('viewerPaused')
+            else if (!response.ok) feedback = t('viewerSetupFailed')
           } catch {
-            if (!owner.signal.aborted) feedback = 'Could not start setup. Please retry.'
+            if (!owner.signal.aborted) feedback = t('viewerSetupFailed')
           } finally {
             if (starting === owner) {
               starting = undefined

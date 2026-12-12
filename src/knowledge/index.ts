@@ -81,7 +81,7 @@ import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GR
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
-import { MAX_CITATION_PAGE_INDEX, originalCitationFor, originalCitationPathFor, type OriginalSourceCitation } from './citations.js'
+import { citationReasons, MAX_CITATION_PAGE_INDEX, originalCitationFor, originalCitationPathFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
@@ -8862,13 +8862,13 @@ export class KnowledgeService extends Service {
     return this.withCitationPdf<Awaited<ReturnType<KnowledgeService['getCitationView']>>>(documentId, revision, signal, async raw => {
       if (raw === 'count_failed') {
         return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], retryable: true,
-          reason: 'Could not count the PDF pages. Retry the original or use the extracted text.' }
+          reason: citationReasons.citationCount }
       }
       if (!raw) {
         return {
           kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
           ...(extensionOf(document.fileName ?? '') === 'pdf' || document.mimeType?.split(';')[0]?.trim().toLowerCase() === 'application/pdf'
-            ? { reason: 'The original could not be opened in the PDF viewer. Use the extracted text or download the original file.' }
+            ? { reason: citationReasons.citationUnsupported }
             : {}),
         }
       }
@@ -8876,7 +8876,7 @@ export class KnowledgeService extends Service {
       if (raw.pageCount > MAX_CITATION_PAGE_INDEX + 1) {
         return {
           kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
-          reason: `The PDF exceeds the viewer limit of ${MAX_CITATION_PAGE_INDEX + 1} pages. Use extracted text or open the original file.`,
+          reason: citationReasons.citationLimit,
         }
       }
       const loadMany = async (pages: readonly number[], subscriber = signal): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
@@ -8921,7 +8921,7 @@ export class KnowledgeService extends Service {
       const requested = validPageIndex(initialPage, raw.pageCount) ? initialPage : 0
       const first = (await loadMany([requested]))[0]
       if (first === undefined) {
-        return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], retryable: true, reason: 'The PDF page could not be rendered.' }
+        return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], retryable: true, reason: citationReasons.citationRender }
       }
       if (!validPageIndex(requested, first.pageCount)) throw new NotFoundError('The requested page is outside this PDF.')
       const page = requested
@@ -8932,15 +8932,15 @@ export class KnowledgeService extends Service {
           ...(boxes.length ? { source: 'text' as const } : {}),
           imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
       }
-      if (staleMapping) return show(page, first, [], 'The passage belongs to an earlier revision. Search the current document again.')
+      if (staleMapping) return show(page, first, [], citationReasons.citationEarlier)
       if (chunkId !== undefined && (!chunkText || (explicit && !range))) {
-        return show(page, first, [], 'The quoted passage could not be verified in the cited chunk.')
+        return show(page, first, [], citationReasons.citationVerify)
       }
       if (spanPage !== undefined && !validPageIndex(spanPage, raw.pageCount) && pageIndex === undefined) {
-        return show(page, first, [], 'The stored citation points outside this PDF.')
+        return show(page, first, [], citationReasons.citationBounds)
       }
       if (pageIndex !== undefined && spanPage !== undefined && !anchored.some(span => span.pageIndex === pageIndex)) {
-        return show(page, first, [], 'The cited passage belongs to a different page.')
+        return show(page, first, [], citationReasons.citationDifferent)
       }
       if (wanted && (chunkText || pageIndex === undefined) && spanPage === undefined && first.pageCount > 1) {
         const release = await this.citationScans.acquire(1, signal)
@@ -8949,7 +8949,7 @@ export class KnowledgeService extends Service {
         finally { release() }
         return found && (pageIndex === undefined || found.page === pageIndex)
           ? show(found.page, found.text, found.boxes)
-          : show(page, first, [], 'The passage could not be verified uniquely across the document.')
+          : show(page, first, [], citationReasons.citationUnique)
       }
       const match = matchCitation(first, wanted, evidence(page))
       let boxes = match.boxes
@@ -8962,11 +8962,11 @@ export class KnowledgeService extends Service {
         if (ocr !== undefined && ocr.boxes.length > 0) {
           boxes = ocr.boxes
           source = 'ocr'
-          reason = 'Highlighted from OCR word boxes; recognized text and bounds can differ from the scan.'
+          reason = citationReasons.citationOcr
         } else {
-          reason = ocr?.truncated ? 'This page exceeds the OCR word limit. Verify the passage in the original.' : ocr?.ambiguous ? 'The passage occurs more than once here. Its exact location could not be verified.' : this.processingGate.paused
-            ? 'OCR is paused. Resume processing and reopen the citation to locate the passage.'
-            : 'The cited passage could not be located on this page. Scroll the document or use the extracted text.'
+          reason = ocr?.truncated ? citationReasons.citationOcrLimit : ocr?.ambiguous ? citationReasons.citationMultiple : this.processingGate.paused
+            ? citationReasons.citationOcrPaused
+            : citationReasons.citationScroll
         }
       }
       const finalPage = page === requested ? first : (await loadMany([page]))[0] ?? first
