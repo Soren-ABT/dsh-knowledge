@@ -62,7 +62,7 @@ A durable directory import or reindex has a job ID. The journal binds it to a pr
 
 A document has a separate publication revision. When an AD sign-in recovers a document before its parent reindex runs, the service passes the exact recovered revision to that reindex. A match counts as an already completed root. A replacement invalidates the match. A revision identifies work and never grants access.
 
-The settings panel reports jobs and documents waiting for sign-in separately. The same document can belong to a waiting job. Recovery requires a fresh authorized session for the original account, with sync permission for live reads. Waiting for a sign-in does not consume a journal attempt. Repeated failed attempts stop at the journal limit. Suspended work needs intervention if the account, permissions or source are no longer available.
+The settings panel reports jobs and documents waiting for sign-in separately. The same document can belong to a waiting job. Recovery requires a fresh authorized session for the original account, with sync permission for live reads. Waiting for a sign-in does not consume a journal attempt. When an active recovery stops for sign-in, it returns the attempt to the retry budget after saving the suspension. A crash before that save still counts. Repeated failed attempts stop at the journal limit. Suspended work needs intervention if the account, permissions or source are no longer available.
 
 ## Release checks
 

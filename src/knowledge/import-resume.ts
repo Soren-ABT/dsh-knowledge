@@ -360,6 +360,16 @@ export class DirectoryImportResumeStore {
     return next
   }
 
+  /** A confirmed session suspension is not a failed recovery. A crash
+   * before this write still counts, so restart loops remain bounded. */
+  async suspend(jobId: string, charged?: number): Promise<ResumeRecord | undefined> {
+    const current = await this.owned(jobId)
+    if (!current || !charged || current.attempts !== charged) return current
+    const next = { ...current, attempts: charged - 1, updatedAt: Date.now() }
+    await this.writeRecord(next)
+    return next
+  }
+
   /** Remember the last failure without consuming another attempt. */
   async markFailed(jobId: string, message: string, reason: 'retry' | 'terminal' | 'quota' = 'retry'): Promise<void> {
     const current = await this.readOne(jobId)

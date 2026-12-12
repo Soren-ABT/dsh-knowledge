@@ -1802,7 +1802,7 @@ export class KnowledgeService extends Service {
               } finally {
                 if (!this.authService.sessionActive(actor) && !this.waitingForSignIn.has(record.jobId)
                   && (await this.resumeStore.list()).some(row => row.jobId === record.jobId)) {
-                  this.deferSourceJob(record.jobId, actor, record.baseId)
+                  await this.deferSourceJob(record.jobId, actor, record.baseId)
                 }
               }
             })
@@ -2005,7 +2005,7 @@ export class KnowledgeService extends Service {
         treeJob.retainResumeRecord = true
       }
     } catch (error) {
-      if (treeJob.explicitCancel) return
+      if (treeJob.explicitCancel || this.waitingForSignIn.has(record.jobId)) return
       treeJob.retainResumeRecord = true
       treeJob.partial = true
       treeJob.errors.push({ file: '.', error: 'Directory recovery stopped before completion.' })
@@ -2017,7 +2017,7 @@ export class KnowledgeService extends Service {
       this.ctx.logger.warn(`knowledge: could not resume the interrupted tree import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
     } finally {
       treeJob.done = true
-      this.notifyJobCompletion(treeJob)
+      this.notifyJobCompletion(this.waitingForSignIn.get(record.jobId)?.status ?? treeJob)
     }
   }
 
@@ -4298,7 +4298,7 @@ export class KnowledgeService extends Service {
       })
     })
     const done = this.directoryBinding.run(new DirectoryBinding(path, directoryIdentity),
-      () => this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, previous }))
+      () => this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, attempts: resume?.attempts, previous }))
       .finally(() => { this.flatCompletions.delete(jobId) })
     this.flatCompletions.set(jobId, done)
     return { jobId, total: files.length, partial: limits.length > 0, done }
@@ -4557,7 +4557,7 @@ export class KnowledgeService extends Service {
    * (running files may finish, but cancellation while paused also stops
    * work parked at the processing gate).
    */
-  private async runDirectoryImport(jobId: string, files: readonly string[], options: { resumed?: boolean; previous?: string[] } = {}): Promise<void> {
+  private async runDirectoryImport(jobId: string, files: readonly string[], options: { resumed?: boolean; attempts?: number; previous?: string[] } = {}): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     // Resolve once per job: a config change mid-import must not resize the pool
@@ -4741,7 +4741,7 @@ export class KnowledgeService extends Service {
       if (!retainRecord) await this.retireDirectoryJob(jobId, job)
       else {
         const expired = this.expiredSourceActor()
-        if (expired && !job.cancelled) this.deferSourceJob(jobId, expired, job.baseId)
+        if (expired && !job.cancelled) await this.deferSourceJob(jobId, expired, job.baseId, options.attempts)
       }
       job.done = true
       job.current = ''
@@ -4949,7 +4949,7 @@ export class KnowledgeService extends Service {
       if (baseGone) {
         await this.forgetResumeJob(jobId)
       } else if (this.expiredSourceActor()) {
-        this.deferSourceJob(jobId, this.expiredSourceActor()!, baseId)
+        await this.deferSourceJob(jobId, this.expiredSourceActor()!, baseId, resume?.attempts)
       } else if (this.shutdown.signal.aborted || resume !== undefined) {
         // A graceful stop is resumable too. A resumed attempt that hit an
         // I/O or transient error must keep its record for the next boot.
@@ -5125,18 +5125,27 @@ export class KnowledgeService extends Service {
   private rememberSignInWait(jobId: string, account: string, baseId: string, record?: ResumeRecord): void {
     const current = this.jobs.get(jobId)
     const total = record?.plan?.roots.length ?? 0
-    const status: BackgroundJob = current ? { ...current, done: true, suspended: true, partial: true } : {
-      baseId, recursiveTree: record?.kind === 'tree', kind: record?.kind === 'reindex' ? 'reindex' : 'directory', startedAt: record?.startedAt ?? Date.now(),
+    const status: BackgroundJob = current ? { ...current, recursiveTree: current.recursiveTree ?? record?.kind === 'tree', done: true, suspended: true, partial: true } : {
+      baseId, sourceId: record?.sourceId, importedBy: account, recursiveTree: record?.kind === 'tree', kind: record?.kind === 'reindex' ? 'reindex' : 'directory', startedAt: record?.startedAt ?? Date.now(),
       current: '', total, unprocessed: total, errors: [], skipped: 0, imported: 0,
       cancelled: false, done: true, suspended: true, partial: true,
     }
+    status.retainResumeRecord = true
     this.waitingForSignIn.set(jobId, { account, status })
   }
 
-  private deferSourceJob(jobId: string, actor: SessionUser, baseId: string): void {
+  private async deferSourceJob(jobId: string, actor: SessionUser, baseId: string, charged?: number): Promise<void> {
     if (!this.store?.raw || this.shutdown.signal.aborted || this.jobs.get(jobId)?.explicitCancel) return
     if (!this.store.getBase(baseId)) return
-    this.rememberSignInWait(jobId, actor.id, baseId)
+    let record: ResumeRecord | undefined
+    try {
+      record = await this.updateResume(jobId, () => this.resumeStore.suspend(jobId, charged))
+      if (!record || this.jobs.get(jobId)?.explicitCancel || !this.store.getBase(baseId)) return
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not save suspension for ${jobId}: ${error instanceof Error ? error.message : String(error)}`)
+      if (this.jobs.get(jobId)?.explicitCancel) return
+    }
+    this.rememberSignInWait(jobId, actor.id, baseId, record)
     // A replacement sign-in can race the drain of the old workers.
     if (this.authService.activeUser(actor.id)) {
       this.runBackground('renewed import recovery', this.queueResumePass(actor.id))
@@ -7536,7 +7545,7 @@ export class KnowledgeService extends Service {
         job.done = true
         job.current = ''
         const admin = this.sourceAdmin.getStore()
-        if (job.suspended && admin) this.deferSourceJob(jobId, admin, baseId)
+        if (job.suspended && admin && pending.size) await this.deferSourceJob(jobId, admin, baseId, attempts)
         this.notifyJobCompletion(job)
       }
     }
@@ -9485,8 +9494,9 @@ export class KnowledgeService extends Service {
       const warnings = job.warnings?.length ? ' ' + job.warnings.join(' ') : ''
       if (job.suspended && !job.cancelled) {
         const remaining = Math.max(0, job.total - job.imported - job.skipped - failedItems(job))
+        const pending = job.recursiveTree && !job.total ? 'Folder scan paused.' : `${remaining} pending.`
         this.notify(userId, rebuilding ? 'reindex' : 'import', `${label} suspended · ${base?.name ?? job.baseId}`,
-          `${remaining} pending. Sign in again as the original importer to resume.${warnings}`, job.baseId)
+          `${pending} Sign in again as the original importer to resume.${warnings}`, job.baseId)
         return
       }
       const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}`

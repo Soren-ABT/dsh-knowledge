@@ -6,6 +6,7 @@
  * second one, so they exercise `Service.init` rather than a private helper.
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { setAddressResolver } from '../src/knowledge/net.js'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -442,12 +443,22 @@ describe('directory import resume', () => {
     const internal = service as unknown as { queueResumePass(): Promise<void>; resumeStore: DirectoryImportResumeStore }
     await internal.queueResumePass()
     const claim = vi.spyOn(internal.resumeStore, 'incrementAttempt').mockRejectedValueOnce(new Error('disk busy'))
-    await service.login('anna', 'user-pw')
+    const initial = await service.login('anna', 'user-pw')
     await waitFor(() => !!service.reindexJobStatus(jobId)?.warnings?.some(line => line.includes('job storage')))
     expect(service.processingStatus().waitingForSignIn.jobs).toBe(1)
+    await service.logout(initial.token)
+    let token!: string
+    const notify = vi.spyOn(service, 'notify')
+    vi.spyOn(service, 'reindexDocument').mockImplementationOnce(async () => {
+      await service.logout(token)
+      throw new Error('expired')
+    })
+    token = (await service.login('anna', 'user-pw')).token
+    await waitFor(() => notify.mock.calls.some(call => call[2].includes('Reindex suspended')))
+    expect(await records().owned(jobId)).toMatchObject({ attempts: 0, plan: { roots: [id] } })
     await service.login('anna', 'user-pw')
     await waitFor(() => service.reindexJobStatus(jobId)?.imported === 1)
-    expect(claim).toHaveBeenCalledTimes(2)
+    expect(claim).toHaveBeenCalledTimes(3)
     expect(service.processingStatus().waitingForSignIn.jobs).toBe(0)
   })
 
@@ -580,6 +591,7 @@ describe('directory import resume', () => {
     first.service.setUserControls('owner', { storageLimitBytes: 0 })
     let text = 'old snapshot'
     const fetchMock = vi.fn(async () => new Response(text, { headers: { 'content-type': 'text/plain' } }))
+    setAddressResolver(async () => [{ address: '93.184.216.34', family: 4 }])
     vi.stubGlobal('fetch', fetchMock)
     try {
       const doc = await first.service.addUrlDocument({ baseId: base.id, url: 'https://example.com/note.md' })
@@ -596,7 +608,7 @@ describe('directory import resume', () => {
       expect(Buffer.from((await second.service.getRawFile(doc.id))!.bytes).toString()).toBe(text)
       expect(second.service.listChunks(doc.id)[0].text).toContain(text)
       expect(fetchMock).toHaveBeenCalledTimes(2)
-    } finally { vi.unstubAllGlobals() }
+    } finally { vi.unstubAllGlobals(); setAddressResolver(undefined) }
   })
 
   it('keeps duplicate extracted text out of the index on both retry and startup', async () => {
@@ -1213,10 +1225,27 @@ describe('directory import resume', () => {
       expect(notify).toHaveBeenCalledWith(user.id, 'import', 'Import suspended · share', expect.stringContaining('2 pending'), base.id)
       expect(notify.mock.calls.some(call => call[2].includes('Import finished'))).toBe(false)
     }
-    expect((await records().list()).map(record => record.importedBy)).toEqual([user.id])
+    const [saved] = await records().list()
+    expect(saved.importedBy).toBe(user.id)
+    if (kind === 'tree') expect(service.directoryImportStatus(saved.jobId)).toMatchObject({
+      recursiveTree: true, sourceId: saved.sourceId, startedAt: saved.startedAt, suspended: true,
+    })
     await service.login('ben', 'user-pw')
     await service.waitForIdle()
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(0)
+    for (let i = 0; i < MAX_RESUME_ATTEMPTS; ++i) {
+      notify.mockClear()
+      let signedIn!: { token: string }
+      vi.spyOn(internal, 'importSnapshot').mockImplementationOnce(async (id, path) => {
+        await service.logout(signedIn.token)
+        return snapshot(id, path)
+      })
+      signedIn = await service.login('anna', 'user-pw')
+      await waitFor(() => notify.mock.calls.some(call => call[2] === 'Import suspended · share'))
+      expect(notify).toHaveBeenCalledWith(user.id, 'import', 'Import suspended · share', expect.stringContaining('Sign in again'), base.id)
+      expect(service.directoryImportStatus(saved.jobId)).toMatchObject({ suspended: true, recursiveTree: kind === 'tree' })
+      expect(await records().owned(saved.jobId)).toMatchObject({ attempts: 0 })
+    }
     await service.login('anna', 'user-pw')
     await waitFor(async () => (await records().list()).length === 0)
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
