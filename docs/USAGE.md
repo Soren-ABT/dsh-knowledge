@@ -893,9 +893,13 @@ The service rejects new processing requests with HTTP 409 and
 `processing_paused`. If two service mounts overlap during a reload, pausing one leaves the other mount’s jobs running.
 
 Choose **Resume all** to continue the same jobs. Local batches can restart.
-If a previously active accelerator is missing or its model changed, processing
-stays paused. Restore the original model, tokenizer and interpreter and try
-**Resume all** again. Jobs already on CPU stay there through this pause.
+Resume checks the saved local model inventory. If this check fails, restore
+the original model and tokenizer files and try **Resume all** again.
+Workers load on demand. A successful resume can happen before the first
+hardware request. Check worker qualification and completed texts once work
+restarts. If a device fails to start, check the configured interpreter,
+drivers and device access on the host. Jobs already on CPU stay there
+through this pause.
 Remote calls already submitted may finish on the provider. Pausing preserves
 accepted requests and stops new submissions and polls. Restart cancelled
 model pulls and installation jobs separately. An explicitly cancelled job stays cancelled. The
