@@ -464,6 +464,33 @@ function KnowledgeWorkspace(props: {
     }
   }, [notify])
 
+  // Monotonic guard for base/document navigation: a slow response from a
+  // previous selection must never overwrite the current one (rapid A→B
+  // switching used to end up showing A's documents under B's selection).
+  const navSeq = useRef(0)
+  const refreshSeq = useRef(0)
+  const reloadSequence = useRef(0)
+
+  const resetSelection = useCallback((id: string | null) => {
+    const seq = ++navSeq.current
+    const rows = ++reloadSequence.current
+    selectedBaseRef.current = id
+    setDirectoryScans([])
+    setSelectedBaseId(id)
+    setSelectedDocId(null)
+    setCurrentDirectoryId(null)
+    setCheckedDocIds(new Set())
+    setRecallResult(null)
+    // Clear the previous base's rows before the fetch resolves so a slow
+    // response cannot show A's documents and counts under B's name.
+    setDocuments([])
+    setStats(null)
+    setRagOpen(false)
+    setRecallOpen(false)
+    setDocLimit(100)
+    return { seq, rows }
+  }, [])
+
   const refreshBases = useCallback(async (): Promise<void> => {
     const seq = ++refreshSeq.current
     const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
@@ -476,10 +503,12 @@ function KnowledgeWorkspace(props: {
     // after a delete, when the old response still contains the deleted base).
     if (seq !== refreshSeq.current) return
     setBases(nextBases)
+    const current = selectedBaseRef.current
+    if (current !== null && !nextBases.some(base => base.id === current)) resetSelection(null)
     setGlobalConfig(nextConfig)
     setGroups(nextGroups)
     setToggle(nextToggle)
-  }, [api])
+  }, [api, resetSelection])
 
   useEffect(() => { void run(refreshBases) }, [run, refreshBases])
 
@@ -531,30 +560,8 @@ function KnowledgeWorkspace(props: {
     return () => { cancelled = true }
   }, [api, canModels])
 
-  // Monotonic guard for base/document navigation: a slow response from a
-  // previous selection must never overwrite the current one (rapid A→B
-  // switching used to end up showing A's documents under B's selection).
-  const navSeq = useRef(0)
-  const refreshSeq = useRef(0)
-  const reloadSequence = useRef(0)
-
   const selectBase = useCallback(async (id: string): Promise<void> => {
-    const seq = ++navSeq.current
-    const rows = ++reloadSequence.current
-    selectedBaseRef.current = id
-    setDirectoryScans([])
-    setSelectedBaseId(id)
-    setSelectedDocId(null)
-    setCurrentDirectoryId(null)
-    setCheckedDocIds(new Set())
-    setRecallResult(null)
-    // Clear the previous base's rows before the fetch resolves so a slow
-    // response cannot show A's documents and counts under B's name.
-    setDocuments([])
-    setStats(null)
-    setRagOpen(false)
-    setRecallOpen(false)
-    setDocLimit(100)
+    const { seq, rows } = resetSelection(id)
     await run(async () => {
       const [docs, stats] = await Promise.all([api.listDocuments(id), api.stats(id)])
       if (seq !== navSeq.current || rows !== reloadSequence.current) return
@@ -563,7 +570,7 @@ function KnowledgeWorkspace(props: {
       for (const doc of docs) if (doc.directoryScan) watchScan(doc.directoryScan)
       setStats(stats)
     })
-  }, [api, run, watchScan])
+  }, [api, run, watchScan, resetSelection])
 
   // The persisted default is the "drop one file" target. When the panel opens
   // (or the selected base was removed) land on it so a drop needs no manual
@@ -780,23 +787,17 @@ function KnowledgeWorkspace(props: {
   }, [api, run, refreshBases])
 
   const removeBase = useCallback(async (base: BaseSummary): Promise<void> => {
-    navSeq.current += 1
     await run(async () => {
       await api.deleteBase(base.id)
+      // Drop the old default and its selection in one render. A delayed
+      // or failed list refresh must never make it an upload target again.
+      setBases(current => current.filter(row => row.id !== base.id))
+      if (selectedBaseRef.current === base.id) resetSelection(null)
       notify('success', `${t('delete')}: ${base.name}`)
-      if (selectedBaseId === base.id) {
-        selectedBaseRef.current = null
-        setDirectoryScans([])
-        setSelectedBaseId(null)
-        setDocuments([])
-        setSelectedDocId(null)
-        setRecallResult(null)
-        setStats(null)
-      }
       setDialog(null)
       await refreshBases()
     })
-  }, [api, run, refreshBases, notify, selectedBaseId, t])
+  }, [api, run, refreshBases, notify, resetSelection, t])
 
   const saveBaseConfig = useCallback(async (): Promise<void> => {
     notify('success', t('save'))

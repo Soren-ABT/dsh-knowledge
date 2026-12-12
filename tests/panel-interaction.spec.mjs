@@ -633,6 +633,44 @@ describe('desktop knowledge panel (#83)', () => {
     expect(addFiles.mock.calls.at(-1)[0]).toBe('a')
   })
 
+  it('forgets a deleted default before a delayed refresh and handles the next drop as a new base', async () => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const base = { id: 'old', name: 'Old', isDefault: true, documentCount: 0, charCount: 0 }
+    const fresh = { ...base, id: 'fresh', name: 'New' }
+    let release
+    const listBases = vi.fn().mockResolvedValueOnce([base])
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]) }))
+      .mockResolvedValue([fresh])
+    const listDocuments = vi.fn(async () => [])
+    const createBase = vi.fn(async () => fresh)
+    const addFiles = vi.fn(async (_, files, strategy) => strategy === 'detect'
+      ? { status: 'clean' } : { status: 'added', accepted: files })
+    Object.assign(page.window.panelApi, {
+      listBases, listDocuments, createBase, addFiles, stats: async () => ({}),
+      deleteBase: async () => {}, getIndexingStatus: async () => [],
+    })
+    const button = key => [...doc.querySelectorAll('button')].find(el => el.textContent.trim() === key)
+    const click = async find => { await vi.waitFor(() => expect(find()).toBeTruthy()); find().click() }
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(listDocuments).toHaveBeenCalledWith('old'))
+    await click(() => doc.querySelector('.kb-card .kb-iconbtn'))
+    await click(() => button('delete'))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('confirmDeleteBase'))
+    await click(() => button('delete'))
+    await vi.waitFor(() => expect(release).toBeTruthy())
+    expect(doc.querySelector('.kb-card')).toBeNull()
+    release()
+    await vi.waitFor(() => expect(button('tabFile')?.disabled).toBe(false))
+    const drop = new page.window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { types: ['Files'], files: [new page.window.File(['hi'], 'first.txt')] } })
+    button('tabFile').dispatchEvent(drop)
+    await vi.waitFor(() => expect(addFiles).toHaveBeenCalled())
+    expect(createBase).toHaveBeenCalledOnce()
+    expect(addFiles.mock.calls.every(([id]) => id === 'fresh')).toBe(true)
+    expect(listDocuments.mock.calls.filter(([id]) => id === 'old')).toHaveLength(1)
+  })
+
   it('blocks the picker and first drop when the empty library reports a pause', async () => {
     const createBase = vi.fn()
     page.window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: { paused: true } }) })
