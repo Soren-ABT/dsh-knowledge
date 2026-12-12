@@ -1142,9 +1142,18 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         }
       }
       const startSetup = (): void => {
-        timer = setInterval(() => { void pollSetup() }, 3000)
+        if (timer === undefined) timer = setInterval(() => { void pollSetup() }, 3000)
         void pollSetup()
       }
+      const refreshSetup = (): void => {
+        // Readiness stops the timer. Reopening the library or removing a
+        // model can invalidate it. Ignore older in-flight status responses.
+        poll?.abort()
+        poll = undefined
+        lastSetup = ''
+        startSetup()
+      }
+      document.addEventListener('knowledge-setup-refresh', refreshSetup)
       const unwatch = watchSession(change => {
         resetSetup()
         if (change === 'refresh') startSetup()
@@ -1154,6 +1163,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         disposed = true
         unwatch()
         document.removeEventListener('knowledge-setup-mount', mountSetup)
+        document.removeEventListener('knowledge-setup-refresh', refreshSetup)
         resetSetup()
         observer.disconnect()
         lists.dispose()

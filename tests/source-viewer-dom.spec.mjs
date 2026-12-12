@@ -460,6 +460,11 @@ describe('continuous source viewer', () => {
       value.ready = true
       tick()
       await vi.waitFor(() => expect(bar()).toBeNull())
+      value.ready = false
+      steps[1].state = 'pending'
+      steps[1].progress = 0
+      window.document.dispatchEvent(new window.Event('knowledge-setup-refresh'))
+      await vi.waitFor(() => expect(doc.querySelector('.kb-setup-banner button')).toBeTruthy())
       expect(window.fetch.mock.calls.every(([path]) => path === '/knowledge/setup-status')).toBe(true)
     } finally { close() }
   })

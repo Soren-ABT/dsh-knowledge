@@ -155,6 +155,9 @@ export function KnowledgePanel(props: {
   t: Translate
 }): JSX.Element | null {
   const open = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
+  useEffect(() => {
+    if (open) document.dispatchEvent(new Event('knowledge-setup-refresh'))
+  }, [open])
   if (!open) return null
   // Electron composes native drag rectangles in DOM order. A body portal
   // places the panel after the host frame's drag rows and stacking contexts.
@@ -1313,7 +1316,7 @@ function KnowledgeWorkspace(props: {
 
   const bulkReindex = useCallback(async (): Promise<void> => {
     if (pausedRef.current) return
-    const available = checkedDocs.filter(doc => doc.status !== 'processing' && !optimisticProcessing.has(doc.id))
+    const available = checkedDocs.filter(doc => doc.status !== 'processing' && !doc.indexingPhase && !optimisticProcessing.has(doc.id))
     const reindexable = available.filter(canReindexSource)
     const denied = available.length - reindexable.length
     const skipped = (additional = 0): string => {
@@ -1527,7 +1530,7 @@ function KnowledgeWorkspace(props: {
   const parentOf = new Map<string, string | null>()
   for (const doc of documents) parentOf.set(doc.id, doc.parentDirectoryId ?? null)
   const processingDocIds = new Set<string>()
-  for (const doc of documents) if (doc.status === 'processing') processingDocIds.add(doc.id)
+  for (const doc of documents) if (doc.status === 'processing' || doc.indexingPhase || optimisticProcessing.has(doc.id)) processingDocIds.add(doc.id)
   const importingFolderIds = new Set<string>()
   for (const id of processingDocIds) {
     let parent = parentOf.get(id) ?? null
@@ -1669,7 +1672,7 @@ function KnowledgeWorkspace(props: {
       ...bindSource,
       { key: 'preview', label: t('viewSource'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'preview') },
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
-      ...(doc.status === 'processing' || doc.status === 'pending' || optimisticProcessing.has(doc.id)
+      ...(processingDocIds.has(doc.id) || doc.status === 'pending'
         ? [{ key: 'cancel-processing', label: t('cancel'), onSelect: () => void cancelProcessing(doc) }] : []),
       { key: 'reindex', label: t('reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
       { key: 'reparse', label: t('reparseDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'reparse') },

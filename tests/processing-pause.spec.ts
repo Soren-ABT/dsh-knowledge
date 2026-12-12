@@ -361,6 +361,27 @@ describe('processing pause (service)', () => {
     } finally { await service.resumeAllProcessing() }
   })
 
+  it('probes the default local width without previously installed weights', async () => {
+    const service = await mountService()
+    for (const model of ['', '  ']) {
+      await expect(service.probeEmbeddingDimensions({ provider: 'local', model })).resolves.toBe(1024)
+    }
+  })
+
+  it('prioritizes an active retry over the prior publication error', async () => {
+    const service = await mountService()
+    const state = service as unknown as {
+      indexing: Map<string, unknown>
+      indexStatus(doc: { id: string; errorCode: string }, available: boolean): string
+    }
+    const doc = { id: 'retry', errorCode: 'parse_failed' }
+    expect(state.indexStatus(doc, false)).toBe('failed')
+    state.indexing.set(doc.id, { phase: 'parsing' })
+    try { expect(state.indexStatus(doc, false)).toBe('processing') }
+    finally { state.indexing.delete(doc.id) }
+    expect(state.indexStatus(doc, false)).toBe('failed')
+  })
+
   it('keeps document counts and lexical search when a loaded local encoder changes or is removed', async () => {
     const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX', cache = await cpuCache(model)
     const service = await mountService({ embeddingProvider: 'local', embeddingModel: model, localModelCacheDir: cache })

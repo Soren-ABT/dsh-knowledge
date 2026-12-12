@@ -8059,8 +8059,9 @@ export class KnowledgeService extends Service {
   }
 
   private indexStatus(doc: KnowledgeDocument, available: boolean): 'pending' | 'processing' | 'completed' | 'failed' {
-    if (doc.embeddingError !== undefined || doc.errorCode !== undefined) return 'failed'
+    // Retries retain the previous publication (and its errors) until commit.
     if (this.indexing.has(doc.id)) return 'processing'
+    if (doc.embeddingError !== undefined || doc.errorCode !== undefined) return 'failed'
     if (hasCompletedEmptyIndex(doc) || (available && hasCompleteIndex(doc))) return 'completed'
     return 'pending'
   }
@@ -8366,7 +8367,7 @@ export class KnowledgeService extends Service {
     const config = options.baseId ? this.getConfigFor(options.baseId) : this.getConfig()
     const provider = options.provider ?? config.embeddingProvider
     if (provider === 'none') throw new Error('no embedding provider configured')
-    const model = options.model ?? config.embeddingModel
+    const model = effectiveEmbeddingModel({ embeddingProvider: provider, embeddingModel: options.model ?? config.embeddingModel })
     if (provider === 'local') {
       const descriptor = LOCAL_MODELS.find(entry => entry.kind === 'embedding' && entry.id === model)
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions

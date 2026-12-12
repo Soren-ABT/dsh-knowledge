@@ -625,6 +625,9 @@ export class KnowledgeApi {
     }
     if (path === '/auth/logout') sessionChanged('clear')
     if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh')
+    if (method !== 'GET' && /^\/(?:config|local-models|ocr)(?:\/|\?|$)/.test(path) && typeof document !== 'undefined') {
+      document.dispatchEvent(new Event('knowledge-setup-refresh'))
+    }
     return envelope.value
   }
 
