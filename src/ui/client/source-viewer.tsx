@@ -684,31 +684,48 @@ export function installKnowledgeSource(ctx: Context): void {
         })
         banner.append(document.createElement('br'), action)
       }
-      const pollSetup = async (): Promise<void> => {
-        if (disposed) return
-        try {
-          const response = await fetch('/knowledge/setup-status', { credentials: 'same-origin' })
-          if (!response.ok) {
-            // 401/403 means no session for this page (e.g. the sign-in screen);
-            // retrying every 3s forever only adds noise. A later sign-in
-            // reloads the page and starts a fresh poll.
-            stopPolling()
-            return
-          }
-          const body = await response.json() as { ok?: boolean; value?: { ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean }> } }
-          if (body.ok === true && body.value !== undefined) renderSetup(body.value)
-        } catch {
-          // Plugin restarting or offline: keep the existing cadence.
-        }
-      }
-      timer = setInterval(() => { void pollSetup() }, 3000)
-      void pollSetup()
-      return () => {
-        disposed = true
+      let poll: AbortController | undefined
+      const resetSetup = (): void => {
         stopPolling()
-        observer.disconnect(); style.remove(); document.removeEventListener('click', onClick, true)
+        poll?.abort()
+        poll = undefined
         banner?.remove()
         banner = undefined
+      }
+      const pollSetup = async (): Promise<void> => {
+        if (disposed || poll) return
+        const owner = new AbortController()
+        poll = owner
+        try {
+          const response = await fetch('/knowledge/setup-status', { credentials: 'same-origin', signal: owner.signal })
+          if (owner.signal.aborted) return
+          if (response.status === 401 || response.status === 403) {
+            resetSetup()
+            return
+          }
+          if (!response.ok) return
+          const body = await response.json() as { ok?: boolean; value?: Parameters<typeof renderSetup>[0] }
+          if (!owner.signal.aborted && body.ok === true && body.value !== undefined) renderSetup(body.value)
+        } catch {
+          // Keep polling through temporary service interruptions.
+        } finally {
+          if (poll === owner) poll = undefined
+        }
+      }
+      const startSetup = (): void => {
+        timer = setInterval(() => { void pollSetup() }, 3000)
+        void pollSetup()
+      }
+      const unwatch = watchSession(change => {
+        resetSetup()
+        if (change === 'refresh') startSetup()
+      })
+      startSetup()
+      return () => {
+        disposed = true
+        unwatch()
+        resetSetup()
+        observer.disconnect(); style.remove(); document.removeEventListener('click', onClick, true)
       }
     })
   })

@@ -11,14 +11,19 @@ beforeAll(async () => {
       contents: `
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
-        import { KnowledgeOriginal, KnowledgeSource } from './src/ui/client/source-viewer'
+        import { installKnowledgeSource, KnowledgeOriginal, KnowledgeSource } from './src/ui/client/source-viewer'
         const root = createRoot(document.getElementById('root'))
         window.show = (original = true) => {
           const Viewer = original ? KnowledgeOriginal : KnowledgeSource
           const params = { href: '/knowledge/documents/doc/raw?chunk=c1#page=2', title: 'Plan' }
           flushSync(() => root.render(<Viewer useTabInfo={() => ({ tab: { navigation: { params } } })} />))
         }
-        window.cleanup = () => root.unmount()
+        const cleanups = []
+        window.setup = () => installKnowledgeSource({ inject: (_, install) => install({
+          sidebarRightTabs: { register: () => () => {} }, sidebarRight: {},
+          slots: { inject: () => {} }, effect: work => cleanups.push(work()),
+        }) })
+        window.cleanup = () => { cleanups.forEach(stop => stop()); root.unmount() }
       `,
     },
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
@@ -43,6 +48,31 @@ function browser(api) {
 }
 
 describe('continuous source viewer', () => {
+  it('starts onboarding after sign-in, retries temporary failures and clears pending renders on logout', async () => {
+    const { window, doc, close } = browser(() => {})
+    let tick
+    window.setInterval = work => { tick = work; return 1 }
+    window.clearInterval = () => { tick = undefined }
+    const session = detail => window.dispatchEvent(new window.CustomEvent('dsh-knowledge-session', { detail }))
+    const status = { ok: true, value: { ready: false, steps: [{ label: 'Model', state: 'pending' }] } }
+    const banner = () => doc.querySelector('.kb-setup-banner')
+    window.fetch = vi.fn().mockResolvedValueOnce({ status: 401 }).mockResolvedValueOnce({ status: 503 })
+      .mockResolvedValue({ ok: true, json: async () => status })
+    try {
+      window.setup()
+      await vi.waitFor(() => expect(tick).toBeUndefined())
+      session('refresh')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tick()
+      await vi.waitFor(() => expect(banner()?.textContent).toContain('Model'))
+      tick()
+      session('clear')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(banner()).toBeNull()
+      expect(tick).toBeUndefined()
+    } finally { close() }
+  })
+
   it('unmounts protected pages on same-window and sibling-tab sign-out', async () => {
     const { window, doc, close } = browser(() => ({
       kind: 'pdf', page: 1, pageCount: 1, revision: 'r1', width: 500, height: 690, imageUrl: 'page-image', boxes: [],
