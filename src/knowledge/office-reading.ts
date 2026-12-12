@@ -261,7 +261,12 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
         const cell = value === '' && (formula || unresolved) ? (formula ? '=' + formula : unresolved)
           : type === 's' ? strings[Number(value)]! : value
         reserve(cell.length)
-        cells[column] = cell
+        // Keep tabs and newlines reserved for worksheet coordinates.
+        // Escape backslashes too so literal "\n" stays distinguishable.
+        cells[column] = cell.replace(/[\\\t\r\n]/g, delimiter => {
+          reserve(1)
+          return delimiter === '\\' ? '\\\\' : delimiter === '\t' ? '\\t' : delimiter === '\r' ? '\\r' : '\\n'
+        })
         inCell = false
       }
       if (name === 'row') lines.push(cells.join('\t'))

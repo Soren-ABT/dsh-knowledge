@@ -249,6 +249,10 @@ The default-base API receives imports with no explicit `baseId`:
 `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`,
 `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub`.
 
+In XLSX text, a tab separates columns and a line break separates rows.
+Inside a cell, tabs, line breaks, carriage returns and backslashes appear
+as `\t`, `\n`, `\r` and `\\` so the following cells keep their positions.
+
 Anything else is rejected before a document row is created. The panel file
 picker uses the same list. Images are not documents; image MIME types exist
 only for preview and asset serving.
