@@ -1862,11 +1862,15 @@ export class KnowledgeService extends Service {
       await this.recordResumeFailure(record, error)
       return
     }
-    const mount = store.getBase(record.baseId)?.config?.smb?.localRoot
-    if (!this.sameSourcePath(record.path, canonical) || (mount &&
-      (!this.sameSourcePath(mount, canonical) && !withinLocalRoot(mount, canonical)))) {
+    if (!this.sameSourcePath(record.path, canonical)) {
       this.ctx.logger.warn(`knowledge: interrupted job ${record.jobId} no longer matches the approved source`)
       await this.forgetResumeJob(record.jobId)
+      return
+    }
+    try {
+      this.checkSourceMount(record.baseId, canonical)
+    } catch (error) {
+      await this.recordResumeFailure(record, error)
       return
     }
     const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
@@ -4130,6 +4134,7 @@ export class KnowledgeService extends Service {
     this.requireLocalUpload(request.baseId)
     // Persist the canonical source identity, never the caller's spelling.
     const path = await this.canonicalDirectoryPath(request.path)
+    this.checkSourceMount(request.baseId, path)
     if (this.sourceActor.getStore()) await this.authorizedImportPath(this.sourceActor.getStore()!, request.baseId, request.path)
     if ((resume || this.sourceActor.getStore()) && !this.sameSourcePath(request.path, path)) throw new Error('Interrupted directory source changed')
     const { files, limits } = await scanDirectory(path, () => this.processingGate.wait(request.baseId), this.directoryMaxFiles,
@@ -4864,6 +4869,16 @@ export class KnowledgeService extends Service {
     return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized
   }
 
+  // A verified AD administrator can bind a host path. Never infer this
+  // authority from a saved flag or the current role of a delegated user.
+  private checkSourceMount(baseId: string, canonical: string): void {
+    if (this.sourceAdmin.getStore() && !this.sourceActor.getStore()) return
+    const mount = this.requireStore().getBase(baseId)?.config?.smb?.localRoot
+    if (mount && !this.sameSourcePath(mount, canonical) && !withinLocalRoot(mount, canonical)) {
+      throw new Error('Source must be inside the configured SMB mount')
+    }
+  }
+
   private sameSourcePath(left: string, right: string): boolean {
     return this.sourcePathKey(left) === this.sourcePathKey(right)
   }
@@ -4888,6 +4903,7 @@ export class KnowledgeService extends Service {
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     this.requireLocalUpload(baseId, parentDirectoryId)
     const sourcePath = await this.canonicalDirectoryPath(path)
+    this.checkSourceMount(baseId, sourcePath)
     const actor = this.sourceActor.getStore()
     if ((resumed || actor) && !this.sameSourcePath(path, sourcePath)) throw new Error('Directory source changed')
     if (actor) await this.authorizedImportPath(actor, baseId, sourcePath)
@@ -5121,6 +5137,7 @@ export class KnowledgeService extends Service {
     // through different spellings is still one source.
     const name = basename(filePath)
     const sourcePath = await this.canonicalSourcePath(filePath)
+    this.checkSourceMount(baseId, sourcePath)
     if (this.sourceActor.getStore() && !this.sameSourcePath(filePath, sourcePath)) throw new AuthError(403, 'forbidden', 'Source changed')
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
@@ -5374,10 +5391,7 @@ export class KnowledgeService extends Service {
       throw new Error(`path not found: ${trimmed}`)
     }
     const canonical = await this.canonicalSourcePath(trimmed)
-    const mount = store.getBase(baseId)?.config?.smb?.localRoot
-    if (mount && !this.sameSourcePath(mount, canonical) && !withinLocalRoot(mount, canonical)) {
-      throw new Error('Source must be inside the configured SMB mount')
-    }
+    this.checkSourceMount(baseId, canonical)
     await this.processingGate.wait(baseId)
     this.access.clear()
     if (source.sourceType === 'directory') {

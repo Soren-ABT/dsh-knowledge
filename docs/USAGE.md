@@ -377,7 +377,9 @@ Directory and Path are different operations:
 - Path reads an absolute path on the DSH server. A directory creates a bound source with a `sourcePath`, which enables Rescan directory and optional scheduled sync. A single file is imported once. If a folder operation is running or paused, let it finish before changing the schedule. A rejected change will not be applied later.
 
 Server path imports require `sync`. Administrators with `settings` may
-select any path the host can read. Other operators can import only from
+select or repoint to any path the host can read, including outside a configured
+mount. The same rule applies when their job resumes after sign-in. This does
+not grant readers access to files outside the mount. Other operators can import only from
 a restricted SMB base with an administrator-configured, canonical
 `smb.localRoot`. The service checks the target with the operator's ticket
 before the quota scan. Use a trusted mount with stable paths. Symlink
@@ -1024,7 +1026,7 @@ An empty policy denies every AD sign-in. An unreadable policy file also fails in
 
 ### 5.4 SMB base coordinates
 
-When an import under your domain account resumes after Pause all, Knowledge verifies that you can still read the same file contents. If the file changed or your access was removed, it stops before sending more content to a processor or publishing it.
+When a delegated import under your domain account resumes after Pause all, Knowledge verifies that you can still read the same file contents. If the file changed or your access was removed, it stops before sending more content to a processor or publishing it. Administrators importing host files can resume with the copy already read before the pause. Scan again to pick up later edits.
 
 A directory or folder base opts into per-user checks by carrying `config.smb`:
 

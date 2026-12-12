@@ -1631,7 +1631,9 @@ performance shortcut for a sensitive one.
   timeout; the worker output is capped at 1 MiB.
 
 Server path imports require `sync`. Administrators with `settings` may
-select any path the host can read. Other operators can import only from
+select or repoint to any path the host can read, including outside a configured
+mount. The same rule applies when their job resumes after sign-in. This does
+not grant readers access to files outside the mount. Other operators can import only from
 a restricted SMB base with an administrator-configured, canonical
 `smb.localRoot`. The service checks the target with the operator's ticket
 before the quota scan. Use a trusted mount with stable paths. Symlink

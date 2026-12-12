@@ -1453,6 +1453,32 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(completed.processingAsAdmin).toBeUndefined()
   })
 
+  it('resumes a verified administrator host import outside the delegated mount after sign-in', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-admin-host-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    vi.stubEnv('DSH_HOME', dir)
+    try {
+      const { root, service, engineeringBaseId: baseId } = await adFixture()
+      const source = join(dir, 'source')
+      await mkdir(source)
+      await writeFile(join(source, 'host.md'), 'Saved host import')
+      const internal = service as unknown as {
+        resumeStore: import('../src/knowledge/import-resume.js').DirectoryImportResumeStore
+        queueResumePass(): Promise<void>; resumePass: Promise<void>
+      }
+      await internal.resumePass
+      const jobId = 'admin-host'
+      await internal.resumeStore.remember({ jobId, kind: 'flat', baseId, path: source,
+        importedBy: 'bob', processingAsAdmin: true })
+      await internal.queueResumePass()
+      expect(await internal.resumeStore.owned(jobId)).toBeDefined()
+      await login(root, 'bob', 'bob-pw')
+      await internal.resumePass
+      expect(service.directoryImportStatus(jobId)).toMatchObject({ done: true, imported: 1, errors: [] })
+      expect(await internal.resumeStore.owned(jobId)).toBeUndefined()
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('retains the original path admission mode across AD role changes', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-directory-ad-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
