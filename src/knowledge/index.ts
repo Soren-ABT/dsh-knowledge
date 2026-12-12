@@ -9113,7 +9113,7 @@ export class KnowledgeService extends Service {
           imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
       }
       if (staleMapping) return show(page, first, [], citationReasons.citationEarlier)
-      const navigate = quoteOnly && chunkText && !explicit && !excerpt && !quoteHint
+      const navigate = quoteOnly && chunkText && !explicit && !excerpt && !exactQuote?.trim()
       if (chunkId !== undefined && (!chunkText || (quoteOnly && !explicit && !navigate) || (explicit && !range))) {
         return show(page, first, [], citationReasons.citationVerify)
       }

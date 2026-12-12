@@ -301,6 +301,11 @@ describe('citation view resilience', () => {
     try {
       const navigation = await knowledge.getCitationView(docId, chunk.id, undefined, undefined, undefined, undefined, undefined, undefined, true)
       expect(navigation).toMatchObject({ page: tie ? 0 : 1, boxes: [] })
+      const unrelated = 'Some unrelated text from a previous paragraph.'
+      const hinted = await knowledge.getCitationView(docId, chunk.id, undefined, undefined, undefined, undefined, unrelated, undefined, true)
+      expect(hinted).toMatchObject({ page: tie ? 0 : 1, boxes: [] })
+      const explicit = await knowledge.getCitationView(docId, chunk.id, undefined, unrelated, undefined, undefined, undefined, undefined, true)
+      expect(explicit).toMatchObject({ page: 0, boxes: [] })
       const found = await knowledge.getCitationView(docId, chunk.id, undefined, 'the exact amount', undefined, 0)
       if (tie) expect(found).toMatchObject({ kind: 'no-match', boxes: [] })
       else {

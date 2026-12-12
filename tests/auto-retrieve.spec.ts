@@ -155,6 +155,17 @@ describe('autoRetrieveBackground', () => {
     expect(remote.text).toContain('; span=4100-' + (4100 + text.length) + ']')
   })
 
+  it('reserves identifiers before clipping a long multilingual library label', () => {
+    const item = hit('Aster requires clearance.', 1, 'Manual.pdf', undefined, 'b', 'c1')
+    for (const portable of [false, true]) {
+      const result = renderAutoRetrieveHit(item, '测'.repeat(120), 'Aster', 180,
+        { href: 'https://example.org/knowledge/documents/d/raw?chunk=c1', label: 'Manual.pdf' }, portable)
+      expect(result.text).toContain('; docId=d; chunkId=c1;')
+      expect(result.text).toContain('raw?chunk=c1')
+      expect(estimateContextTokens(result.text)).toBeLessThanOrEqual(180)
+    }
+  })
+
   it('isolates injection history when two service instances see the same agent id', async () => {
     const search = async (): Promise<SearchResult> => ({
       query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,

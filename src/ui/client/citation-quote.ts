@@ -114,6 +114,9 @@ export function quoteBefore(anchor: HTMLAnchorElement): string | undefined {
         const quote = quoteText(textWithoutLinks(sibling))
         if (quote !== undefined) return quote
       }
+      // An intervening paragraph breaks the association. Do not look
+      // through it for a quotation attached to a different claim.
+      if (sibling.textContent?.trim()) return undefined
       sibling = sibling.previousElementSibling
     }
     node = node.parentElement

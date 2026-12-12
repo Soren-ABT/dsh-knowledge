@@ -216,8 +216,9 @@ as sensitive. The plugin keeps the working evidence in memory for that call.
 The host may retain messages and tool results. This is a chat workflow.
 `POST /knowledge/search` runs ordinary retrieval and does not start a model
 investigation. If tool calls fail, check model support, availability, selected
-bases and permissions. Use fixed multi-round search for a provider that
-cannot run the workflow. Cancel a stalled chat turn before retrying.
+bases and permissions. Try separate ordinary searches. In a combined profile
+you can also request fixed multi-round search with `depth: "deep"`.
+Cancel a stalled chat turn before retrying.
 
 ## Remove a managed OCR installation
 

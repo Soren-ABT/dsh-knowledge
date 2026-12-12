@@ -213,7 +213,12 @@ export function renderAutoRetrieveHit(
   const budget = Math.max(1, Math.trunc(maxTokens))
   const rawLabel = sourceLabel(hit, baseName)
   const labelBudget = Math.min(Math.max(8, Math.floor(budget * 0.45)), budget)
-  const label = fitSourceLabel(rawLabel, labelBudget)
+  // Do not let a lengthy display name crowd out the citation identity.
+  const compact = estimateContextTokens(rawLabel) > labelBudget
+    ? '[source: …; docId=' + safeLabelValue(hit.docId) + '; chunkId=' + safeLabelValue(hit.chunkId) +
+      '; chunkIndex=' + hit.index + '; title=' + safeLabelValue(hit.documentTitle) + ']'
+    : rawLabel
+  const label = fitSourceLabel(compact, labelBudget)
   const remaining = budget - estimateContextTokens(label + ' ')
   const link = citation === undefined ? '' : ` [${citation.label}](${citation.href})`
   // Keep space for actual reference material even with a long original URL.

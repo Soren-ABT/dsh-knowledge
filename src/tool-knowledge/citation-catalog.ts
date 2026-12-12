@@ -3,6 +3,13 @@ import { noteEvidence, preciseSource, type PassageReader, type PassageSource as 
 import { excerptRange, parseOriginalSourceUrl } from '../knowledge/citations.js'
 
 type Message = GenerateOptions['messages'][number]
+
+// Raw handles and rendered hyperlinks can alternate on the same line.
+// Separate each claim before inferring what its adjacent words support.
+function currentClaim(text: string): string {
+  const previous = [...text.matchAll(/\[[KS]\d+\](?!\()|\[[^\]\n]{1,200}\]\(https?:\/\/[^\s)]+\)/gi)].at(-1)
+  return previous ? text.slice(previous.index! + previous[0].length) : text
+}
 const link = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]{1,1024}\/knowledge\/documents\/[^\s)]{1,1024})\)/g
 const markdown = (source: Source) => `[${source.label}](${source.href})`
 
@@ -228,7 +235,7 @@ export class CitationCatalog {
     if (this.bibliography && line.trim() && !/^\s*(?:[-+*]|\d+[.)])?\s*\[/.test(line) &&
         !/^\s*(?:\(?Note: )?(?:The )?(?:user-provided |request[- ]time |current )?(?:timestamp|time zone)\b/i.test(line) &&
         !/^\s*---+\s*$/.test(line)) this.bibliography = false
-    if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[[SK]\d+\]\s+[\p{L}\p{N}]/iu.test(line)) this.bibliography = false
+    if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[[SK]\d+\]\s+(?![—–]|https?:|\[)(?=\S)/iu.test(line)) this.bibliography = false
     if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[/.test(line) &&
         (/\[[SK]\d+\]/i.test(line) || this.sources.some(source => line.includes(source.label.replace(/, p\. \d+$/, ''))))) {
       // The interface owns bibliographies. Keep substantive unquoted notes
@@ -248,7 +255,7 @@ export class CitationCatalog {
     // the adjacent quote has one verified location in the returned evidence.
     let previousLink = 0
     line = line.replace(link, (full, label, href, at: number) => {
-      const before = line.slice(previousLink, at)
+      const before = currentClaim(line.slice(previousLink, at))
       previousLink = at + full.length
       const source = this.sources.find(item => item.href === href)
       if (!source || line.slice(0, at).split('`').length % 2 === 0) return full
@@ -363,7 +370,7 @@ export class CitationCatalog {
     const resolved = line.replace(handles, (full, number: string, at: number) => {
       const source = this.sources[Number(number) - 1]
       const segment = line.slice(previous, at)
-      const before = !previous && precedingQuote && !segment.trim() ? '"' + precedingQuote + '"' : segment
+      const before = !previous && precedingQuote && !segment.trim() ? '"' + precedingQuote + '"' : currentClaim(segment)
       previous = at + full.length
       if (!source) return ''
       if (inline.has(source) && /\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\)\s*$/.test(segment)) return ''

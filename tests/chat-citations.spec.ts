@@ -245,11 +245,19 @@ describe('shared chat citations', () => {
     const { streamed } = await run([question, ...read(0, 'knowledge_search', evidence)], draft, pages)
     expect(streamed).toContain('excerpt=0-' + fact.length + '#page=1)')
     expect(streamed).toContain('[page two](' + urls[1] + ')')
+    for (const version of [draft.replace('[page one](' + urls[0] + ')', '[K1]'),
+      draft.replace('[page two](' + urls[1] + ')', '[K2]')]) {
+      const mixed = await run([question, ...read(0, 'knowledge_search', evidence)], version, pages)
+      expect(mixed.streamed.split('\n\n')[0]).toContain('excerpt=0-' + fact.length + '#page=1)')
+      expect(mixed.streamed.split('\n\n')[0]).toContain(urls[1])
+    }
   })
 
   it('keeps later exceptions and their evidence after a model bibliography', async () => {
     const turns = [question, ...read(2, 'knowledge_research', '[S1] ' + link(0))]
     for (const heading of ['## Exceptions\n', '']) {
+      const emphasized = await run(turns, 'Signed.\nSources:\n- [S1]\n\n' + heading + '- [S1] **Approval is still required.**')
+      expect(emphasized.streamed).toContain(heading + '- ' + link(0) + ' **Approval is still required.**')
       const { streamed } = await run(turns, 'Signed.\nSources:\n- [S1]\n\n' + heading + '- [S1] Approval is still required.')
       expect(streamed).toContain(heading + '- ' + link(0) + ' Approval is still required.')
     }

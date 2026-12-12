@@ -210,7 +210,7 @@ export async function runResearch(service: KnowledgeService, input: {
       ? 'Call search_library with two top-level keys, query (a string) and plan (an array of strings).'
       : 'Choose one valid action. Finish with exact, unique quotes from the supplied excerpts.'
     if (++invalidDecisions > 2 && (!action || !object(action.args))) {
-      return stopped('The chat model did not return a valid tool call. Try a model with tool support or use fixed multi-round search.')
+      return stopped('The chat model did not return a valid tool call. Try a model with tool support or run separate ordinary searches.')
     }
     if (!action || !object(action.args)) continue
     const { name, args } = action
@@ -262,7 +262,7 @@ export async function runResearch(service: KnowledgeService, input: {
       const query = text(args.query, 500)
       const extra = args.followUps === undefined ? [] : strings(args.followUps, 2)
       if (!query || !extra || (!plan.length && extra.length)) {
-        if (!plan.length && invalidDecisions >= 3) return stopped('The chat model could not create a search plan. Try fixed multi-round search.')
+        if (!plan.length && invalidDecisions >= 3) return stopped('The chat model could not create a search plan. Try separate ordinary searches.')
         continue
       }
       const queries = [...new Set([query, ...extra])].filter(q => !seen.has(q)).slice(0, 12 - seen.size)

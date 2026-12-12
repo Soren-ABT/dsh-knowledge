@@ -51,6 +51,12 @@ describe('citation quote extraction', () => {
     expect(quoteBefore(anchor)).toBe('Employees are reimbursed within 14 days.')
   })
 
+  it('does not infer a quote through another paragraph', () => {
+    const anchor = anchorIn('<blockquote>Unrelated quoted statement.</blockquote><p>Different subject.</p>' +
+      '<p><a href="/knowledge/documents/doc/raw?chunk=chunk-1">Source</a></p>')
+    expect(quoteBefore(anchor)).toBeUndefined()
+  })
+
   it('keeps the previous-sibling blockquote layout working', () => {
     const anchor = anchorIn(`
       <div>
