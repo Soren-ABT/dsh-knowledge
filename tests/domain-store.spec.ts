@@ -1078,6 +1078,32 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it.each([true, false])('settles restored multibyte originals even if later publication fails (paid %s)', async paid => {
+    const dir = await tempDir()
+    const domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      const { id: baseId } = await service.createBase({ name: 'restored size', config: { ownerId: 'alice' } })
+      const bytes = Buffer.from('原始资料内容'.repeat(30))
+      const { id } = await service.addFileDocument({ baseId, fileName: 'notes.txt', contentBase64: bytes.toString('base64') },
+        paid ? await service.beginStorageQuota('alice') : undefined)
+      await service.waitForIdle()
+      const first = storeOf(service)
+      await first.raw!.delete(first.getDocument(id)!.rawFilePath!)
+      await closeStore(service)
+      service = await mount(dir, domain)
+      const ledger = (await service.beginStorageQuota('alice'))!
+      const before = ledger.usedBytes
+      const store = storeOf(service)
+      vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('disk busy'))
+      await expect(service.reindexDocument(id)).rejects.toThrow('disk busy')
+      expect(ledger.usedBytes).toBe(before + bytes.length - bytes.toString().length)
+      expect(ledger.usedBytes).toBe((await service.usageOverview()).users.find(user => user.userId === 'alice')!.storageBytes)
+      await service.deleteDocument(id)
+      expect(ledger.usedBytes).toBe(0)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('accounts for an exempt folder and retained failed upload through manual recovery and deletion', async () => {
     const dir = await tempDir()
     const service = await mount(dir)

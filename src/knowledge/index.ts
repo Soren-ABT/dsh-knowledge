@@ -3080,7 +3080,7 @@ export class KnowledgeService extends Service {
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
           if (repair || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
-            await this.writeDriveRevision(current, { ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
+            await this.writeExemptRevision(current, { ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
               updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }, next => store.putDocument(next))
           }
           return undefined
@@ -3122,7 +3122,7 @@ export class KnowledgeService extends Service {
         const contentHash = sha256(extracted.text)
         // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
-        await this.writeDriveRevision(marker, {
+        await this.writeExemptRevision(marker, {
           ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
@@ -5265,8 +5265,8 @@ export class KnowledgeService extends Service {
         signal.throwIfAborted()
         if (!samePublication(current, store.getDocument(current.id))) throw new ConflictError('Document changed while restoring its original bytes')
         const restored = { ...current, rawFilePath: written, updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }
-        await store.putDocument(restored)
-        return restored
+        await this.writeExemptRevision(current, restored, next => store.putDocument(next))
+        return store.getDocument(document.id)!
       })
     } catch (error) {
       if (written && store.getDocument(document.id)?.rawFilePath !== written) await raw.delete(written).catch(() => {})
@@ -9363,10 +9363,10 @@ export class KnowledgeService extends Service {
     })
   }
 
-  /** A reindexed Graph document may already carry a paid marker. Its new
+  /** A restored original or drive item may have a paid marker. Its new
    * size is exempt from the ceiling, but must replace that exact balance.
    * The caller serializes changes to the item with the base write lock. */
-  private async writeDriveRevision(previous: KnowledgeDocument, next: KnowledgeDocument,
+  private async writeExemptRevision(previous: KnowledgeDocument, next: KnowledgeDocument,
     write: (doc: KnowledgeDocument) => Promise<void>): Promise<void> {
     const quota = previous.quotaUserId ? await this.beginStorageQuota(previous.quotaUserId) : undefined
     if (!quota) {
