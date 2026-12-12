@@ -74,6 +74,12 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 import { renderMarkdown } from './source-markdown.js'
 import { quoteBefore } from './citation-quote.js'
+
+function applyCitationHint(url: URL, anchor: HTMLAnchorElement): void {
+  if (url.searchParams.get('quote')?.trim() || url.searchParams.get('quoteHint')?.trim()) return
+  const hint = quoteBefore(anchor)
+  if (hint) url.searchParams.set('quoteHint', hint)
+}
 import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 
 import type { CitationTextWindow, TextRange } from '../../knowledge/citation-text.js'
@@ -717,8 +723,7 @@ export function installKnowledgeSource(ctx: Context): void {
         }
         try {
           const href = new URL(target.href)
-          const hint = target.quoteHint ?? quoteBefore(anchor as HTMLAnchorElement)
-          if (!target.quote && hint) href.searchParams.set('quoteHint', hint)
+          applyCitationHint(href, anchor as HTMLAnchorElement)
           sidebar.openTab(ORIGINAL_TAB_ID, { params: { href: href.href, title: anchor.textContent ?? 'Knowledge source' } })
         } catch {
           window.open(target.href, '_blank', 'noopener,noreferrer')
@@ -753,8 +758,7 @@ export function installKnowledgeSource(ctx: Context): void {
           const url = new URL(anchor.href)
           url.searchParams.delete('chunk')
           const plain = url.href
-          const quote = quoteBefore(anchor)
-          if (quote !== undefined && !url.searchParams.has('quote')) url.searchParams.set('quoteHint', quote)
+          applyCitationHint(url, anchor)
           const expected = url.href
           active.add(anchor)
           const previous = originals.get(anchor)

@@ -20,7 +20,7 @@ beforeAll(async () => {
         }
         const cleanups = []
         window.setup = () => installKnowledgeSource({ inject: (_, install) => install({
-          sidebarRightTabs: { register: () => () => {} }, sidebarRight: {},
+          sidebarRightTabs: { register: () => () => {} }, sidebarRight: { openTab: (_, options) => { window.openedHref = options.params.href } },
           slots: { inject: () => {} }, effect: work => cleanups.push(work()),
         }) })
         window.cleanup = () => { cleanups.forEach(stop => stop()); root.unmount() }
@@ -111,6 +111,23 @@ describe('continuous source viewer', () => {
       await new Promise(resolve => window.requestAnimationFrame(resolve))
       expect(generated()).toBeNull()
     } finally { window.close() }
+  })
+
+  it.each(['quoteHint', 'quote'])('preserves a supplied %s on both citation links', async field => {
+    const { window, doc, close } = browser(() => ({ ready: true }))
+    try {
+      const row = doc.createElement('p')
+      row.innerHTML = '<a href="/knowledge/documents/doc/raw?chunk=c1&' + field + '=Shipping+takes+five+days.">chunk</a>'
+      const quote = doc.createElement('blockquote')
+      quote.textContent = 'Returns take ten days.'
+      doc.body.append(quote, row)
+      window.setup()
+      await vi.waitFor(() => expect(row.querySelector('.kb-original-link')).toBeTruthy())
+      for (const link of row.querySelectorAll('a')) {
+        link.click()
+        expect(new URL(window.openedHref).searchParams.get(field)).toBe('Shipping takes five days.')
+      }
+    } finally { close() }
   })
 
   it('retains exactly the supplied original when it streams in after a citation', async () => {
