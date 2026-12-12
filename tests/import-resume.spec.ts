@@ -720,14 +720,18 @@ describe('directory import resume', () => {
     expect(recovered.rawText).toContain('recover this')
   })
 
-  it.each(['upload', 'replacement', 'restore'])('drains a blocked %s and removes its unpublished copy before closing SQLite', async mode => {
+  it.each(['upload', 'replacement', 'restore', 'path', 'changed path'])('drains a blocked %s and removes its unpublished copy before closing SQLite', async mode => {
     const { service, fiber } = await mountService()
     await waitForBootResumePass()
     const { id: baseId } = await service.createBase({ name: 'graceful upload' })
     const upload = (content: string) => service.addFileDocument({
       baseId, fileName: 'guide.md', conflict: 'replace', contentBase64: Buffer.from(content).toString('base64'),
     })
-    if (mode !== 'upload') {
+    const path = await writeSourceFile(home, 'source.md', 'original path content')
+    if (mode === 'changed path') {
+      await service.importFromPath(baseId, path)
+      await writeSourceFile(home, 'source.md', 'changed path contents now')
+    } else if (mode === 'replacement' || mode === 'restore') {
       await upload('original')
       await service.waitForIdle()
     }
@@ -744,7 +748,8 @@ describe('directory import resume', () => {
       return copy
     })
     const close = vi.spyOn(store, 'close')
-    const result = (mode === 'restore' ? service.restoreBase(baseId, 'copy') : upload('new content')).catch(error => error)
+    const result = (mode === 'restore' ? service.restoreBase(baseId, 'copy')
+      : mode.endsWith('path') ? service.importFromPath(baseId, path) : upload('new content')).catch(error => error)
     await blocked.promise
     const stopping = fiber.dispose()
     await waitFor(() => shutdown.signal.aborted)

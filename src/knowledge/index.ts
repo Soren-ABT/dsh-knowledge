@@ -1340,11 +1340,15 @@ export class KnowledgeService extends Service {
       this.shutdown.abort()
       for (const controller of this.processingControllers.values()) controller.abort()
       for (const active of this.indexing.values()) active.controller?.abort()
-      await Promise.allSettled([...this.urlTasks.values(), ...this.sharePointSyncChains.values()])
-      // Finishing a queued upload can schedule the next one. Drain until no
-      // writer can run against the closed SQLite connection.
-      while (this.storageTasks.size || this.directorySyncChains.size || this.activePublications.size) {
-        await Promise.allSettled([...this.storageTasks, ...this.directorySyncChains.values(), ...this.activePublications])
+      // A completed admission or upload can schedule another writer. Recheck
+      // the same set of queues after each drain, including in-flight rollback.
+      for (;;) {
+        const pending = [
+          ...this.storageTasks, ...this.activePublications, ...this.baseWriteChains.values(),
+          ...this.urlTasks.values(), ...this.sharePointSyncChains.values(), ...this.directorySyncChains.values(),
+        ]
+        if (!pending.length) break
+        await Promise.allSettled(pending)
       }
       await Promise.allSettled([...this.activeSearches, this.citationRuntime.drain()])
       await store?.close()
@@ -4272,7 +4276,7 @@ export class KnowledgeService extends Service {
   /** Start importing a local directory as a cancellable background job. */
   async importDirectory(request: ImportDirectoryRequest): Promise<{ jobId: string; total: number; partial?: boolean }> {
     this.assertProcessingActive()
-    const started = await this.startFlatDirectoryImport(request)
+    const started = await this.trackStorage(() => this.startFlatDirectoryImport(request))
     this.runBackground('directory import job', started.done)
     return { jobId: started.jobId, total: started.total, ...(started.partial && { partial: true }) }
   }
@@ -5389,6 +5393,10 @@ export class KnowledgeService extends Service {
 
   /** Import a single local file by its absolute path (server-side). */
   async importFileFromPath(baseId: string, filePath: string, importedBy?: string): Promise<{ imported: boolean; title: string }> {
+    return this.trackStorage(() => this.runFileImport(baseId, filePath, importedBy))
+  }
+
+  private async runFileImport(baseId: string, filePath: string, importedBy?: string): Promise<{ imported: boolean; title: string }> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
@@ -7339,12 +7347,14 @@ export class KnowledgeService extends Service {
     } catch (error) {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
-      if (!this.shutdown.signal.aborted && !isMetadataWriteFailure(error) && (error as { published?: boolean }).published !== true) {
+      if (!isMetadataWriteFailure(error) && (error as { published?: boolean }).published !== true) {
         // The delete which interrupted this parser may already own the
         // placeholder's quota credit. Read its marker under the same lock.
         await this.withBaseWriteLock(baseId, async () => {
           const current = store.getDocument(documentId)
-          if (current && (!current.incomplete || current.baseId !== baseId || current.rawFilePath !== rawFilePath
+          // Keep durable placeholders for boot recovery. A copy with no row
+          // cannot be resumed and must still be removed during shutdown.
+          if (current && (this.shutdown.signal.aborted || !current.incomplete || current.baseId !== baseId || current.rawFilePath !== rawFilePath
             || current.sourceHash !== sourceHash || current.sourcePath !== sourcePath)) return
           if (current && requiresProcessorRecovery(error)) {
             // Keep a visible, explicitly retryable target and its original
