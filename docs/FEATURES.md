@@ -278,7 +278,7 @@ only for preview and asset serving.
 | Parsed artifact manifest | 32 MiB | `artifacts.ts` |
 | One evidence asset | 32 MiB | `artifacts.ts` |
 | Parsed result | 128 MiB | `artifacts.ts` |
-| Raw text returned by `getDocument` | caller limit clamped to 5,000,000 characters | `index.ts:207` |
+| Raw text returned by `getDocument` | caller limit clamped to 5,000,000 characters | `MAX_RAW_TEXT_LIMIT` in `src/knowledge/index.ts` |
 | Deep read slice | 20,000 characters | `index.ts` |
 | Grep matches | 200 maximum, default 50 | `index.ts` |
 | Grep count | Exact through 50,000 matches across complete lines. Beyond that, `truncated` signals a lower bound. | `grep-worker.mjs` |
@@ -2327,8 +2327,10 @@ mode, so it uses the base's effective config. It shows:
 - a degraded-rerank warning when the rerank status is `degraded`;
 - one card per hit with title, chunk index, relevance percentage, a copy
   citation button, an expand control, and source-reference links;
-- search history with replay and remove, held in React state only and lost
-  when the panel closes.
+- the last 20 queries, with controls to replay, remove or clear them.
+  History stays in memory while the Knowledge section remains open, even
+  when you close Recall or switch bases. Replay searches the current base.
+  Clearing history or unloading the Knowledge section removes it.
 
 ### 9.6 Settings panel
 

@@ -644,7 +644,9 @@ the base is open.
 
 - Searches only the selected base (`search({ query, baseId })`).
 - Shows hit count, elapsed time, top score, and whether reranking applied.
-- Enter runs the search; history lists the last 20 queries; click to replay.
+- Enter runs the search. History keeps the last 20 queries across bases while
+  the Knowledge section stays open. Click to replay in the current base.
+  Use Clear to erase history. Closing Recall alone keeps the list.
 - Expand a hit to see its exact before → anchor → after context window.
 - **Copy citation** copies a Markdown quote + source line; paste it into chat to
   keep the source traceable.
