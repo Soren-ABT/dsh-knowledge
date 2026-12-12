@@ -2911,6 +2911,19 @@ export class KnowledgeService extends Service {
       let restored = 0
       const failures: string[] = []
       try {
+        // A remote service may have silently replaced its encoder under
+        // the same ID. Reusing every cached chunk would otherwise skip
+        // the only width check. Probe once for the whole rebuild.
+        const config = this.getConfigFor(base.id)
+        if (config.embeddingProvider === 'openai' || config.embeddingProvider === 'ollama') {
+          const key = embeddingKey(config)
+          if (key && (this.encoderClaims.has(key) || store.embeddingWidthFor(key) !== undefined)) {
+            const [vector] = await this.embedTextsOnce(config, ['test'], signal,
+              () => this.beforeProviderSend(base.id, signal))
+            if (!vector || !hasValidEmbeddingNorm(vector)) throw new ConflictError('Invalid embedding probe during rebuild')
+            this.assertEncoderWidth(key, vector.length)
+          }
+        }
         for (const doc of directories) {
           await this.processingGate.wait(base.id, signal)
           await authorize([doc])
@@ -8406,9 +8419,12 @@ export class KnowledgeService extends Service {
     if (provider === 'openai' && !endpoint.trim()) throw new InvalidRequestError('An embedding base URL is required')
     // Only the exact configured provider and endpoint own this credential.
     // A public probe target may be controlled by a models-only account.
+    const global = this.getConfig()
+    const inherited = options.baseId && !this.requireStore().getBase(options.baseId)?.config?.embeddingApiKey
+      && provider === global.embeddingProvider && endpoint === global.embeddingBaseUrl
     const credential = options.apiKey ?? (provider === config.embeddingProvider && endpoint === config.embeddingBaseUrl
-      ? config.embeddingApiKey : '')
-    const requested = { ...config, embeddingProvider: provider, embeddingModel: model }
+      ? config.embeddingApiKey : inherited ? global.embeddingApiKey : '')
+    const requested = { ...config, embeddingProvider: provider, embeddingModel: model, embeddingBaseUrl: endpoint }
     const runtime = provider === 'local' ? await this.prepareEncoder(requested, false, this.processingGate.signal) : undefined
     if (provider === 'local' && !runtime) throw new Error('The requested local embedding model is not installed')
     const [vector] = await embedTexts(
@@ -8421,7 +8437,17 @@ export class KnowledgeService extends Service {
       options.redirect, runtime, 'query',
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
+    const key = embeddingKey(requested, runtime)
+    if (key) this.assertEncoderWidth(key, vector.length)
     return vector.length
+  }
+
+  private assertEncoderWidth(key: string, width: number): void {
+    for (const expected of [this.encoderClaims.get(key)?.width, this.requireStore().embeddingWidthFor(key)]) {
+      if (expected !== undefined && expected !== width) {
+        throw new ConflictError(`Embedding dimension ${width} does not match ${expected} for this encoder. Restore its original width or select another model or endpoint.`)
+      }
+    }
   }
 
   // ── local model manager (settings "本地模型") ──────────────────────────────

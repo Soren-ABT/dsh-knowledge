@@ -354,6 +354,18 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(embedTextsMock).toHaveBeenCalledTimes(3)
   })
 
+  it('rejects a remote width change before a cached rebuild can publish', async () => {
+    const service = await mountService()
+    const config = { embeddingProvider: 'openai' as const, embeddingBaseUrl: 'http://x', embeddingModel: 'resize' }
+    const base = await service.createBase({ name: 'dimensions', config })
+    await service.addTextDocument({ baseId: base.id, title: 'one', content: 'first body' })
+    embedTextsMock.mockResolvedValueOnce([[1, 0]]).mockResolvedValueOnce([[1, 0]])
+    await expect(service.probeEmbeddingDimensions({ baseId: base.id })).rejects.toThrow(/dimension 2 does not match 4/)
+    await expect(service.restoreBase(base.id, 'invalid copy', config)).rejects.toThrow(/dimension 2 does not match 4/)
+    expect(service.listBases().some(b => b.name === 'invalid copy')).toBe(false)
+    expect((await service.restoreBase(base.id, 'correct copy', config)).name).toBe('correct copy')
+  })
+
   it('checks encoder width even for a new document with no overlapping chunks', async () => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'dimensions', config: {
