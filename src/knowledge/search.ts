@@ -1,4 +1,4 @@
-import { embeddingKey, EmbeddingChangedError, type EmbeddingRuntime } from './embedding-runtime.js'
+import { embeddingKey, EmbeddingChangedError, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { documentHeaders, documentHeadersByIds } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
@@ -80,7 +80,7 @@ export class KnowledgeSearch {
       if (!store.getBase(id)) continue
       const encoder = executionMode === 'lexical' ? config : this.getConfigFor(id)
       if (executionMode !== 'lexical' && encoder.embeddingProvider === 'local' && this.prepareEncoder) {
-        const selected = JSON.stringify([encoder.embeddingModel, encoder.localModelCacheDir, encoder.localEmbeddingDevice])
+        const selected = JSON.stringify([runtimeSettings(encoder), encoder.localModelCacheDir])
         if (!inspected.has(selected)) {
           inspected.add(selected)
           try { await this.prepareEncoder(encoder, execution.signal) } catch { throwIfAborted(execution.signal) }

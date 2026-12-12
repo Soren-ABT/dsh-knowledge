@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { hashEmbeddingText } from '../src/knowledge/chunkdb.js'
 import type { Config } from '../src/knowledge/config.js'
 import type { KnowledgeService as KnowledgeServiceType } from '../src/knowledge/index.js'
+import { KnowledgeSearch } from '../src/knowledge/search.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import type { Store } from '../src/knowledge/store.js'
 import type { EmbeddingProvider } from '../src/knowledge/types.js'
@@ -103,6 +104,22 @@ async function mountService(): Promise<KnowledgeServiceType> {
 }
 
 describe('embedding hash reuse (Cherry decision A4)', () => {
+  it('prepares both local routes after a cache restore in either base order', async () => {
+    const service = await mountService()
+    const a = await service.createBase({ name: 'accelerator' })
+    const b = await service.createBase({ name: 'CPU fallback' })
+    const store = (service as unknown as { store: Store }).store
+    for (const baseIds of [[a.id, b.id], [b.id, a.id]]) {
+      const prepared = new Set<string>()
+      const engine = new KnowledgeSearch(() => store, id => ({
+        ...service.getConfigFor(id), embeddingProvider: 'local', embeddingModel: 'test/embedding',
+        localEmbeddingDevice: 'auto', localEmbeddingLanes: id === b.id ? 'cpu:1' : 'gpu.1,cpu:1',
+      }), () => {}, undefined, undefined, async config => { prepared.add(config.localEmbeddingLanes!) })
+      await engine.search({ baseIds, query: 'cache restore', mode: 'vector' })
+      expect(prepared).toEqual(new Set(['cpu:1', 'gpu.1,cpu:1']))
+    }
+  })
+
   it('isolates equal-width remote encoders by endpoint for checkpoint reuse and multi-base queries', async () => {
     const service = await mountService()
     const create = (url: string) => service.createBase({ name: url, config: {
