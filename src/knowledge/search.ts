@@ -77,6 +77,11 @@ export class KnowledgeSearch {
     if (!query.length) return report(emptySearchResult(query, executionMode, 0))
     if (!scope.length) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
+    // Resolve once across variants and encoders, before any worker starts.
+    const observed = store.headerGeneration?.()
+    const documents = resolveSearchFilter(store, request)
+    const documentFilter = execution.omitted?.size ? { ...documents, excludeChunkIds: [...execution.omitted] } : documents
+    if (documentFilter?.docIds?.length === 0) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
     // Even two same-width encoders can represent unrelated vector spaces.
     // Resolve the effective provider per base, embed once per encoder/query
     // and fuse rankings only after scoring within the appropriate space.
@@ -84,6 +89,7 @@ export class KnowledgeSearch {
     const inspected = new Map<string, string | undefined>()
     for (const id of scope) {
       if (!store.getBase(id)) continue
+      if (executionMode !== 'lexical' && store.hasCandidates?.(id, documentFilter) === false) continue
       const encoder = executionMode === 'lexical' ? config : this.getConfigFor(id)
       let key: string | undefined
       if (executionMode !== 'lexical' && encoder.embeddingProvider === 'local') {
@@ -109,13 +115,12 @@ export class KnowledgeSearch {
       groups.set(key, group)
     }
     if (!groups.size) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
-    const observed = store.headerGeneration?.()
     const single = variants.length === 1 && groups.size === 1
     const groupTopK = single ? topK : Math.min(50, Math.max(topK * 2, 12))
     const tasks = [...groups].flatMap(([key, { ids, encoder }]) => variants.map(variant => () => this.searchSingle({
       ...request, query: variant, queries: undefined, mode: executionMode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
-    }, single && allowRerank, startedAt, config, encoder, key, execution.signal, execution.deadlineAt, execution.accepts, observed, execution.omitted)))
+    }, single && allowRerank, startedAt, config, encoder, key, documentFilter, execution.signal, execution.deadlineAt, execution.accepts, observed, execution.omitted)))
     if (single) return report(await tasks[0]!())
     const results: SearchResult[] = []
     // Bound query/endpoint fan-out even with a large heterogeneous catalog.
@@ -141,6 +146,7 @@ export class KnowledgeSearch {
     config: KnowledgeConfig,
     encoder: KnowledgeConfig,
     key: string | undefined,
+    documentFilter: RetrievalDocumentFilter | undefined,
     signal?: AbortSignal,
     deadlineAt?: number,
     accepts?: SearchExecutionOptions['accepts'],
@@ -164,17 +170,6 @@ export class KnowledgeSearch {
     }
 
     const threshold = request.threshold ?? config.similarityThreshold
-
-    // Both retrieval paths apply the same document selection before their
-    // candidate limits, so excluded rows cannot consume retrieval seats.
-    const documents = resolveSearchFilter(store, request)
-    const documentFilter = omitted?.size ? { ...documents, excludeChunkIds: [...omitted] } : documents
-    // A present-but-empty allow-list is an explicit "match nothing" result.
-    // Never pass it to a storage implementation that might interpret [] as
-    // unrestricted scope.
-    if (documentFilter?.docIds !== undefined && documentFilter.docIds.length === 0) {
-      return emptySearchResult(query, requestedMode, Date.now() - startedAt)
-    }
 
     const lane = store.retrievalLane
     if (lane !== undefined) {

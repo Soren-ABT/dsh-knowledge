@@ -1134,6 +1134,15 @@ export class ChunkDatabase implements RetrievalLane {
       AND json_extract(payload, '$.chunkCount') > 0`).all(baseId, baseId) as Array<{ id: string }>).map(row => row.id)
   }
 
+  hasCandidates(baseId: string, filter?: RetrievalDocumentFilter): boolean {
+    // Use the publication counters for document filters. Only individual
+    // passage exclusions require a lookup against the chunk table.
+    const where = docFilterSql(filter, 'doc_id')
+    const table = filter?.excludeChunkIds?.length ? 'chunk' : where ? 'passage_count_doc' : 'passage_count_base'
+    return !!this.db.prepare(`SELECT 1 FROM ${table} WHERE base_id = ?${where?.sql ?? ''} LIMIT 1`)
+      .get(baseId, ...(where?.params ?? []))
+  }
+
   documentProgress(baseId: string): { documents: number; chunks: number; chunkless: number } {
     return this.db.prepare(`SELECT count(*) AS documents,
         coalesce(sum(json_extract(payload, '$.chunkCount')), 0) AS chunks,

@@ -108,6 +108,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const service = await mountService()
     const a = await service.createBase({ name: 'accelerator' })
     const b = await service.createBase({ name: 'CPU fallback' })
+    for (const base of [a, b]) await service.addTextDocument({ baseId: base.id, title: base.name, content: 'cache restore' })
     const store = (service as unknown as { store: Store }).store
     for (const baseIds of [[a.id, b.id], [b.id, a.id]]) {
       const prepared = new Set<string>()
@@ -115,6 +116,8 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
         ...service.getConfigFor(id), embeddingProvider: 'local', embeddingModel: 'test/embedding',
         localEmbeddingDevice: 'auto', localEmbeddingLanes: id === b.id ? 'cpu:1' : 'gpu.1,cpu:1',
       }), () => {}, undefined, undefined, async config => { prepared.add(config.localEmbeddingLanes!) })
+      await engine.search({ baseIds, query: 'cache restore', mode: 'vector', filter: { docIds: [] } })
+      expect(prepared.size).toBe(0)
       await engine.search({ baseIds, query: 'cache restore', mode: 'vector' })
       expect(prepared).toEqual(new Set(['cpu:1', 'gpu.1,cpu:1']))
     }
@@ -230,8 +233,18 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const service = await mountService()
     const local = await service.createBase({ name: 'local', config: { embeddingProvider: 'local', embeddingModel: 'test/unavailable' } })
     const remote = await service.createBase({ name: 'remote', config: { embeddingProvider: 'openai', embeddingModel: 'active', embeddingBaseUrl: 'http://x' } })
-    for (const base of [local, remote]) await service.addTextDocument({ baseId: base.id, title: base.name, content: 'mountain ridge' })
+    const first = await service.addTextDocument({ baseId: local.id, title: local.name, content: 'mountain ridge' })
+    const second = await service.addTextDocument({ baseId: remote.id, title: remote.name, content: 'mountain ridge' })
     await rm(join(service.getConfig().localModelCacheDir!, 'test/unavailable/onnx/model_quantized.onnx'))
+    for (const filter of [{ docIds: [] }, { sourceTypes: [] }, { titleIncludes: 'absent' }, { excludeDocIds: [first.id] }]) {
+      const empty = await service.search({ query: 'mountain', baseId: local.id, mode: 'vector', filter })
+      expect(empty.retrieval?.vector.attempted).toBe(false)
+      expect(empty.retrieval?.vector.errorCode).toBeUndefined()
+    }
+    const filtered = await service.search({ query: 'mountain', baseIds: [local.id, remote.id], mode: 'hybrid',
+      threshold: 0, filter: { docIds: [second.id] } })
+    expect(filtered.hits.map(hit => hit.baseId)).toEqual([remote.id])
+    expect(filtered.retrieval?.vector.errorCode).toBeUndefined()
     const vector = await service.search({ query: 'mountain', baseId: local.id, mode: 'vector' })
     expect(vector.hits).toHaveLength(0)
     expect(vector.retrieval?.vector).toMatchObject({ attempted: true, succeeded: false, errorCode: 'embedding_unavailable' })

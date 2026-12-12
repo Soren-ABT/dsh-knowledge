@@ -28,7 +28,7 @@ import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { documentWriteFailure, isMetadataWriteFailure, MetadataWriteError, MetadataWriter } from './metadata-write.js'
 import { ChunkDatabase, validateRebuildTarget, hashEmbeddingText, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath, searchTextOf, validateDocumentGeneration } from './chunkdb.js'
-import type { RetrievalLane, StagedDocumentGeneration, UsageTimeseriesPoint } from './chunkdb.js'
+import type { RetrievalDocumentFilter, RetrievalLane, StagedDocumentGeneration, UsageTimeseriesPoint } from './chunkdb.js'
 import type {
   KnowledgeBase,
   KnowledgeChunk,
@@ -329,6 +329,7 @@ export interface Store {
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
+  hasCandidates?(baseId: string, filter?: RetrievalDocumentFilter): boolean
   getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined
   precedingChunkTexts(docId: string, index: number): Iterable<string>
   listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[]
@@ -1042,6 +1043,10 @@ class DomainStore implements Store {
     })
   }
 
+  hasCandidates(baseId: string, filter?: RetrievalDocumentFilter): boolean {
+    return this.chunkDb.hasCandidates(baseId, filter)
+  }
+
   listChunks(baseId: string): KnowledgeChunk[] {
     return this.chunkDb.listChunks(baseId)
   }
@@ -1631,6 +1636,17 @@ class MemoryStore implements Store {
 
   async recoverDocumentGenerations(): Promise<number> { return 0 }
   async discardStagedDocumentGeneration(docId: string): Promise<void> { this.staged.delete(docId) }
+
+  hasCandidates(baseId: string, filter?: RetrievalDocumentFilter): boolean {
+    const allowed = filter?.docIds && new Set(filter.docIds)
+    const excluded = new Set(filter?.excludeDocIds)
+    const omitted = new Set(filter?.excludeChunkIds)
+    for (const chunk of this.chunks.values()) {
+      if (chunk.baseId === baseId && (!allowed || allowed.has(chunk.docId))
+        && !excluded.has(chunk.docId) && !omitted.has(chunk.id)) return true
+    }
+    return false
+  }
 
   listChunks(baseId: string): KnowledgeChunk[] {
     return [...this.chunks.values()].filter(chunk => chunk.baseId === baseId)
