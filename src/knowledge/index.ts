@@ -7647,7 +7647,7 @@ export class KnowledgeService extends Service {
     // the page-sized chunk that also contains unrelated table rows.
     const quote = citationQuote(chunkText, exactQuote, quoteHint)
     const explicit = !!quote?.trim()
-    const wanted = explicit ? quote!.trim().slice(0, 2_000) : chunkText
+    const wanted = explicit ? quote!.trim() : chunkText
     const spans = chunk?.docId === documentId ? chunk.sourceSpans ?? [] : []
     const range = explicit && wanted && chunkText ? locateCitationText(chunkText, chunkText, () => [], wanted) : undefined
     const relevant = range ? spans.filter(span => span.chunkStart < range.end && span.chunkEnd > range.start) : []

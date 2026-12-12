@@ -1483,7 +1483,7 @@ async function route(
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
         const result = await service.getCitationText(documentId, {
           chunkId, before, after, revision: query.get('revision') ?? undefined,
-          quote: query.get('quote')?.slice(0, 2_000), quoteHint: query.get('quoteHint')?.slice(0, 1_000),
+          quote: exactCitationQuery(query), quoteHint: query.get('quoteHint')?.slice(0, 1_000),
         })
         return { ...result, title: safeSourceText(result.title) }
       }
@@ -1493,7 +1493,7 @@ async function route(
           throw new InvalidRequestError('invalid chunkId')
         }
         const page = strictIntQuery(query, 'page', 0, 100_000)
-        const quote = query.get('quote') ?? undefined
+        const quote = exactCitationQuery(query)
         return service.getCitationView(documentId, chunkId, page, quote, disconnect, strictIntQuery(query, 'hint', 0, 100_000), query.get('quoteHint')?.slice(0, 1_000))
       }
       if (segments[2] === 'page-image' && method === 'GET') {
@@ -1762,6 +1762,12 @@ function readIntQuery(query: URLSearchParams, key: string): number | undefined {
   if (raw === null || raw === '') return undefined
   const value = Number(raw)
   return Number.isFinite(value) ? Math.trunc(value) : undefined
+}
+
+function exactCitationQuery(query: URLSearchParams): string | undefined {
+  const quote = query.get('quote') ?? undefined
+  if (quote && quote.length > 2_000) throw new InvalidRequestError('An exact citation quote cannot exceed 2,000 UTF-16 units')
+  return quote
 }
 
 function strictIntQuery(query: URLSearchParams, key: string, min: number, max: number): number | undefined {

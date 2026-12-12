@@ -325,6 +325,26 @@ describe('citation view resilience', () => {
     }
   })
 
+  it('rejects overlong exact quotes instead of verifying only their prefixes', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const route = knowledgeRoute(knowledge)
+    if (route.kind !== 'prefix') throw new Error('expected a prefix route')
+    const server = createServer((req, res) => { void route.handler(req, res) })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('missing server address')
+    const prefix = 'a'.repeat(2000)
+    const chunk = knowledge.listChunks(docId)[0]!
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await store.putChunks([{ ...chunk, text: prefix + 'b' }])
+    for (const mode of ['citation-view', 'text-window']) {
+      const url = `http://127.0.0.1:${address.port}/knowledge/documents/${docId}/${mode}?chunkId=${chunk.id}&quote=${prefix}c`
+      expect((await fetch(url)).status).toBe(400)
+    }
+    expect((await knowledge.getCitationView(docId, chunk.id, 0, prefix + 'c')).boxes).toEqual([])
+  })
+
   it('maps OCR capacity pressure to HTTP 429 instead of a generic 500', async () => {
     const { knowledge, docId } = await serviceFixture()
     const chunk = knowledge.listChunks(docId)[0]

@@ -160,7 +160,7 @@ function TextDocument({ target, title, revision, reload }: {
     active.current = request
     const query = new URLSearchParams()
     if (target.chunkId) query.set('chunkId', target.chunkId)
-    if (target.quote) query.set('quote', target.quote.slice(0, 2_000))
+    if (target.quote) query.set('quote', target.quote)
     else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
     if (revision) query.set('revision', revision)
     void fetchJson<CitationTextWindow>(`${path}?${query}`, request.signal).then(part => {
