@@ -1078,6 +1078,27 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it.each(['rename', 'delete'])('finishes interrupted group %s after reopening the store', async mode => {
+    const dir = await tempDir()
+    const domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      await service.createBase({ name: 'one', group: 'old' })
+      await service.createBase({ name: 'two', group: 'old' })
+      const store = storeOf(service)
+      const patch = store.patchBase.bind(store)
+      vi.spyOn(store, 'patchBase').mockImplementationOnce(patch).mockRejectedValueOnce(new Error('interrupted'))
+      const move = mode === 'rename' ? service.renameGroup('old', 'new') : service.deleteGroup('old')
+      await expect(move).rejects.toThrow('interrupted')
+      for (const base of store.listBases()) if (base.group) expect(store.getGroups()).toContain(base.group)
+      await closeStore(service)
+      service = await mount(dir, domain)
+      const target = mode === 'rename' ? 'new' : undefined
+      expect(service.listGroups()).toEqual(target ? [target] : [])
+      expect(service.listBases().map(base => base.group)).toEqual([target, target])
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('keeps the path placeholder charge when extracted metadata fails to persist', async () => {
     const dir = await tempDir()
     const service = await mount(dir)

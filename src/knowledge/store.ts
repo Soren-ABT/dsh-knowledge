@@ -259,6 +259,9 @@ interface InterruptedImportRecovery {
   resume: string[]
 }
 
+/** Omitting the destination removes the label and clears membership. */
+interface GroupChange { from: string; to?: string }
+
 export interface Store {
   /** Recovery completed while opening the durable store, reused by the service. */
   readonly startupRecovery?: InterruptedImportRecovery
@@ -389,6 +392,8 @@ export interface Store {
 
   getGroups(): string[]
   setGroups(groups: string[]): Promise<void>
+  /** Start a move, or finish an interrupted move when called without arguments. */
+  reconcileGroupChange(change?: GroupChange): Promise<void>
 
   getEnabled(): boolean
   getEnabledBaseIds(): string[]
@@ -599,6 +604,7 @@ class DomainStore implements Store {
       if (this.bases.get(id)) this.chunkDb.forgetBaseRemoval(id)
       else await this.finishBaseRemoval(id)
     }
+    await this.reconcileGroupChange()
     await this.migrateLegacyDocuments()
   }
 
@@ -1292,6 +1298,24 @@ class DomainStore implements Store {
     await this.writeGlobal({ groups })
   }
 
+  async reconcileGroupChange(change?: GroupChange): Promise<void> {
+    const { groups, groupChange } = this.readGlobal()
+    const move = groupChange ?? change
+    if (!move || move.from === move.to) return
+    if (groupChange && change) throw new Error('Group change still pending')
+    // Keep both labels visible until every member has moved. The intent and
+    // catalog share a single write, so any prefix can be replayed on open.
+    const labels = new Set(groups)
+    if (move.to) labels.add(move.to)
+    if (!groupChange) await this.writeGlobal({ groups: [...labels], groupChange: move })
+    for (const base of this.listBases()) {
+      if (base.group === move.from) await this.patchBase(base.id, row =>
+        row.group === move.from ? { ...row, group: move.to, updatedAt: Date.now() } : undefined)
+    }
+    labels.delete(move.from)
+    await this.writeGlobal({ groups: [...labels], groupChange: undefined })
+  }
+
   getEnabled(): boolean {
     return this.readGlobal().enabled
   }
@@ -1327,6 +1351,7 @@ class DomainStore implements Store {
   private readGlobal(): {
     overrides: ConfigOverrides
     groups: string[]
+    groupChange?: GroupChange
     enabled: boolean
     enabledBaseIds: string[]
     defaultBaseId: string | undefined
@@ -1337,6 +1362,7 @@ class DomainStore implements Store {
     const global = this.domain.global.get() as {
       overrides?: ConfigOverrides
       groups?: string[]
+      groupChange?: GroupChange
       enabled?: boolean
       enabledBaseIds?: string[]
       defaultBaseId?: string
@@ -1347,6 +1373,7 @@ class DomainStore implements Store {
     return {
       overrides: global.overrides ?? {},
       groups: global.groups ?? [],
+      groupChange: global.groupChange,
       enabled: global.enabled ?? true,
       enabledBaseIds: global.enabledBaseIds ?? [],
       defaultBaseId: global.defaultBaseId,
@@ -1366,6 +1393,7 @@ class DomainStore implements Store {
   private writeGlobal(patch: {
     overrides?: ConfigOverrides
     groups?: string[]
+    groupChange?: GroupChange
     enabled?: boolean
     enabledBaseIds?: string[]
     defaultBaseId?: string
@@ -1842,6 +1870,15 @@ class MemoryStore implements Store {
 
   async setGroups(groups: string[]): Promise<void> {
     this.groups = [...groups]
+  }
+
+  async reconcileGroupChange(move?: GroupChange): Promise<void> {
+    if (!move || move.from === move.to) return
+    for (const [id, base] of this.bases) {
+      if (base.group === move.from) this.bases.set(id, { ...base, group: move.to, updatedAt: Date.now() })
+    }
+    this.groups = this.groups.filter(group => group !== move.from)
+    if (move.to) this.groups.push(move.to)
   }
 
   getEnabled(): boolean {

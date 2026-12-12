@@ -38,6 +38,11 @@ a document. A move can outlast a browser request. `maintenance-receipts.ts`
 keeps the response for a reconnecting caller. The source binding, scan result
 and cache configuration remain authoritative after a restart.
 
+Group changes acquire the processing transition first when they also edit
+the encoder. A group rename or removal records its intent before updating
+members. Both labels remain visible during a move. Opening the store or
+starting the next group write finishes any pending change.
+
 A background repair checks the current row again when its turn arrives. A
 manual repair may have finished while the job waited. The storage transaction
 publishes the document, its passages and the charge recorded on the row. If

@@ -3364,7 +3364,10 @@ export class KnowledgeService extends Service {
   // Group labels and library membership share one serialization order.
   private groupWrites: Promise<void> = Promise.resolve()
   private withGroupWrite<T>(run: () => Promise<T>): Promise<T> {
-    const work = this.groupWrites.then(run)
+    const work = this.groupWrites.then(async () => {
+      await this.requireStore().reconcileGroupChange()
+      return run()
+    })
     this.groupWrites = work.then(() => {}, () => {})
     return work
   }
@@ -3404,27 +3407,13 @@ export class KnowledgeService extends Service {
     const groups = new Set(store.getGroups())
     if (!groups.has(from)) throw new NotFoundError(`group "${from}" does not exist`)
     if (groups.has(trimmed) && from !== trimmed) throw new ConflictError(`group "${trimmed}" already exists`)
-    groups.delete(from)
-    groups.add(trimmed)
-    for (const base of store.listBases()) {
-      if (base.group === from) await store.patchBase(base.id, row => row.group === from ? { ...row, group: trimmed, updatedAt: Date.now() } : undefined)
-    }
-    await store.setGroups([...groups])
-    return [...groups].sort((a, b) => a.localeCompare(b))
+    await store.reconcileGroupChange({ from, to: trimmed })
+    return this.listGroups()
   }
 
   async deleteGroup(name: string): Promise<void> {
     if (!name.trim()) throw new InvalidRequestError('group name is required')
-    return this.withGroupWrite(() => this.deleteGroupLocked(name))
-  }
-
-  private async deleteGroupLocked(name: string): Promise<void> {
-    const store = this.requireStore()
-    const groups = store.getGroups().filter(group => group !== name)
-    for (const base of store.listBases()) {
-      if (base.group === name) await store.patchBase(base.id, row => row.group === name ? { ...row, group: undefined, updatedAt: Date.now() } : undefined)
-    }
-    await store.setGroups(groups)
+    return this.withGroupWrite(() => this.requireStore().reconcileGroupChange({ from: name }))
   }
 
   // ── documents ─────────────────────────────────────────────────────────────

@@ -382,6 +382,7 @@ export const knowledgeDomainSpec = defineDomain({
     schema: z.object({
       overrides: configOverridesSchema,
       groups: z.array(z.string()).optional(),
+      groupChange: z.object({ from: z.string().min(1), to: z.string().min(1).optional() }).optional(),
       enabled: z.boolean().optional(),
       enabledBaseIds: z.array(z.string()).optional(),
       /** Identity of the SQLite file paired with this domain in a verified profile. */
