@@ -1496,7 +1496,7 @@ describe('local-path import source tracking', () => {
     const dir = await tempDir()
     const source = join(dir, 'published')
     await mkdir(source)
-    await writeFile(join(source, 'note.md'), 'new publication with $E=mc^2$')
+    await writeFile(join(source, 'note.md'), 'old uploaded snapshot')
     await writeFile(join(source, 'added.md'), 'additional published evidence')
     const service = await mount(dir)
     try {
@@ -1507,6 +1507,9 @@ describe('local-path import source tracking', () => {
       await service.setBaseSourcePath(base.id, root.id, source)
       const synced = await service.reindexDocument(root.id)
       expect(synced.sync).toMatchObject({ updated: 1, created: 1, failed: 0 })
+      expect(service.getDocument(old.id).sourcePath).toBe(join(source, 'note.md'))
+      await writeFile(join(source, 'note.md'), 'new publication with $E=mc^2$')
+      expect((await service.reindexDocument(root.id)).sync).toMatchObject({ updated: 1, failed: 0 })
       expect(service.getDocument(old.id).rawText).toContain('$E=mc^2$')
       expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
       expect(service.listBases().find(item => item.id === base.id)?.sourceInfo?.[0].lastDirectorySync).toMatchObject({ status: 'synced' })
