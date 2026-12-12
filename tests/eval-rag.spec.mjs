@@ -63,6 +63,13 @@ it('executes CLI entry points through a linked package directory', async () => {
 
 it('keeps numeric punctuation, signs and passage boundaries when measuring recall', () => {
   expect(contextRecall('Keep X-Trace intact.', [{ text: 'Keep `X-Trace` intact.' }])).toBe(1)
+  expect(contextRecall('Output is 5.', [{ text: 'Output is 5, measured today.' }])).toBe(1)
+  expect(contextRecall('Output is 5.', [{ text: 'Output is 5,000.' }])).toBe(0)
+  for (const [expected, actual] of [
+    ['5 m', '5 mg'], ['5', '5e9'], ['5', '5 kg'], ['5 m', '5 m/s'], ['5 W', '5 W ± 2 W'],
+  ]) {
+    expect(contextRecall(`Output is ${expected}.`, [{ text: `Output is ${actual}.` }])).toBe(0)
+  }
   for (const other of ['125', '-1.25', '1,25', '1.250']) {
     expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: `Shipping costs ${other} dollars.` }])).toBe(0)
   }

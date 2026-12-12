@@ -34,7 +34,8 @@ pull request.
 - Context Recall: fraction of expected answer sentences present in retrieved
   chunk text or sibling context. Both evaluators match sentences inside a
   single passage. A single line break counts as a space and a blank line separates passages. Whitespace, Markdown code ticks and terminal sentence
-  punctuation can vary. Case, numeric signs and decimal separators must match.
+  punctuation can vary. Case, numeric signs and decimal separators must match. A reference sentence
+  must end at a sentence or clause boundary in the evidence.
   This measures literal coverage and can miss paraphrases.
 - Visible Evidence Recall: fraction present in the text that is actually made
   model-visible through the production `serializeContextWindow` and

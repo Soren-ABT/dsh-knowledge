@@ -288,7 +288,7 @@ one library. Both accept `--topK` from 1 to 50. It overrides the numeric
 `topK` in the file, which defaults to 5. Both measure retrieval. The second also checks each reference
 sentence against each passage and its neighboring text. A line wrap counts
 as a space. A blank line starts a separate passage. Case, signs and decimals
-matter. A paraphrase may receive no credit. Neither script evaluates a generated answer.
+matter. A reference must end at a sentence or clause boundary. A paraphrase may receive no credit. Neither script evaluates a generated answer.
 
 ## Observe, audit and recover
 

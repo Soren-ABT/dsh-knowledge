@@ -4,21 +4,30 @@ const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' })
 const normalized = text => text.normalize('NFC').replace(/`([^`]+)`/gu, '$1').replace(/\s+/gu, ' ').trim()
 const passages = text => text.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/u).map(normalized).filter(Boolean)
 
-function covers(passage, key) {
-  for (let at = passage.indexOf(key); at !== -1; at = passage.indexOf(key, at + 1)) {
-    // A shorter amount must not match part of a larger or signed one.
-    if (/^\p{N}/u.test(key) && /(?:[\p{N}.,]|[\p{Sc}\p{Pd}−+±≤≥<>]\s*)$/u.test(passage.slice(0, at))) continue
-    if (/\p{N}$/u.test(key) && /^\s*(?:\p{N}|[.,]\s*\p{N}|[%‰\p{Sc}])/u.test(passage.slice(at + key.length))) continue
+// Require the reference to end at a sentence or clause boundary. A prefix of a
+// measurement (5 m vs 5 mg, 5 vs 5e9) can otherwise count as a correct fact.
+function sentences(passage) {
+  return Array.from(segmenter.segment(passage), part =>
+    part.segment.trim().replace(/[.!?。！？]+$/u, '')).filter(Boolean)
+}
+
+function covers(sentence, key) {
+  for (let at = sentence.indexOf(key); at >= 0; at = sentence.indexOf(key, at + 1)) {
+    const after = sentence.slice(at + key.length).trimStart()
+    if (after && !/^(?:[;；:：、]|[,，](?!\s*\p{N}))/u.test(after)) continue
+    const before = sentence.slice(0, at)
+    if (/^\p{N}/u.test(key) && /(?:[\p{N}.,]|[\p{Sc}\p{Pd}−+±≤≥<>]\s*)$/u.test(before)) continue
+    if (/^[\p{Script=Latin}\p{N}]/u.test(key) && /[\p{Script=Latin}\p{N}]$/u.test(before)) continue
     return true
   }
   return false
 }
 
 function recall(groundTruth, evidence) {
-  const expected = passages(groundTruth).flatMap(line =>
-    Array.from(segmenter.segment(line), part => part.segment.trim().replace(/[.!?。！？]+$/u, '')))
+  const expected = passages(groundTruth).flatMap(sentences)
   if (!expected.length) return 0
-  const covered = expected.filter(key => key && evidence.some(passage => covers(passage, key)))
+  const available = evidence.flatMap(sentences)
+  const covered = expected.filter(key => available.some(sentence => covers(sentence, key)))
   return covered.length / expected.length
 }
 
