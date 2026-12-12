@@ -1519,9 +1519,9 @@ sign in.
 | Permission | Gates |
 |---|---|
 | `read` | Search, base/document lists, chunk/evidence/raw/citation reads, reader config. |
-| `settings` | Create/rename/delete bases, add/import documents, update base config, shared flag, SharePoint settings. |
+| `settings` | Manage bases, content, configuration, sharing, SharePoint connections, schedules, OvisOCR3 installation, managed MinerU and cache relocation. |
 | `sync` | Directory imports/rescans, SharePoint sync. |
-| `models` | Local model/OCR/processor management, model suggestions, embedding probe, Ollama management. |
+| `models` | Model discovery, downloads, suggestions, embedding probes, Ollama management and processor checks. |
 | `policy` | `GET /knowledge/auth/policy` (read-only policy snapshot). |
 
 The panel exposes administrative controls when the user has `settings`.
