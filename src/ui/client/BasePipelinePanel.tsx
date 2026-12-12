@@ -182,8 +182,10 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   const setProcessing = async (action: 'pause' | 'resume'): Promise<void> => {
     setPausing(true)
     setProcessingError(null)
+    const signal = AbortSignal.timeout(30_000)
     try {
       const response = await fetch(`/knowledge/processing/${action}`, {
+        signal,
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'x-dsh-knowledge-management': '1' },
@@ -202,7 +204,10 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
         paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined,
       })
     } catch (error) {
-      setProcessingError(error instanceof Error ? error.message : String(error))
+      setProcessingError(signal.aborted
+        ? 'No reply to the processing request. Check the current status before retrying.'
+        : error instanceof Error ? error.message : String(error))
+      global.retry()
     } finally {
       setPausing(false)
     }
@@ -210,9 +215,11 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
 
   const rebuildMissingChunks = async (): Promise<void> => {
     setRebuilding(true)
+    const signal = AbortSignal.timeout(30_000)
     try {
       setProcessingError(null)
       const response = await fetch(`/knowledge/bases/${encodeURIComponent(baseId)}/reindex`, {
+        signal,
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
@@ -225,7 +232,10 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       }
       onReindexChange?.()
     } catch (error) {
-      setProcessingError(error instanceof Error ? error.message : String(error))
+      setProcessingError(signal.aborted
+        ? 'No repair confirmation. Check base progress before retrying.'
+        : error instanceof Error ? error.message : String(error))
+      base.retry()
     } finally { setRebuilding(false) }
   }
 

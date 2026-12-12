@@ -66,6 +66,32 @@ describe('BasePipelinePanel polling', () => {
     } finally { window.unmountPipeline(); window.close() }
   })
 
+  it('reconciles a stuck pause response with the released status', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    const timeout = new window.AbortController()
+    window.AbortSignal.timeout = () => timeout.signal
+    let paused = false
+    window.fetch = async (url, init) => {
+      if (url.endsWith('/pause')) {
+        paused = true
+        return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('timeout'))))
+      }
+      return { ok: true, json: async () => ({ ok: true, value: { paused, phase: paused ? 'released' : 'running' } }) }
+    }
+    window.eval(fixture)
+    try {
+      window.renderPipeline(true, '')
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Pause all'))
+      doc.querySelector('button').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Working…'))
+      timeout.abort()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
+      expect(doc.querySelector('button').disabled).toBe(false)
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('keeps global controls usable while the selected base is blocked or fails', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page
