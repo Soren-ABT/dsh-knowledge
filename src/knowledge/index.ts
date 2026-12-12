@@ -8389,7 +8389,9 @@ export class KnowledgeService extends Service {
       if (!raw) {
         return {
           kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
-          reason: 'The original could not be opened in the PDF viewer. Use the extracted text or download the original file.',
+          ...(extensionOf(document.fileName ?? '') === 'pdf' || document.mimeType?.split(';')[0]?.trim().toLowerCase() === 'application/pdf'
+            ? { reason: 'The original could not be opened in the PDF viewer. Use the extracted text or download the original file.' }
+            : {}),
         }
       }
       this.assertCitationRevision(documentId, revision)

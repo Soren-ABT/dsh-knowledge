@@ -146,6 +146,18 @@ async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: s
 }
 
 describe('citation view resilience', () => {
+  it('displays extracted text without a PDF warning for an ordinary file', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const doc = await knowledge.addFileDocument({
+      baseId: knowledge.getDocument(docId).baseId, fileName: 'notes.md',
+      contentBase64: Buffer.from('Meeting notes').toString('base64'),
+    })
+    await knowledge.waitForIdle()
+    const view = await knowledge.getCitationView(doc.id)
+    expect(view.kind).toBe('unsupported')
+    expect(view.reason).toBeUndefined()
+  })
+
   it.each([100_001, 100_002])('only advertises addressable pages in a %i-page PDF', async pages => {
     const { knowledge, docId } = await serviceFixture()
     const prior = pdfState.pages
