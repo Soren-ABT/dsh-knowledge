@@ -412,7 +412,8 @@ Interrupted import resume (`import-resume.ts`):
 - Flat resume verifies the source digest, skips files already owned by
   `indexing`, and skips a file whose source hash belongs to a COMPLETE document.
   If the same-hash row is incomplete or carries an embedding/parse error, resume
-  reindexes it from the persisted raw source in place; a repair failure is
+  reindexes it from the saved bytes and verifies the published digest. Changes
+  to the other file on disk do not replace those bytes. A repair failure is
   recorded and the resume record is retained for the next boot. Tree resume
   re-enters `syncDirectorySource` under the base's directory lock and reuses the
   existing root; a file whose bytes match but whose row is incomplete is

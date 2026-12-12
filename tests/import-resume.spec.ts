@@ -1544,6 +1544,31 @@ describe('directory import resume', () => {
     } finally { remote.mockRestore() }
   })
 
+  it.each(['edited', 'missing'])('repairs a matching digest from the saved bytes when the other path is %s', async change => {
+    const body = 'the original article'
+    const other = await writeSourceFile(join(home, 'other'), 'a.md', body)
+    const source = join(home, 'incoming')
+    await writeSourceFile(source, 'b.md', body)
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'repair snapshot' })
+    await service.importFromPath(base.id, other)
+    await service.waitForIdle()
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store; queueResumePass(): Promise<void> }
+    const original = internal.store.getDocument(service.listDocuments(base.id)[0]!.id)!
+    await internal.store.putDocument({ ...original, embeddingError: 'interrupted' })
+    if (change === 'edited') await writeFile(other, 'different live content')
+    else await rm(other)
+    const jobId = randomUUID()
+    await records().remember({ jobId, kind: 'flat', baseId: base.id, path: await realpath(source) })
+    await internal.queueResumePass()
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ imported: 1, errors: [] })
+    expect(service.listDocuments(base.id)).toHaveLength(1)
+    expect(internal.store.getDocument(original.id)).toMatchObject({
+      rawText: body, sourceHash: original.sourceHash, sourcePath: original.sourcePath,
+    })
+  })
+
   it('stops a resumed flat job on quota failure repairing an untracked duplicate', async () => {
     const source = join(home, 'same-content')
     await writeSourceFile(source, 'a.md', 'duplicate content')

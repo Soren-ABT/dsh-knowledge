@@ -4521,13 +4521,16 @@ export class KnowledgeService extends Service {
                   }
                   // Same bytes, but the row is a crash/failure remnant: repair it
                   // from the persisted raw source instead of counting it skipped.
+                  const repairSourceHash = prefetched.sourceHash
                   prefetched.release()
                   prefetched = undefined
                   try {
                     if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
                     await this.processingGate.wait(job.baseId)
-                    const repaired = await this.continueReindex(existing.id, { mode: 'reparse', quota: job.quota })
-                    if (!this.hasCurrentIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
+                    const repaired = await this.continueReindex(existing.id, {
+                      mode: 'reparse', quota: job.quota, repairSourceHash,
+                    })
+                    if (repaired.sourceHash !== repairSourceHash || !this.hasCurrentIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
                     job.imported += 1
                     failedByIndex[index] = undefined
                   } catch (error) {
@@ -5730,11 +5733,15 @@ export class KnowledgeService extends Service {
     return this.reindexDocument(...args)
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean; scheduleCurrent?: () => boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; repairSourceHash?: string; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean; scheduleCurrent?: () => boolean } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const saved = store.getDocument(id)
     if (saved === undefined) throw new Error(`document not found: ${id}`)
+    if (options.repairSourceHash !== undefined && (saved.sourceHash !== options.repairSourceHash
+      || options.mode !== 'reparse' || options.replacementPath || this.pathHasOwnAccess(saved.baseId, saved.sourcePath))) {
+      throw new Error('The matching source changed before repair')
+    }
     let document: KnowledgeDocument = saved
     const actor = this.sourceActor.getStore()
     const account = this.interruptedAccount(document)
@@ -5852,10 +5859,13 @@ export class KnowledgeService extends Service {
         }
       } else {
         const path = options.replacementPath
-        const target = path === undefined ? document : { ...document, sourcePath: path, fileName: basename(path), mimeType: undefined }
+        // A digest match on another path proves only the saved bytes.
+        // Preserve its binding but never read that path to repair a duplicate.
+        const target = options.repairSourceHash !== undefined ? { ...document, sourcePath: undefined }
+          : path === undefined ? document : { ...document, sourcePath: path, fileName: basename(path), mimeType: undefined }
         // Explicit Reparse must read the named file (or uploaded bytes).
         // Only a general recovery/reindex may reuse previous evidence.
-        const strict = path !== undefined || options.strictSource === true
+        const strict = path !== undefined || options.strictSource === true || options.repairSourceHash !== undefined
           || (target.sourceType === 'file' && options.mode === 'reparse')
         if (recoverSubmission && admin) {
           this.ctx.logger.warn(`knowledge: explicit submission recovery ${JSON.stringify({ documentId: id, admin: admin.id, original: account })}`)
