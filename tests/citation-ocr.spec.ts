@@ -123,6 +123,8 @@ describe('citation OCR boxes', () => {
   })
 
   it.each([
+    ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
+    ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
     ['Value 10²', 'Value 102'], ['Value 10₂', 'Value 102'], ['Value 10²', 'Value 10₂'],
     ['Scale 12 × 3', 'Scale 12 ÷ 3'], ['Scale 12 * 3', 'Scale 12 3'], ['Scale 12 ^ 3', 'Scale 12 3'],

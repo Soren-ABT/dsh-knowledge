@@ -67,9 +67,10 @@ function splitsNumber(source: string, at: number): boolean {
   if (/\p{N}$/u.test(before) && /^['’ʼ٬٫/⁄∕]\s*\p{N}/u.test(after)) return true
   if (/^['’ʼ٬٫/⁄∕]$/u.test(before.slice(-1)) && /^\p{N}/u.test(after)
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
-  // Do not split either side of a scientific exponent (including its sign).
-  if (/\p{N}$/u.test(before) && /^[Ee]\s*[+−-]?\s*\p{N}/u.test(after)) return true
-  if (/\p{N}\s*[Ee]$/u.test(before) && /^[+−-]?\s*\p{N}/u.test(after)) return true
+  // Keep a scientific or caret exponent attached even across PDF runs.
+  if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)) return true
+  if (/(?:[Ee^]|\*\*)$/u.test(before) && /^(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)
+    && /\p{N}$/u.test(source.slice(0, left - (before.endsWith('**') ? 2 : 1)).trimEnd())) return true
   // The separator and the following digits can occupy separate boxes.
   if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)) {
     const prefix = source.slice(Math.max(0, left - 32), left - 1).normalize('NFKC')

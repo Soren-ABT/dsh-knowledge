@@ -49,6 +49,8 @@ describe('citation text offsets', () => {
   it.each([['Balance 500.01', 'Balance 500'], ['−500', '500'], ['- 500', '500'], ['500%', '500'],
     ['Balance 500 €', 'Balance 500'], ['Balance 500€', 'Balance 500'],
     ['Balance 1’500.00', '500.00'], ["1'500", '500'], ['1 ʼ 500', '1'], ['١٬٥٠٠٫٠١', '٥٠٠٫٠١'], ['١٬٥٠٠٫٠١', '١٬٥٠٠'],
+    ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
+    ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
     ['Fee 5 1/2%', 'Fee 5'], ['Fee 5 1/2%', '1/2%'], ['Fee 5 ½%', 'Fee 5'], ['Fee 5 ½%', '½%'],
     ['Fee 5½%', 'Fee 5'], ['Fee 5½%', 'Fee 51⁄2%'], ['Fee 5 1 / 2%', 'Fee 5'],
