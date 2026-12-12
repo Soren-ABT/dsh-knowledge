@@ -1,0 +1,242 @@
+import type { KnowledgeService } from '../knowledge/index.js'
+import { locateCitationText } from '../knowledge/citation-text.js'
+import { untilAbort } from '../knowledge/shared-work.js'
+import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
+import type { SearchHit } from '../knowledge/types.js'
+import { citationOf, clipAroundQuery } from './render.js'
+
+export interface ResearchFinding {
+  claim: string
+  source: string
+  baseId: string
+  documentId: string
+  chunkId: string
+  quote: string
+  citation: string
+}
+
+export interface ResearchReport {
+  status: 'complete' | 'partial' | 'unavailable'
+  answer?: string
+  plan: string[]
+  steps: string[]
+  findings: ResearchFinding[]
+  gaps: string[]
+}
+
+interface Source {
+  id: string
+  hit: SearchHit
+  current: () => boolean
+  excerpt: string
+}
+
+export interface ResearchTurn {
+  question: string
+  plan: string[]
+  history: string[]
+  evidence: Array<{ source: string; title: string; index: number; text: string }>
+  remaining: number
+  feedback?: string
+}
+
+export type Decide = (turn: ResearchTurn, signal: AbortSignal) => Promise<{ name: string; args: unknown } | undefined>
+
+function text(value: unknown, limit: number): string | undefined {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit) return undefined
+  return ensureWellFormed(value.trim())
+}
+
+function strings(value: unknown, max: number): string[] | undefined {
+  if (!Array.isArray(value) || value.length > max) return undefined
+  const entries = value.map(v => text(v, 320))
+  return entries.every(v => v !== undefined) ? entries : undefined
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
+  if (!object(value)) return undefined
+  const claim = text(value.claim, 600)
+  const quote = text(value.quote, 600)
+  const source = sources.get(text(value.source, 12) ?? '')
+  if (!claim || !quote || !source || !source.excerpt.includes(quote)) return undefined
+  const { hit } = source
+  const range = locateCitationText(hit.text, hit.text, () => [], quote)
+  if (!range || hit.text.slice(range.start, range.end) !== quote) return undefined
+  const citation = service.citationFor(hit)
+  return { claim, source: source.id, baseId: hit.baseId, documentId: hit.docId, chunkId: hit.chunkId,
+    quote, citation: citationOf({ ...hit, text: quote }, citation) }
+}
+
+/** Native adaptation of the RAGFlow DeepResearcher retrieval cycle (see docs/architecture.md).
+ * Model decisions combine the sufficiency check and the next set of subqueries.
+ * One bounded investigation. No profile-global scratchpad or durable copy of retrieved text.
+ * The model chooses queries and reads. Only the service supplies IDs and source links. */
+export async function runResearch(service: KnowledgeService, input: {
+  question: string; baseIds?: string[]; maxSteps?: number; agentId?: string; signal: AbortSignal
+}, decide?: Decide): Promise<ResearchReport> {
+  const question = text(input.question, 2000)
+  if (!question) throw new Error('Research requires a question of 1 to 2,000 characters.')
+  const limit = input.maxSteps ?? 8
+  if (!Number.isInteger(limit) || limit < 3 || limit > 12) throw new Error('maxSteps must be an integer from 3 to 12.')
+  const lifetime = AbortSignal.any([input.signal, service.serviceSignal])
+  lifetime.throwIfAborted()
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180_000)])
+  const scope = () => service.resolveInvocationScope(input.baseIds).enabled.map(b => b.id)
+    .filter(id => service.baseVisibleToService(id)).sort()
+  const bases = scope()
+  const steps: string[] = []
+  const plan: string[] = []
+  const sources = new Map<string, Source>()
+  const seen = new Set<string>()
+  const stopped = (reason: string): ResearchReport => ({
+    status: sources.size ? 'partial' : 'unavailable', plan, steps, findings: [], gaps: [reason],
+  })
+  if (!bases.length) return stopped('No selected knowledge base is available to this chat.')
+  if (!decide) return stopped('No chat model is available. Continue with the standard knowledge tools.')
+  const check = () => {
+    lifetime.throwIfAborted()
+    const omitted = service.omittedFor(input.agentId)
+    if (!service.isEnabled() || JSON.stringify(scope()) !== JSON.stringify(bases) ||
+      [...sources.values()].some(s => !s.current() || omitted.has(s.hit.chunkId) || !service.documentVisibleToService(s.hit.docId))) {
+      throw new Error('Research stopped because the selected sources or their access changed. Start a new search.')
+    }
+  }
+  const add = (hit: SearchHit, current: () => boolean, focus: string, expand: boolean) => {
+    if (!bases.includes(hit.baseId) || !current() || !service.documentVisibleToService(hit.docId) ||
+      service.omittedFor(input.agentId).has(hit.chunkId)) return
+    const existing = [...sources.values()].find(s => s.hit.chunkId === hit.chunkId)
+    if (existing && !expand) return
+    const id = existing?.id ?? 'S' + (sources.size + 1)
+    const excerpt = clipAroundQuery(hit.text, focus, expand ? 650 : 160)
+    sources.set(id, { id, hit, current, excerpt })
+    return id
+  }
+
+  let feedback: string | undefined
+  let retrievalGap = false
+  let invalidDecisions = 0
+  for (let step = 0; step < limit; step++) {
+    check()
+    const turn: ResearchTurn = {
+      question, plan, history: steps, remaining: limit - step, feedback,
+      evidence: [...sources.values()].map(({ id, hit, excerpt }) => ({
+        source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index, text: excerpt,
+      })),
+    }
+    let action
+    try {
+      signal.throwIfAborted()
+      action = await untilAbort(decide(turn, signal), signal)
+    } catch {
+      check()
+      return stopped(signal.aborted ? 'Research time limit reached.' : 'The selected model could not complete the research step.')
+    }
+    check()
+    feedback = !plan.length
+      ? 'Call search_library with two top-level keys, query (a string) and plan (an array of strings).'
+      : 'Choose one valid action. Finish with exact, unique quotes from the supplied excerpts.'
+    if (++invalidDecisions > 2 && (!action || !object(action.args))) {
+      return stopped('The chat model did not return a valid tool call. Try a model with tool support or use fixed multi-round search.')
+    }
+    if (!action || !object(action.args)) continue
+    const { name, args } = action
+    if (name === 'finish_research' && plan.length) {
+      const gaps = strings(args.gaps, 6)
+      if (!gaps || !Array.isArray(args.findings) || args.findings.length > 8 || (!args.findings.length && !gaps.length)) continue
+      const findings = args.findings.map(row => finding(row, sources, service)).filter(row => row !== undefined)
+      if (findings.length !== args.findings.length) {
+        feedback = 'A quote was absent, ambiguous or cut a quantity. Copy a longer unique excerpt exactly or report a gap.'
+        if (step < limit - 1 || !findings.length) continue
+        gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
+      }
+      if (retrievalGap) gaps.push('A search or ranking method was unavailable. Results may be incomplete.')
+      const answer = text(args.answer, 1200)
+      const refs = Array.from(answer?.matchAll(/\[(S[0-9]+)\]/g) ?? [], match => match[1])
+      const supported = refs.length > 0 && refs.every(ref => findings.some(row => row.source === ref))
+      if (answer && !gaps.length && !supported) {
+        feedback = 'Cite your answer using [S1] style references to sources in your verified findings.'
+        if (step < limit - 1) continue
+        gaps.push('The summary did not reference the verified findings.')
+      }
+      steps.push('Finished evidence review')
+      return { status: gaps.length ? 'partial' : 'complete', plan, steps, findings, gaps,
+        ...(answer && supported && !gaps.length ? { answer } : {}) }
+    }
+    if (step === limit - 1) break
+    if (name === 'search_library') {
+      const query = text(args.query, 500)
+      const extra = args.followUps === undefined ? [] : strings(args.followUps, 2)
+      if (!query || !extra || (!plan.length && extra.length)) {
+        if (!plan.length && invalidDecisions >= 3) return stopped('The chat model could not create a search plan. Try fixed multi-round search.')
+        continue
+      }
+      const queries = [...new Set([query, ...extra])].filter(q => !seen.has(q)).slice(0, 12 - seen.size)
+      if (!queries.length) { feedback = 'Choose a new query, read a source or finish. At most 12 searches are allowed.'; continue }
+      if (!plan.length) {
+        const questions = strings(args.plan, 5)
+        if (!questions?.length) continue
+        plan.push(...questions)
+      }
+      invalidDecisions = 0
+      const searches = await Promise.allSettled(queries.map(async query => {
+        seen.add(query)
+        const guards = new Map<string, () => boolean>()
+        const result = await untilAbort(service.search({ query, baseIds: bases, topK: 4 }, {
+          signal, omitted: service.omittedFor(input.agentId),
+          accepts: id => {
+            if (!guards.has(id)) guards.set(id, service.documentReadGuard(id))
+            return guards.get(id)!()
+          },
+        }), signal)
+        return { result, guards }
+      }))
+      check()
+      if (signal.aborted) return stopped('Research time limit reached.')
+      // Collect in request order so completion timing never changes a source handle.
+      for (const [index, search] of searches.entries()) {
+        const query = queries[index]!
+        if (search.status === 'rejected') {
+          retrievalGap = true
+          steps.push(`Search “${query}” — unavailable`)
+          continue
+        }
+        const { result, guards } = search.value
+        const ids = result.hits.flatMap(hit => {
+          const guard = guards.get(hit.docId)
+          const id = guard && add(hit, guard, query, false)
+          return id ? [id] : []
+        })
+        const diagnostics = result.retrieval
+        const failed = diagnostics && !diagnostics.lexical.succeeded && !diagnostics.vector.succeeded
+        const warnings: string[] = []
+        for (const lane of ['lexical', 'vector'] as const) {
+          const status = diagnostics?.[lane]
+          if (status?.errorCode || (status?.attempted && !status.succeeded)) warnings.push(lane + ' failed')
+        }
+        const rerank = result.rerank?.status
+        if (rerank === 'skipped' || rerank === 'degraded') warnings.push('rerank ' + rerank)
+        if (failed || warnings.length) retrievalGap = true
+        const summary = failed ? 'unavailable' : ids.join(', ') || 'no new evidence'
+        steps.push(`Search “${query}” — ${[summary, ...warnings].join(', ')}`)
+      }
+      feedback = undefined
+    } else if (name === 'read_source') {
+      const source = sources.get(text(args.source, 12) ?? '')
+      const offset = args.offset ?? 0
+      if (!source || typeof offset !== 'number' || !Number.isInteger(offset) || Math.abs(offset) > 2) continue
+      const index = source.hit.index + offset
+      const chunk = index >= 0 ? service.listChunks(source.hit.docId, 1, index, undefined, false)[0] : undefined
+      const id = chunk && chunk.index === index && add({ ...chunk, chunkId: chunk.id,
+        documentTitle: source.hit.documentTitle, score: 0 }, source.current, text(args.focus, 200) ?? question, true)
+      invalidDecisions = 0
+      steps.push(`Read ${source.id} at offset ${offset} — ${id || 'unavailable'}`)
+      feedback = undefined
+    }
+  }
+  check()
+  return stopped('The step limit was reached before a verified answer was returned.')
+}

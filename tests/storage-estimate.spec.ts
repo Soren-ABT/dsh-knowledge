@@ -7,11 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { Context } from '@deepseek-ai/cordis'
 import type { Store } from '../src/knowledge/store.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
-import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { Config } from '../src/knowledge/config.js'
 import {
   CHUNK_STORAGE_BYTES,
@@ -21,7 +19,7 @@ import {
   estimatePathImportBytes,
   storedDocumentBytes,
 } from '../src/knowledge/storage-estimate.js'
-import { FakeTable } from './helpers/memory-kv-table.js'
+import { fakeDomain } from './helpers/memory-kv-table.js'
 import { makeCompressedDocx, makeCompressedPdf } from './helpers/compressed-docs.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
@@ -48,17 +46,6 @@ function makePdf(text: string): Buffer {
   for (const offset of offsets) xref += `${String(offset).padStart(10, '0')} 00000 n \n`
   chunks.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`))
   return Buffer.concat(chunks)
-}
-
-function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
-  const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
-  let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
-  return {
-    name: 'knowledge',
-    global: { get: () => globalValue, set: async (value: unknown) => { globalValue = value } },
-    table: (name: string) => tables[name as keyof typeof tables] as unknown,
-    close: async () => {},
-  } as unknown as Domain<typeof knowledgeDomainSpec>
 }
 
 const TEST_CONFIG: Config = {

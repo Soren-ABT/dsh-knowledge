@@ -8,7 +8,7 @@
 |---|---|
 | `every` (default) | search automatically on each user message (throttled by topic/interval) |
 | `first` | only until the first successful evidence injection for that agent |
-| `manual` | never automatic — the model must call `knowledge_search` |
+| `manual` | never automatic — the model must explicitly call a retrieval tool |
 
 Configure per profile/base in the RAG settings panel or `cordis.patch.yml`
 (`autoRetrieveMode: every|first|manual`). `autoRetrieve: false` still disables
@@ -44,7 +44,7 @@ After that window or on a new topic, the usual score-based limits apply.
 
 After a search the model may call `knowledge_omit_results` with the `chunkIds`
 it judged irrelevant (or `confirmNone: true` to keep everything). Omitted
-chunks are excluded from future `knowledge_search` results and auto-retrieval
+chunks are excluded from future `knowledge_search` and `knowledge_research` results and auto-retrieval
 for that agent. Omitting passages requires an active agent ID. Closing the
 agent clears its exclusions, even if a later conversation reuses the ID.
 

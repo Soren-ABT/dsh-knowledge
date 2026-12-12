@@ -90,12 +90,12 @@ dsh plugin --profile <profile> add dsh-knowledge@0.9.21
 省略库参数时使用面板启用的范围。显式传入 `baseIds: []` 会返回空结果。永久删除由 DSH 请求确认。
 
 <details>
-<summary>按用途查看 16 个模型工具</summary>
+<summary>按用途查看 17 个模型工具</summary>
 
 | 用途 | 工具 |
 | --- | --- |
 | 浏览知识库、文档和统计 | `knowledge_list_bases`、`knowledge_list_documents`、`knowledge_stats` |
-| 检索、续读和核对证据 | `knowledge_search`、`knowledge_get_document`、`knowledge_read_document`、`knowledge_read_evidence` |
+| 检索、续读和核对证据 | `knowledge_search`、`knowledge_research`、`knowledge_get_document`、`knowledge_read_document`、`knowledge_read_evidence` |
 | 添加资料和刷新 URL | `knowledge_add_document`、`knowledge_import_url`、`knowledge_refresh_url` |
 | 重建文档或知识库索引 | `knowledge_reindex_document`、`knowledge_reindex_base` |
 | 创建知识库或删除资料 | `knowledge_create_base`、`knowledge_delete_document`、`knowledge_delete_base` |

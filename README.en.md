@@ -92,12 +92,12 @@ Press Esc to dismiss the current menu or dialog. Press Esc in the main Knowledge
 Omitting the base arguments searches the enabled scope. Passing `baseIds: []` returns no hits. DSH asks for confirmation before permanent deletion.
 
 <details>
-<summary>Browse all 16 model tools by task</summary>
+<summary>Browse all 17 model tools by task</summary>
 
 | Task | Tools |
 | --- | --- |
 | Browse bases, documents, and statistics | `knowledge_list_bases`, `knowledge_list_documents`, `knowledge_stats` |
-| Search, read on, and inspect evidence | `knowledge_search`, `knowledge_get_document`, `knowledge_read_document`, `knowledge_read_evidence` |
+| Search, read on, and inspect evidence | `knowledge_search`, `knowledge_research`, `knowledge_get_document`, `knowledge_read_document`, `knowledge_read_evidence` |
 | Add sources and refresh URLs | `knowledge_add_document`, `knowledge_import_url`, `knowledge_refresh_url` |
 | Rebuild a document or base index | `knowledge_reindex_document`, `knowledge_reindex_base` |
 | Create a base or delete material | `knowledge_create_base`, `knowledge_delete_document`, `knowledge_delete_base` |

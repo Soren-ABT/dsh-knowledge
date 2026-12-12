@@ -19,6 +19,8 @@
 
 ### Reading and search
 
+- Ask for deep research in chat to use `knowledge_research`. The selected model can search for missing facts, read neighboring passages and combine verified quotations across documents. The existing `knowledge_search` modes remain available. See the [search guide](docs/search-guide.md#asking-for-a-deeper-search).
+
 - Show **Enabled** in the pipeline header when processing is allowed and the panel has no work to display. **Running** indicates observed activity.
 
 - Reject explicitly partial extraction in corpus and index checks, even when stored vectors are complete.

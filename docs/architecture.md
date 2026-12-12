@@ -12,6 +12,31 @@ This is the engineering map for the [search guide](search-guide.md) and [IT runb
 | Retrieve | `src/knowledge/search.ts`, `src/knowledge/search-rerank.ts` | Apply the caller’s scope and permissions, retrieve candidates and optionally rerank. A search that overlaps vector publication can redo its scoring against one SQLite snapshot. |
 | Show evidence | `src/knowledge/citation-text.ts`, `src/knowledge/index.ts`, `src/ui/client/source-viewer.tsx` | Resolve the cited document, chunk and revision. A continuous scroll view loads nearby text or page images. Bounded worker threads open and render PDFs away from the HTTP event loop. Highlights use verified offsets or page-local geometry. |
 
+## Model-directed research
+
+`src/tool-knowledge/research.ts` implements the knowledge retrieval cycle of
+[RAGFlow DeepResearcher](https://github.com/infiniflow/ragflow/blob/d4fa39b91ce8414016186c85d8ccca5159c809d7/internal/service/deep_researcher.go)
+inside Harness. The workflow retrieves evidence, checks whether it is
+sufficient, branches into searches for missing facts and merges passages
+by ID. Each model decision combines the assessment and the next action.
+A bounded loop replaces recursive model calls. Up to three searches can
+run together. Results enter the shared evidence list in request order.
+Handles such as `S1` last only for this investigation.
+
+`research-tool.ts` connects that loop to the selected chat model. It offers
+only search, passage reading and synthesis. The host assistant retains its
+usual authorized tools for separate follow-up, including outside research
+when requested. There is no RAGFlow server dependency, imported canvas or
+automatic web search inside the library workflow.
+
+Before another step or a final answer, the plugin rechecks the base scope,
+document publication, access and omitted chunks. It builds links from the
+stored documents and requires a unique literal quotation in the cited chunk.
+A summary may cite only handles with verified findings. This checks the
+source text. Users still need to verify the reasoning. Cancellation and
+shutdown stop the workflow. A deadline or invalid model output can leave
+a partial report. A fresh call begins with an empty evidence list.
+
 ## Scheduling, durability and trust
 
 There are separate limits on source bytes, active parsers, documents in progress, and the batches sent to each inference worker. Raising one limit can waste memory without keeping the fastest worker any busier. Use the recorded [hardware measurements](performance.md) when choosing a profile. Inference cores allocated to CPU workers are distinct from the host threads required for tokenization, SQLite, driver submission and OCR.

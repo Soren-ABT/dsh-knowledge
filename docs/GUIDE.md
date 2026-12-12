@@ -54,7 +54,7 @@ available in three ways:
 1. **A browser management panel** (sidebar **Knowledge**): bases, groups,
    imports, document/chunk preview, recall tests, per-base retrieval settings,
    local model management, and a citation source reader.
-2. **Model-facing tools**: 16 `knowledge_*` tools for searching, reading,
+2. **Model-facing tools**: 17 `knowledge_*` tools for searching, reading,
    listing, importing, reindexing, and deleting, plus an optional
    `knowledge_omit_results` pruning tool.
 3. **Automatic retrieval**: before an agent step, the plugin can search the
@@ -708,10 +708,11 @@ Before any tool runs, the plugin checks:
 A tool call has no browser session and no Kerberos ticket. This is the root of
 the AD tool limitations described in §8.6 and the review.
 
-### 5.2 Tool catalogue (16 tools)
+### 5.2 Tool catalogue (17 tools)
 
 | Tool | Category | Purpose |
 |---|---|---|
+| `knowledge_research` | Research | [Plan and investigate a multi-source question](search-guide.md#asking-for-a-deeper-search) with the selected chat model. |
 | `knowledge_search` | Search | Hybrid/lexical search over enabled bases with citations. |
 | `knowledge_list_bases` | Browse | List enabled/visible bases, or outline one base's tree. |
 | `knowledge_list_documents` | Browse | List documents in one base. |
@@ -729,7 +730,7 @@ the AD tool limitations described in §8.6 and the review.
 | `knowledge_delete_base` | Destructive | Delete a base and all its content. |
 | `knowledge_omit_results` | Feedback | Mark retrieved chunks irrelevant for future retrieval for this agent. |
 
-Both READMEs list all 16 tools, including `knowledge_omit_results`.
+Both READMEs list all 17 tools, including `knowledge_omit_results`.
 Use `knowledge_list_bases` to check which bases are enabled and visible
 at the time of the request.
 
@@ -910,7 +911,7 @@ the library. Authorized users make those changes in the signed-in panel.
 - `confirmNone: true`: keep everything, omitting nothing; costs the same extra
   round trip.
 - Omission is per agent id (`exec.agent?.id`), in memory, and lost on restart.
-  It filters future `knowledge_search` and auto-retrieval results; it **cannot**
+  It filters future `knowledge_search`, `knowledge_research` and auto-retrieval results; it **cannot**
   remove text already rendered in the conversation. The description says this
   explicitly.
 - It does not validate that the chunk ids came from a prior search; the model
@@ -926,7 +927,7 @@ the library. Authorized users make those changes in the signed-in panel.
 |---|---|
 | `every` (default) | Checks each message. For five minutes after evidence is added, each follow-up on the same topic can add one new passage. A new topic uses the usual limits immediately. |
 | `first` | Keeps trying until evidence is added to the agent session. An empty search leaves the next message eligible. After the first success, use `knowledge_search` for more evidence. This state resets when the agent or service is disposed. |
-| `manual` | The model must call `knowledge_search`. The optional usage prompt reflects a change of mode the next time it is assembled. |
+| `manual` | The model must explicitly call a retrieval tool. The optional usage prompt reflects a change of mode the next time it is assembled. |
 
 See [Retrieval controls](retrieval-controls.md) for settings and examples.
 

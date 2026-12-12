@@ -64,21 +64,43 @@ If a citation says **Saved passages**, you are seeing text recovered from an old
 
 ## Asking for a deeper search
 
-Ask the assistant for a deep search when you want a comparison across sources.
-The assistant can call `knowledge_search` with `depth` set to `deep`.
-The plugin starts with up to four phrasings in total, including the original.
-It then searches within up to two promising documents and checks access again.
-A passage that ranks well in several searches rises in the combined results.
-A deep search returns up to 20 passages by default, with at most four per
-document. It can still miss details. The chat model writes the answer from the evidence it sees.
+For a quick lookup, ask your question normally. For a question with several
+dependencies, try this in a chat with a model that supports tools.
 
-If a search method fails, the tool names the affected method. “Search
-unavailable” means no method completed. “No matches” means at least one
-ran. For a deep search with a reranker, `research.reranks` reports which
-rounds used it and which skipped it or fell back to retrieval order.
-The final list combines ranks across rounds.
+> Do deep research using only the project library. When can we open the new
+> site? Check the handover date, the waiting period and any exceptions.
+> Cite each document, show the date calculation and flag any missing facts.
 
-Each deep search follows a fixed sequence. It does not decide which claims
-still need proof or investigate until every question has an answer. For a
-comparison, ask the assistant to cite each side, flag gaps, and run a separate
-search for any missing evidence. Try a specific name or quoted phrase.
+The assistant can call `knowledge_research`. The selected chat model makes
+a short checklist, searches the selected bases and reads the results. It can
+follow a reference into a different document, run several searches for missing
+facts together or read the passages next to a match. It can stop early when it
+has enough evidence. Ask for the checklist and search terms if you want to
+see which leads it followed.
+
+Look for a quote for each step in the answer. The plugin checks that each
+returned quote occurs in its cited passage. You still need to check whether
+the interpretation and calculation follow from those words. In particular,
+a planned date can change and a period in business days can exclude holidays.
+A partial result can mean a missing fact, a failed search or a time limit.
+Ask about the missing fact separately or add the document that would settle it.
+
+Research takes extra model calls. It allows eight steps by default, including
+the conclusion, and stops after three minutes. The research tool reads the
+library. The chat assistant can use other available tools if your request
+allows that. Say “library only” when you want to exclude outside information.
+**Recall Test** shows matching passages and scores. Use chat for a written answer.
+
+### Fixed multi-round search
+
+When you want broader retrieval without extra planning calls, ask for a
+fixed multi-round search. The assistant can call `knowledge_search` with
+`depth` set to `deep`. It starts with up to four phrasings in total, including
+the original, then searches within up to two promising documents. A passage
+that ranks well in several rounds rises in the combined results. The default
+is up to 20 passages, at most four per document. The chat model writes the answer.
+
+If a method fails, the tool names the affected method. “Search unavailable”
+means no method completed. “No matches” means at least one ran. With a
+reranker, `research.reranks` reports which rounds used it and which skipped
+it or fell back to retrieval order. The final list combines ranks across rounds.

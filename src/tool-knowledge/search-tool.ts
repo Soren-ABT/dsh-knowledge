@@ -21,9 +21,9 @@ export function registerSearchTool(ctx: Context): void {
       + '资料/知识/文档 (look up, review, or search "my materials") are direct commands to search. '
       + 'If nothing relevant comes back, say so instead of guessing; for a hard query try 2–3 phrasings '
       + 'via extraQueries. ' + CITATION_GUIDANCE + ' '
-      + 'DEPTH: run a light search first for any factual question. When the question is broad, comparative, or asks for a report, '
+      + 'DEPTH: use light search for ordinary factual questions. When the question is broad, comparative, or asks for a report, '
       + 'ask the user whether they want a deep research pass (slower, multi-round, more sources) before doing it. '
-      + 'If the user asked for deep research upfront, set depth to "deep" on the first call instead of asking again.',
+      + 'For explicit deep research call knowledge_research directly. Use depth "deep" for a fixed multi-round search or as a fallback.',
     parameters: {
       depth: { type: 'string', enum: ['light', 'deep'], description: 'Use "deep" for a multi-round research pass across more sources; "light" for the normal single-pass search.' },
       query: { type: 'string', description: 'Primary search text for all requested retrieval modes. Supply query or userMessage.' },

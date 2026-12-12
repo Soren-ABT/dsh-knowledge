@@ -1710,10 +1710,14 @@ A live lexical query in this environment returned `result.ok: true`, a top hit, 
 
 ### 9.4 Tool naming and access
 
-The plugin registers 16 model-facing tools:
+The plugin registers 17 model-facing tools. To investigate a question across
+documents, ask for **deep research** in Harness chat. Choose a tool-capable
+chat model first. The embedding model ranks passages. The chat model decides
+what to look up next and writes the response. See the [worked prompt and limitations](search-guide.md#asking-for-a-deeper-search).
 
 | Tool | Purpose |
 | --- | --- |
+| `knowledge_research` | Plan, follow leads, check quotations and return findings and gaps |
 | `knowledge_search` | Search enabled bases with query variants and filters |
 | `knowledge_list_bases` | List visible bases and ids |
 | `knowledge_list_documents` | List documents in a base |

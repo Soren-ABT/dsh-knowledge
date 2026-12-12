@@ -65,7 +65,7 @@ The package declares three bundle rows in `cordis.patch.yml`:
 | Row id | Module | Required services | Role |
 |---|---|---|---|
 | `knowledge` | `dsh-knowledge/knowledge` | `webServer` | Host service `ctx.knowledge`; opens storage, registers `/knowledge`, owns jobs and workers. |
-| `tool-knowledge` | `dsh-knowledge/tool-knowledge` | `knowledge`, `tools`, `systemPrompt` | Registers the 16 model-facing tools, the `knowledge:usage` prompt section, the tool guard, and auto-retrieval. |
+| `tool-knowledge` | `dsh-knowledge/tool-knowledge` | `knowledge`, `tools`, `systemPrompt` | Registers the 17 model-facing tools, the `knowledge:usage` prompt section, the tool guard, and auto-retrieval. |
 | `ui-knowledge` | `dsh-knowledge` | `slots`, `locale` | Browser half: sidebar action, overlay panel, Local Models settings section, source viewer tab, working-collapse observer. The source viewer lazily injects the `sidebarRight` and `sidebarRightTabs` services. |
 
 `dsh.plugin.json` names `dsh-knowledge/knowledge` as the entry and declares the
@@ -1892,7 +1892,7 @@ Tool calls reach the service as the trusted service principal. In AD mode:
 
 - Mutating `knowledge_*` tools are blocked before execution by
   `knowledgeToolWriteBlocked`. Only the read-only set is exposed:
-  `knowledge_search`, `knowledge_list_bases`, `knowledge_list_documents`,
+  `knowledge_search`, `knowledge_research`, `knowledge_list_bases`, `knowledge_list_documents`,
   `knowledge_get_document`, `knowledge_read_document`,
   `knowledge_read_evidence`, `knowledge_stats`, `knowledge_omit_results`.
 - `baseVisibleToService` returns false for a non-shared Graph base and for an
@@ -2191,7 +2191,7 @@ This is distinct from a known route whose entity is missing (`not_found`).
 
 ### 8.1 Registration, guard, and prompt
 
-`tool-knowledge` registers 16 tools. A `tools.guard` hook denies every
+`tool-knowledge` registers 17 tools. A `tools.guard` hook denies every
 `knowledge_*` call when knowledge invocation is disabled, and denies mutating
 tools in AD mode. A `tools/pre-execute` hook asks for user approval before
 `knowledge_delete_base` and `knowledge_delete_document`.
@@ -2204,6 +2204,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 | Tool | Parameters | Returns | Constraints |
 |---|---|---|---|
+| `knowledge_research` | `question`, `baseId?`, `baseIds[]?`, `maxSteps?` | `status`, `plan`, `steps`, `findings`, `gaps`, optional `answer` | Explicit deep research with the active chat model. |
 | `knowledge_search` | `depth?`, `query?`, `userMessage?`, `keywords[]`, `baseId?`, `baseIds[]`, `topK?`, `mode?`, `docIds[]`, `excludeDocIds[]`, `titleIncludes?`, `titleExcludes[]`, `sourceTypes[]`, `updatedAfter?`, `updatedBefore?`, `extraQueries[]` | `SearchResult` fields plus `citations[]` and, for `depth: deep`, `research` with queries, round count and notes | Requires `query` or `userMessage` (trimmed, 1 to 2,000 chars). `baseId` and `baseIds` are mutually exclusive. At most 3 extra variants. Base scope is the enabled scope. Omitted chunks are excluded from hits and their surrounding evidence. |
 | `knowledge_list_bases` | `baseId?`, `offset?`, `limit?` | `{bases[], totalItems, nextOffset?}` or `{baseId, totalItems, nodes[], nextOffset?}` outline | With no id, lists enabled, service-visible bases with counts. With an id, returns a pre-order outline of that base. |
 | `knowledge_create_base` | `name`, `description?` | `{id, name}` | Creates an unowned base. Blocked in AD mode. |
@@ -2223,6 +2224,34 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 ### 8.3 Tool behaviour details
 
+**Model-directed research**
+
+`knowledge_research` accepts a question of 1 to 2,000 UTF-16 units. Name one
+base or supply a list, never both. Omit the scope for all enabled bases
+visible to chat. An empty list selects none. The tool respects per-agent
+omissions. A changed selection, changed source or loss of access during a
+decision can stop the investigation.
+
+Each call has 3–12 model decisions (default 8), at most 12 distinct searches,
+up to four matches per query and a three-minute deadline. Two investigations
+can run at once per tool registration. The model can request up to two
+extra searches alongside a follow-up and can read up to two passages either
+side of a source per action. The last decision is reserved for synthesis.
+
+The structured result lists a plan, actions, up to eight findings and
+remaining gaps. Each finding has a claim, a source handle such as `S1`,
+a verbatim quote, a citation and the base, document and chunk IDs.
+The optional answer uses these handles. It is omitted for incomplete
+reports. The model-visible text can shorten the report to keep whole
+claim and citation pairs within the estimated 8,192-token budget.
+
+- `complete` means the model supplied checked quotations and reported no gaps.
+- `partial` indicates an unresolved question, a retrieval problem or a stopped investigation with some evidence.
+- `unavailable` means the workflow could not proceed, for example because no chat model was selected.
+
+For a [sample question](search-guide.md#asking-for-a-deeper-search) and
+[deployment checks](it-runbook.md#enable-model-directed-research), see the guides.
+
 `knowledge_search`:
 
 - All retrieval modes use the trimmed `query` when nonblank. Otherwise
@@ -2235,7 +2264,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 - A `baseId` outside the enabled scope is an error.
 - The tool then calls `knowledge.search` or `knowledge.deepResearch`, which uses the service principal, so
   unshared SMB, Graph and private bases are unavailable in AD even if named.
-- Light search is the default. Deep research follows up inside up to two
+- Light search is the default. The fixed `depth: deep` search follows up inside up to two
   documents, then combines ranks across rounds. Each round can use its own
   reranker. The final scores use reciprocal rank fusion (`scoreKind: rrf`,
   `reranked: false`). Elapsed time covers all rounds. The rendered heading

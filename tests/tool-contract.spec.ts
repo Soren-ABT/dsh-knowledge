@@ -3,7 +3,11 @@ import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { fakeDomain } from './helpers/memory-kv-table.js'
+import { parseOriginalSourceUrl } from '../src/knowledge/citations.js'
+import { modelDecisions } from '../src/tool-knowledge/research-tool.js'
+import { runResearch, type ResearchReport, type ResearchTurn } from '../src/tool-knowledge/research.js'
+import { ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
@@ -70,6 +74,7 @@ function fakeWebServer() {
 async function mountHarness(config: Partial<Config> = {}): Promise<Harness> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
+  if (config.chunkStorePath) ctx.provide('storageDomain', { open: async () => fakeDomain() })
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
@@ -106,10 +111,11 @@ async function mountHarness(config: Partial<Config> = {}): Promise<Harness> {
 let callSequence = 0
 const signal = new AbortController().signal
 
-async function execute(ctx: Context, name: string, args: unknown): Promise<ToolExecutionResult> {
+async function execute(ctx: Context, name: string, args: unknown, withModel = false): Promise<ToolExecutionResult> {
   const id = ToolCallId(`knowledge-contract-${++callSequence}`)
   const batch = await ctx.tools.execute({
     signal,
+    ...(withModel && { agent: { ctx, id: 'chat', model: { current: () => ({ provider: 'fixture', model: 'selected' }) } } as never }),
     calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }],
   })
   const [outcome] = batch.results
@@ -148,6 +154,178 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setEnabled(true)
     await harness.knowledge.setEnabledBaseIds([])
     await harness.knowledge.setConfig({ injectUsagePrompt: true, acknowledgeFirst: true })
+  })
+
+  it('lets the active model plan, read context, pursue a lead and correct an unsupported quote', async () => {
+    const { ctx, primaryBase, grepDoc } = harness
+    const calls: Array<{ turn: ResearchTurn; tools: string[]; provider: string; model: string }> = []
+    ctx.provide('llm', {
+      async *stream(opts: GenerateOptions) {
+        const turn: ResearchTurn = JSON.parse((opts.messages[0]!.content[0] as { text: string }).text)
+        calls.push({ turn, tools: opts.tools!.map(t => t.name), provider: opts.provider, model: opts.model })
+        const source = turn.evidence.find(s => s.text.includes('needle invoice policy'))?.source
+        const amount = turn.evidence.find(s => s.text.includes('CODE-42'))?.source
+        const [name, args] = calls.length === 1 ? ['search_library', { query: 'needle', plan: ['Find policy', 'Check invoice'] }]
+          : calls.length === 2 ? ['read_source', { source, offset: 1 }]
+          : calls.length === 3 ? ['search_library', { query: 'CODE-42' }]
+          : ['finish_research', { gaps: [], findings: [{ claim: 'The amount is 120.', source: amount,
+            quote: calls.length === 4 ? 'amount is 12' : 'invoice CODE-42 amount is 120' }] }]
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', name, id: ToolCallId('step'), arguments: JSON.stringify(args) } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      },
+    } as never)
+    const response = await execute(ctx, 'knowledge_research', { question: 'Which invoice?', baseId: primaryBase.id, maxSteps: 5 }, true)
+    const report = valueOf<ResearchReport>(response)
+    expect(report).toMatchObject({ status: 'complete', plan: ['Find policy', 'Check invoice'], gaps: [],
+      findings: [{ documentId: grepDoc.id, baseId: primaryBase.id, quote: 'invoice CODE-42 amount is 120' }] })
+    expect(calls).toHaveLength(5)
+    expect(calls[0]!.tools).toEqual(['search_library'])
+    expect(calls[1]!.tools).toEqual(['search_library', 'read_source', 'finish_research'])
+    expect(calls[4]!.tools).toEqual(['finish_research'])
+    expect(calls.every(c => c.model === 'selected' && c.provider === 'fixture')).toBe(true)
+    expect(calls[2]!.turn.evidence.some(s => s.text === 'alpha continuation evidence')).toBe(true)
+    expect(JSON.stringify(calls)).not.toContain('foreign')
+    expect(calls[4]!.turn.feedback).toMatch(/quantity/)
+    expect(resultText(response)).toContain('> invoice CODE-42 amount is 120')
+    expect(resultText(response)).toContain(grepDoc.id)
+  })
+
+  it('validates the workflow scope, model availability and step budget before research', async () => {
+    const { ctx, primaryBase } = harness
+    const tool = 'knowledge_research'
+    const question = 'invoice'
+    expectToolError(await execute(ctx, tool, { question, maxSteps: 3.5 }), /maxSteps|integer/)
+    expectToolError(await execute(ctx, tool, { question, baseIds: [], baseId: primaryBase.id }), /either/)
+    expectToolError(await execute(ctx, tool, { question: ' ' }), /question/)
+    expect(valueOf<ResearchReport>(await execute(ctx, tool, { question })).gaps[0]).toMatch(/chat model/)
+    expect(valueOf<ResearchReport>(await execute(ctx, tool, { question, baseIds: [] })).gaps[0]).toMatch(/No selected/)
+  })
+
+  it('bounds invalid decisions and refuses invented findings or hidden neighboring passages', async () => {
+    const { knowledge, primaryDoc, primaryBase } = harness
+    const agentId = 'restricted-investigation'
+    knowledge.omitChunks(agentId, [knowledge.listChunks(primaryDoc.id, 1, 2)[0]!.id])
+    const decide = vi.fn(async (turn: ResearchTurn) => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+      if (turn.remaining === 2) return { name: 'read_source', args: { source: 'S1', offset: 1 } }
+      return { name: 'finish_research', args: { findings: [{ source: 'S1', claim: 'claimed', quote: 'invented' }], gaps: [] } }
+    })
+    const report = await runResearch(knowledge, { question: 'test', maxSteps: 3, signal, agentId, baseIds: [primaryBase.id] }, decide)
+    expect(decide).toHaveBeenCalledTimes(3)
+    expect(decide.mock.calls[2]![0].evidence).toHaveLength(1)
+    expect(report.steps.at(-1)).toContain('unavailable')
+    expect(report).toMatchObject({ status: 'partial', findings: [] })
+  })
+
+  it('discards research if evidence access changes during synthesis', async () => {
+    const { knowledge, primaryBase, primaryDoc } = harness
+    const agentId = 'changed-investigation'
+    await expect(runResearch(knowledge, { question: 'test', signal, agentId, baseIds: [primaryBase.id] }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+      knowledge.omitChunks(agentId, knowledge.listChunks(primaryDoc.id, 10, 0).map(c => c.id))
+      return { name: 'finish_research', args: { gaps: ['incomplete'], findings: [] } }
+    })).rejects.toThrow(/access changed/)
+  })
+
+  it('cancels research even when the decision adapter ignores cancellation', async () => {
+    const controller = new AbortController()
+    const pending = runResearch(harness.knowledge, { question: 'test', signal: controller.signal }, () => new Promise(() => {}))
+    controller.abort(new Error('user cancelled'))
+    await expect(pending).rejects.toThrow('user cancelled')
+  })
+
+  it('keeps verified findings and intact uploaded-file links on a mixed final step', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-research-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const { ctx, knowledge, primaryBase: base } = await mountHarness({ chunkStorePath: join(dir, 'chunks.sqlite') })
+    onTestFinished(() => ctx.fiber.dispose())
+    const origin = 'https://library.test'
+    const spy = vi.spyOn(knowledge, 'citationOrigin').mockReturnValue(origin)
+    onTestFinished(() => { spy.mockRestore() })
+    const quote = 'Research fixture subtotal is 32 USD.'
+    const doc = await knowledge.addFileDocument({ baseId: base.id, fileName: 'totals.txt', contentBase64: Buffer.from(quote).toString('base64') })
+    await knowledge.waitForIdle()
+    const report = await runResearch(knowledge, { question: 'Find subtotal', baseIds: [base.id], signal, maxSteps: 3 }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'subtotal', plan: ['find'] } }
+      return { name: 'finish_research', args: { gaps: [], findings: [
+        { claim: '32 USD', source: 'S1', quote }, { claim: 'not supported', source: 'S99', quote },
+      ] } }
+    })
+    expect(report.status).toBe('partial')
+    expect(report.gaps.join(' ')).toContain('excluded')
+    expect(report.findings).toHaveLength(1)
+    const finding = report.findings[0]!
+    const href = finding.citation.match(/\]\((https:[^)]+)\)/)?.[1]
+    expect(href, finding.citation).toBeDefined()
+    expect(parseOriginalSourceUrl(href!, origin)).toMatchObject({ documentId: doc.id, chunkId: finding.chunkId })
+    expect(JSON.stringify(report)).not.toContain('not supported')
+  })
+
+  it('times out without waiting for a stalled model and reports no fabricated evidence', async () => {
+    const timeout = new AbortController()
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal)
+    try {
+      const task = runResearch(harness.knowledge, { question: 'test', signal }, () => new Promise(() => {}))
+      expect(spy).toHaveBeenCalledWith(180_000)
+      timeout.abort()
+      expect(await task).toMatchObject({ status: 'unavailable', findings: [], gaps: ['Research time limit reached.'] })
+    } finally { spy.mockRestore() }
+  })
+
+  it('ignores incomplete responses and never executes multiple model decisions together', async () => {
+    const turn = { question: 'test', plan: [], history: [], evidence: [], remaining: 5 }
+    const route = { provider: 'fixture', model: 'selected' }
+    const block = { type: 'tool-call', id: ToolCallId('a'), name: 'search_library', arguments: '{}' } as const
+    const truncated = modelDecisions({ async *stream() {
+      yield { type: 'block-end', index: 0, block }
+    } }, route)
+    await expect(truncated(turn, signal)).rejects.toThrow('Incomplete')
+    const multi = modelDecisions({ async *stream() {
+      yield { type: 'block-end', index: 0, block }
+      yield { type: 'block-end', index: 1, block: { ...block, id: ToolCallId('b') } }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+    } }, route)
+    expect(await multi(turn, signal)).toBeUndefined()
+  })
+
+  it('merges independent follow-ups in order and requires evidence for every answer reference', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'launch evidence' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const facts = [
+      'The Aster opening depends on the handover in Maple and the clearance in Cedar.',
+      'Maple handover occurred on May 2 with a delay of three calendar days.',
+      'Cedar clearance takes effect on May 9 and is mandatory before opening.',
+    ]
+    for (const [index, content] of facts.entries()) {
+      await knowledge.addTextDocument({ baseId: base.id, title: 'Report ' + index, content })
+    }
+    await knowledge.waitForIdle()
+    const events: string[] = []
+    const search = knowledge.search.bind(knowledge)
+    let unblock!: () => void
+    const gate = new Promise<void>(resolve => { unblock = resolve })
+    const spy = vi.spyOn(knowledge, 'search').mockImplementation(async (request, execution) => {
+      if (request.query === 'May 2') await gate
+      const result = await search(request, execution)
+      if (request.query === 'mandatory') unblock()
+      events.push(request.query)
+      return result
+    })
+    onTestFinished(() => { spy.mockRestore() })
+    const result = await runResearch(knowledge, { question: 'When can Aster open?', baseIds: [base.id], maxSteps: 4, signal }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { plan: ['Find Aster dependencies'], query: 'Aster' } }
+      if (turn.remaining === 3) return { name: 'search_library', args: { query: 'May 2', followUps: ['mandatory', 'Aster'] } }
+      return { name: 'finish_research', args: {
+        answer: turn.remaining === 2 ? 'Opening on May 3 [S99]' : 'May 9 [S1] [S2] [S3]',
+        findings: facts.map((quote, i) => ({ source: turn.evidence.find(row => row.text === quote)?.source, quote, claim: 'Fact ' + (i + 1) })),
+        gaps: [],
+      } }
+    })
+    expect(events).toEqual(['Aster', 'mandatory', 'May 2'])
+    expect(result).toMatchObject({ status: 'complete', answer: 'May 9 [S1] [S2] [S3]' })
+    expect(result.findings.map(row => row.source)).toEqual(['S1', 'S2', 'S3'])
+    expect(new Set(result.findings.map(row => row.documentId)).size).toBe(3)
   })
 
   it('pages long inventories with bounded rows and stable continuation in both tool views', async () => {
@@ -248,6 +426,11 @@ describe('model-facing knowledge tool contracts', () => {
     for (const name of ['knowledge_get_document', 'knowledge_read_document', 'knowledge_read_evidence']) {
       expectToolError(await execute(ctx, name, { documentId: managed.id }), /not found/i)
     }
+    const report = await runResearch(knowledge, { question: 'policy', signal, baseIds: [base.id] }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'invoice', plan: ['policy'] } }
+      return { name: 'finish_research', args: { findings: [], gaps: turn.evidence.map(s => s.title) } }
+    })
+    expect(report.gaps).toEqual(['grep manual'])
     const listing = valueOf<{ documents: Array<{ id: string }> }>(await execute(ctx, 'knowledge_list_documents', { baseId: base.id }))
     expect(listing.documents.map(doc => doc.id)).toEqual([grepDoc.id])
     const outline = valueOf<{ nodes: Array<{ docId: string }> }>(await execute(ctx, 'knowledge_list_bases', { baseId: base.id }))

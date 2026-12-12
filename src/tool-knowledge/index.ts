@@ -9,6 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { registerToolAccess } from './tool-access.js'
 import { registerAutoRetrieve } from './auto-retrieve.js'
+import { registerResearchTool } from './research-tool.js'
 import { registerSearchTool } from './search-tool.js'
 import { registerLibraryTools } from './library-tools.js'
 import { registerDocumentTools } from './document-tools.js'
@@ -27,6 +28,7 @@ export const inject = ['knowledge', 'tools', 'systemPrompt']
 export function apply(ctx: Context): void {
   registerToolAccess(ctx)
   registerSearchTool(ctx)
+  registerResearchTool(ctx)
   registerLibraryTools(ctx)
   registerDocumentTools(ctx)
   registerPruneTool(ctx)

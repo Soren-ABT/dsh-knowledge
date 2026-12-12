@@ -6,6 +6,7 @@ import { ensureWellFormed } from '../knowledge/text-safety.js'
 /** Tools that only read/derive state and are safe without a browser session. */
 const READ_ONLY_KNOWLEDGE_TOOLS = new Set([
   'knowledge_search',
+  'knowledge_research',
   'knowledge_list_bases',
   'knowledge_list_documents',
   'knowledge_get_document',
@@ -86,8 +87,10 @@ export function registerToolAccess(ctx: Context): void {
       return ensureWellFormed(
         acknowledge
         + (manual ? 'Automatic retrieval is off for this profile. Call knowledge_search for internal evidence. ' : '')
+        + 'For explicit deep research, call knowledge_research. Check its findings with knowledge_get_document or knowledge_read_evidence when needed. '
+        + 'If a gap remains, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
         + 'Selected internal knowledge bases: ' + names + '. '
-        + 'For factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
+        + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
         + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
         + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
         + 'Quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '

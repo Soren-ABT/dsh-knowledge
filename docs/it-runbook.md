@@ -119,6 +119,33 @@ Grant the permissions each group needs. A new sign-in looks up directory members
 
 **Sharing.** Marking a base available to everyone publishes it to authenticated readers. For valid bound sources, this can bypass per-file SMB or Graph checks. A missing, mismatched, or reconciling Graph drive remains withheld. The chat tools use a separate service identity and do not inherit the panel user's Kerberos ticket. Avoid publishing restricted material simply to make it appear in chat. For Graph tenant consent, drive identity, and permission synchronization, use the [SharePoint guide](sharepoint.md).
 
+## Enable model-directed research
+
+Install the `tool-knowledge` entry alongside the service. In Harness, choose
+a chat model that can call tools. Enable Knowledge and select the intended
+bases. The model used to embed a question is independent of the chat model.
+Test with a harmless file and the [deep research prompt](search-guide.md#asking-for-a-deeper-search).
+Ask for a quotation, open it, and compare the answer with the source.
+Repeat with a restricted file and confirm the chat cannot read it.
+
+The chat model provider receives the question, checklist, search terms,
+titles and passage excerpts. Configured embedding and reranking providers
+also participate in search. Use providers approved for the collection.
+Expect up to eight additional model decisions by default, up to twelve on
+request. Provider billing and retention policies apply. The workflow has
+no separate login or browser ticket. AD visibility is the same as for the
+other read-only chat tools. Enabling a base for chat can expose its content
+to every user of that profile who is allowed to use those tools.
+
+Inspect the `knowledge_research` result in the tool transcript for the plan,
+queries, quoted passages, IDs and unresolved questions. Treat the transcript
+as sensitive. The plugin keeps the working evidence in memory for that call.
+The host may retain messages and tool results. This is a chat workflow.
+`POST /knowledge/search` runs ordinary retrieval and does not start a model
+investigation. If tool calls fail, check model support, availability, selected
+bases and permissions. Use fixed multi-round search for a provider that
+cannot run the workflow. Cancel a stalled chat turn before retrying.
+
 ## Remove a managed OCR installation
 
 Use **Local Models** to check the full install directory. Confirm removal
