@@ -409,6 +409,20 @@ reference sentences were present. An independent 25-root reindex stopped at
 seven and resumed through 25. Chromium kept the match aligned to the scanned
 page during scrolling, resizing and return navigation.
 
+## Diversity ranking
+
+When MMR is enabled, `d328869` keeps the highest similarity seen for each
+remaining candidate. Each new selection requires one new comparison per
+candidate. The previous loop also repeated all earlier comparisons.
+
+A single-core Node 24.22.3 test with 96 candidates, 1,024 dimensions,
+36 selections and a relevance weight of 0.5 took a median 1.15 ms,
+down from 18.76 ms. The test alternated which version ran first and kept
+21 timed pairs after four warm-ups. A second check compared all returned
+IDs and scores on 500 seeded cases, including missing vectors, ties and
+mixed encoder identities. All agreed. These timings cover the MMR step
+only. The default profile leaves it off.
+
 ## Earlier search measurements
 
 Earlier CPU tests on a different library measured 1.3–1.5 s for warm hybrid

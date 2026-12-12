@@ -2588,7 +2588,8 @@ describe('KnowledgeService', () => {
     })
     try {
       expect((await post({ query: 'x'.repeat(2001) })).status).toBe(400)
-      expect((await post({ query: 'ok', queries: ['one', 'two', 'three', 'four'] })).status).toBe(400)
+      expect((await post({ query: 'ok', queries: Array.from({ length: 17 }, () => 'q') })).status).toBe(400)
+      expect((await post({ query: 'ok', queries: Array.from({ length: 16 }, (_, i) => 'variant' + i) })).status).toBe(200)
       expect((await post({ query: 'ok', queries: ['q', 42] })).status).toBe(400)
       expect((await post({ query: 'ok', queries: ['x'.repeat(2001)] })).status).toBe(400)
       // The same shape inside the service still clamps/thresholds normally.

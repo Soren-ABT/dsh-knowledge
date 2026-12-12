@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Retain the original administrator's stored-text rechunk mode through restart. AD administrators need sync permission for live source reads.
+- Avoid repeating vector comparisons in MMR. Clarify the three alternative search phrasings used from up to 16 API inputs and the permissions that affect status responses.
+
 - Reject incomplete batches before creating a library. Stop folder uploads on pause and show the number of files left.
 - Show rescan status without misleading counts for delegated users. Preserve signed leading decimals when matching citations.
 

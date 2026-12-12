@@ -1519,7 +1519,7 @@ async function route(
     if (body.query.length > 2000) throw new InvalidRequestError('search query must not exceed 2000 characters')
     const queries = optionalStringList(body.queries, 'queries')
     if (queries !== undefined) {
-      if (queries.length > 3) throw new InvalidRequestError('queries must contain at most 3 entries')
+      if (queries.length > 16) throw new InvalidRequestError('queries must contain at most 16 entries')
       if (queries.some(entry => entry.length > 2000)) throw new InvalidRequestError('each extra query must not exceed 2000 characters')
     }
     optionalStringList(body.baseIds, 'baseIds')

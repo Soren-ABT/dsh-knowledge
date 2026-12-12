@@ -569,7 +569,7 @@ curl -sS -X PUT http://127.0.0.1:3095/knowledge/config \
   -d '{"chunkSize":800,"chunkOverlap":100}'
 ```
 
-`GET /knowledge/config` returns provider keys to an administrator. A reader gets the same object with `embeddingApiKey`, `rerankApiKey`, `mineruApiKey`, `mineruLocalApiKey`, `imageCaptionApiKey`, and `sharepointClientSecret` blanked. In `authMode: none`, every caller is the trusted local administrator, provided the request passes the loopback peer/`Host` guard.
+`GET /knowledge/config` returns provider keys to an administrator. A reader receives a limited set of fields. Do not expect every administrator setting to appear, even with a blank value. In `authMode: none`, every caller is the trusted local administrator, provided the request passes the loopback peer/`Host` guard.
 
 ### 4.2 Acknowledge before searching
 
@@ -1111,7 +1111,7 @@ curl -sS -X POST http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/sync
 curl -sS http://127.0.0.1:3095/knowledge/bases/<base-id>/sharepoint/status
 ```
 
-The status response contains `configured`, `documentCount`, the stored `source` (`target`, `siteId`, `driveId`, `oneDrive`; the delta cursor is not returned), and `lastSync`. The last run carries `created`, `updated`, `unchanged`, `deleted`, `failed`, `status`, and an error string when the run failed.
+Without `settings`, the status response contains only `configured` and a count of documents the caller can read (`documentCount`). An administrator sees `configured`, `documentCount`, the stored `source` (`target`, `siteId`, `driveId`, `oneDrive`; the delta cursor is not returned), and `lastSync`. The last run carries `created`, `updated`, `unchanged`, `deleted`, `failed`, `status`, and an error string when the run failed.
 
 ### 6.4 Sync behavior and limits
 
@@ -1514,6 +1514,7 @@ The knowledge API is plain JSON under `/knowledge`, not the Typert RPC envelope.
 
 ```sh
 curl -sS -H 'content-type: application/json' \
+  -H 'x-dsh-knowledge-management: 1' \
   -d '{
     "query": "return period",
     "baseIds": ["<base-id>"],
@@ -1529,9 +1530,9 @@ Request fields:
 | Field | Meaning |
 | --- | --- |
 | `query` | Required, non-empty, at most 2,000 characters |
-| `queries` | Up to three additional phrasings, each at most 2,000 characters, fused with reciprocal rank |
+| `queries` | Up to 16 input strings of at most 2,000 characters each. Search combines the main query and the first three distinct alternatives using reciprocal rank fusion. It skips blanks and duplicates after trimming and comparing case-insensitively. |
 | `baseId` | One base |
-| `baseIds` | A subset; an explicitly empty array matches nothing; omitted with no `baseId` searches the enabled scope |
+| `baseIds` | An empty list matches nothing. Omitting both base fields searches all bases visible to the caller. Chat tools use the enabled selection. |
 | `topK` | 1 through 50 |
 | `mode` | `auto`, `hybrid`, `vector`, or `lexical` |
 | `threshold` | Vector cosine or rerank score threshold |

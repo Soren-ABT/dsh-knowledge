@@ -1066,7 +1066,7 @@ allows neighbors across heading boundaries.
 
 ### 4.6 Multi-query retrieval
 
-- `POST /knowledge/search` accepts a `queries` array of up to three strings, each
+- `POST /knowledge/search` accepts a `queries` array of up to 16 strings, each
   up to 2,000 characters.
 - `knowledge_search` accepts `keywords` and `extraQueries`, combines them, and
   passes at most three.
@@ -1830,7 +1830,7 @@ never as filesystem paths.
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `POST /knowledge/search` | `read` | `SearchRequest`: `query` (1 to 2,000 chars), `queries[]` (up to 3, each 2,000), `baseId?`, `baseIds?`, `topK?`, `mode?`, `threshold?`, `mmr?`, `filter?` | `SearchResult`: query, mode, scoreKind, retrieval status, total, reranked, rerank status, ACL status, elapsedMs, hits. |
+| `POST /knowledge/search` | `read` | `SearchRequest`: `query` (1 to 2,000 chars), `queries[]` (up to 16 inputs, first 3 distinct alternatives used, each 2,000), `baseId?`, `baseIds?`, `topK?`, `mode?`, `threshold?`, `mmr?`, `filter?` | `SearchResult`: query, mode, scoreKind, retrieval status, total, reranked, rerank status, ACL status, elapsedMs, hits. |
 | `POST /knowledge/import` | `settings` | `{files[], baseId?, conflict?, parentDirectoryId?}` | `DefaultImportResult` with `baseId`, `baseName`, `baseCreated`. Validates every filename and requires `contentBase64` outside conflict detection before creating the default base if needed. |
 | `GET /knowledge/default-base` | `read` + base access | none | `{baseId: string or null, base: BaseSummary or null}`. Returns nulls when the default base is not readable by the caller. |
 | `PUT /knowledge/default-base` | `settings` | `{baseId: string or null}` | Same shape. |
@@ -2643,7 +2643,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Managed OCR platform | The installer is Linux x86-64 only. Legacy discovery expects `venv/bin/python`, so it is Unix-shaped. |
 | Tool source path | Trusted local use can include tracked paths. AD tool output omits them. |
 | Notifications | Background import and reindex jobs notify the initiator, including after restart. Jobs without an initiator use the base owner, then `public`. Trusted local sessions use `public`. AD users only read their own notices. |
-| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with HTTP 413 `storage_quota_exceeded` on synchronous rejection or a job failure and notification for an accepted background upload. Rejected generations are cleaned up (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing a charged file updates the same account for its new size. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | For callers without `settings`, fast pre-checks reject oversized batches and path imports under the per-user quota lock. Administrators skip these estimates and still pay actual path charges. Administrator uploads and URL imports are exempt from the ceiling. Path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with HTTP 413 `storage_quota_exceeded` on synchronous rejection or a job failure and notification for an accepted background upload. Rejected generations are cleaned up (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing a charged file updates the same account for its new size. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | OCR page limits | The adapter verifies that all required pages are present and complete. Each worker response is capped at 64 MiB and each request has a 15-minute deadline. The page numbers in the published text refer to the original PDF. |
 | `getDocument` payload | With no `rawTextLimit`, the full `rawText` is returned; the 5M cap applies only when a limit is passed. |
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
