@@ -72,16 +72,17 @@ visible to them (`documentCount`) through the status API.
 
 HTTP surface:
 
-- `POST /knowledge/bases` with `{ name, sharepoint: { target } }` (settings)
+- `POST /knowledge/bases` with `{ name, sharepoint: { target } }` (`read` and `settings`)
 - `POST /knowledge/bases/:id/sharepoint/sync` (sync permission plus `settings` or base ownership)
 - `GET  /knowledge/bases/:id/sharepoint/status` (read)
-- `GET/PUT /knowledge/config` (`sharepoint*` keys; PUT requires settings)
+- `GET /knowledge/config` requires `read`. `PUT /knowledge/config` requires `settings`.
 
 ## Sync behavior
 
 - `/drives/{driveId}/root/delta` is paged until a delta link is returned;
   `@odata.nextLink`/`@odata.deltaLink` are accepted alongside the SDK-style
-  `nextLink`/`deltaLink` names.
+  `nextLink`/`deltaLink` names. A repeating page fails the sync without
+  committing a new cursor. Check the drive or proxy response before retrying.
 - The saved cursor is the complete URL in `config.sharepoint.deltaLink`.
   Graph can return a valid URL without a separate token. The optional
   `deltaToken` field supports compatibility with earlier versions.

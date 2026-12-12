@@ -1240,16 +1240,13 @@ The plugin logs through the DSH logger with the `knowledge:` prefix. There is no
 dsh --profile "$KB_PROFILE" --no-open --port 3095 2>&1 | tee /var/log/dsh-knowledge.log
 ```
 
-Startup lines worth knowing:
+Log messages to look for
 
 ```text
 knowledge: AD authentication is unavailable: <reason>
-knowledge: automatic repair would reindex <n> document(s) ...
 knowledge: <n> interrupted documents exceed autoRepairMaxDocuments=...
 knowledge: marked <n> interrupted import(s) failed (auto-resume disabled)
 knowledge: resuming <n> interrupted import(s)
-knowledge: rebuilding chunks for damaged base <id>
-knowledge: raw source missing for interrupted import "<title>", dropping it
 knowledge: user controls changed for <id> by <actor> ...
 ```
 
@@ -1390,7 +1387,7 @@ When the viewer says **Saved passages**, the original text and a matching parsed
 2. Open the base and check the pipeline panel for active work and `Index incomplete`.
 3. For a local document marked interrupted while automatic recovery was off, choose **Reindex**. Re-enabling recovery alone leaves this settled error in place. For an interrupted path import tied to an AD account, enable `resumeInterruptedOnStartup` for the base, restart the profile, then sign in as the original importer with Sync permission. The live source must still be accessible. An administrator signing in as a different user cannot take over that import. Explicitly cancelled work stays stopped.
 4. If the log says the document-recovery ceiling was exceeded, raise `autoRepairMaxDocuments` and restart, then follow the sign-in instructions above for AD imports. For local documents, manual reindex is also available. This ceiling does not apply to directory-import resume.
-5. If the log says `raw source missing ... dropping it`, the source bytes were never persisted. Re-import the file.
+5. If the document shows **Original bytes unavailable**, the plugin kept the row. For a path import, recovery can use the live file when its hash matches the original. Reconnect the mount and verify the file, or restore the saved original from a matching backup. Choose **Reindex** on the existing document. Check that the expected text and citations are available before considering a new import.
 6. If an import fails with `document_generation_target_missing`, the target base or document row disappeared or changed during ingest. Confirm the base still exists, then retry the import. Do not delete a base or document while its import is running.
 7. If an import fails with `ocr_incomplete`, check the OCR installation, page
    count and worker report. The plugin requires text for every scan even if

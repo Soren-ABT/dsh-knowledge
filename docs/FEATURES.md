@@ -1751,7 +1751,7 @@ The initial route checks come from `requiredPermission` in `src/knowledge/http.t
 |---|---|
 | GET `config`, `groups`, `stats`, `indexing-status`, `knowledge-toggle`, `default-base`, `setup-status`, `bases`, `documents`, `import-directory`, `reindex`, `local-model-status`, `notifications`, `imports`, `embeddings`, `pipeline` | `read` |
 | POST `search` | `read` |
-| POST `bases` (create) | `read` |
+| POST `bases` (create) | `read`. SharePoint and OneDrive targets also require `settings`. |
 | POST `bases/:id/files-batch` | `read` |
 | PATCH or DELETE `bases/:id` | `read` plus ownership or `read` plus `settings`. Configuration changes also require `settings`. |
 | POST `notifications/:id/read` | `read` for the caller's notices |
