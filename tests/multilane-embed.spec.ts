@@ -498,8 +498,9 @@ describe('MultiLaneEmbedder', () => {
 
   it('uses an explicitly configured CUDA worker and rejects untrusted relative paths', async () => {
     expect(cudaRuntime(workerPath, { DSH_KNOWLEDGE_CUDA_PYTHON: 'python', DSH_KNOWLEDGE_CUDA_MODEL_DIR: '/m' })).toBeUndefined()
+    expect(cudaRuntime(workerPath, { DSH_KNOWLEDGE_CUDA_PYTHON: '/bin/python', DSH_KNOWLEDGE_CUDA_MODEL_DIR: '/m' })?.batchSize).toBe(32)
     const { pool, log } = await poolFor('main,cpu:1', {
-      cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
     })
     const vectors = await pool.embed(Array.from({ length: 64 }, (_, index) => `text-${index}`))
     expect(vectors.map(v => v[0])).toEqual(Array.from({ length: 64 }, (_, i) => i + 1))

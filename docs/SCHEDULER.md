@@ -15,7 +15,7 @@ Imports and reindex jobs each respect the selected base's concurrency limit.
 
 | Device | Work assigned | Limits |
 |---|---|---|
-| NVIDIA GPU.1 | Native CUDA when configured, otherwise OpenVINO | First chance at pending bulk work after idle. The default CUDA batch is 16. |
+| NVIDIA GPU.1 | Native CUDA when configured, otherwise OpenVINO | First chance at pending bulk work after idle. The default CUDA batch is 32. |
 | Intel GPU.0 | OpenVINO dynamic shapes | Up to eight passages. |
 | Intel NPU | Single passages, with priority for queries | With a CPU or iGPU companion, only passages that fit 128 tokens. Longer inputs return intact to a full-length worker. A standalone NPU uses 512. |
 | CPU | OpenVINO workers on disjoint Linux CPU sets | Up to eight passages, or one with an admitted native CUDA worker to reduce tail latency. |

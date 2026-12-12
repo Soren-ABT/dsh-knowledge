@@ -8,6 +8,11 @@ import sys
 if os.environ.get("DSH_KNOWLEDGE_ALLOW_MAIN_GPU") != "1" or sys.argv[2] != "main":
     raise SystemExit("The discrete GPU worker requires explicit main-lane admission")
 
+# Only this dedicated process tokenizes in parallel. Bound the Rayon pool
+# independently of the OpenVINO CPU inference workers.
+os.environ["TOKENIZERS_PARALLELISM"] = "true"
+os.environ["RAYON_NUM_THREADS"] = "3"
+
 import torch
 from transformers import AutoModel, AutoTokenizer
 
@@ -78,8 +83,8 @@ class GraphCache:
         padding = size - sum(lengths)
         spans = [*lengths, padding]
         values = [
-            torch.tensor([list(chain.from_iterable(items)) + [0] * padding]),
-            torch.tensor([list(chain.from_iterable(map(range, spans)))]),
+            torch.tensor([list(chain.from_iterable(items)) + [0] * padding], dtype=torch.int64),
+            torch.tensor([list(chain.from_iterable(map(range, spans)))], dtype=torch.int64),
             torch.tensor(list(accumulate(spans, initial=0)), dtype=torch.int32),
         ]
         with torch.cuda.stream(self.stream):
@@ -101,6 +106,10 @@ class GraphCache:
             return output.cpu().numpy()
 
 
+# One width per worker keeps capture memory bounded. Smaller batches during
+# OCR and other explicit widths run eagerly without additional graph caches.
+graph_width = 16 if os.environ.get("DSH_KNOWLEDGE_CUDA_BATCH") == "16" else 32
+graph_step = 16 * graph_width  # Padding always fits the 512-token limit.
 replayed_texts = 0
 graph_cache = None
 graph_enabled = os.environ.get("DSH_KNOWLEDGE_CUDA_GRAPHS", "1") == "1"
@@ -114,11 +123,12 @@ def packed(texts):
     if not all(lengths):
         raise ValueError("Empty token sequence")
     # Limit replay to the common batch and at most sixteen graph shapes.
-    if graph_enabled and len(items) == 16 and sum(lengths) < 4096:
+    tokens = sum(lengths)
+    if graph_enabled and len(items) == graph_width and tokens < 16 * graph_step:
         try:
             if graph_cache is None:
                 graph_cache = GraphCache()
-            result = graph_cache.run(items, lengths, (sum(lengths) // 256 + 1) * 256)
+            result = graph_cache.run(items, lengths, (tokens // graph_step + 1) * graph_step)
             replayed_texts += len(texts)
             return result
         except Exception as error:

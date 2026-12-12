@@ -152,6 +152,8 @@ export interface MultiLaneStatus {
   readonly throughput: number
 }
 
+const CUDA_BATCH_DEFAULT = 32
+
 /** CUDA is enabled only by a trusted deployment environment at startup.
  * No API-supplied paths can choose the executable. */
 export function cudaRuntime(workerPath: string, env = process.env): MultiLaneEmbedderOptions['cuda'] {
@@ -159,7 +161,7 @@ export function cudaRuntime(workerPath: string, env = process.env): MultiLaneEmb
   const modelDir = env.DSH_KNOWLEDGE_CUDA_MODEL_DIR?.trim()
   if (!python || !modelDir || !isAbsolute(python) || !isAbsolute(modelDir)) return undefined
   return { python, modelDir, workerPath: join(dirname(workerPath), 'cuda_embed.py'),
-    batchSize: Number(env.DSH_KNOWLEDGE_CUDA_BATCH ?? 16),
+    batchSize: Number(env.DSH_KNOWLEDGE_CUDA_BATCH ?? CUDA_BATCH_DEFAULT),
     workers: Number(env.DSH_KNOWLEDGE_CUDA_WORKERS ?? 1) }
 }
 
@@ -1358,7 +1360,7 @@ export class MultiLaneEmbedder {
     const hasCuda = !this.mainParked() && this.lanes.some(other =>
       other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
     const cudaCap = lane.reducedBatch || this.ocrRunning || this.ocrResident ? 8 : 64
-    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, cudaCap)
+    const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, CUDA_BATCH_DEFAULT), 1, cudaCap)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {
       if (lane.shortNpu) {
@@ -1403,7 +1405,7 @@ export class MultiLaneEmbedder {
     // An eight-row packed batch fits in a smaller budget. Do not borrow
     // from the operator reserve, even for the primary worker. Large batches
     // and secondary processes need room for their own activation buffers.
-    const requested = clampInteger(finiteNumber(this.options.cuda?.batchSize, 16), 1, 64)
+    const requested = clampInteger(finiteNumber(this.options.cuda?.batchSize, CUDA_BATCH_DEFAULT), 1, 64)
     const perWorker = requested > 32 ? 4608 : requested > 16 ? 3584 : 3072
     lane.reducedBatch = lane.replica === 0 && result.freeMiB < reserve + perWorker
     const required = reserve + (lane.reducedBatch ? 2560 : (lane.replica + 1) * perWorker)

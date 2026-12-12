@@ -29,7 +29,7 @@ safetensors directory with tokenizer files.
 ```sh
 export DSH_KNOWLEDGE_CUDA_PYTHON=/opt/knowledge/venv/bin/python
 export DSH_KNOWLEDGE_CUDA_MODEL_DIR=/opt/knowledge/models/Qwen3-Embedding-0.6B
-export DSH_KNOWLEDGE_CUDA_BATCH=16
+export DSH_KNOWLEDGE_CUDA_BATCH=32
 export DSH_KNOWLEDGE_CUDA_WORKERS=1
 ```
 
@@ -59,16 +59,19 @@ or a fused request fails, the worker uses the standard model path. Set
 
 For an offline diagnostic, build the package, set the native interpreter
 and model variables above and run this command on an idle test GPU. It
-requires working fusion and graph replay. It compares 67 vectors with eager
+requires working fusion and graph replay. It compares 131 vectors by default with eager
 packed inference, including reversed and repeated sequences and long inputs.
 
 ```sh
 DSH_KNOWLEDGE_ALLOW_MAIN_GPU=1 python3 scripts/smoke-cuda-embedding.py
 ```
 
-With 16 inputs and fewer than 4,096 real tokens, a native packed worker can
-replay CUDA graphs. A separate dummy sequence rounds the total to the next
-multiple of 256. It never contributes a row to the result. Each of at most
+Each native worker caps the tokenizer pool at three threads. With 32 inputs
+and fewer than 8,192 real tokens, it can replay CUDA graphs. A separate dummy
+sequence rounds the total to the next multiple of 512. It never contributes
+a row to the result. If you explicitly set `DSH_KNOWLEDGE_CUDA_BATCH=16`,
+replay uses 16 inputs, fewer than 4,096 tokens and multiples of 256 instead.
+Other batch lengths use ordinary inference. Each of at most
 16 shapes is checked against an ordinary packed pass on first use. A capture
 failure disables replay for that worker. For a comparison run, set
 `DSH_KNOWLEDGE_CUDA_GRAPHS=0` before starting the isolated profile.

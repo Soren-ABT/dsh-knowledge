@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Raise the native CUDA bulk default to 32, bound tokenizer parallelism and validate graph replay with real mixed-length batches. Keep the eight-input limit for warm OCR sharing.
+
 - Preserve previous documents and saved originals across interrupted reindexes, quota refusals and partial tree rescans. Verify mounted directories before removing missing files. Count completed markup-only files as unchanged on subsequent scans.
 - Recover Graph pagination after a changed page prefix and protect private restore files during interruption. Recheck delegated recovery eligibility and serialize local administrator setup and password changes.
 - Avoid splitting Unicode characters in overlapping passages. Locate heading duplicates in body text and leave ambiguous highlights off. Improve continuous scrolling through sparse documents.
