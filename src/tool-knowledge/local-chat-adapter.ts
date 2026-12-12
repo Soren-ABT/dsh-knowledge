@@ -161,6 +161,7 @@ export class LocalChatAdapter extends LlmAdapter {
     let thinking = ''
     let answer = ''
     let titleBuffer = ''
+    let requestBuffer = ''
     const calls = new Map<number, { id?: string; name: string; args: string }>()
     let finish: string | undefined
     let usage: Frame['usage']
@@ -184,7 +185,10 @@ export class LocalChatAdapter extends LlmAdapter {
         // Some LFM3 templates still return a reasoning prefix in title mode.
         // Buffer this short field so a split delimiter never reaches the sidebar.
         if (title) titleBuffer += delta.content
-        const text = title ? '' : citations.push(delta.content)
+        // LFM3 can send a draft answer before it asks for confirmation.
+        // Keep the tool call alone when it does, and preserve a normal reply otherwise.
+        else if (direct) requestBuffer += delta.content
+        const text = title || direct ? '' : citations.push(delta.content)
         if (text) {
           if (!answer) yield { type: 'block-start', index, blockType: 'text' }
           answer += text
@@ -201,7 +205,8 @@ export class LocalChatAdapter extends LlmAdapter {
     }
     if (!finish) throw new Error('Incomplete LFM3 response')
     if (thinking) yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
-    const tail = title ? titleBuffer.split('</think>').at(-1)!.replace(/<think>[\s\S]*$/, '').trim() : citations.push('', true)
+    const tail = title ? titleBuffer.split('</think>').at(-1)!.replace(/<think>[\s\S]*$/, '').trim()
+      : citations.push(calls.size ? '' : requestBuffer, true)
     if (tail) {
       if (!answer) yield { type: 'block-start', index, blockType: 'text' }
       answer += tail
@@ -229,6 +234,15 @@ export class LocalChatAdapter extends LlmAdapter {
     if (finish !== 'length') for (const call of calls.values()) {
       if (!tools?.some(tool => tool.function.name === call.name)) throw new Error('Invalid local model tool call')
       let args = call.args || '{}'
+      // The small model sometimes substitutes an inferred subquestion from
+      // auto-retrieved context. Keep the user's actual question and tool scope.
+      if (direct && prompt && call.name === 'knowledge_research') {
+        const question = prompt.replace(/^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:do|run|perform|start|conduct|use)\s+(?:(?:some|a)\s+)?deep (?:research|search)[.!?]\s+/i, '').trim()
+        const research = JSON.parse(args)
+        if (question && question.length <= 2000 && research && typeof research.question === 'string') {
+          args = JSON.stringify({ ...research, question })
+        }
+      }
       if (declined && call.name === 'knowledge_search') {
         const search = JSON.parse(args)
         if (search?.depth === 'deep') args = JSON.stringify({ ...search, depth: 'light' })

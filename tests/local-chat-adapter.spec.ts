@@ -84,8 +84,9 @@ describe('LFM3 chat', () => {
         seen = true
         const payload = input as { tools: Array<{ function: { name: string } }> }
         expect(payload.tools.map(t => t.function.name)).toEqual([name])
+        if (!cancelled) emit({ choices: [{ delta: { content: 'Draft before confirmation.\n' } }] })
         emit({ choices: [{ delta: { tool_calls: [
-          { index: 0, function: { name, arguments: cancelled ? '{"depth":"deep","query":"site"}' : '{"question":"When will the site open?"}' } },
+          { index: 0, function: { name, arguments: cancelled ? '{"depth":"deep","query":"site"}' : '{"question":"A side question?","baseId":"aster"}' } },
         ] }, finish_reason: 'tool_calls' }] })
       } })
       const assembled = new BlockAssembler()
@@ -94,8 +95,26 @@ describe('LFM3 chat', () => {
       })) assembled.push(chunk)
       expect(seen).toBe(true)
       expect(assembled.blocks()).toMatchObject([{ type: 'tool-call', name,
-        ...(cancelled ? { arguments: '{"depth":"light","query":"site"}' } : {}) }])
+        arguments: cancelled ? '{"depth":"light","query":"site"}' : '{"question":"When will the site open?","baseId":"aster"}' }])
     }
+  })
+
+  it('moves a late direct answer above evidence, preserving its links and the final Sources list', async () => {
+    const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
+    const draft = 'Based on the evidence:\n\n- Signed [S1].\n\n**Sources:**\n- [S1]\n\n---\n\n**Direct answer:** May 16 [S1].'
+    const { streamed } = await run(message, draft)
+    expect(streamed).toBe('**Direct answer:** May 16 ' + link(0) + '.\n\nBased on the evidence:\n\n- Signed ' + link(0) + '.\n\n**Sources:**\n- ' + link(0))
+    const fenced = 'Evidence:\n\n```\nAnswer: example\n```'
+    expect((await run(message, fenced)).streamed).toMatch(/^Evidence:/)
+  })
+
+  it('drops duplicate placeholder source rows but retains substantive qualifications', async () => {
+    const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
+    const draft = 'May 16 [S1].\n**Sources:**\n- [S1] — signed\n**Sources:**\n [S1], p. 1 — https://.../Handover.txt (p. 1)\n- [S1] — conditional'
+    const { streamed } = await run(message, draft)
+    expect(streamed.match(/Sources:/g)).toHaveLength(1)
+    expect(streamed).not.toContain('https://...')
+    expect(streamed).toContain('conditional')
   })
 
   it('pairs a complete PDF read with page handles and fixes a quotation attached to the wrong page', async () => {

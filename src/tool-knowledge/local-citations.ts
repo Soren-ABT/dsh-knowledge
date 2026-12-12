@@ -22,6 +22,9 @@ export class LocalCitations {
   private readonly used = new Set<string>()
   private readonly researchHandles = new Map<string, number | null>()
   private pending = ''
+  private firstLine = true
+  private bibliography = false
+  private readonly listed = new Set<string>()
 
   constructor(turn: readonly Message[], private readonly origin?: string) {
     if (!origin) return
@@ -100,6 +103,26 @@ export class LocalCitations {
   push(text: string, end = false): string {
     if (!this.sources.length) return text
     this.pending += text
+    // An occasional local reply puts evidence before an explicitly labelled
+    // answer. Move that paragraph intact, including its citations. Keep the
+    // normal line stream for replies that already start with an answer.
+    if (this.firstLine) {
+      const start = this.pending.trimStart()
+      if (!end && !start.includes('\n') && start.length < 768) return ''
+      if (/^(?:#{1,6} )?(?:\*\*)?(?:based on (?:the |these )?(?:evidence|documents|sources|findings)|evidence|findings|analysis|calculation|here(?:'s| is) (?:the |a )?breakdown)\b/i.test(start)) {
+        if (!end && this.pending.length < 16384) return ''
+        if (end && !/^(?: {0,3})(?:```|~~~)/m.test(start)) {
+          const matches = [...start.matchAll(/^(?:#{1,6} )?(?:\*\*)?((?:direct |final )?answer)(?:\*\*)?:(?:\*\*)?[ \t]*\S.*$/gim)]
+          const lead = matches.find(m => /^direct /i.test(m[1]!)) ?? matches[0]
+          if (lead) {
+            const rest = start.slice(lead.index).split(/\n\s*\n/, 1)[0]!
+            const before = start.slice(0, lead.index).trimEnd().replace(/\n---$/, '').trimEnd()
+            this.pending = [rest, before, start.slice(lead.index + rest.length).trimStart()].filter(Boolean).join('\n\n')
+          }
+        }
+      }
+      this.firstLine = false
+    }
     let out = ''
     while (this.pending) {
       const newline = this.pending.indexOf('\n')
@@ -208,12 +231,29 @@ export class LocalCitations {
     for (const source of new Set([...inline, ...explicit])) {
       line = line.replace(' [docId=' + source.doc + ']', '')
     }
-    return line.replace(handles, (_, number: string) => {
+    const resolved = line.replace(handles, (_, number: string) => {
       const source = this.sources[Number(number) - 1]
       if (!source || inline.has(source)) return ''
       this.used.add(source.href)
       return markdown(source)
     })
+    if (!this.researchHandles.size) return resolved
+    if (/^(?:#{1,6}\s+)?(?:\*\*)?(?:sources|citations|references)[:：]?(?:\*\*)?[:：]?$/i.test(resolved.trim())) {
+      if (this.bibliography) return ''
+      this.bibliography = true
+    }
+    if (this.bibliography) {
+      for (const source of this.sources) {
+        if (!resolved.includes(markdown(source))) continue
+        const duplicate = this.listed.has(source.href)
+        this.listed.add(source.href)
+        // Never discard a quote or caveat. Only suppress redundant bare
+        // placeholder links after an already-linked entry for that passage.
+        const rest = resolved.replace(markdown(source), '').trim()
+        if (duplicate && /^(?:[-*]?\s*)(?:,\s*p\.\s*\d+\s*)?[—–-]\s*https?:\/\/(?:\.{3}|…)\/[^\s/]+(?:\s+\(p\.\s*\d+\))?$/i.test(rest)) return ''
+      }
+    }
+    return resolved
   }
 
   footer(answer: string, chinese: boolean): string {
