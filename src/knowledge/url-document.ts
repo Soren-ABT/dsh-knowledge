@@ -1,7 +1,7 @@
 import { decodeMarkup } from './text-encoding.js'
 import { isIP } from 'node:net'
-import { normalizeHostname } from './net.js'
-import { httpFetch, pinAddress, resolveAllAddresses } from './net.js'
+import { httpFetch, normalizeHostname, pinAddress, resolveAllAddresses } from './net.js'
+import { untilAbort } from './shared-work.js'
 import { extractHtmlDocument } from './parse.js'
 import { readResponseBytes } from './response-body.js'
 
@@ -88,6 +88,7 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
   try { current = new URL(url) } catch { throw new Error('invalid URL') }
   for (let hop = 0; hop <= 5; hop++) {
     if (current.protocol !== 'http:' && current.protocol !== 'https:') throw new Error(`URL protocol not allowed: ${current.protocol}`)
+    signal.throwIfAborted()
     const host = normalizeHostname(current.hostname)
     if (isBlockedUrlHost(host)) throw new Error(`URL host not allowed: ${host}`)
     // Resolve once, reject the whole set if any address is private, then pin
@@ -95,15 +96,17 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
     // point at a private host between the check and the connect (rebinding).
     let dispatcher: ReturnType<typeof pinAddress> | undefined
     if (isIP(host) === 0) {
-      const addresses = await resolveAllAddresses(host, isBlockedUrlHost)
+      const addresses = await untilAbort(resolveAllAddresses(host, isBlockedUrlHost), signal)
+      signal.throwIfAborted()
       dispatcher = pinAddress(addresses[0]!.address, addresses[0]!.family)
     }
-    const response = await httpFetch(current.toString(), {
-      method: 'GET', headers: { 'user-agent': 'dsh-knowledge/0.1 (+knowledge-base-import)' },
-      signal, redirect: 'manual',
-      ...(dispatcher !== undefined ? { dispatcher } : {}),
-    })
+    let response: Response | undefined
     try {
+      response = await httpFetch(current.toString(), {
+        method: 'GET', headers: { 'user-agent': 'dsh-knowledge/0.1 (+knowledge-base-import)' },
+        signal, redirect: 'manual',
+        ...(dispatcher !== undefined ? { dispatcher } : {}),
+      })
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
         if (!location) throw new Error(`URL redirect without Location (HTTP ${response.status})`)
@@ -128,7 +131,7 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
       return extracted
     } finally {
       // Redirects and rejected MIME/status responses may still own a connection.
-      if (!response.bodyUsed) await response.body?.cancel().catch(() => {})
+      if (response && !response.bodyUsed) await response.body?.cancel().catch(() => {})
       await dispatcher?.close().catch(() => {})
     }
   }

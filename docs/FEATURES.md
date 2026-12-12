@@ -434,8 +434,9 @@ URL (`addUrlDocument`, `refreshUrlDocument`):
 - Redirects are followed manually for at most 5 hops. Each hop re-checks the
   protocol, the host deny-list, and literal private/loopback/link-local/
   CGNAT/reserved IP ranges.
-- Named hosts are trusted to the system resolver. Alternative IPv4 spellings
-  and DNS rebinding are not re-checked after resolution.
+- Each hostname must resolve entirely to permitted addresses. An internal
+  company site can be unavailable to URL import even if it opens in a browser.
+  The 30-second request budget includes waiting for name resolution.
 - HTML is converted to Markdown with Turndown after removing scripts, styles,
   navigation, footers, asides, forms, iframes, SVG, and canvas; the regex text
   extractor is the fallback.

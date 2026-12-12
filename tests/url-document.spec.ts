@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setAddressResolver } from '../src/knowledge/net.js'
 import { parseDocumentBuffer } from '../src/knowledge/parse.js'
 import { fetchUrlDocument } from '../src/knowledge/url-document.js'
 import { readResponseBytes } from '../src/knowledge/response-body.js'
@@ -7,6 +8,22 @@ const signal = new AbortController().signal
 afterEach(() => vi.unstubAllGlobals())
 
 describe('URL document formats and body limits', () => {
+  it('releases the indexing slot on abort while name resolution is pending', async () => {
+    const controller = new AbortController()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    let finish!: (rows: Array<{ address: string; family: 4 }>) => void
+    setAddressResolver(() => new Promise(resolve => { finish = resolve }))
+    try {
+      const request = fetchUrlDocument('https://example.com/notes', controller.signal)
+      controller.abort()
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+      finish([{ address: '93.184.216.34', family: 4 }])
+      await new Promise(resolve => setImmediate(resolve))
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { setAddressResolver(undefined) }
+  })
+
   it.each([
     ['/download', 'text/markdown'], ['/download', 'Text/X-Markdown; charset=utf-8'],
     ['/manual.MD?v=1', 'text/plain'], ['/manual.markdown', 'application/octet-stream'], ['/raw.md', ''],

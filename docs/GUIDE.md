@@ -1229,14 +1229,14 @@ populated base's embedding model is rejected until the base is rebuilt.
 
 **URL documents**
 
-- One HTML page or raw Markdown URL; 8 MiB and 30 s; redirects capped at 5 and
-  re-checked; content-type must be HTML/XHTML, Markdown, or a `.md` URL with a
-  text/plain/octet-stream type.
+- Import one HTML, XHTML or Markdown page up to 8 MiB. A 30-second budget
+  covers name resolution and up to five redirects. A `.md` or `.markdown`
+  path can also use `text/plain` or `application/octet-stream`. Without a
+  content type, those extensions mean Markdown and other paths mean HTML.
 - The extracted text is stored as a `.md` raw snapshot; the document can be
   refreshed in place.
-- The URL policy blocks literal loopback/private/link-local/CGNAT/multicast
-  addresses and a small hostname deny-list, but trusts the resolver for named
-  hosts (review item: SSRF/rebinding).
+- Each hostname, including a redirect target, must resolve entirely to
+  permitted addresses. Internal company sites can be unavailable to URL import.
 - Scheduled refresh uses `urlRefreshHours` per base, sweeps hourly, and shares
   one writer per URL document between manual and scheduled refreshes.
 
