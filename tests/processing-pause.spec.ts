@@ -770,6 +770,12 @@ describe('processing pause (service)', () => {
     })
     const owner = service as unknown as { runtimeFor(config: ReturnType<KnowledgeService['getConfig']>): import('../src/knowledge/embedding-runtime.js').EmbeddingRuntime | undefined }
     const config = service.getConfig()
+    for (const localEmbeddingLanes of ['gpu', 'cpu:17', 'cpu:0', 'igpu,typo', 'npu,']) {
+      await expect(service.setConfig({ localEmbeddingLanes })).rejects.toThrow('localEmbeddingLanes')
+      await expect(service.createBase({ name: 'invalid', config: { localEmbeddingLanes } })).rejects.toThrow('localEmbeddingLanes')
+    }
+    await expect(service.setConfig({ localEmbeddingMainGpu: false, localEmbeddingLanes: 'gpu.1' })).rejects.toThrow('main GPU')
+    expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'pool' })
     const binding = owner.runtimeFor(config)!
     expect(binding.unchanged()).toBe(true)
     await service.setConfig({ localEmbeddingCpuReserve: 3, localEmbeddingCpuInstances: 2, localEmbeddingMainGpuMinFreeMiB: 4000 })
@@ -780,6 +786,7 @@ describe('processing pause (service)', () => {
     await writeFile(join(dir, 'openvino_model.bin'), 'b')
     expect(binding.unchanged()).toBe(false)
     await service.pauseAllProcessing()
+    expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'paused' })
     await service.resumeAllProcessing()
     const weights = owner.runtimeFor(service.getConfig())!
     expect(weights.identity).not.toEqual(binding.identity)
@@ -867,7 +874,7 @@ describe('processing pause (HTTP)', () => {
     const readerCookie = cookieOf(readerLogin.headers)
     expect((await call(root, 'GET', '/processing', { cookie: readerCookie })).status).toBe(403)
     const diagnostic = vi.spyOn(service, 'embeddingStatus').mockReturnValue({
-      configured: 'auto', modelDir: '/secret/model',
+      configured: 'auto', layout: 'auto', backend: 'pool', modelDir: '/secret/model',
       lanes: [{ device: 'GPU.1', backend: 'cuda', enabled: true, qualified: true, calibrated: true,
         pending: 0, completed: 0, texts: 0, textsPerSecond: 0, modelDir: '/secret/fallback', lastError: '/secret/trace', blockedReason: '/secret/probe' }],
     })

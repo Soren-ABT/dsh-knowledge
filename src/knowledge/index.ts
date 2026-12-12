@@ -63,7 +63,7 @@ import {
   setLocalWorkerIdleTimeoutMs,
 } from './embed.js'
 import { IgpuEmbedder, defaultIgpuWorkerPath, resolveIgpuModelDir, resolveIgpuPython } from './igpu-embed.js'
-import { cudaRuntime, MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
+import { CPU_LANE_COUNT_MAX, cudaRuntime, MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
 import type { LocalModelStatus } from './embed.js'
 import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
@@ -447,6 +447,28 @@ function setupModels(config: Pick<KnowledgeConfig, 'embeddingProvider' | 'embedd
     wanted.push({ id: 'rerank', label: 'Reranker', modelId: config.rerankModel.slice('local:'.length).trim(), kind: 'reranking' })
   }
   return wanted
+}
+
+// Startup tolerates older profiles. Reject invalid new layouts before
+// committing settings or replacing the currently working encoder.
+function checkLayout(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConfig): void {
+  if (!patch || !('localEmbeddingLanes' in patch || 'localEmbeddingMainGpu' in patch || 'localEmbeddingDevice' in patch)) return
+  const layout = (config.localEmbeddingLanes ?? 'auto').trim().toLowerCase()
+  if (!layout || layout === 'auto') return
+  let enabled = false
+  for (const raw of layout.split(',')) {
+    const lane = raw.trim()
+    if (['main', 'gpu1', 'gpu.1'].includes(lane)) {
+      enabled ||= config.localEmbeddingMainGpu !== false
+      continue
+    }
+    const cpu = /^cpu(?::([1-9][0-9]*))?$/.exec(lane)
+    if (lane !== 'igpu' && lane !== 'npu' && (!cpu || Number(cpu[1] ?? 1) > CPU_LANE_COUNT_MAX)) {
+      throw new ConflictError(`Invalid localEmbeddingLanes. Choose auto or a list of igpu, npu, main, cpu or cpu:1 through cpu:${CPU_LANE_COUNT_MAX}.`)
+    }
+    enabled = true
+  }
+  if (!enabled) throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
 }
 
 function needsDownload(model: LocalModelSummary): boolean {
@@ -838,6 +860,8 @@ export class KnowledgeService extends Service {
 
   embeddingStatus(): {
     configured: string
+    layout: string
+    backend: string
     modelDir?: string
     device?: string
     lastDevice?: string
@@ -847,8 +871,12 @@ export class KnowledgeService extends Service {
     throughput?: number
   } {
     const config = this.getConfig()
-    if (this.localEmbedder === undefined) return { configured: 'cpu' }
-    return { configured: config.localEmbeddingDevice ?? 'auto', ...this.localEmbedder.status() }
+    const configured = config.localEmbeddingDevice ?? 'auto'
+    const layout = config.localEmbeddingLanes ?? 'auto'
+    const backend = this.processingGate.paused ? 'paused'
+      : config.embeddingProvider !== 'local' ? config.embeddingProvider
+        : this.localEmbedder instanceof MultiLaneEmbedder ? 'pool' : this.localEmbedder ? 'openvino' : 'onnx'
+    return { ...this.localEmbedder?.status(), configured, layout, backend }
   }
 
   /** Operator-visible state for the global processing pause. Reads/searches
@@ -945,8 +973,8 @@ export class KnowledgeService extends Service {
 
   /**
    * Park or resume the discrete-GPU (GPU.1) embedding lane. OCR and
-   * interactive models can call this around their own GPU work; an in-flight
-   * embedding batch is allowed to finish, and queued work waits for resume.
+   * interactive models can call this around their own GPU work. Parking
+   * interrupts a running batch and requeues its texts for available lanes.
    * Returns `supported: false` when the pool is disabled or a single explicit
    * device mode is active.
    */
@@ -2222,10 +2250,12 @@ export class KnowledgeService extends Service {
     }
     const current = store.getConfigOverrides()
     const next = { ...current, ...overrides }
+    checkLayout(resolveConfig(this.baseConfig, next), overrides)
     const backfill: string[] = []
     for (const base of store.listBases()) {
       const before = resolveConfigFor(this.baseConfig, current, base.config)
       const after = resolveConfigFor(this.baseConfig, next, base.config)
+      checkLayout(after, overrides)
       if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
     }
     const previous = this.getConfig()
@@ -2351,6 +2381,7 @@ export class KnowledgeService extends Service {
     // Resolve the graph target before any durable write: a bad URL/UPN or
     // missing app credentials must not leave an empty half-created base.
     let config = request.config
+    checkLayout(resolveConfigFor(this.baseConfig, store.getConfigOverrides(), config), config)
     const graphTarget = request.sharepoint?.target?.trim()
     if (graphTarget !== undefined && graphTarget !== '') {
       const resolved = await this.resolveSharePoint(graphTarget)
@@ -2714,6 +2745,7 @@ export class KnowledgeService extends Service {
     const patch = withoutBaseOwnership(request.config)
     const before = this.getConfigFor(id)
     const prospective = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), mergeBaseConfig(store.getBase(id)?.config, patch ?? {}))
+    checkLayout(prospective, patch)
     const checking = !!patch && prospective.embeddingProvider === 'local' && runtimeSettings(prospective) !== runtimeSettings(before)
     const identity = checking ? await this.prepareEncoder(prospective, false) : undefined
     let backfill = false

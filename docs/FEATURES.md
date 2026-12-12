@@ -2298,9 +2298,9 @@ parentheses when different. "Base" means the field exists in
 | `embeddingApiKey` | string | `''` | Yes | Yes | API key. Resolution order is runtime override, `KNOWLEDGE_API_KEY`, deployment config. |
 | `embeddingBatchSize` | integer 1 to 512 | `32` | Yes | Yes | Remote request size. A pooled local dispatch accepts up to 128 passages, with separate limits per worker. Single-worker local batches are capped at eight. |
 | `localEmbeddingDevice` | `auto`, `npu`, `igpu`, `cpu` | `auto` | Yes | Yes | Automatic routing shares work among qualified workers, including the main GPU when enabled. Explicit choices restrict routing. A base can use the shared pool only when its effective settings match the global pool and its model is supported. Other local configurations use the CPU runtime. |
-| `localEmbeddingLanes` | string | `auto` | Yes | Yes | Multi-lane layout for `auto`: comma-separated `igpu,npu,cpu`, with `cpu:N` overriding the CPU worker count. Empty disables the pool. |
-| `localEmbeddingCpuInstances` | integer 1 to 8 | auto | Yes | Yes | CPU OpenVINO worker processes used by the pool. Unset derives the count from cores minus the reserve. |
-| `localEmbeddingCpuThreads` | integer 2 to 64 | `4` | Yes | Yes | Inference threads per CPU worker. Total CPU threads never exceed cores minus the reserve. |
+| `localEmbeddingLanes` | string | `auto` | Yes | Yes | Multi-lane layout for `auto`: comma-separated `igpu,npu,main,cpu`. The aliases `gpu1` and `gpu.1` also select the main GPU. Use `cpu:N` for 1–16 CPU workers. An empty global layout disables the pool. New settings reject unknown tokens and layouts with no enabled lane. |
+| `localEmbeddingCpuInstances` | integer 1 to 8 | auto | Yes | Yes | CPU OpenVINO worker processes used by the pool. Automatic sizing allows up to 16 workers. With 64 cores, four reserved and four threads per worker, it selects 15. |
+| `localEmbeddingCpuThreads` | integer 2 to 64 | `4` | Yes | Yes | Inference threads per CPU worker. The effective reserve is capped at the available cores minus two, with a minimum reserve of zero. The runtime can use a single thread on a one-core host. |
 | `localEmbeddingCpuReserve` | integer 0 to 64 | `4` | Yes | Yes | Cores the CPU lanes leave free for the system and interactive work. |
 | `localEmbeddingMainGpu` | boolean | `true` | Yes | Yes | Adds the discrete `GPU.1` worker as another lane. `auto` only; explicit `igpu`/`npu`/`cpu` modes never select it. |
 | `ovModelDir` | string | `''` | Yes | Yes | Directory containing `openvino_model.xml` for the OpenVINO workers. Empty auto-detects `<DSH_HOME>/storages/knowledge-igpu/model`. Set this globally for the shared pool. |
@@ -2501,12 +2501,10 @@ its in-flight texts are requeued to another live lane once. If every lane is
 dead the embed call rejects. Disposal kills all children. The parent applies a
 300 s per-request timeout per lane.
 
-`GET /knowledge/embeddings/status` reports `configured`, `modelDir`, `device`,
+`GET /knowledge/embeddings/status` reports the requested device in `configured`, the requested lanes in `layout`, and the selected route in `backend`. Runtime fields include `modelDir`, `device`,
 `lastDevice`, `interactivePaused`, `ocrActive`, `lanes[]{device, enabled, qualified, calibrated,
 cosine?, pending, completed, batches?, lastError?, blockedReason?, freeMiB?, modelDir?}`, `texts`, and
-`throughput` (texts per second over a five-second sliding window). `localEmbeddingDevice` set to `cpu`, `igpu`, or `npu` restricts the
-pool to that device; any other explicit mode uses the single-device worker from
-section 11.1.
+`throughput` (texts per second over a five-second sliding window). Explicit `cpu` uses Node ONNX. Explicit `igpu` or `npu` and automatic mode with an empty layout use a single OpenVINO worker when available. The status describes global settings. A base with different runtime settings uses its own CPU fallback for local embeddings.
 
 Bulk lanes are preempted automatically for interactive model calls that run on
 this machine. DSH emits `agent/request` before each model request; when the
@@ -2533,8 +2531,7 @@ tokenizer and config files). The plugin does not convert ONNX to IR; that is an
 operator step. The `GPU.1` worker is a separate process; compiling `GPU.1` and
 `GPU.0` in one process degrades both. Pause the discrete-GPU lane before
 interactive GPU work with `POST /knowledge/embeddings/main-gpu` body
-`{"allowed": false}` (service helpers `pauseMainGpu`/`resumeMainGpu`); paused
-lanes stop taking new work. Saving a changed global model or layout
+`{"allowed": false}` (service method `setEmbeddingMainGpuAllowed(false)`). Parking interrupts the active batch and requeues its texts. Pass `true` to resume. Saving a changed global model or layout
 rebuilds the worker pool. Only matching local model and device settings
 use it. Other local configurations use the Node ONNX path.
 

@@ -54,7 +54,7 @@ shares the memory budget with other active source reads across all bases.
 
 | Requirement | Detail |
 | --- | --- |
-| Node.js | `package.json` engines: `^22.19.0 || >=24.0.0` |
+| Node.js | `package.json` engines: `^22.19.0` or `>=24.0.0`. The documented DSH host requires 24.9.0 or newer. |
 | DSH | A profile that composes `webServer`, `storageDomain`, `tools`, `systemPrompt`, and the client slots declared in `package.json` |
 | Disk | The SQLite chunk database, raw source copies, parsed artifacts, local model weights, and optional OCR environment. Sizes are in [Disk usage and capacity](#75-disk-usage-and-capacity) |
 | Network | Hugging Face or an `hfEndpoint` mirror for local models; the package registry for install; Graph, SMB, LDAP, or KDC only when those features are used |
