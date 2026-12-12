@@ -83,11 +83,20 @@ describe('citation PDF matching', () => {
   it.each([['Balance 500.01', 'Balance 500'], ['−500', '500'], ['- 500', '500'], ['500%', '500'],
     ['Balance −1\u202f500.00', '500.00'], ['Balance 1 500', 'Balance 1'],
     ['500e-3', '500'], ['500e-3', '-3'], ['500E4', '4'], ['500E+4', '500E'],
+    ['Total − $ 500', '$ 500'], ['Total - $ . 50', '$ . 50'], ['−€.50', '€.50'],
     ['Balance -.50', '50'], ['Balance -.50', '.50'], ['- . 50', '50'], ['.50', '50'],
     ['500 . 01', '500'], ['500 . 01', '01'], ['1,500', '500'], ['5000', '500'], ['500.01', '500.']])('rejects partial numeric quotes in %s', (text, quote) => {
     const page = { width: 100, height: 100, text, lines: [{ text, x: 1, y: 1, w: 80, h: 8 }] }
     expect(matchCitation(page, quote, { explicit: true }).boxes).toEqual([])
     expect(matchCitation(page, text, { explicit: true }).boxes).toHaveLength(1)
+  })
+
+  it('keeps the sign attached across separate currency and fraction boxes', () => {
+    const text = 'Total − $ . 50'
+    const lines = text.split(' ').map((text, i) => ({ text, x: 5 + i * 15, y: 10, w: 10, h: 10 }))
+    const page = { width: 100, height: 100, text, lines }
+    expect(matchCitation(page, '$ . 50', { explicit: true }).boxes).toEqual([])
+    expect(matchCitation(page, '− $ . 50', { explicit: true }).boxes).toHaveLength(4)
   })
 
   it('does not certify an explicit quote from a shared header alone', () => {

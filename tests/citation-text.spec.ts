@@ -18,6 +18,7 @@ describe('citation text offsets', () => {
   it.each([['Balance 500.01', 'Balance 500'], ['−500', '500'], ['- 500', '500'], ['500%', '500'],
     ['Balance −1\u202f500.00', '500.00'], ['Balance 1 500', 'Balance 1'],
     ['500e-3', '500'], ['500e-3', '-3'], ['500E4', '4'], ['500E+4', '500E'],
+    ['Total − $ 500', '$ 500'], ['Total - $ . 50', '$ . 50'], ['−€.50', '€.50'],
     ['Balance -.50', '50'], ['Balance -.50', '.50'], ['- . 50', '50'], ['.50', '50'],
     ['500 . 01', '500'], ['500 . 01', '01'], ['1,500', '500'], ['5000', '500'], ['500.01', '500.']])('rejects partial numeric quotes in %s', (text, quote) => {
     expect(locateCitationText(text, text, () => [], quote)).toBeUndefined()

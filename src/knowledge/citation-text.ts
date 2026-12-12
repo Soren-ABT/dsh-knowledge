@@ -49,7 +49,9 @@ function splitsNumber(source: string, at: number): boolean {
     if (left === right && /\p{N}$/u.test(before)) return true
   }
   if (/^[.,]\p{N}|^%/u.test(after) && /\p{N}$/u.test(before)) return true
-  return /^[\p{Sc}]\p{N}/u.test(after) && /[+±−-]$/u.test(before)
+  // The minus, currency, decimal separator and digits may each be their
+  // own run. Never detach a leading sign from a currency symbol.
+  return /^\p{Sc}/u.test(after) && /[+±−-]$/u.test(before)
 }
 
 export function completeCitationRange(source: string, start: number, end: number): boolean {
