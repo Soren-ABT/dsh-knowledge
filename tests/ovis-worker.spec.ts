@@ -1,8 +1,8 @@
 /**
  * The OvisOCR3 child is shared by every concurrent import. One document's
  * engine error must not kill the worker and fail the documents queued behind
- * it; only a genuinely dead child may be replaced, and unaffected callers are
- * retried on the replacement.
+ * it. Replace dead workers and release unverified workers after a failed
+ * memory check before handling the next request.
  */
 import { existsSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
@@ -234,6 +234,22 @@ describe('shared OvisOCR3 worker lifecycle', () => {
         await expect(second).rejects.toMatchObject({ code: 'ocr_gpu_busy' })
         expect(probe.mock.contexts[1]).toBe(probe.mock.contexts[0])
       }
+    } finally { probe.mockRestore() }
+  })
+
+  it.runIf(process.platform !== 'win32')('releases an unverified engine after a failed admission even with queued scans', async () => {
+    await fakeOvisInstall()
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '4096')
+    const probe = vi.spyOn(CudaDevice.prototype, 'freeMiB')
+      .mockResolvedValueOnce(8192).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(8192)
+    try {
+      await expect(ovisOcrPdfPages(Buffer.from('bad'))).rejects.toThrow(/bad document/)
+      vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 1,
+        page_results: [{ page: 1, text: 'new engine', method: 'ovisocr3', finish_reason: 'stop' }] }))
+      const [blocked, next] = await Promise.allSettled(['busy', 'next'].map(name => ovisOcrPdfPages(Buffer.from(name))))
+      expect(blocked).toMatchObject({ status: 'rejected', reason: { code: 'ocr_gpu_busy' } })
+      expect(next).toMatchObject({ status: 'fulfilled', value: [{ text: 'new engine' }] })
+      expect(probe.mock.contexts[2]).not.toBe(probe.mock.contexts[0])
     } finally { probe.mockRestore() }
   })
 

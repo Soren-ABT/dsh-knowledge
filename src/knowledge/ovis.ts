@@ -447,8 +447,13 @@ async function recognizeOnSharedWorker(
       signal?.throwIfAborted()
       device = verified.device
       const free = verified.free
-      if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
-      if (free < limit) {
+      if (free === undefined || free < limit) {
+        // A first failed scan may leave an allocation without a verified warm
+        // engine. New admissions reset the idle timer, so unload it here while
+        // holding the exclusive slot. The next request gets a fresh probe.
+        if (ownerState.worker) await retire(ownerState.worker)
+        signal?.throwIfAborted()
+        if (free === undefined) throw ocrError('ocr_gpu_busy', 'Cannot verify the configured OCR GPU memory reserve')
         throw ocrError('ocr_gpu_busy', `OCR pauses while the GPU serves interactive models (${free} MiB free, ${limit} MiB required)`)
       }
     }
