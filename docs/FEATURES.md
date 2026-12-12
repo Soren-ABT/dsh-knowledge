@@ -608,11 +608,19 @@ When a local queue fills or OCR lacks its GPU reserve, the document waits
 with bounded backoff under its processing time budget. Deletion interrupts
 the wait. The pause gate freezes the budget, drains parser attempts and
 requires a successful worker shutdown before another resume. A failed
-restart releases any workers it already opened.
+restart releases any workers it already opened. A wait for GPU capacity
+does not count as another startup attempt.
+
+After MinerU returns a result, transient storage errors retry only the
+local write. If it still fails, `result_not_saved` means the result was
+received but could not be saved. Check available space and result size.
+A known local job ID can be polled again. A new cloud submission requires
+an explicit reparse and may incur another charge.
 
 | Stage | Attempts | Delay | Notes |
 |---|---|---|---|
-| Processor/parse | 3 | 200 ms, 400 ms, capped 2 s | Only transient codes and timeout/network-looking messages; terminal codes and aborts are not retried. |
+| Local processor or queue admission | 3 | 200 ms, 400 ms, capped 2 s | Only transient codes and timeout/network-looking messages; terminal codes and aborts are not retried. |
+| Save parsed output or final job record | 3 | 200 ms, 400 ms | Only transient storage errors. Validation and size errors stop immediately. |
 | Embedding batch | 3 | 1 s, 2 s, capped 30 s | Batch-limit and out-of-memory errors are handled by resizing, not by this retry. |
 | Remote rerank | 1 extra attempt | none | Local rerank is not retried at the call site. |
 | Startup parse recovery | 3 lifetime attempts | none | A fourth attempt is refused with `recovery_limit_reached`. |

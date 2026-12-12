@@ -162,6 +162,19 @@ describe('self-hosted MinerU V1', () => {
     expect(calls.some(c => c.method === 'DELETE')).toBe(false)
   })
 
+  it('retains the known job across a failure to save its result', async () => {
+    const { calls } = await mockService()
+    const config = resolveConfig({ ...Config({} as Config), documentProcessorProvider: 'mineru-local',
+      mineruLocalUrl: 'http://mineru.test', mineruTier: 'basic' }, {})
+    const artifacts = new ArtifactRepository()
+    const input = { config, artifacts, baseId: 'base', documentId: 'doc', bytes: source, fileName: 'doc.pdf' }
+    vi.spyOn(artifacts, 'save').mockRejectedValueOnce(new Error('disk full'))
+    await expect(processDocumentFile(input)).rejects.toMatchObject({ code: 'result_not_saved' })
+    expect(await artifacts.getJob('base', 'doc')).toMatchObject({ state: 'failed', progress: { jobId: 'job-1' } })
+    await expect(processDocumentFile(input)).resolves.toHaveProperty('text')
+    expect(calls.filter(c => c.method === 'POST' && c.url.endsWith('/v1/parse/jobs'))).toHaveLength(1)
+  })
+
   it('parks an accepted local job at shutdown and polls it without resubmission', async () => {
     const options = { running: true }
     const { calls } = await mockService(options)

@@ -47,6 +47,7 @@ export function processorErrorMessage(error: unknown): string {
   const code = processorErrorCode(error)
   if (code === 'ocr_incomplete') return 'OCR did not process every required page; no partial text was indexed. Split the PDF or switch to MinerU, then rebuild.'
   if (['ocr_process_crash', 'ocr_timeout', 'ocr_failed'].includes(code)) return `Local OCR failed (${code}); the DSH host remains running. Check the OCR model installation or switch to MinerU, then rebuild.`
+  if (code === 'result_not_saved') return 'MinerU returned a result that could not be saved. Check artifact storage and result size before retrying.'
   if (code === 'submission_unknown') return 'MinerU may already have accepted this job. Check the processor before explicitly reparsing.'
   if (code === 'ocr_busy') return 'Local OCR queue is full; retry the document later.'
   if (code === 'recovery_limit_reached') return 'Automatic document recovery stopped after 3 attempts; check the source and processor settings, then rebuild manually.'
@@ -66,8 +67,9 @@ export interface ProcessFileInput {
   /** Host shutdown parks accepted provider work for recovery. */
   readonly shutdown?: AbortSignal
   readonly gate?: ProcessingGate
-  /** Reapply admission/backoff only to local work after a remote failure. */
-  readonly retryFallback?: (parse: () => Promise<string>) => Promise<string>
+  /** A local retry stays within one durable processor attempt. */
+  readonly retryLocal?: (parse: () => Promise<string>) => Promise<string>
+  readonly retryStorage?: <T>(save: () => Promise<T>) => Promise<T>
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
@@ -91,7 +93,11 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const pdf = extensionOf(input.fileName) === 'pdf'
   const remote = pdf && ['mineru', 'mineru-local'].includes(config.documentProcessorProvider ?? '')
   const saved = input.resume || remote ? await artifacts.getJob(baseId, documentId) : undefined
-  const previous = input.resume || (!input.retrySubmission && saved?.state === 'running' && saved.progress.jobId) ? saved : undefined
+  const pendingResult = !input.retrySubmission && saved?.sourceHash === sourceHash && saved.errorCode === 'result_not_saved'
+  if (pendingResult && (!saved.progress.jobId || saved.fingerprint !== fingerprint)) {
+    throw Object.assign(new Error('Check the existing MinerU result before explicitly reparsing.'), { code: 'result_not_saved' })
+  }
+  const previous = input.resume || pendingResult || (!input.retrySubmission && saved?.state === 'running' && saved.progress.jobId) ? saved : undefined
   const matching = previous?.sourceHash === sourceHash && previous.fingerprint === fingerprint ? previous : undefined
   if (matching?.state === 'completed' && matching.artifact !== undefined) {
     const parsed = await artifacts.load(baseId, documentId, matching.artifact).catch(() => undefined)
@@ -146,6 +152,8 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     input.signal?.throwIfAborted()
   }
   const warnings: ProcessingWarning[] = []
+  let receivedResult = false
+  const save = input.retryStorage ?? (<T>(work: () => Promise<T>) => work())
   try {
     let output: ProcessingOutput | undefined
     let remoteFailure: unknown
@@ -182,6 +190,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
         }
       }
     }
+    receivedResult = output !== undefined
     if (output === undefined) {
       if (remoteFailure !== undefined) await settleSubmission()
       if (remoteFailure !== undefined) warnings.push({ code: 'processor_fallback', message: `${processorErrorMessage(remoteFailure)}; used built-in local parsing` })
@@ -189,7 +198,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       try {
         const parse = (signal?: AbortSignal) => parseDocumentBuffer(bytes, input.fileName, input.mimeType, signal)
         const local = () => input.gate === undefined ? parse(input.signal) : input.gate.parse(baseId, input.signal, parse)
-        const text = remoteFailure !== undefined && input.retryFallback ? await input.retryFallback(local) : await local()
+        const text = input.retryLocal ? await input.retryLocal(local) : await local()
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {
@@ -229,9 +238,10 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     progress({ stage: 'normalizing' })
     await progressWrite
     await input.gate?.wait(baseId, input.signal)
-    const processing = await artifacts.save(baseId, documentId, output)
+    const result = output
+    const processing = await save(() => artifacts.save(baseId, documentId, result))
     input.signal?.throwIfAborted()
-    await artifacts.saveJob({ ...job, state: 'completed', errorCode: undefined, artifact: processing, progress: { stage: 'completed' }, updatedAt: Date.now() })
+    await save(() => artifacts.saveJob({ ...job, state: 'completed', errorCode: undefined, artifact: processing, progress: { stage: 'completed' }, updatedAt: Date.now() }))
     await settleSubmission()
     return { text: output.document.text, parsed: output.document, processing }
   } catch (error) {
@@ -242,6 +252,13 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       // progress write raced teardown. Only an operator can authorize a retry.
       await artifacts.saveJob({ ...job, state: 'running', progress: { ...job.progress, stage: 'parsing' }, updatedAt: Date.now() })
       throw error
+    }
+    if (receivedResult) {
+      // A known local ID can be polled again. Cloud results have no
+      // recoverable ID, so an operator must authorize a fresh submission.
+      await artifacts.saveJob({ ...job, state: 'failed', errorCode: 'result_not_saved',
+        progress: { ...job.progress, stage: 'failed' }, updatedAt: Date.now() }).catch(() => {})
+      throw Object.assign(new Error(processorErrorMessage({ code: 'result_not_saved' }), { cause: error }), { code: 'result_not_saved' })
     }
     await artifacts.saveJob({ ...job, state: canceled ? 'canceled' : 'failed', errorCode: canceled && job.errorCode ? job.errorCode : processorErrorCode(error), progress: { ...job.progress, stage: canceled ? 'canceled' : 'failed' }, updatedAt: Date.now() }).catch(() => {})
     throw error

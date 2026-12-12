@@ -273,6 +273,7 @@ const TERMINAL_PROCESSING_CODES = new Set([
   'empty_result',
   'configuration_missing',
   'submission_unknown',
+  'result_not_saved',
   'recovery_limit_reached',
   'job_lost',
   // Remote+local both failed: a repeat would re-issue a potentially paid call.
@@ -281,6 +282,8 @@ const TERMINAL_PROCESSING_CODES = new Set([
 ])
 /** Transient local processor/work-queue failures worth a bounded retry. */
 const TRANSIENT_PROCESSING_CODES = new Set([
+  'busy',
+  'ocr_gpu_busy',
   'ocr_busy',
   'ocr_timeout',
   'ocr_process_crash',
@@ -6024,14 +6027,20 @@ export class KnowledgeService extends Service {
       const sourceIdentity = path ? 'path:' + this.sourcePathKey(path) : header?.sharePointItemId
         ? JSON.stringify(['drive', header.sharePointDriveId, header.sharePointItemId]) : undefined
       const resume = input.resume || this.recovery.getStore()
+      // Admission may fail before work starts. Once admitted, only retry
+      // local steps inside the job, never the provider submission.
+      let admitted = false
       const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(attempt => this.beforeProviderSend(input.baseId, attempt ?? budget.signal, grant?.authorize), async () => {
         await grant?.authorize(budget.signal)
+        admitted = true
         return processDocumentFile({ ...file, sourceIdentity, config, resume, shutdown: this.shutdown.signal, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
-          retryFallback: parse => this.withProcessorRetry(parse, budget.signal, input.documentId),
+          retryLocal: work => this.withProcessorRetry(work, budget.signal, input.documentId),
+          retryStorage: work => this.withProcessorRetry(work, budget.signal, input.documentId,
+            error => ['EAGAIN', 'EBUSY', 'EINTR', 'ETIMEDOUT', 'EMFILE', 'ENFILE'].includes(processorErrorCode(error))),
           onProgress: progress => { this.processingProgress.set(input.documentId, progress) } })
       }), budget.signal)
       await this.processingGate.wait(input.baseId, signal)
-      return await this.withProcessorRetry(runOnce, budget.signal, input.documentId)
+      return await this.withProcessorRetry(runOnce, budget.signal, input.documentId, error => !admitted && isTransientProcessingError(error))
     } catch (error) {
       this.ctx.logger.warn(`knowledge: document processor ${processorErrorCode(error)}`)
       throw error
@@ -6045,7 +6054,8 @@ export class KnowledgeService extends Service {
   }
 
   /** Retry a transient parse/OCR failure a bounded number of times. */
-  private async withProcessorRetry<T>(work: () => Promise<T>, signal: AbortSignal, documentId: string): Promise<T> {
+  private async withProcessorRetry<T>(work: () => Promise<T>, signal: AbortSignal, documentId: string,
+    allowed: (error: unknown) => boolean = isTransientProcessingError): Promise<T> {
     let attempt = 1
     let blocked = 0
     for (;;) {
@@ -6053,6 +6063,7 @@ export class KnowledgeService extends Service {
       try {
         return await work()
       } catch (error) {
+        if (signal.aborted || !allowed(error)) throw error
         const code = processorErrorCode(error)
         // Saturation is admission backpressure, not a failed parse. Bound the
         // wait by the document's active-time budget and keep deletion instant.
@@ -6062,7 +6073,7 @@ export class KnowledgeService extends Service {
           await this.processingGate.run(undefined, signal, owner => abortableDelay(delay, owner))
           continue
         }
-        if (signal.aborted || attempt >= PROCESS_MAX_ATTEMPTS || !isTransientProcessingError(error)) throw error
+        if (attempt >= PROCESS_MAX_ATTEMPTS) throw error
         const failedAttempt = attempt
         attempt += 1
         const delay = Math.min(PROCESS_RETRY_BASE_DELAY_MS * 2 ** (failedAttempt - 1), PROCESS_RETRY_MAX_DELAY_MS)
@@ -6143,7 +6154,7 @@ export class KnowledgeService extends Service {
         }
       } catch (error) {
         signal?.throwIfAborted()
-        if (strictSource || this.sourceActor.getStore() || processorErrorCode(error) === 'submission_unknown') throw error
+        if (strictSource || this.sourceActor.getStore() || requiresProcessorRecovery(error)) throw error
         const reason = error instanceof Error ? error.message : String(error)
         sourceFailures.push(`source path: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
@@ -6171,7 +6182,7 @@ export class KnowledgeService extends Service {
       } catch (error) {
         signal?.throwIfAborted()
         const reason = error instanceof Error ? error.message : String(error)
-        if (strictSource || processorErrorCode(error) === 'submission_unknown') throw error
+        if (strictSource || requiresProcessorRecovery(error)) throw error
         sourceFailures.push(`stored raw source: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
       }
@@ -6933,7 +6944,7 @@ export class KnowledgeService extends Service {
           const current = store.getDocument(documentId)
           if (current && (!current.incomplete || current.baseId !== baseId || current.rawFilePath !== rawFilePath
             || current.sourceHash !== sourceHash || current.sourcePath !== sourcePath)) return
-          if (current && processorErrorCode(error) === 'submission_unknown') {
+          if (current && requiresProcessorRecovery(error)) {
             // Keep a visible, explicitly retryable target and its original
             // charge. The saved receipt also protects a recreated path.
             await store.putDocument({ ...current, incomplete: false, errorCode: 'parse_failed',
@@ -10472,7 +10483,10 @@ function autoBaseName(fileName?: string): string {
   return cleaned.length > 0 ? cleaned.slice(0, 120) : AUTO_BASE_NAME
 }
 
-/** Whether a processor failure looks transient enough to retry. */
+function requiresProcessorRecovery(error: unknown): boolean {
+  return ['submission_unknown', 'result_not_saved'].includes(processorErrorCode(error))
+}
+
 function isTransientProcessingError(error: unknown): boolean {
   if (error instanceof Error && error.name === 'AbortError') return false
   const code = processorErrorCode(error)
