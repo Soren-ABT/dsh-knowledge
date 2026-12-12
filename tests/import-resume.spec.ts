@@ -181,6 +181,28 @@ describe('directory import resume', () => {
     }
   })
 
+  it('restores missing raw bytes after parsing without repeating the parser or changing the ID', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'parsed snapshot' })
+    const source = await writeSourceFile(home, 'parsed.md', 'Original parsed evidence')
+    await service.importFromPath(base.id, source)
+    await service.waitForIdle()
+    const internal = service as unknown as { store: import('../src/knowledge/store.js').Store;
+      resumeInterruptedDocuments(ids: string[]): Promise<void>; extractDocumentText(): Promise<unknown> }
+    const doc = internal.store.getDocument(service.listDocuments(base.id)[0]!.id)!
+    expect(doc.processing).toBeDefined()
+    await internal.store.putDocument({ ...doc, incomplete: true })
+    await internal.store.raw!.delete(doc.rawFilePath!)
+    const parse = vi.spyOn(internal, 'extractDocumentText')
+    await internal.resumeInterruptedDocuments([doc.id])
+    const recovered = internal.store.getDocument(doc.id)!
+    expect(recovered.incomplete).toBeFalsy()
+    expect(recovered.processing?.revision).toBe(doc.processing!.revision)
+    expect(parse).not.toHaveBeenCalled()
+    expect(await internal.store.raw!.digest!(recovered.rawFilePath!)).toBe(doc.sourceHash)
+  })
+
   it('suspends an AD reindex outside AD without consuming a retry or publishing a revision', async () => {
     const first = await mountService()
     await waitForBootResumePass()

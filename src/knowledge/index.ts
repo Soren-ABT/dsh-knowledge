@@ -2005,6 +2005,7 @@ export class KnowledgeService extends Service {
   private async recoverDocumentJob(id: string, recovered?: Map<string, string>): Promise<void> {
     let claimed: KnowledgeDocument | undefined
     let stagedRaw: string | undefined
+    let restoredRaw: string | undefined
     let reserved = false
     try {
       const store = this.requireStore()
@@ -2056,7 +2057,7 @@ export class KnowledgeService extends Service {
       this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller })
       reserved = true
       const staged = store.getStagedDocument(id)
-      const candidate = staged ?? doc
+      let candidate = staged ?? doc
       const quota = await this.beginStorageQuota(doc.quotaUserId || doc.importedBy || store.getBase(doc.baseId)?.config?.ownerId || 'public')
       const admission = this.recoveryEnforcesQuota(doc) ? quota : undefined
       if (doc.processingRechunk || (!staged && !doc.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined))) {
@@ -2069,6 +2070,32 @@ export class KnowledgeService extends Service {
         const result = await this.continueReindex(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
         if (!result.incomplete) recovered?.set(id, documentRevision(result))
         return
+      }
+      // Restore an interrupted path snapshot before choosing between a
+      // saved parse and a new one. Keep the old generation until publication.
+      if (store.raw && candidate.sourceType === 'file' && candidate.rawFilePath
+        && !await store.raw.size(candidate.rawFilePath)) {
+        const expected = candidate.sourceHash ?? candidate.processing?.sourceHash
+        let source: PathSnapshot | undefined
+        if (candidate.sourcePath && expected && /^[a-f0-9]{64}$/.test(expected)) {
+          try { source = await this.importSnapshot(doc.baseId, candidate.sourcePath, controller.signal) }
+          catch (error) {
+            controller.signal.throwIfAborted()
+            this.shutdown.signal.throwIfAborted()
+            if (isMetadataWriteFailure(error)) throw error
+          }
+        }
+        try {
+          if (!source || source.sourceHash !== expected) {
+            const current = store.getDocument(id)
+            if (current && samePublication(doc, current)) await store.putDocument({ ...current, incomplete: true,
+              embeddingError: 'Original bytes unavailable. Restore the saved file or verify the source and reindex.',
+              errorCode: 'parse_failed', updatedAt: Date.now() })
+            return
+          }
+          restoredRaw = await store.raw.write(doc.baseId, crypto.randomUUID(), safeRawExtension(candidate.fileName ?? candidate.title), source.bytes)
+          candidate = { ...candidate, rawFilePath: restoredRaw }
+        } finally { source?.release() }
       }
       let processed: ProcessedFile | undefined
       if (candidate.sourceType === 'url') {
@@ -2090,38 +2117,18 @@ export class KnowledgeService extends Service {
               mimeType: candidate.mimeType, bytes, resume: true, signal: controller.signal }), expected)
         }
       } else if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
-        const size = await store.raw?.size(doc.rawFilePath)
-        if (!size) {
-          let source: PathSnapshot | undefined
-          if (doc.sourcePath && /^[a-f0-9]{64}$/.test(doc.sourceHash ?? '')) {
-            try { source = await this.importSnapshot(doc.baseId, doc.sourcePath, controller.signal) }
-            catch (error) { controller.signal.throwIfAborted(); this.shutdown.signal.throwIfAborted(); if (isMetadataWriteFailure(error)) throw error }
-          }
-          try {
-            if (source && source.sourceHash === doc.sourceHash) {
-              this.indexing.delete(id)
-              reserved = false
-              const result = await this.continueReindex(id, { mode: 'reparse', strictSource: true, snapshot: source, quota: admission })
-              if (!result.incomplete) recovered?.set(id, documentRevision(result))
-              return
-            }
-            // A missing mount, or changed live bytes, is not evidence that the
-            // original document and any published passages should be deleted.
-            const current = store.getDocument(id)
-            if (current && samePublication(doc, current)) await store.putDocument({ ...current, incomplete: true,
-              embeddingError: 'Original bytes unavailable. Restore the saved file or verify the source and reindex.',
-              errorCode: 'parse_failed', updatedAt: Date.now() })
-            return
-          } finally { source?.release() }
-        }
-        processed = await this.withStoredSource(doc.baseId, doc.rawFilePath, undefined, controller.signal,
+        processed = await this.withStoredSource(doc.baseId, candidate.rawFilePath, undefined, controller.signal,
           bytes => this.extractDocumentText({ baseId: doc.baseId, documentId: doc.id, fileName: doc.fileName ?? doc.title,
             mimeType: doc.mimeType, bytes, resume: true, signal: controller.signal }), doc.sourceHash)
       }
       controller.signal.throwIfAborted()
       const revision = await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
+      restoredRaw = undefined
       recovered?.set(id, revision)
     } catch (error) {
+      if (restoredRaw && !(error as { published?: boolean } | null)?.published) {
+        await this.store?.raw?.delete(restoredRaw).catch(() => {})
+      }
       const code = processorErrorCode(error)
       const rejectedReplacement = claimed?.reindexPrior && (code === 'duplicate_document' || code === 'source_path_conflict')
       if (claimed && (rejectedReplacement || (error instanceof AuthError && error.code === 'storage_quota_exceeded'))) {
