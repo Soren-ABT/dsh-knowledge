@@ -546,7 +546,7 @@ The structured citation form is a blockquote followed by the base and chunk iden
 Click either the citation title or **↗ original** to open a PDF at the
 highlighted passage. Scroll up or down to read adjacent pages in the same
 pane. The boxes stay attached to the words, including after a resize. The
-toolbar shows the current page. Choose **Return to citation** to jump back,
+toolbar shows the current page. If several pages fit in the pane, click a page to select it for the toolbar. Choose **Return to citation** to jump back,
 **Extracted text** for the stored transcript, or **Open file** for the original PDF. Both actions use the page currently displayed. Choose **Return to citation** first to revisit the quoted passage.
 
 For a citation with a saved page, the reader checks the page that contains the

@@ -473,6 +473,35 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('targets the last slide at the bottom and lets readers select a neighboring slide', async () => {
+    let transcript
+    const { window, doc, close } = browser(url => {
+      if (url.pathname.endsWith('/text-window')) {
+        transcript = url.searchParams
+        return { start: 0, end: 5, total: 5, text: 'slide', line: 1, title: 'Deck', revision: 'r1' }
+      }
+      return { kind: 'pdf', publication: 'p1', page: 1, pageCount: 10, width: 320, height: 180,
+        revision: 'r1', imageUrl: 'page-image', boxes: [] }
+    }, () => 344)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1#page=2')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 2 of 10'))
+      const panel = doc.querySelector('.kb-original-scroll')
+      Object.defineProperty(panel, 'clientHeight', { value: 900 })
+      Object.defineProperty(panel, 'scrollHeight', { value: 1976 })
+      window.dispatchEvent(new window.Event('resize'))
+      panel.scrollTop = panel.scrollHeight - panel.clientHeight
+      panel.dispatchEvent(new window.Event('scroll'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 10 of 10'))
+      const link = () => doc.querySelector('a[data-knowledge-source-external]').hash
+      expect(link()).toBe('#page=10')
+      panel.querySelector('[data-kb-page="8"] button').click()
+      await vi.waitFor(() => expect(link()).toBe('#page=9'))
+      ;[...doc.querySelectorAll('button')].find(node => node.textContent === 'Extracted text').click()
+      await vi.waitFor(() => expect(transcript?.get('page')).toBe('8'))
+    } finally { close() }
+  })
+
   it.each([524, 300])('restores the reading page after a transcript round trip at width %i', async nextWidth => {
     let width = 524
     let transcript

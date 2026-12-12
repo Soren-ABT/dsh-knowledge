@@ -34,6 +34,8 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-setup-banner button{margin-top:8px;padding:3px 10px;border:1px solid #2563eb66;border-radius:6px;background:#2563eb;color:#fff;font:11px/1.6 system-ui,sans-serif;cursor:pointer}
 .kb-setup-banner button:disabled{opacity:.6;cursor:default}
 .kb-original-page{position:relative;margin:0 auto 14px;background:#fff;box-shadow:0 1px 4px #0002;overflow:hidden}
+.kb-original-page .kb-page-select{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:pointer}
+.kb-original-page .kb-page-select:focus-visible{outline:2px solid #2563eb;outline-offset:-2px}
 .kb-original-page img{position:absolute;inset:0;display:block;width:100%;height:100%}
 .kb-original-scroll{overflow:auto;flex:1;min-height:0;padding:12px 12px 24px;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable;background:#f4f4f5}
 .kb-original-placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#94a3b8;font:12px/1.6 system-ui,sans-serif;background:#fff}
@@ -450,6 +452,8 @@ interface OriginalPageProps {
   boxes: CitationViewResponse['boxes']
   title: string
   onRatio: (page: number, ratio: number) => void
+  onSelect: (page: number) => void
+  selected: boolean
 }
 
 /** Shared empty array so inactive pages keep a referentially stable prop and
@@ -465,7 +469,7 @@ const NO_BOXES: CitationViewResponse['boxes'] = []
  * leaving the window change. The image reports its natural aspect ratio so a
  * mixed-size PDF does not stretch other pages to the cited page's dimensions.
  */
-const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, onReload, active, boxes, title, onRatio }: OriginalPageProps): React.ReactElement {
+const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, onReload, active, boxes, title, onRatio, onSelect, selected }: OriginalPageProps): React.ReactElement {
   const t = React.useContext(ViewerLocale)
   const [status, setStatus] = useState<'waiting' | 'loading' | 'ready' | 'error'>('waiting')
   const [attempt, setAttempt] = useState(0)
@@ -501,6 +505,9 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
         }}
       />}
       {(status === 'waiting' || status === 'loading') && <span className="kb-original-placeholder">{t('viewerLoadingPage').replace('{page}', String(page + 1))}</span>}
+      {status !== 'error' && <button type="button" className="kb-page-select"
+        aria-label={t('viewerPage').replace('{page}', String(page + 1))}
+        aria-pressed={selected} onClick={() => onSelect(page)} />}
       {status === 'error' && <div className="kb-original-placeholder" role="alert">
         <span>{t('viewerFailedPage').replace('{page}', String(page + 1))} <button type="button" onClick={() => {
           setStatus('waiting')
@@ -603,7 +610,12 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   // A narrower page strip can clamp scrollTop as soon as React replaces
   // its spacers. Retain the last position observed with the old geometry.
   const position = useRef({ top: 0, height: 0, width: 0 })
-  const anchoredToCitation = useRef(true)
+  const anchor = useRef<'citation' | number | undefined>('citation')
+  const selectPage = useCallback((page: number) => {
+    anchor.current = page
+    displayPageRef.current = page
+    setDisplayPageState(page)
+  }, [])
   const moveStrip = useCallback((container: HTMLDivElement, logical: number): void => {
     origin.current = stripOrigin(layoutRef.current.total, logical, origin.current)
     container.scrollTop = logical - origin.current
@@ -629,7 +641,16 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const range = visiblePages(current, top, height)
     setMounted(old => old.start === range.start && old.end === range.end && old.origin === offset
       ? old : { ...range, origin: offset })
-    const next = anchoredToCitation.current && view ? view.page : pageAtOffset(current.offsets, top + height * 0.35)
+    // A tall pane can show several entire slides. Keep an explicit
+    // selection while visible, and let either scroll boundary reach its page.
+    const selected = anchor.current
+    const atEnd = container.scrollTop > 0 && container.scrollHeight > height &&
+      container.scrollTop + height >= container.scrollHeight - 1
+    const next = selected === 'citation' && view ? view.page
+      : typeof selected === 'number' && current.offsets[selected]! < top + height &&
+        current.offsets[selected]! + current.heights[selected]! > top ? selected
+      : top <= -11 ? 0 : atEnd ? current.offsets.length - 1
+      : pageAtOffset(current.offsets, top + height * 0.35)
     if (next === displayPageRef.current) return
     displayPageRef.current = next
     setDisplayPageState(next)
@@ -638,7 +659,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const toCitation = useCallback((): void => {
     const container = scroller.current
     if (container === null || view === undefined) return
-    anchoredToCitation.current = true
+    anchor.current = 'citation'
     moveStrip(container, citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0))
     onScroll()
   }, [view, onScroll, moveStrip])
@@ -650,7 +671,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       const measured = Math.max(0, container.clientWidth - 24)
       setPageWidth(measured)
       if (!pendingScroll.current && measured === pageWidth && pageWidth > 0) {
-        if (anchoredToCitation.current && container.clientHeight !== position.current.height) toCitation()
+        if (anchor.current === 'citation' && container.clientHeight !== position.current.height) toCitation()
         else onScroll()
       }
     }
@@ -676,7 +697,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     layoutRef.current = layout
     const saved = position.current
     position.current = { ...saved, width: pageWidth }
-    if (pending === 'citation' || (anchoredToCitation.current && (pending || previous !== layout))) {
+    if (pending === 'citation' || (anchor.current === 'citation' && (pending || previous !== layout))) {
       toCitation()
     } else if (pending === 'reading' || previous !== layout) {
       if (saved.top > 0) {
@@ -742,12 +763,12 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         // Programmatic jumps record the actual scrollTop synchronously.
         // Only a subsequent move by the reader releases the citation anchor.
         const panel = event.currentTarget
-        if (anchoredToCitation.current && panel.clientHeight !== position.current.height) {
+        if (anchor.current === 'citation' && panel.clientHeight !== position.current.height) {
           toCitation()
           return
         }
         if (panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop + origin.current - position.current.top) > 0.5) {
-          anchoredToCitation.current = false
+          anchor.current = undefined
         }
         onScroll()
       }}>
@@ -772,6 +793,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
                   boxes={page === view.page ? view.boxes : NO_BOXES}
                   title={params.title ?? t('viewerPageTitleFallback')}
                   onRatio={onRatio}
+                  onSelect={selectPage}
+                  selected={page === displayPage}
                 />
               </div>
             )
