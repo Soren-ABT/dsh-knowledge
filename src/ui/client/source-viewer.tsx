@@ -97,7 +97,9 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   const blocks = useMemo(() => {
     // Plain text and worksheet rows use whitespace as data. Keep it in
     // every window, including those above and below the cited passage.
-    if ((part.format ?? citationFormat(part.title)) === 'text') {
+    // Older services sent extensionless Markdown windows without a format.
+    const format = part.format ?? (part.title.includes('.') ? citationFormat(part.title) : 'markdown')
+    if (format === 'text') {
       return [{ start: 1, end: offsets.length, html: undefined, left: part.start, right: part.end }]
     }
     return renderMarkdown(part.text, part.inFence, part).map(block => ({

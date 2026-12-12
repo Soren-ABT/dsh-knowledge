@@ -372,12 +372,13 @@ describe('bound directory rescan (#84)', () => {
     ]
     const remove = vi.fn(async ids => ({ deleted: ids.length }))
     const rebuild = vi.fn(async ids => ({ reindexed: ids.length, items: [] }))
-    const impact = vi.fn(async id => id === 'f'
+    const preview = id => ({ documentId: id, revision: 'reviewed-' + id, ...(id === 'f'
       ? { requiresRecursive: true, directories: 1, files: 2, chunks: 3, rawSnapshots: 1 }
-      : { requiresRecursive: false, directories: 0, files: 1, chunks: 100, rawSnapshots: 1 })
+      : { requiresRecursive: false, directories: 0, files: 1, chunks: 100, rawSnapshots: 1 }) })
+    const impact = vi.fn(async ids => ids.map(preview))
     Object.assign(page.window.panelApi, {
       listDocuments: async () => docs, stats: async () => totals, getIndexingStatus: async () => [],
-      getDeleteImpact: impact, deleteDocuments: remove, reindexDocuments: rebuild,
+      getDeleteImpacts: impact, deleteDocuments: remove, reindexDocuments: rebuild,
     })
     const click = async find => {
       await vi.waitFor(() => expect(find()?.disabled).toBe(false))
@@ -409,11 +410,11 @@ describe('bound directory rescan (#84)', () => {
       expect(doc.body.textContent).toContain('cascadeImpactFiles: 3')
       expect(doc.body.textContent).toContain('cascadeImpactSnapshots: 2')
       await click(() => button('cascadeDeleteConfirm (2)'))
-      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(['f', 'c'], true))
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(['f', 'c'], [preview('f'), preview('c')]))
     } else {
-      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(['a'], false))
-      expect(impact.mock.calls.map(([id]) => id)).toEqual(['a'])
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(['a'], [preview('a')]))
     }
+    expect(impact.mock.calls).toEqual([[action === 'mixed' ? ['f', 'c'] : ['a']]])
   })
 
   it('rebuilds selected directory roots and ordinary files once through the batch path', async () => {
