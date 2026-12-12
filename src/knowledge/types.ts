@@ -474,6 +474,8 @@ export interface KnowledgeDocument {
   readonly processingAccountId?: string
   /** Only a settings administrator may resume this host-path admission. */
   readonly processingAsAdmin?: boolean
+  /** Admission policy for this unfinished operation, independent of billing ownership. */
+  readonly processingQuotaEnforced?: boolean
   /** Reason embedding failed at import/reindex time, when it degraded to lexical-only. */
   readonly embeddingError?: string
   /**

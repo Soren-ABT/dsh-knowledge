@@ -389,10 +389,33 @@ describe('directory import resume', () => {
     }
   })
 
+  it.each([true, false])('retains an interrupted administrator upload above the owner limit (legacy %s)', async legacy => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'administrator upload', config: { ownerId: 'owner' } })
+    first.service.setUserControls('owner', { storageLimitBytes: 0 })
+    vi.spyOn(first.service as unknown as { queueUploadedDocument(): void }, 'queueUploadedDocument').mockImplementation(() => {})
+    const doc = await first.service.addFileDocument({ baseId: base.id, fileName: 'notice.md',
+      contentBase64: Buffer.from('Administrator announcement').toString('base64') })
+    const store = (first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const row = store.getDocument(doc.id)!
+    expect(row.processingQuotaEnforced).toBe(false)
+    if (legacy) await store.putDocument({ ...row, processingQuotaEnforced: undefined })
+    await first.fiber.dispose()
+    const second = await mountService()
+    const recovered = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => !!recovered.getDocument(doc.id)?.chunkCount)
+    const live = recovered.getDocument(doc.id)!
+    expect(live.rawText).toContain('Administrator announcement')
+    expect(live.processingQuotaEnforced).toBeUndefined()
+    expect(live.quotaChargedBytes).toBe((await second.service.beginStorageQuota('owner'))?.usedBytes)
+  })
+
   it('finishes a staged URL refresh after restart without refetching the page', async () => {
     const first = await mountService()
     await waitForBootResumePass()
-    const base = await first.service.createBase({ name: 'URL recovery' })
+    const base = await first.service.createBase({ name: 'URL recovery', config: { ownerId: 'owner' } })
+    first.service.setUserControls('owner', { storageLimitBytes: 0 })
     let text = 'old snapshot'
     const fetchMock = vi.fn(async () => new Response(text, { headers: { 'content-type': 'text/plain' } }))
     vi.stubGlobal('fetch', fetchMock)
@@ -455,7 +478,8 @@ describe('directory import resume', () => {
     await writeFile(path, 'New searchable evidence about a changed policy. '.repeat(150))
     const { MetadataWriteError } = await import('../src/knowledge/metadata-write.js')
     vi.spyOn(internal, 'buildChunks').mockRejectedValueOnce(new MetadataWriteError(new Error('interrupted')))
-    await expect(first.service.reindexDocument(id, { mode: 'reparse' })).rejects.toThrow(/interrupted/)
+    const quota = await first.service.beginStorageQuota('importer')
+    await expect(first.service.reindexDocument(id, { mode: 'reparse', quota })).rejects.toThrow(/interrupted/)
     const marker = internal.store.getDocument(id)!
     expect(marker).toMatchObject({ incomplete: true, reindexPrior: state === 'legacy' ? 'failed' : state })
     if (state === 'legacy') await internal.store.putDocument({ ...marker, reindexPrior: undefined, errorCode: 'parse_failed' })
