@@ -1565,7 +1565,9 @@ The policy file is operator-owned JSON mapping permission names to groups:
 ```
 
 - Missing keys become empty arrays.
-- Group entries are trimmed; control characters are dropped.
+- Empty or whitespace-only entries and entries containing ASCII control
+  characters are ignored. Other names retain their spaces, including those
+  at either end. Copy the group name exactly.
 - Matching is case-insensitive.
 - Permissions are additive.
 - `canConfigure` requires `settings`. The separate `policy` permission

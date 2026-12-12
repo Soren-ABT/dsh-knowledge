@@ -123,13 +123,15 @@ HTTP surface:
 
 ## Per-item permissions
 
-Before a new/changed item is ingested, the sync fetches
-`/drives/{driveId}/items/{itemId}/permissions` and stores the resulting entries
-on the document:
+Before ingesting a new or changed item, sync reads
+`/drives/{driveId}/items/{itemId}/permissions`. Without SID resolution, the
+document stores Entra object IDs.
 
 ```json
-{ "kind": "user",  "principal": "<entra user object id>",  "permission": "read" }
-{ "kind": "group", "principal": "<entra group object id>", "permission": "write" }
+[
+  { "kind": "user",  "principal": "<entra user object id>",  "permission": "read" },
+  { "kind": "group", "principal": "<entra group object id>", "permission": "write" }
+]
 ```
 
 Graph roles `read`, `write` and `owner`/`fullControl` map to read, write
@@ -154,8 +156,10 @@ the drive-wide report and paths.
 In Samba AD mode the sync resolves Entra object IDs through the Graph
 [user](https://learn.microsoft.com/en-us/graph/api/resources/user?view=graph-rest-1.0)
 and [group](https://learn.microsoft.com/en-us/graph/api/resources/group?view=graph-rest-1.0)
-endpoints. The snapshot adds `sid:` grants for synchronized directory
-objects. A user SID must match a verified user grant. A group SID must
+endpoints. The stored snapshot contains only resolved `sid:` grants.
+For example, if the user above has a synchronized SID and the group is
+cloud-only, only the user grant remains, with a principal such as
+`sid:S-1-5-21-100-200-300-1101`. A user SID must match a verified user grant. A group SID must
 match a verified group grant. A display name, a login string or a cloud-only
 account with no synchronized SID cannot substitute for one. The mock backend
 supports exact object-ID fixtures.
