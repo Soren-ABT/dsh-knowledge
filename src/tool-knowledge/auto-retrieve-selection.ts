@@ -17,16 +17,16 @@ const DEFAULT_BASE_WEIGHT = 3
 /** Apply relevance thresholds and per-base limits to freshly ranked evidence. */
 export function selectAutoRetrieveEvidence(
   ranked: readonly AutoRetrieveCandidate[],
-  scoreKind: 'lexical' | 'rerank',
+  scoreKind: 'lexical' | 'rrf' | 'rerank',
   limit: number,
   weightFor: (baseId: string) => number,
 ): AutoRetrieveCandidate[] {
   const first = ranked[0]
-  const minimum = scoreKind === 'lexical' ? LEXICAL_MIN_SCORE : RERANK_MIN_SCORE
+  const minimum = scoreKind === 'rerank' ? RERANK_MIN_SCORE : LEXICAL_MIN_SCORE
   if (first === undefined || first.score < minimum) return []
 
   let groupFloor = minimum
-  if (scoreKind === 'lexical') {
+  if (scoreKind !== 'rerank') {
     // Weak lexical matches need a clear leader. Several strong chunks can
     // legitimately describe the same topic and score almost equally.
     const runnerUp = ranked[1]
@@ -37,8 +37,11 @@ export function selectAutoRetrieveEvidence(
 
   const taken = new Map<string, number>()
   const chosen: AutoRetrieveCandidate[] = []
-  for (const candidate of ranked) {
-    if (candidate.score < groupFloor) continue
+  const eligible = ranked.filter(candidate => candidate.score >= groupFloor)
+  // Rank fusion orders history-enhanced matches, but cannot turn a weak
+  // lexical match into a strong one. Exact-match retries keep their boost.
+  if (scoreKind === 'rrf') eligible.sort((a, b) => b.hit.score - a.hit.score)
+  for (const candidate of eligible) {
     const id = candidate.hit.baseId
     const seats = clampInt(weightFor(id), 0, 5, DEFAULT_BASE_WEIGHT)
     const used = taken.get(id) ?? 0

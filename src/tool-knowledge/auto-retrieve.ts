@@ -310,7 +310,8 @@ export async function buildAutoRetrieveMessage(
         // BM25 IDF approaches zero in a one-document library. For this
         // retry, the complete compound in the actual passage is direct
         // evidence. Preserve the BM25 order among exact matches.
-        score: exactFallback && hit.text.includes(exactFallback) ? (1 + hit.score) / 2 : hit.score,
+        score: exactFallback && hit.text.includes(exactFallback) ? (1 + hit.score) / 2
+          : searchResult.scoreKind === 'rrf' ? hit.lexicalScore ?? 0 : hit.score,
         evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)).text,
       }))
       .filter(candidate => sharesKeywords(relevanceQuery, candidate.evidence))
@@ -324,7 +325,7 @@ export async function buildAutoRetrieveMessage(
       ? rerankSettingsForBase(knowledge, namedBase.id)
       : knowledge.rerankSettings(bases)
     let ranked = scored
-    let scoreKind: 'lexical' | 'rerank' = 'lexical'
+    let scoreKind: 'lexical' | 'rrf' | 'rerank' = searchResult.scoreKind === 'rrf' ? 'rrf' : 'lexical'
     const epoch = knowledge.processingSignal
     if (!epoch?.aborted && rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1) {
       const rerankSignal = epoch ? AbortSignal.any([executionSignal, epoch]) : executionSignal

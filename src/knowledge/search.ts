@@ -365,7 +365,15 @@ export class KnowledgeSearch {
     const maxFused = variantCount / (RRF_K + 1)
     const byId = new Map<string, SearchHit>()
     for (const result of results) {
-      for (const hit of result.hits) if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
+      for (const hit of result.hits) {
+        const first = byId.get(hit.chunkId)
+        if (!first) byId.set(hit.chunkId, hit)
+        else if (hit.lexicalScore !== undefined && hit.lexicalScore > (first.lexicalScore ?? -Infinity)) {
+          // Fusion determines order. Keep the strongest actual word match
+          // across variants for callers that need an absolute relevance gate.
+          byId.set(hit.chunkId, { ...first, lexicalScore: hit.lexicalScore })
+        }
+      }
     }
     let hits = [...byId.values()]
       .filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))

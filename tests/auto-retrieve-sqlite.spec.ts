@@ -185,6 +185,22 @@ describe('auto retrieval through the real SQLite lane', () => {
     }
   })
 
+  it('does not mistake first place for a strong common-word follow-up', async () => {
+    const mounted = await mountService()
+    try {
+      const base = await mounted.service.createBase({ name: 'manuals' })
+      await mounted.service.addTextDocument({ baseId: base.id, title: 'guide', content: 'travel expenses policy' })
+      const search = vi.spyOn(mounted.service, 'search')
+      const background = await buildAutoRetrieveMessage(mounted.service, agent() as never, 'What about travel?', undefined, ['Explain expenses policy'])
+      expect(search.mock.calls[0]?.[0].queries).toHaveLength(1)
+      const result = await search.mock.results[0]?.value
+      expect(result.scoreKind).toBe('rrf')
+      expect(result.hits[0]?.score).toBeGreaterThan(0.24)
+      expect(result.hits[0]?.lexicalScore).toBeLessThan(0.12)
+      expect(background).toBeUndefined()
+    } finally { await mounted.close() }
+  })
+
   it('runs remote rerank exactly once in auto search, skips service rerank, and keeps explicit rerank enabled', async () => {
     const mounted = await mountService()
     try {

@@ -1189,7 +1189,9 @@ Retrieval:
   the top; up to 6 when more than three hits are within 90 percent of the top;
   otherwise 3 (capped by available hits).
 - Per-base seat cap: `autoRetrieveWeight` (0 to 5, default 3), applied after
-  relevance checks. The leading lexical score must reach 0.12. Below 0.24
+  relevance checks. For a short follow-up with two query variants, the
+  strongest BM25 match for each passage determines eligibility. Fused rank
+  orders the eligible passages. The leading lexical score must reach 0.12. Below 0.24
   it must also be at least 1.2 times the runner-up, if present. Other hits
   need 60 percent of the leading score, which can be below 0.12. After
   reranking, each hit needs a score of 0.3 instead of the lexical checks.

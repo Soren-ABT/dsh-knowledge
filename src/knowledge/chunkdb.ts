@@ -34,7 +34,7 @@ import { LexicalReader } from './lexical-reader.js'
 import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
 import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
-import { searchTextOf } from './retrieval.js'
+import { normalizeBm25, searchTextOf } from './retrieval.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -2261,11 +2261,6 @@ function decodeSourceSpans(json: string | null, length: number, revision: string
   if (!Array.isArray(value) || !value.every(span => validSourceSpan(span) && span.chunkEnd <= length
     && (revision == null || span.revision === revision))) throw new Error('invalid persisted source spans')
   return value
-}
-
-/** Map an unbounded BM25 score into [0, 1). */
-function normalizeBm25(raw: number): number {
-  return raw / (raw + 1)
 }
 
 /**
