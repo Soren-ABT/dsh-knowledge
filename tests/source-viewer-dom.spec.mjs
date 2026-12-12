@@ -347,6 +347,34 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('shows bounded first-run download progress and clears the banner when ready', async () => {
+    const { window, doc, close } = browser(() => {})
+    let tick
+    window.setInterval = work => { tick = work; return 1 }
+    const steps = [
+      { label: 'Embedding', state: 'ready', progress: 100 },
+      { label: 'Reranker', state: 'downloading', progress: 42 },
+      { label: 'OCR', state: 'pending', progress: 0, optional: true },
+    ]
+    const value = { ready: false, canStart: true, steps }
+    window.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, value }) }))
+    const bar = () => doc.querySelector('.kb-setup-banner progress')
+    try {
+      window.setup()
+      await vi.waitFor(() => expect(bar()?.value).toBe(71))
+      expect(bar().getAttribute('aria-label')).toContain('downloading models')
+      expect(doc.querySelector('.kb-setup-banner button')).toBeNull()
+      steps[1].progress = 100
+      tick()
+      await vi.waitFor(() => expect(bar()?.value).toBe(99))
+      steps[1].state = 'ready'
+      value.ready = true
+      tick()
+      await vi.waitFor(() => expect(bar()).toBeNull())
+      expect(window.fetch.mock.calls.every(([path]) => path === '/knowledge/setup-status')).toBe(true)
+    } finally { close() }
+  })
+
   it('starts onboarding after sign-in, retries temporary failures and clears pending renders on logout', async () => {
     const { window, doc, close } = browser(() => {})
     let tick

@@ -2546,7 +2546,13 @@ response.
 The source-viewer module polls `GET /knowledge/setup-status` every 3 seconds
 and shows a fixed bottom-right banner while required steps are not ready.
 
-- Required steps are filtered by `optional !== true`.
+- The progress bar averages progress for required steps (`optional !== true`).
+  A step counts as complete only after it reports ready.
+- The packaged configuration enables managed OCR installation on first
+  open of a new empty durable library. An existing library retains manual
+  installation. Set `DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS=1` to suppress
+  automatic startup downloads. This leaves explicit setup available.
+- A failed encoder download does not prevent an attempt to fetch the reranker.
 - Each step shows a check, percentage, exclamation, or ellipsis plus its label.
 - When the configured accelerator files have changed or all workers have
   failed, operators see a repair message. Verify the installed files and
@@ -2694,6 +2700,7 @@ parentheses when different. "Base" means the field exists in
 | `imageCaptionBaseUrl` | string | `''` | Yes | Yes | Caption API root. |
 | `imageCaptionApiKey` | string | `''` | Yes | Yes | Caption API key. |
 | `localModelCacheDir` | string | `''` | No | Yes | Model cache root; empty uses `<DSH_HOME>/cache/dsh-knowledge/local-models`. |
+| `autoInstallOcr` | boolean | `false` (bundle `true`) | No | No | Start managed OCR setup on first open of a new empty library on Linux x86-64. |
 | `ocrInstallDir` | string | `''` | No | Yes | Managed OCR root; empty uses `<DSH_HOME>/storages/knowledge-ocr3/ocr3`. Validated before save. |
 | `localWorkerIdleTimeoutMs` | integer 0 to 86,400,000 | `60000` | No | Yes | Idle release for ONNX indexing and reranking models. Zero keeps them loaded. This timer excludes the query worker and multi-device pool. |
 | `hfEndpoint` | string | `''` | No | Yes | Hugging Face mirror. |

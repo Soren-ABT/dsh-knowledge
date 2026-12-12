@@ -232,7 +232,18 @@ On a fresh install, the Knowledge entry appears at the bottom of the DSH sidebar
 
 ### 1.6 Expected setup banner and readiness
 
-The browser client polls `GET /knowledge/setup-status` every 3 seconds. While a required step is not ready, it shows a fixed banner in the bottom-right corner with the title `Setting up the knowledge base…` and one line per step:
+The installed bundle starts downloading missing local embedding and reranking
+models when Harness opens the library. On Linux x86-64, first open of a new
+empty library also starts the managed OvisOCR3 installer. This can take
+several gigabytes and many minutes. Existing OCR installations are reused.
+Set `autoInstallOcr: false` in the deployment configuration before first
+launch to skip automatic OCR installation.
+
+The browser polls `GET /knowledge/setup-status` every three seconds. During
+downloads, look for **Configuring and downloading models…** at the bottom
+right. The progress bar gives each required setup step equal weight.
+Verification can take time even after the files arrive. Each step shows one
+of the following indicators.
 
 - `✓` for ready;
 - a percentage for downloading;
@@ -242,7 +253,8 @@ The browser client polls `GET /knowledge/setup-status` every 3 seconds. While a 
 The banner disappears when every required step is ready. Users with
 `settings` permission see **Set up missing models** when a required
 download can be started. The button calls `POST /knowledge/setup-ensure`.
-Progress updates automatically. A 401 or 403 stops polling.
+Use that button to retry a failed or interrupted OCR installation. An
+intentional OCR removal stays in effect after restart. A 401 or 403 stops polling.
 
 `setupStatus()` currently emits these steps:
 

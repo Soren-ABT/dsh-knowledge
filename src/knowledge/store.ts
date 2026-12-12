@@ -398,6 +398,7 @@ export interface Store {
   /** Original source bytes of uploaded documents (absent on in-memory stores). */
   readonly materialDirectory?: string
   readonly artifactRepository?: ArtifactRepository
+  readonly firstOpen?: boolean
   readonly startupGuard?: string
   readonly raw?: RawFileStore
   /**
@@ -571,6 +572,7 @@ export async function openStore(
 }
 
 class DomainStore implements Store {
+  firstOpen = false
   startupGuard?: string
   startupRecovery?: InterruptedImportRecovery
   private readonly metadata = new MetadataWriter()
@@ -620,7 +622,10 @@ class DomainStore implements Store {
    * imported document, which is exactly the O(n²) this move removes.
    */
   async initialize(): Promise<void> {
-    if (!this.readGlobal().storageIdentity) await this.writeGlobal({ storageIdentity: this.chunkDb.storageIdentity() })
+    if (!this.readGlobal().storageIdentity) {
+      this.firstOpen = !this.bases.size && !this.chunkDb.hasStoredContent()
+      await this.writeGlobal({ storageIdentity: this.chunkDb.storageIdentity() })
+    }
     for (const id of this.chunkDb.baseRemovals()) {
       if (this.bases.get(id)) this.chunkDb.forgetBaseRemoval(id)
       else await this.finishBaseRemoval(id)

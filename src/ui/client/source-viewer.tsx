@@ -45,7 +45,8 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-original-bar button{padding:2px 8px;border:1px solid #8884;border-radius:4px;background:#8881;cursor:pointer}
 .kb-original-bar button:disabled{opacity:.5;cursor:default}
 .kb-line-badge{position:absolute;right:100%;white-space:nowrap;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
-.kb-setup-banner{position:fixed;right:16px;bottom:16px;z-index:9999;max-width:340px;padding:10px 12px;border:1px solid #2563eb44;border-radius:10px;background:#ffffffee;box-shadow:0 8px 24px #0002;color:#111;font:12px/1.6 system-ui,sans-serif}
+.kb-setup-banner progress{display:block;width:100%;height:8px;accent-color:#2563eb;margin:7px 0}
+.kb-setup-banner{position:fixed;right:16px;bottom:16px;z-index:9999;box-sizing:border-box;width:min(320px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;padding:10px 12px;border:1px solid #2563eb44;border-radius:10px;background:#ffffffee;box-shadow:0 8px 24px #0002;color:#111;font:12px/1.6 system-ui,sans-serif}
 `
 
 const english: Translate = key => en[key]
@@ -962,13 +963,21 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         }
         banner.replaceChildren()
         const title = document.createElement('strong')
-        title.textContent = t('viewerSetup')
-        banner.append(title)
+        const downloading = required.some(step => step.state === 'downloading')
+        title.textContent = t(downloading ? 'viewerDownloading' : starting ? 'viewerSetup' : 'viewerSetupIncomplete')
+        const progress = document.createElement('progress')
+        progress.setAttribute('aria-label', title.textContent)
+        progress.max = 100
+        // Stages have different sizes and may include validation or compilation.
+        // Never display 100% until all the required stages have been verified.
+        const percent = (step: typeof required[number]) => step.state === 'ready' ? 100
+          : Number.isFinite(step.progress) ? Math.max(0, Math.min(99, Math.round(step.progress))) : 0
+        progress.value = Math.floor(required.reduce((total, step) => total + percent(step), 0) / required.length)
+        banner.append(title, progress)
         for (const step of required) {
-          banner.append(document.createElement('br'))
-          banner.append(document.createTextNode(
-            `${step.state === 'ready' ? '✓' : step.state === 'downloading' ? `${step.progress}%` : step.state === 'error' ? '!' : '…'} ${step.label}`,
-          ))
+          const row = document.createElement('div')
+          row.textContent = `${step.state === 'ready' ? '✓' : step.state === 'downloading' ? `${percent(step)}%` : step.state === 'error' ? '!' : '…'} ${step.label}`
+          banner.append(row)
           if (step.manualRepair && step.detail) {
             banner.append(document.createElement('br'), document.createTextNode(step.detail))
           }
@@ -1014,7 +1023,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
             }
           }
         })
-        banner.append(document.createElement('br'), action)
+        banner.append(action)
         if (feedback) banner.append(document.createElement('br'), document.createTextNode(feedback))
       }
       let latest: Parameters<typeof renderSetup>[0] | undefined

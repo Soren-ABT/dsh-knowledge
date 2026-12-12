@@ -1199,6 +1199,9 @@ populated base's embedding model is rejected until the base is rebuilt.
   `<DSH_HOME>/storages/knowledge-ocr3/ocr3`), then the legacy install at
   `<DSH_HOME>/storages/knowledge-markdown-v1/ocr/ocr3`. A managed release is
   preferred; the legacy install is never written or removed.
+- The installed bundle starts managed OCR installation on first open of a
+  new empty library on Linux x86-64. [Startup options](it-runbook.md#plan-first-run-downloads)
+  include manual and offline deployment.
 - **Install OCR pipeline** (Settings → Local Models, or the global Knowledge
   settings) downloads the pinned worker wheel, model manifest and requirements
   lock, verifies their byte counts and SHA-256 against

@@ -41,7 +41,7 @@ export type KnowledgeKey =
   | 'viewerOpenFile'
   | 'viewerKnowledgeSource'
   | 'viewerLink'
-  | 'viewerSetup'
+  | 'viewerSetup' | 'viewerDownloading' | 'viewerSetupIncomplete'
   | 'viewerChooseModel'
   | 'viewerStarting'
   | 'viewerSetupModels'
@@ -595,7 +595,9 @@ export const zh: Record<KnowledgeKey, string> = {
   viewerOpenFile: '打开文件',
   viewerKnowledgeSource: '知识来源',
   viewerLink: '↗ 原文',
-  viewerSetup: '正在设置知识库…',
+  viewerSetup: '正在配置模型…',
+  viewerDownloading: '正在配置和下载模型…',
+  viewerSetupIncomplete: '模型设置未完成',
   viewerChooseModel: '请先在设置中选择已注册的模型，然后重试。',
   viewerStarting: '正在启动…',
   viewerSetupModels: '设置缺失的模型',
@@ -1248,7 +1250,9 @@ export const en: Record<KnowledgeKey, string> = {
   viewerOpenFile: 'Open file',
   viewerKnowledgeSource: 'Knowledge source',
   viewerLink: '↗ original',
-  viewerSetup: 'Setting up the knowledge base…',
+  viewerSetup: 'Configuring models…',
+  viewerDownloading: 'Configuring and downloading models…',
+  viewerSetupIncomplete: 'Model setup incomplete',
   viewerChooseModel: 'Select a registered model in Settings before retrying setup.',
   viewerStarting: 'Starting…',
   viewerSetupModels: 'Set up missing models',

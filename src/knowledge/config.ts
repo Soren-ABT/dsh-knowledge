@@ -63,6 +63,8 @@ export interface Config {
    * never written or removed.
    */
   ocrInstallDir?: string
+  /** Deployment-only. Install managed OCR when a new empty storage domain first opens. */
+  autoInstallOcr?: boolean
   /** Hugging Face endpoint override (mirror); empty = official hub / `HF_ENDPOINT` env. */
   hfEndpoint: string
   /** Optional package index for the isolated managed MinerU environment. */
@@ -211,6 +213,7 @@ export const Config: Schema<Config> = Schema.object({
   siblingChunks: Schema.number().default(1),
   localModelCacheDir: Schema.string().default(''),
   ocrInstallDir: Schema.string().default(''),
+  autoInstallOcr: Schema.boolean().default(false),
   hfEndpoint: Schema.string().default(''),
   mineruPythonIndexUrl: Schema.string().default('https://pypi.org/simple'),
   chunkStorePath: Schema.string().default(''),

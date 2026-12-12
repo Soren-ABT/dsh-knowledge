@@ -77,7 +77,7 @@ Press Esc to dismiss the current menu or dialog. Press Esc in the main Knowledge
 
 | Setup | Configuration |
 | --- | --- |
-| Work offline | The default `auto` search uses local Qwen embeddings and a local reranker. Startup tries to download missing weights when storage is available. Word matches remain available if embedding fails. For keyword-only operation, set `embeddingProvider: none`, `rerankModel: ''` and `searchMode: lexical` before startup. Install OCR separately if needed. |
+| Work offline | The default `auto` search uses local Qwen embeddings and a local reranker. Startup tries to download missing weights when storage is available. Word matches remain available if embedding fails. For keyword-only operation, set `embeddingProvider: none`, `rerankModel: ''` and `searchMode: lexical` before startup. On Linux x86-64 the bundle also starts managed OCR setup for a new empty library. Use `autoInstallOcr: false` before first launch to skip it. See [model setup](docs/USAGE.md#16-expected-setup-banner-and-readiness). |
 | Use an inference service | Embeddings support OpenAI-compatible endpoints and Ollama. Reranking can use a compatible remote rerank endpoint. An optional vision model can caption images or tables. The processing steps you enable determine what is sent to a remote service. |
 | Tune individual projects | Set global defaults, then override chunking, retrieval mode, models, or automatic retrieval weight per base. Rebuild a base’s index after switching embedding models. |
 

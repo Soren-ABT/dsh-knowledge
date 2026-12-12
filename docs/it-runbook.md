@@ -119,6 +119,17 @@ Grant the permissions each group needs. A new sign-in looks up directory members
 
 **Sharing.** Marking a base available to everyone publishes it to authenticated readers. For valid bound sources, this can bypass per-file SMB or Graph checks. A missing, mismatched, or reconciling Graph drive remains withheld. The chat tools use a separate service identity and do not inherit the panel user's Kerberos ticket. Avoid publishing restricted material simply to make it appear in chat. For Graph tenant consent, drive identity, and permission synchronization, use the [SharePoint guide](sharepoint.md).
 
+## Plan first-run downloads
+
+Check the [setup banner](USAGE.md#16-expected-setup-banner-and-readiness)
+on first launch. The packaged bundle downloads configured local search
+models and starts managed OCR installation on a supported new library.
+Use `autoInstallOcr: false` to opt out of first-run OCR. A manually assembled
+service entry defaults to false. To suppress all startup downloads, set
+`DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS=1` in the service environment.
+Explicit setup and indexing may still fetch missing components. Pre-stage
+models and enforce network policy for offline systems.
+
 ## Enable model-directed research
 
 Install the `tool-knowledge` entry alongside the service. In Harness, choose

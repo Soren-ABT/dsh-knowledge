@@ -2,6 +2,8 @@
 
 ### Before upgrading
 
+- On first open of a fresh empty library the installed bundle now starts managed OCR setup on Linux x86-64. Watch the progress bar while required models download and validate. See [startup options](docs/it-runbook.md#plan-first-run-downloads) before staging an offline installation.
+
 - Send a single nonempty `baseId` or a `baseIds` list when limiting a search. Conflicting fields and a blank `baseId` return HTTP 400.
 
 - Update managed OCR removal clients to send the reviewed `root` and `revision` from install status. A changed installation returns HTTP 409. See [OCR removal](docs/it-runbook.md#remove-a-managed-ocr-installation).

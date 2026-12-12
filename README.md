@@ -75,7 +75,7 @@ dsh plugin --profile <profile> add dsh-knowledge@0.9.21
 
 | 使用场景 | 配置 |
 | --- | --- |
-| 本机离线查资料 | 默认使用 `auto` 检索、本地 Qwen 向量模型和本地重排模型。存储可用时，启动后会尝试自动下载缺少的模型。向量生成失败时仍可返回关键词匹配结果。如只需要关键词检索，请在启动前设置 `embeddingProvider: none`、`rerankModel: ''` 和 `searchMode: lexical`。需要扫描件识别时另行安装 OCR。 |
+| 本机离线查资料 | 默认使用 `auto` 检索、本地 Qwen 向量模型和本地重排模型。存储可用时，启动后会尝试自动下载缺少的模型。向量生成失败时仍可返回关键词匹配结果。如只需要关键词检索，请在启动前设置 `embeddingProvider: none`、`rerankModel: ''` 和 `searchMode: lexical`。在 Linux x86-64 上首次打开新的空库时，插件也会自动安装 OCR。若要跳过，在首次启动前设置 `autoInstallOcr: false`。 |
 | 已有推理服务 | 向量检索支持 OpenAI 兼容接口和 Ollama，重排可使用兼容的远程 rerank 接口。图像或表格描述可选配视觉模型。送往远程服务的内容取决于所启用的处理步骤。 |
 | 不同项目需要不同设置 | 在全局配置中设置默认值，再按库覆盖分块、检索模式、模型或自动检索权重。更换向量模型后可重建该库索引。 |
 

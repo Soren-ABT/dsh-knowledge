@@ -119,6 +119,7 @@ async function main() {
     ...process.env,
     DSH_HOME: home,
     DSH_TELEMETRY_DISABLED: '1',
+    DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS: '1',
     NO_COLOR: '1',
     PATH: process.env.PATH ?? process.env.Path ?? '',
   }

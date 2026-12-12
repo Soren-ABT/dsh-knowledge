@@ -1296,7 +1296,12 @@ export class KnowledgeService extends Service {
         const entry = models.find(model => model.id === id && model.kind === kind)
         if (entry === undefined || !needsDownload(entry)) continue
         this.ctx.logger.info(`knowledge: provisioning local model ${id}`)
-        await this.processingGate.run(undefined, this.shutdown.signal, signal => { this.assertCacheAvailable(); return downloadLocalModel(id, signal) })
+        try {
+          await this.processingGate.run(undefined, this.shutdown.signal, signal => { this.assertCacheAvailable(); return downloadLocalModel(id, signal) })
+        } catch (error) {
+          if (this.shutdown.signal.aborted || this.processingGate.paused) return
+          this.ctx.logger.warn(`knowledge: could not provision ${id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
     } catch (error) {
       this.ctx.logger.warn(`knowledge: local model provisioning failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1380,7 +1385,9 @@ export class KnowledgeService extends Service {
           await this.prepareCpu(cfg, false, this.shutdown.signal)
         } catch (error) { this.ctx.logger.warn(`knowledge: could not read local encoder inventory: ${error instanceof Error ? error.message : String(error)}`) }
       }
-      this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
+      if (process.env.DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS !== '1') {
+        this.runBackground('local model provisioning', this.autoProvisionLocalModels(), false)
+      }
     }
     const stopOcrListener = setOcrActivityListener((active, allocation) => {
       this.hardwareOcrActive = active
@@ -1409,6 +1416,11 @@ export class KnowledgeService extends Service {
     // its model memory.
     this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeOvis), 'knowledge: dispose Ovis OCR worker')
     this.ctx.effect(() => () => this.ocr3Installer.dispose(), 'knowledge: dispose OvisOCR3 installer')
+    // An explicit removal or cancellation must survive restarts. Retry from the
+    // banner after a failed or interrupted install, never from a status poll.
+    if (store?.firstOpen && this.baseConfig.autoInstallOcr && process.env.DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS !== '1') {
+      this.runBackground('first-run OCR setup', this.ensureOcrSetup(), false)
+    }
     this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposePdfParseWorker), 'knowledge: dispose PDF parse worker')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
     // Sessions/tickets are process-local; disposing them removes every
@@ -8386,18 +8398,20 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: ${kind} model download failed: ${error instanceof Error ? error.message : String(error)}`)
       })
     }
-    const install = this.ocr3Installer.status()
-    const active = install.state === 'downloading' || install.state === 'verifying' || install.state === 'installing' || install.state === 'finalizing' || install.state === 'ready'
-    if (this.ocr3Installer.supported && this.getOcrStatus().status !== 'ready' && !active) {
-      try {
-        await this.startOcrInstall()
-        started.push('ocr')
-      } catch (error) {
-        this.ctx.logger.warn(`knowledge: could not start the OCR install: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
+    if (await this.ensureOcrSetup()) started.push('ocr')
     const status = await this.setupStatus()
     return { started, ready: status.ready }
+  }
+
+  private async ensureOcrSetup(): Promise<boolean> {
+    if (!this.ocr3Installer.supported || this.ocr3Installer.running || this.getOcrStatus().status === 'ready') return false
+    try {
+      await this.startOcrInstall()
+      return true
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not start the OCR install: ${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
   }
 
   async downloadLocalModel(id: string): Promise<LocalModelSummary> {
