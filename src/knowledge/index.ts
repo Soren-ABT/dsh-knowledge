@@ -351,8 +351,8 @@ interface StorageQuotaLedger {
   scanned: number
   /** Exact snapshot contribution for rows with absent or stale charge markers. */
   readonly baseline: Map<string, number>
-  /** Single-flight seed read shared by callers that start together. */
-  seed?: Promise<void>
+  /** Committed exempt rows whose new size could not be measured. */
+  readonly deferred: Set<string>
   /** Tail of the per-account commit chain; reservations run under it. */
   chain: Promise<void>
   publication?: Promise<void>
@@ -9325,7 +9325,7 @@ export class KnowledgeService extends Service {
   async beginStorageQuota(userId: string | undefined, seedBytes?: number): Promise<ImportQuota | undefined> {
     if (userId === undefined || userId === '') return undefined
     const ledger = this.storageQuotaLedger(userId)
-    await this.seedStorageQuotaLedger(ledger, userId, seedBytes)
+    await this.withStorageQuotaLock(ledger, () => this.seedStorageQuotaLedger(ledger, userId, seedBytes))
     const service = this
     const quota: ImportQuota = {
       userId,
@@ -9339,7 +9339,7 @@ export class KnowledgeService extends Service {
   private storageQuotaLedger(userId: string): StorageQuotaLedger {
     let ledger = this.storageQuotaLedgers.get(userId)
     if (ledger === undefined) {
-      ledger = { usedBytes: 0, seeded: false, scanned: -1, revision: 0, baseline: new Map(), chain: Promise.resolve() }
+      ledger = { usedBytes: 0, seeded: false, scanned: -1, revision: 0, baseline: new Map(), deferred: new Set(), chain: Promise.resolve() }
       this.storageQuotaLedgers.set(userId, ledger)
     }
     return ledger
@@ -9364,32 +9364,42 @@ export class KnowledgeService extends Service {
    */
   private async seedStorageQuotaLedger(ledger: StorageQuotaLedger, userId: string, seedBytes?: number): Promise<void> {
     while (!ledger.seeded || ledger.scanned !== ledger.revision) {
-      if (ledger.seed) { await ledger.seed; continue }
       const revision = ledger.revision
       const initial = !ledger.seeded
-      ledger.seed = (async () => {
-        const store = this.requireStore()
-        let added = 0
-        const baseline = new Map<string, number>()
-        for (const base of store.listBases()) {
-          const owner = base.config?.ownerId || 'public'
-          for (const doc of documentHeaders(store, base.id)) {
-            if ((doc.quotaUserId || doc.importedBy || owner) !== userId) continue
-            // A charge taken just before publication may still be in flight.
-            // On renewal only add settled unmarked rows, never all usage again.
-            if (!initial && (doc.quotaUserId || ledger.baseline.has(doc.id) || doc.incomplete || this.indexing.has(doc.id))) continue
-            const bytes = storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
-            if (!doc.quotaUserId || doc.quotaChargedBytes !== bytes) baseline.set(doc.id, bytes)
-            added += bytes
-          }
+      const store = this.requireStore()
+      let added = 0
+      const baseline = new Map<string, number>()
+      for (const base of store.listBases()) {
+        const owner = base.config?.ownerId || 'public'
+        for (const doc of documentHeaders(store, base.id)) {
+          if ((doc.quotaUserId || doc.importedBy || owner) !== userId) continue
+          // A charge taken just before publication may still be in flight.
+          // On renewal only add settled unmarked rows, never all usage again.
+          if (!initial && (doc.quotaUserId || ledger.baseline.has(doc.id) || doc.incomplete || this.indexing.has(doc.id))) continue
+          const bytes = storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
+          if (!doc.quotaUserId || doc.quotaChargedBytes !== bytes) baseline.set(doc.id, bytes)
+          added += bytes
         }
-        for (const [id, bytes] of baseline) ledger.baseline.set(id, bytes)
-        ledger.usedBytes += initial ? Math.max(added, seedBytes ?? 0) : added
-        ledger.seeded = true
-        ledger.scanned = revision
-      })().finally(() => { ledger.seed = undefined })
-      await ledger.seed
+      }
+      for (const [id, bytes] of baseline) ledger.baseline.set(id, bytes)
+      ledger.usedBytes += initial ? Math.max(added, seedBytes ?? 0) : added
+      ledger.seeded = true
+      ledger.scanned = revision
     }
+    // Re-read only the missed publications. A placeholder can already have a
+    // baseline, so apply the signed difference before admitting another job.
+    for (const id of ledger.deferred) {
+      const row = documentHeaderById(this.requireStore(), id)
+      if (!row?.quotaUserId) await this.replaceStorageBaseline(ledger, id, row)
+      ledger.deferred.delete(id)
+    }
+  }
+
+  private async replaceStorageBaseline(ledger: StorageQuotaLedger, id: string, row?: Pick<KnowledgeDocument, 'rawFilePath' | 'charCount' | 'chunkCount'>): Promise<void> {
+    const bytes = row ? storedDocumentBytes(await this.rawBytesOf(row.rawFilePath), row.charCount, row.chunkCount) : 0
+    ledger.usedBytes = Math.max(0, ledger.usedBytes + bytes - (ledger.baseline.get(id) ?? 0))
+    if (row) ledger.baseline.set(id, bytes)
+    else ledger.baseline.delete(id)
   }
 
   /** Serialize reservations for one account; work runs in arrival order. */
@@ -10015,16 +10025,15 @@ export class KnowledgeService extends Service {
     const ledger = this.storageQuotaLedgers.get(owner)
     if (!ledger) return
     await this.withStorageQuotaLock(ledger, async () => {
-      await this.seedStorageQuotaLedger(ledger, owner)
-      const bytes = removed ? 0 : storedDocumentBytes(await this.rawBytesOf(doc.rawFilePath), doc.charCount, doc.chunkCount)
-      ledger.usedBytes = Math.max(0, ledger.usedBytes + bytes - (ledger.baseline.get(doc.id) ?? 0))
-      if (removed) ledger.baseline.delete(doc.id)
-      else ledger.baseline.set(doc.id, bytes)
-    }).catch(() => {
-      // The generation is already committed. Never unwind it or delete the
-      // published source if a concurrent usage scan failed.
-      ledger.revision++
-      this.ctx.logger.warn('knowledge: storage usage reconciliation deferred')
+      try {
+        await this.seedStorageQuotaLedger(ledger, owner)
+        await this.replaceStorageBaseline(ledger, doc.id, removed ? undefined : doc)
+      } catch {
+        // The generation is already committed. Record the debt before the
+        // next reservation can acquire this account's lock.
+        ledger.deferred.add(doc.id)
+        this.ctx.logger.warn('knowledge: storage usage reconciliation deferred')
+      }
     })
   }
 

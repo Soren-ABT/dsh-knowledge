@@ -1524,7 +1524,13 @@ describe('local-path import source tracking', () => {
         baseId, driveId: 'drive', itemId: 'A', name: 'manual.txt', relPath: 'manual.txt', bytes: Buffer.from(text),
         acl: [{ kind: 'user', principal: 'alice', permission: 'read' }],
       })
+      const size = vi.spyOn(store.raw!, 'size')
+        .mockRejectedValueOnce(Object.assign(new Error('temporary read failure'), { code: 'EIO' }))
+        .mockRejectedValueOnce(Object.assign(new Error('still unavailable'), { code: 'EIO' }))
       const { documentId } = await ingest()
+      await expect(service.beginStorageQuota('alice')).rejects.toThrow(/Cannot measure original/)
+      size.mockRestore()
+      await service.beginStorageQuota('alice')
       const usage = async () => (await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes
       expect(ledger.usedBytes).toBeGreaterThan(1)
       expect(ledger.usedBytes).toBe(await usage())
