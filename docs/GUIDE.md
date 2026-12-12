@@ -1579,7 +1579,7 @@ performance shortcut for a sensitive one.
 
 | Surface | AD filtering |
 |---|---|
-| Panel base list | Hides SMB bases whose `prefix` folder the user cannot list; graph bases remain visible for sync status. |
+| Panel base list | Hides SMB bases whose `prefix` folder the user cannot list; Graph base names can be visible without the drive target or sync history. |
 | Panel document list | `filterDocuments` probes each document; hidden docs disappear. |
 | Search (panel/API) | `searchAuthorized` applies the permitted document scope before ranking and rechecks access before returning results. |
 | Document/chunks/evidence/raw/artifacts | `canAccessDocument` check; denied becomes 404. |
@@ -1934,7 +1934,7 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/bases/:id/restore` | POST | settings | Rebuild into a new base. A `config` override merges over the source config, preserving SMB/Graph ACL coordinates. |
 | `/import-directory/:jobId` | GET | read | job status. |
 | `/import-directory/:jobId/cancel` | POST | sync | cancel an authorized import. |
-| `/bases/:id/sharepoint/status` | GET | read | Graph sync status. |
+| `/bases/:id/sharepoint/status` | GET | read | Full sync details with `settings`. Other readers get `configured` and a visible file count. |
 | `/bases/:id/sharepoint/sync` | POST | sync + settings/owner | delta sync. |
 | `/documents/:id` | GET/PATCH/DELETE | read/settings | detail/rename/delete. |
 | `/documents/:id/chunks` | GET | read | Page with `offset` and `limit`. Up to 500 chunks without vectors or 128 with `includeEmbeddings=true`. |

@@ -65,8 +65,10 @@ Panel → **New base** → **Source type: SharePoint / OneDrive** → paste one 
 The service resolves the site and default drive through Graph before the base
 row is written, then stores `config.sharepoint = { target, siteId, driveId,
 oneDrive }`. Press **Sync** in the base header to run the first delta sync.
-The header shows the drive target, last sync time and created/updated/deleted/
-failed counts; administrators get a gear button for the Graph connection.
+Only users with `settings` see the drive target, last sync time, counts for
+created, updated, deleted and failed items, and the connection settings
+button. Other readers can check `configured` and the number of files
+visible to them (`documentCount`) through the status API.
 
 HTTP surface:
 

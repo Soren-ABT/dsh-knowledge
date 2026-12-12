@@ -414,7 +414,7 @@ Create a base with Source type SharePoint/OneDrive and paste one of:
 - a OneDrive personal-site URL, for example `https://contoso-my.sharepoint.com/personal/alice_contoso_com`;
 - an explicit Graph drive id, `b!...` or `drive:b!...`.
 
-Graph resolves the site and default drive before the base row is written. Press Sync in the base header to run the first delta sync. The header shows the target, last sync time, and created/updated/deleted/failed counts. An administrator gets a gear button for the Graph credentials.
+Graph resolves the site and default drive before the base row is written. Press Sync in the base header to run the first delta sync. Users with `settings` can see the target, last sync time, change and failure counts, and the connection settings button. Readers without `settings` do not see that header.
 
 ### 2.6 Read the pipeline panel
 
@@ -829,7 +829,7 @@ Shared base behavior:
 - It bypasses the Graph permission snapshot.
 - Only a user with `settings` can set or clear it.
 
-In AD mode, an SMB base must also pass a live folder probe before it appears. A Graph base is visible so the panel can show its sync status, but its documents are still filtered by the Graph ACL.
+In AD mode, an SMB base must also pass a live folder probe before it appears. A Graph base can appear in the list even if the reader has no matching documents. For a non-shared base the Graph ACL filters individual documents. Without `settings`, the status API reports only whether the connection is configured and the number of files the reader can see.
 
 ### 4.11 Audit expectations
 
