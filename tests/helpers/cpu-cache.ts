@@ -11,6 +11,7 @@ export async function cpuCache(...models: string[]): Promise<string> {
     const dir = join(root, model)
     await mkdir(join(dir, 'onnx'), { recursive: true })
     await Promise.all([writeFile(join(dir, 'config.json'), '{}'), writeFile(join(dir, 'tokenizer.json'), '{}'),
+      writeFile(join(dir, 'tokenizer_config.json'), '{}'),
       writeFile(join(dir, 'onnx', 'model_quantized.onnx'), 'fixture weights')])
   }
   return root

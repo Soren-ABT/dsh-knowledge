@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 async function nonemptyFile(path: string): Promise<boolean> {
@@ -9,16 +9,8 @@ async function nonemptyFile(path: string): Promise<boolean> {
 /** The installer, runtime fingerprint and child loader must agree on readiness.
  * The staged load still verifies that the weights and tokenizer actually work. */
 export async function hasOnnxArtifacts(root: string): Promise<boolean> {
-  const weights = join(root, 'onnx')
-  const candidates = ['tokenizer.json', 'tokenizer_config.json', 'vocab.txt', 'spiece.model']
-  const [config, tokenizers, names] = await Promise.all([
-    nonemptyFile(join(root, 'config.json')),
-    Promise.all(candidates.map(name => nonemptyFile(join(root, name)))),
-    readdir(weights).catch(() => []),
-  ])
-  if (!config || !tokenizers.some(Boolean)) return false
-  for (const name of names) {
-    if (name.endsWith('.onnx') && await nonemptyFile(join(weights, name))) return true
-  }
-  return false
+  // The pinned Transformers.js feature-extraction pipeline selects q8
+  // and reads both tokenizer files. Metadata alone cannot tokenize a query.
+  const required = ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx']
+  return (await Promise.all(required.map(name => nonemptyFile(join(root, name))))).every(Boolean)
 }

@@ -86,7 +86,8 @@ vi.mock('node:child_process', async () => {
             await mkdir(join(root, 'onnx'), { recursive: true })
             await writeFile(join(root, 'config.json'), '{}')
             await writeFile(join(root, 'tokenizer.json'), '{}')
-            await writeFile(join(root, 'onnx', 'model.onnx'), 'weights')
+            await writeFile(join(root, 'tokenizer_config.json'), '{}')
+            await writeFile(join(root, 'onnx', 'model_quantized.onnx'), 'weights')
             this.emit('message', {
               type: 'progress', id: request.id, modelId: request.modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded',
             })
@@ -153,7 +154,8 @@ describe('local embedding process lifecycle', () => {
     await mkdir(join(model, 'onnx'), { recursive: true })
     await writeFile(join(model, 'config.json'), '{}')
     await writeFile(join(model, 'tokenizer.json'), '{}')
-    await writeFile(join(model, 'onnx', 'model.onnx'), 'weights')
+    await writeFile(join(model, 'tokenizer_config.json'), '{}')
+    await writeFile(join(model, 'onnx', 'model_quantized.onnx'), 'weights')
     setLocalModelCacheDir(root)
   })
 
@@ -373,9 +375,14 @@ describe('local embedding process lifecycle', () => {
     expect(child.killed).toBe(true)
   })
 
-  it('repairs empty weights only through a staged download', async () => {
-    const weights = join(root, 'test/model/onnx/model.onnx')
-    await writeFile(weights, '')
+  it.each(['empty weights', 'missing vocabulary', 'unrelated weights'])('repairs %s only through a staged download', async damage => {
+    const weights = join(root, 'test/model/onnx/model_quantized.onnx')
+    if (damage === 'empty weights') await writeFile(weights, '')
+    else if (damage === 'missing vocabulary') await rm(join(root, 'test/model/tokenizer.json'))
+    else {
+      await rm(weights)
+      await writeFile(join(root, 'test/model/onnx/other.onnx'), 'unrelated')
+    }
     await loadLocalModel('test/model')
     const messages = processState.instances[0].messages
     expect(messages[0]).toMatchObject({ operation: 'download', cacheDir: join(root, '.staging') })
@@ -388,7 +395,7 @@ describe('local embedding process lifecycle', () => {
 
   it('promotes a fully probed staging download without overwriting the final cache mid-download', async () => {
     await loadLocalModel('new/model')
-    await expect(stat(join(root, 'new', 'model', 'onnx', 'model.onnx'))).resolves.toBeDefined()
+    await expect(stat(join(root, 'new', 'model', 'onnx', 'model_quantized.onnx'))).resolves.toBeDefined()
     await expect(stat(join(root, '.staging', 'new', 'model'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -402,7 +409,7 @@ describe('local embedding process lifecycle', () => {
     )
     expect(stagingRequests).toHaveLength(1)
     expect(getLocalModelStatus('lock/model').status).toBe('ready')
-    await expect(stat(join(root, 'lock', 'model', 'onnx', 'model.onnx'))).resolves.toBeDefined()
+    await expect(stat(join(root, 'lock', 'model', 'onnx', 'model_quantized.onnx'))).resolves.toBeDefined()
     await expect(stat(join(root, '.staging', 'lock', 'model'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -413,7 +420,7 @@ describe('local embedding process lifecycle', () => {
     expect(renameState.attempts).toBe(1)
     expect(promotionDelay).not.toHaveBeenCalled()
     // The staging directory is left intact for a clean manual retry.
-    await expect(stat(join(root, '.staging', 'gone', 'model', 'onnx', 'model.onnx'))).resolves.toBeDefined()
+    await expect(stat(join(root, '.staging', 'gone', 'model', 'onnx', 'model_quantized.onnx'))).resolves.toBeDefined()
     await expect(stat(join(root, 'gone', 'model'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -423,7 +430,7 @@ describe('local embedding process lifecycle', () => {
     expect(renameState.attempts).toBe(9)
     expect(promotionDelay.mock.calls.reduce((total, [ms]) => total + ms, 0)).toBe(9850)
     expect(getLocalModelStatus('locked/model').status).toBe('error')
-    await expect(stat(join(root, '.staging', 'locked', 'model', 'onnx', 'model.onnx'))).resolves.toBeDefined()
+    await expect(stat(join(root, '.staging', 'locked', 'model', 'onnx', 'model_quantized.onnx'))).resolves.toBeDefined()
     await expect(stat(join(root, 'locked', 'model'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 

@@ -254,7 +254,7 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(embedTextsMock.mock.calls.every(call => call[4].length <= 2)).toBe(true)
   })
 
-  it.each(['missing', 'empty', 'vocab-only'])('reports an incomplete local cache (%s) even alongside a healthy remote encoder', async damage => {
+  it.each(['missing', 'empty', 'vocab-only', 'metadata-only', 'unrelated-onnx'])('reports an incomplete local cache (%s) even alongside a healthy remote encoder', async damage => {
     const service = await mountService()
     const local = await service.createBase({ name: 'local', config: { embeddingProvider: 'local', embeddingModel: 'test/unavailable' } })
     const remote = await service.createBase({ name: 'remote', config: { embeddingProvider: 'openai', embeddingModel: 'active', embeddingBaseUrl: 'http://x' } })
@@ -264,9 +264,12 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const weights = join(root, 'onnx/model_quantized.onnx')
     if (damage === 'missing') await rm(weights)
     else if (damage === 'empty') await writeFile(weights, '')
-    else {
+    else if (damage === 'unrelated-onnx') {
+      await rm(weights)
+      await writeFile(join(root, 'onnx/other.onnx'), 'unrelated')
+    } else {
       await rm(join(root, 'tokenizer.json'))
-      await writeFile(join(root, 'vocab.json'), '{}')
+      if (damage === 'vocab-only') await writeFile(join(root, 'vocab.json'), '{}')
     }
     for (const filter of [{ docIds: [] }, { sourceTypes: [] }, { titleIncludes: 'absent' }, { excludeDocIds: [first.id] }]) {
       const empty = await service.search({ query: 'mountain', baseId: local.id, mode: 'vector', filter })

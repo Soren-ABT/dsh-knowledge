@@ -22,7 +22,7 @@ describe('local model runtime upgrade readiness', () => {
     const modelId = kind === 'embedding' ? 'Xenova/bge-small-en-v1.5' : 'Xenova/bge-reranker-base'
     const directory = join(root, modelId)
     await mkdir(join(directory, 'onnx'), { recursive: true })
-    const paths = ['config.json', 'tokenizer.json', 'onnx/model_quantized.onnx']
+    const paths = ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx']
     const files = await Promise.all(paths.map(async path => {
       const file = join(directory, path)
       // Reranker readiness requires at least 1 MB of weights; the test only needs
