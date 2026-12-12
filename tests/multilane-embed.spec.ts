@@ -711,6 +711,28 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes[0]).toMatchObject({ backend: 'openvino', calibrated: true, completed: 2 })
   })
 
+  it.skipIf(process.platform === 'win32')('verifies the reserve before falling back from a missing CUDA interpreter', async () => {
+    const bin = await mkdtemp(join(tmpdir(), 'dsh-probe-'))
+    roots.push(bin)
+    const id = 'GPU-00000000-0000-0000-0000-000000000001'
+    const python = join(bin, 'ov-python')
+    await writeFile(python, `#!/bin/sh
+if [ "$1" = "-I" ]; then echo ${id}; exit 0; fi
+exec "$TEST_NODE" "$@"
+`, { mode: 0o700 })
+    await writeFile(join(bin, 'nvidia-smi'), `#!/bin/sh
+[ "$1" = "--id=${id}" ] || exit 1
+echo "${id}, 8192"
+`, { mode: 0o700 })
+    const { pool } = await poolFor('main', {
+      python, mainGpuMinFreeMiB: 2048,
+      env: { PATH: bin + ':' + process.env.PATH, TEST_NODE: process.execPath, CUDA_VISIBLE_DEVICES: '0' },
+      cuda: { python: join(bin, 'missing-cuda'), workerPath, modelDir: '/models/native' },
+    })
+    await expect(pool.embed(['text-1'])).resolves.toHaveLength(1)
+    expect(pool.status().lanes[0]).toMatchObject({ backend: 'openvino', calibrated: true, completed: 1 })
+  })
+
   it('calibrates a matching accelerator lane against the CPU reference', async () => {
     const { pool } = await poolFor('igpu,cpu:1')
     await pool.embed(['text-1'])

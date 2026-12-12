@@ -610,7 +610,9 @@ export class MultiLaneEmbedder {
 
   constructor(private readonly options: MultiLaneEmbedderOptions) {
     this.timeoutMs = options.timeoutMs ?? MULTILANE_TIMEOUT_MS
-    this.mainDevice = new CudaDevice(options.cuda?.python ?? options.python, { ...process.env, ...options.env })
+    // Discovery uses only the standard library and CUDA driver. The
+    // optional Torch interpreter may be absent when OpenVINO takes over.
+    this.mainDevice = new CudaDevice(options.python, { ...process.env, ...options.env })
     this.mainAdmission = new MainGpuAdmission(
       options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT,
       options.freeMainGpuMemory ?? (() => this.mainDevice.freeMiB()),
@@ -1133,7 +1135,7 @@ export class MultiLaneEmbedder {
     const cpus = this.lanes.filter(lane => lane.kind === 'cpu' && lane.enabled && lane.qualified)
     if (cpus.length === 0) {
       const needsReference = !this.lanes.some(lane => lane.kind === 'cpu')
-        && this.lanes.some(lane => lane.enabled && (lane.cuda || lane.modelDir !== this.options.modelDir))
+        && this.lanes.some(lane => lane.enabled && this.requiresReference(lane))
       if (needsReference) {
         const worker = this.calibrationWorker = this.createWorker(cpuDescriptor(1), this.options.modelDir, false, false)
         try {
@@ -1178,9 +1180,15 @@ export class MultiLaneEmbedder {
       .map(lane => this.calibrateLane(lane)))
   }
 
+  private requiresReference(lane: Lane): boolean {
+    // The same configured main lane may serve either backend after a
+    // restart, so require the reference even if it fell back to the base IR.
+    return (lane.kind === 'main' && !!this.options.cuda) || lane.modelDir !== this.options.modelDir
+  }
+
   private disableUnverifiedAlternates(): void {
     for (const lane of this.lanes) {
-      if (lane.enabled && (lane.cuda || lane.modelDir !== this.options.modelDir)) {
+      if (lane.enabled && this.requiresReference(lane)) {
         this.disableLane(lane, 'a CPU reference is required for alternate embedding weights')
       }
     }
@@ -1189,7 +1197,7 @@ export class MultiLaneEmbedder {
   private async calibrateLane(lane: Lane): Promise<void> {
     if (this.disposed || this.interruptedStartup || (lane.kind === 'main' && this.mainParked())) return
     if (this.cpuReference === undefined) {
-      if (lane.cuda || lane.modelDir !== this.options.modelDir) {
+      if (this.requiresReference(lane)) {
         this.disableLane(lane, 'a CPU reference is required for alternate embedding weights')
       }
       return
