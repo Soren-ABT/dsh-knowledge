@@ -395,6 +395,8 @@ export interface Store {
   setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void>
   /** Base that receives imports made without an explicit base selection. */
   getDefaultBaseId(): string | undefined
+  /** Explicitly cleared durable preference. Absence predates default selection. */
+  defaultBaseCleared?(): boolean
   setDefaultBaseId(baseId: string | undefined): Promise<void>
 
   /** scrypt hash of the local admin password; absent until first-run setup. */
@@ -1306,8 +1308,12 @@ class DomainStore implements Store {
     return this.readGlobal().defaultBaseId
   }
 
+  defaultBaseCleared(): boolean {
+    return this.readGlobal().defaultBaseCleared === true
+  }
+
   setDefaultBaseId(baseId: string | undefined): Promise<void> {
-    return this.writeGlobal({ defaultBaseId: baseId })
+    return this.writeGlobal({ defaultBaseId: baseId, defaultBaseCleared: baseId === undefined })
   }
 
   getAdminPasswordHash(): string | undefined {
@@ -1324,6 +1330,7 @@ class DomainStore implements Store {
     enabled: boolean
     enabledBaseIds: string[]
     defaultBaseId: string | undefined
+    defaultBaseCleared?: boolean
     storageIdentity: string | undefined
     adminPasswordHash: string | undefined
   } {
@@ -1333,6 +1340,7 @@ class DomainStore implements Store {
       enabled?: boolean
       enabledBaseIds?: string[]
       defaultBaseId?: string
+      defaultBaseCleared?: boolean
       storageIdentity?: string
       adminPasswordHash?: string
     }
@@ -1342,6 +1350,7 @@ class DomainStore implements Store {
       enabled: global.enabled ?? true,
       enabledBaseIds: global.enabledBaseIds ?? [],
       defaultBaseId: global.defaultBaseId,
+      defaultBaseCleared: global.defaultBaseCleared,
       storageIdentity: global.storageIdentity,
       adminPasswordHash: global.adminPasswordHash,
     }
@@ -1360,6 +1369,7 @@ class DomainStore implements Store {
     enabled?: boolean
     enabledBaseIds?: string[]
     defaultBaseId?: string
+    defaultBaseCleared?: boolean
     storageIdentity?: string
     adminPasswordHash?: string
   }): Promise<void> {

@@ -287,6 +287,11 @@ const TRANSIENT_PROCESSING_CODES = new Set([
 ])
 /** Fallback auto-base name; a file hint gives a friendlier name. */
 const AUTO_BASE_NAME = 'Knowledge'
+/** Profile-wide imports never adopt a private library or a drive mirror. */
+function eligibleUploadDefault(base: KnowledgeBase): boolean {
+  return !base.config?.sharepoint && (!base.config?.ownerId || base.config.shared === true)
+}
+
 /** Sentinel key serializing concurrent first-drop default-base creation. */
 const DEFAULT_BASE_LOCK_KEY = '\u0000default-base'
 /** Startup artifact GC is I/O-bound; a few workers finish it faster without
@@ -1370,8 +1375,8 @@ export class KnowledgeService extends Service {
       const configuredDefault = store.getDefaultBaseId()
       if (configuredDefault !== undefined && this.getDefaultBaseId() === undefined) {
         await store.setDefaultBaseId(undefined)
-      } else if (configuredDefault === undefined) {
-        const bases = store.listBases().filter(base => !base.config?.sharepoint)
+      } else if (configuredDefault === undefined && !store.defaultBaseCleared?.()) {
+        const bases = store.listBases().filter(eligibleUploadDefault)
         if (bases.length === 1 && bases[0] !== undefined) await store.setDefaultBaseId(bases[0].id)
       }
     } catch (error) {
@@ -2492,7 +2497,7 @@ export class KnowledgeService extends Service {
     // The first local base a user creates becomes the drop target: a later
     // import with no explicit selection lands here instead of silently
     // creating another library.
-    if (!base.config?.sharepoint && this.getDefaultBaseId() === undefined) await store.setDefaultBaseId(base.id)
+    if (eligibleUploadDefault(base) && this.getDefaultBaseId() === undefined) await store.setDefaultBaseId(base.id)
     return base
   }
 
@@ -2501,7 +2506,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const id = store.getDefaultBaseId()
     const base = id === undefined ? undefined : store.getBase(id)
-    return base && !base.config?.sharepoint ? id : undefined
+    return base && eligibleUploadDefault(base) ? id : undefined
   }
 
   /** Set (or clear, with `undefined`) the default import base. */
@@ -2514,6 +2519,7 @@ export class KnowledgeService extends Service {
     const base = store.getBase(baseId)
     if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     this.requireLocalUpload(baseId)
+    if (!eligibleUploadDefault(base)) throw new ConflictError('A private base cannot be the profile upload default.')
     await store.setDefaultBaseId(baseId)
     return base
   }
@@ -2531,7 +2537,7 @@ export class KnowledgeService extends Service {
       const store = this.requireStore()
       const configuredId = store.getDefaultBaseId()
       const configured = configuredId === undefined ? undefined : store.getBase(configuredId)
-      if (configured && !configured.config?.sharepoint) return { base: configured, created: false }
+      if (configured && eligibleUploadDefault(configured)) return { base: configured, created: false }
       // Heal a default pointing at a deleted base before creating the successor.
       if (configuredId !== undefined) await store.setDefaultBaseId(undefined)
       const base = await this.createBase({ name: autoBaseName(nameHint) })
@@ -2886,7 +2892,7 @@ export class KnowledgeService extends Service {
       if (!next) throw new NotFoundError('knowledge base not found')
       if (policyBefore !== accessPolicy(next)) this.endDelegatedWork(id)
       if (patch) this.access.clear()
-      if (next.config?.sharepoint && store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
+      if (!eligibleUploadDefault(next) && store.getDefaultBaseId() === id) await store.setDefaultBaseId(undefined)
       return next
     })
   }

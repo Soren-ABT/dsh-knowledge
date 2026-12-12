@@ -1030,6 +1030,9 @@ async function route(
         if (body.baseId !== null && typeof body.baseId !== 'string') {
           throw new InvalidRequestError('baseId must be a string or null')
         }
+        if (typeof body.baseId === 'string' && !await canAccessBase(service, user, body.baseId, disconnect)) {
+          throw new NotFoundError('knowledge base not found')
+        }
         const base = await service.setDefaultBase(body.baseId === null ? undefined : body.baseId)
         if (base === undefined) return { baseId: null, base: null }
         const summary = (await service.listBasesFor(user, disconnect)).find(candidate => candidate.id === base.id) ?? null

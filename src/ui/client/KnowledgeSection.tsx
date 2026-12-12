@@ -1615,7 +1615,7 @@ function KnowledgeWorkspace(props: {
   }
 
   const baseRowMenu = (base: BaseSummary): MenuEntry[] => ([
-    ...(base.isDefault === true || base.config?.sharepoint
+    ...(base.isDefault === true || base.config?.sharepoint || (base.config?.ownerId && !base.config.shared)
       ? []
       : [{ key: 'set-default', label: t('setDefaultBase'), onSelect: () => void makeDefaultBase(base) }] as MenuEntry[]),
     { key: 'rename', label: t('rename'), onSelect: () => setDialog({ kind: 'renameBase', base }) },

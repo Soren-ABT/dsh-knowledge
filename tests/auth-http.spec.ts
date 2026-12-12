@@ -1972,6 +1972,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await call(root, 'GET', '/config', { cookie: admin })).body.value).toHaveProperty('sharepointClientId')
   })
 
+  it('keeps private reader bases out of the profile upload default', async () => {
+    const { service, root } = await adFixture()
+    await service.setDefaultBase(undefined)
+    const alice = await login(root, 'alice', 'alice-pw')
+    const created = await call(root, 'POST', '/bases', { cookie: alice, body: { name: 'private' } })
+    expect(created.status).toBe(200)
+    const privateId = (created.body.value as { id: string }).id
+    expect(service.getDefaultBaseId()).toBeUndefined()
+    const bob = await login(root, 'bob', 'bob-pw')
+    expect((await call(root, 'PUT', '/default-base', { cookie: bob, body: { baseId: privateId } })).status).toBe(404)
+    const resolved = await call(root, 'POST', '/default-base/ensure', { cookie: bob, body: {} })
+    expect(resolved.status).toBe(200)
+    expect(service.getDefaultBaseId()).not.toBe(privateId)
+    const uploaded = await call(root, 'POST', '/import', { cookie: bob, body: { files: [{ fileName: 'drop.md', contentBase64: 'YWJj' }] } })
+    expect(uploaded.status).toBe(200)
+    await service.waitForIdle()
+    expect(service.listDocuments(privateId)).toHaveLength(0)
+  })
+
   it('refuses graph-backed base creation for readers', async () => {
     const { service, root } = await adFixture()
     // Configure Graph so the reader would otherwise reach `resolveSharePoint`.

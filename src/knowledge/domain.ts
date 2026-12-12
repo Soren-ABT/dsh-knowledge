@@ -386,6 +386,7 @@ export const knowledgeDomainSpec = defineDomain({
       storageIdentity: z.string().regex(/^[a-f0-9]{32}$/).optional(),
       /** Base that receives imports made without an explicit base selection. */
       defaultBaseId: z.string().optional(),
+      defaultBaseCleared: z.boolean().optional(),
       /** scrypt hash of the local admin password (`authMode: local`). */
       adminPasswordHash: z.string().optional(),
     }),

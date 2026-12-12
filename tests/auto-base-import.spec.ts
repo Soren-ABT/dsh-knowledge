@@ -390,6 +390,21 @@ describe('default base management', () => {
     expect((await service.ensureDefaultBase()).created).toBe(true)
   })
 
+  it('preserves a cleared default across restart with one remaining local base', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-cleared-base-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+    const domain = persistentDomain()
+    const path = join(dir, 'chunks.sqlite')
+    const first = await mountPersistent(domain, path)
+    const local = await first.service.createBase({ name: 'local' })
+    await first.service.setDefaultBase(undefined)
+    await first.dispose()
+    const second = await mountPersistent(domain, path)
+    onTestFinished(() => second.dispose())
+    expect(second.service.getDefaultBaseId()).toBeUndefined()
+    expect((await second.service.ensureDefaultBase()).base.id).not.toBe(local.id)
+  })
+
   it('persists the default across a service restart', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-auto-base-'))
     onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
