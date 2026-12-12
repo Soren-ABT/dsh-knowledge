@@ -172,6 +172,7 @@ describe('model-facing knowledge tool contracts', () => {
         offset = value.nextOffset
       }
       expect(seen.size).toBe(110)
+      expect(resultText(await execute(ctx, tool, { baseId: base.id, offset: 110 }))).toContain('End of results')
     }
   })
 

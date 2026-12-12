@@ -89,7 +89,9 @@ export function registerLibraryTools(ctx: Context): void {
         },
       },
       render: (_args, value) => {
+        if (value.totalItems && !(value.nodes ?? value.bases)?.length) return modelText('End of results. Use offset 0 to start again.')
         if (value.nodes !== undefined) {
+          if (!value.nodes.length) return modelText('no documents in this base')
           return modelText(value.nodes.map(n => `${'  '.repeat(Math.min(n.depth, 12))}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n') + more(value))
         }
         if ((value.bases ?? []).length === 0) return [{ type: 'text', text: 'no knowledge bases yet' }]
@@ -213,8 +215,8 @@ export function registerLibraryTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value: { nextOffset?: number; documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
-        if (value.documents.length === 0) return [{ type: 'text', text: 'no documents in this base' }]
+      render: (_args, value: { totalItems?: number; nextOffset?: number; documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
+        if (value.documents.length === 0) return modelText(value.totalItems ? 'End of results. Use offset 0 to start again.' : 'no documents in this base')
         // Expose the docId (knowledge_read_document needs it; without it the
         // model loops between search and list trying to find an id).
         return modelText(value.documents.map(d => `- ${d.title} (${d.sourceType}, ${d.chunkCount} chunks) [id=${d.id}]${d.sourceType === 'directory' && d.sourcePath !== undefined ? ` [source=${d.sourcePath}]` : ''}`).join('\n') + more(value))
