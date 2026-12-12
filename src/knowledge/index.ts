@@ -5195,8 +5195,16 @@ export class KnowledgeService extends Service {
       const rebuilt = await this.retitleChunks(next, chunks, config, signal)
       return await this.withProcessingPublication(baseId, signal, () => undefined, async () => {
         check()
-        await this.publishGeneration(store, next, rebuilt, { expectedUpdatedAt: existing.updatedAt, validate: () => signal.throwIfAborted() })
-        return next
+        const embedded = rebuilt.every(chunk => chunk.embedding?.length)
+        const fixed = embedded &&
+          (existing.errorCode === 'embedding_provider' || existing.errorCode === 'dimension_mismatch' ||
+            (existing.errorCode === undefined && existing.embeddingError !== undefined))
+        const published = fixed ? { ...next, embeddingError: undefined, errorCode: undefined } : next
+        await this.publishGeneration(store, published, rebuilt, { expectedUpdatedAt: existing.updatedAt, validate: () => signal.throwIfAborted() })
+        if (embedded && this.indexingFailures.get(id)?.phase === 'embedding') {
+          this.indexingFailures.delete(id)
+        }
+        return published
       })
     } finally {
       if (ownsTask && this.indexing.get(id)?.controller === controller) this.indexing.delete(id)
