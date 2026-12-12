@@ -19,6 +19,8 @@ describe('lost move responses', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
   it.each([
+    ['restore', (api: KnowledgeApi) => api.restoreBase('base', 'restored')],
+    ['bulk', (api: KnowledgeApi) => api.reindexDocuments(['doc'])],
     ['path', (api: KnowledgeApi) => api.importFromPath('b', '/test')],
     ['sync', (api: KnowledgeApi) => api.syncSharePoint('b')],
     ['replace', (api: KnowledgeApi) => api.addFileDocument('b', 'file.pdf', 'application/pdf', 'AA==', 'replace')],
@@ -51,6 +53,10 @@ describe('lost move responses', () => {
     expect(await receipts.run('owner', 'id', async () => value, 'path')).toBe(value)
     expect(receipts.get('owner', 'id')).toEqual({ state: 'completed', result: { ...value, sync: { ...value.sync, items: [error] } } })
     expect(receipts.get('another', 'id')).toBeUndefined()
+    await receipts.run('owner', 'bulk', async () => ({ items, failed: 1, reindexed: 10_000, skipped: 0 }), 'bulk')
+    expect(receipts.get('owner', 'bulk')).toEqual({ state: 'completed', result: { items: [error], failed: 1, reindexed: 10_000, skipped: 0 } })
+    await receipts.run('owner', 'copy', async () => ({ id: 'new', name: 'copy', config: {} }), 'restore')
+    expect(receipts.get('owner', 'copy')).toEqual({ state: 'completed', result: { id: 'new', name: 'copy' } })
   })
 
   it.each(['directories', 'documents'])('retains the folder cursor after losing a pause reply for %s', async step => {

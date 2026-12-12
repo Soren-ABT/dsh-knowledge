@@ -1316,7 +1316,13 @@ function KnowledgeWorkspace(props: {
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     setPollKick(kick => kick + 1)
     await run(async () => {
-      const result = await api.reindexDocuments(ids)
+      const result = await api.reindexDocuments(ids).catch(async error => {
+        if (!(error instanceof OperationUnconfirmed)) throw error
+        notify('warning', t('operationUnconfirmed'))
+        await reloadDocuments()
+        return undefined
+      })
+      if (!result) return
       const failed = result.failed ?? 0
       const summary = [`${t('reindexDone')} ${result.reindexed}`, skipped(result.skipped),
         failed ? `${t('syncFailed')} ${failed}` : ''].filter(Boolean).join(' · ')
@@ -1383,7 +1389,14 @@ function KnowledgeWorkspace(props: {
             embeddingModel: config.model,
             embeddingApiKey: config.apiKey,
           }
-        : undefined)
+        : undefined).catch(async error => {
+        if (!(error instanceof OperationUnconfirmed)) throw error
+        notify('warning', t('operationUnconfirmed'))
+        setDialog(null)
+        await refreshBases()
+        return undefined
+      })
+      if (!created) return
       notify('success', `${t('rebuildBase')}: ${created.name}`)
       setDialog(null)
       await refreshBases()

@@ -1,16 +1,33 @@
-import type { PathImportResult } from './types.js'
+import type { PathImportResult, ReindexDocumentsResult } from './types.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 
 type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
 
-type Summary = 'document' | 'path' | 'drive' | undefined
+type Summary = 'document' | 'path' | 'drive' | 'bulk' | 'restore' | undefined
+
+function firstFailure(items: ReindexDocumentsResult['items']) {
+  const failed = items.find(item => item.action === 'failed' && item.error)
+  if (!failed?.error) return []
+  return [{
+    action: failed.action, kind: failed.kind, relativePath: failed.relativePath.slice(0, 1024),
+    error: { code: failed.error.code, message: failed.error.message.slice(0, 4096) },
+  }]
+}
 
 function receiptResult(value: unknown, summary: Summary): unknown {
   if (!value || typeof value !== 'object') return value
   // A long drive report can exceed the entire receipt cache. Retain the
   // totals without paths. Owners without settings receive only { completed }.
   if (summary === 'drive' && 'items' in value) return { ...value, items: [] }
+  if (summary === 'restore') {
+    const { id, name } = value as { id: string; name: string }
+    return { id, name }
+  }
+  if (summary === 'bulk') {
+    const { items, reindexed, skipped, failed } = value as ReindexDocumentsResult
+    return { reindexed, skipped, failed, items: firstFailure(items) }
+  }
   if (summary === 'document') {
     const { id, title, chunkCount, skipped } = value as Record<string, unknown>
     return { id, title, chunkCount, skipped }
@@ -20,14 +37,10 @@ function receiptResult(value: unknown, summary: Summary): unknown {
     // every visited file. The original HTTP response remains itemized.
     const { sync, errors, ...rest } = value as PathImportResult
     const diagnostic = errors.find(item => item.file === '.') ?? errors[0]
-    const failed = sync?.items.find(item => item.action === 'failed' && item.error)
     return {
       ...rest,
       errors: diagnostic ? [{ file: diagnostic.file.slice(0, 1024), error: diagnostic.error.slice(0, 4096) }] : [],
-      ...(sync && { sync: { ...sync, items: failed ? [{
-        action: failed.action, kind: failed.kind, relativePath: failed.relativePath.slice(0, 1024),
-        error: { code: failed.error!.code, message: failed.error!.message.slice(0, 4096) },
-      }] : [] } }),
+      ...(sync && { sync: { ...sync, items: firstFailure(sync.items) } }),
     }
   }
   return value

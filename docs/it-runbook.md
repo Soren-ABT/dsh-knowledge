@@ -151,7 +151,7 @@ partial move, verify all child mounts before confirming again.
 
 ### Operation receipts
 
-For uploads, path imports and drive syncs, include a new `operationId` in the JSON body
+To track an import, drive sync, bulk reindex or restore, include a new `operationId` in the JSON body
 of any of these requests.
 
 - `POST /knowledge/import`
@@ -160,6 +160,8 @@ of any of these requests.
 - `POST /knowledge/bases/{baseId}/documents`
 - `POST /knowledge/bases/{baseId}/directories`
 - `POST /knowledge/bases/{baseId}/sharepoint/sync`
+- `POST /knowledge/documents/reindex`
+- `POST /knowledge/bases/{baseId}/restore`
 
 Use the same ID format as for moves below. If the response is lost, keep the same account
 and grants and query `GET /knowledge/operations/{operationId}`. The status
@@ -170,6 +172,13 @@ An administrator's drive receipt includes the totals with an empty `items`
 array. The original response carries the full listing. An owner without
 `settings` receives only the completion flag. A completed upload can still
 have background indexing pending. Allow a running operation to finish after resume.
+
+For a tracked bulk reindex or restore, losing the connection does not
+cancel the operation. The panel follows a running receipt even through a
+long pause. Keep the initiating session active. A restore rechecks access
+before publishing the new base. Its receipt returns the new `id` and `name`.
+A bulk receipt includes totals and at most one failed item. If a restart
+clears the receipt, inspect the base list and document status before retrying.
 
 If the server is already paused, it can return HTTP 409 before reading
 the body of `/import` or a base's `documents`, `files-batch`, `import-path` or

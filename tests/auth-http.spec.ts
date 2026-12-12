@@ -759,6 +759,35 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(await response).toBe(401)
   })
 
+  it.each(['bulk', 'restore'])('keeps a tracked %s running across HTTP disconnect and reports the result once', async kind => {
+    const { root, service, engineeringBaseId, pubId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const operationId = 'tracked-rebuild-12345'
+    const read = async () => (await call(root, 'GET', '/operations/' + operationId, { cookie })).body.value
+    const abort = new AbortController()
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const restore = service.restoreBase.bind(service)
+    const bulk = service.reindexDocuments.bind(service)
+    const start = kind === 'restore'
+      ? vi.spyOn(service, 'restoreBase').mockImplementation(async (...args) => { await held; return restore(...args) })
+      : vi.spyOn(service, 'reindexDocuments').mockImplementation(async (...args) => { await held; return bulk(...args) })
+    const path = kind === 'restore' ? '/bases/' + engineeringBaseId + '/restore' : '/documents/reindex'
+    const response = fetch(root + path, { method: 'POST', signal: abort.signal,
+      headers: { cookie, 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' },
+      body: JSON.stringify({ operationId, ...(kind === 'restore' ? { name: 'recovered copy' } : { ids: [pubId] }) }),
+    }).catch(error => error)
+    try {
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+      abort.abort()
+      expect((await response).name).toBe('AbortError')
+      expect(await read()).toEqual({ state: 'running' })
+    } finally { release() }
+    await vi.waitFor(async () => expect(await read()).toEqual({ state: 'completed', result: kind === 'restore'
+      ? { id: expect.any(String), name: 'recovered copy' } : { reindexed: 1, skipped: 0, failed: 0, items: [] } }), { timeout: 5000 })
+    expect(start).toHaveBeenCalledOnce()
+  })
+
   it.each(['session', 'source grant'])('cancels a long restore after its %s is revoked and keeps the destination unpublished', async reason => {
     const { root, service, engineeringBaseId } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')
@@ -771,7 +800,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       else vi.spyOn(service.auth.backend!, 'checkAccess').mockImplementation(async (_ticket, probes) => probes.map(() => false))
       return bytes
     })
-    const result = await call(root, 'POST', '/bases/' + engineeringBaseId + '/restore', { cookie, body: { name: 'unpublished restore' } })
+    const result = await call(root, 'POST', '/bases/' + engineeringBaseId + '/restore', { cookie, body: { name: 'unpublished restore', operationId: 'tracked-restore-1234' } })
     expect(readOnce).toHaveBeenCalled()
     expect(result.status).toBe(reason === 'session' ? 401 : 403)
     expect(send).not.toHaveBeenCalled()

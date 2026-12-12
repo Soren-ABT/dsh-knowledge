@@ -178,7 +178,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     const session = service.auth?.requestSignal?.(req)
     const signal = session ? AbortSignal.any([session, disconnect.signal]) : disconnect.signal
-    const value = await route(service, method, segments, body ?? {}, url.searchParams, current, signal)
+    const value = await route(service, method, segments, body ?? {}, url.searchParams, current, signal, session)
       .catch(error => { verifySession(); throw error })
     if (isRawDownload(value)) release = value.release
     if (res.destroyed) return
@@ -645,6 +645,7 @@ async function route(
   query: URLSearchParams,
   user: SessionUser,
   disconnect: AbortSignal,
+  session?: AbortSignal,
 ): Promise<unknown | undefined> {
   const [first, second, third, fourth] = segments
   const owner = (scope: string) => JSON.stringify([scope, authModeOf(service), user.kind, user.id,
@@ -658,10 +659,18 @@ async function route(
   const move = (first === 'local-models' && second === 'migrate') || (first === 'bases' && third === 'source-path')
   const ingest = first === 'import' || (first === 'bases' && (third === 'files-batch' || third === 'documents' || third === 'directories' || third === 'import-path'
     || (third === 'sharepoint' && fourth === 'sync')))
-  if (!move && !ingest) return execute()
+  const rebuild = first === 'documents' && second === 'reindex' && segments.length === 2 ? 'bulk'
+    : first === 'bases' && third === 'restore' && segments.length === 3 ? 'restore' : undefined
+  if (!move && !ingest && !rebuild) return execute()
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(id)) throw new InvalidRequestError('Invalid operation ID')
   const key = owner(move ? 'maintenance' : 'operations')
   if (service.maintenance.get(key, id)) throw new ConflictError('Operation ID already in use')
+  if (rebuild) {
+    // An accepted rebuild belongs to the signed-in account, independent of
+    // the browser connection. Preserve revocation, shutdown and source checks.
+    const lifetime = session ?? (authModeOf(service) === 'none' ? new AbortController().signal : disconnect)
+    return service.maintenance.run(key, id, () => dispatchRoute(service, method, segments, body, query, user, lifetime), rebuild)
+  }
   // Single-document results can include an entire extracted book. Keep
   // only the acknowledgement the panel consumes, never the source text.
   const summary = first !== 'bases' ? undefined : third === 'import-path' ? 'path'
@@ -1427,7 +1436,7 @@ async function dispatchRoute(
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
       for (const id of ids) if (!(await canAccessDocument(service, user, id, disconnect))) throw new NotFoundError('document not found')
-      return service.withSourceAccess(user, () => service.reindexDocuments(ids))
+      return service.withSourceAccess(user, () => service.reindexDocuments(ids, disconnect))
     }
     const documentId = segments[1]
     // Citations, chunk previews, evidence and the original file all flow

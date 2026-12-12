@@ -688,10 +688,10 @@ export class KnowledgeApi {
     type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
     // A directory walk can outlast the normal request budget, especially
     // across a pause. Keep following its live receipt while the host replies.
-    const followPath = path.endsWith('/import-path')
+    const followOperation = path.endsWith('/import-path') || path.endsWith('/restore') || path === '/documents/reindex'
     const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
     let failures = 0
-    while (followPath || Date.now() < deadline) {
+    while (followOperation || Date.now() < deadline) {
       const status = await this.call<Status>('GET', '/' + scope + '/' + operationId, undefined, 10_000).catch(error => {
         if (permanentRequestFailure(error)) {
           if (scope === 'operations') throw new OperationUnconfirmed()
@@ -1015,9 +1015,7 @@ export class KnowledgeApi {
   }
 
   restoreBase(baseId: string, name: string, config?: BaseConfig): Promise<{ id: string; name: string }> {
-    // Restore re-parses and re-embeds every document. The default 60 s budget
-    // would report failure while the server keeps working; give it 30 minutes.
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/restore`, { name, config }, 30 * 60_000)
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/restore`, { name, config })
   }
 
   getReindexJob(jobId: string): Promise<DirectoryImportStatus> {
@@ -1183,7 +1181,7 @@ export class KnowledgeApi {
   }
 
   reindexDocuments(ids: string[]): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
-    return this.call('POST', '/documents/reindex', { ids }, 30 * 60_000)
+    return this.tracked('/documents/reindex', { ids })
   }
 
   /** Preview the subtree and durable snapshots a delete would remove. */

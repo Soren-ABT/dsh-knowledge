@@ -7510,9 +7510,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async reindexDocuments(ids: readonly string[]): Promise<ReindexDocumentsResult> {
+  async reindexDocuments(ids: readonly string[], signal?: AbortSignal): Promise<ReindexDocumentsResult> {
     this.assertProcessingActive()
-    return this.reindexSelection(this.outermostSelectedIds(ids))
+    return this.reindexSelection(this.outermostSelectedIds(ids), signal)
   }
 
   // A scan can bind a previously independent upload. Run possible adoptees
@@ -7551,7 +7551,7 @@ export class KnowledgeService extends Service {
     return { batches, adopted }
   }
 
-  private async reindexSelection(roots: readonly string[]) {
+  private async reindexSelection(roots: readonly string[], signal?: AbortSignal) {
     const store = this.requireStore()
     const order = this.rebuildOrder(roots)
     let reindexed = 0
@@ -7559,7 +7559,7 @@ export class KnowledgeService extends Service {
     let failed = 0
     const items: DirectorySyncItem[] = []
     for (const batch of order.batches()) for (const id of batch) {
-      await this.processingGate.wait(store.getDocument(id)?.baseId)
+      await this.processingGate.wait(store.getDocument(id)?.baseId, signal)
       const document = store.getDocument(id)
       if (document === undefined) continue
       if (this.indexing.has(id)) {
