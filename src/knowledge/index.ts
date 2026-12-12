@@ -383,9 +383,18 @@ function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
   return !!doc.sourcePath && !doc.processingRechunk
 }
 
+// Recursive imports include directory rows, even when quota stops the
+// first file. Use the same accounting for fresh and recovered jobs.
+function treeJobCounts(sync: DirectorySyncResult) {
+  return {
+    total: sync.items.length + (sync.unprocessed ?? 0), unprocessed: sync.unprocessed,
+    imported: sync.created + sync.updated, skipped: sync.unchanged + sync.deleted,
+  }
+}
+
 interface BackgroundJob {
-  /** A recursive restart discovers files and directories while processing them. */
-  readonly treeRecovery?: boolean
+  /** Files and directories are discovered while processing the tree. */
+  readonly recursiveTree?: boolean
   readonly baseId: string
   readonly sourceId?: string
   /** Human label for the unit of work (file name or document title). */
@@ -1841,7 +1850,7 @@ export class KnowledgeService extends Service {
       }
       return
     }
-    const treeJob: BackgroundJob = { treeRecovery: true, baseId: record.baseId, sourceId: record.sourceId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
+    const treeJob: BackgroundJob = { recursiveTree: true, baseId: record.baseId, sourceId: record.sourceId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
       done: false, cancelled: false, current: '', total: 0, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
@@ -1852,10 +1861,7 @@ export class KnowledgeService extends Service {
         { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
         record.importedBy,
       )))
-      treeJob.unprocessed = result.sync.unprocessed
-      treeJob.total = result.sync.items.length + (treeJob.unprocessed ?? 0)
-      treeJob.imported = result.sync.created + result.sync.updated
-      treeJob.skipped = result.sync.unchanged + result.sync.deleted
+      Object.assign(treeJob, treeJobCounts(result.sync))
       treeJob.errors = [...result.errors]
       if (result.sync.failed && !treeJob.explicitCancel) {
         treeJob.partial = true
@@ -4197,8 +4203,8 @@ export class KnowledgeService extends Service {
       processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused, phase: this.processingPhase },
       scanning: {
         total: job?.total ?? documentCount,
-        unit: job ? (job.treeRecovery ? 'items' : 'files') : 'documents',
-        done: job ? !job.suspended && !job.partial && (!job.treeRecovery || (job.done && !job.cancelled)) : documentCount > 0,
+        unit: job ? (job.recursiveTree ? 'items' : 'files') : 'documents',
+        done: job ? !job.suspended && !job.partial && (!job.recursiveTree || (job.done && !job.cancelled)) : documentCount > 0,
       },
       import: job && importEntry ? jobSummary(job, importEntry[0]) : null,
       reindex: reindexJob && reindexEntry ? jobSummary(reindexJob, reindexEntry[0]) : null,
@@ -4675,16 +4681,15 @@ export class KnowledgeService extends Service {
         if (!resume) {
           this.pruneJobs()
           this.jobs.set(jobId, { baseId, sourceId: prepared.root.id, importedBy, kind: 'directory', startedAt: Date.now(), done: true, cancelled: false,
-            total: sync.items.length + sync.unprocessed, unprocessed: sync.unprocessed, current: '', errors: [...errors],
-            partial: true, retainResumeRecord: true, skipped: sync.unchanged + sync.deleted, imported: sync.created + sync.updated })
+            recursiveTree: true, ...treeJobCounts(sync), current: '', errors: [...errors],
+            partial: true, retainResumeRecord: true })
         }
         await this.markResumeFailure(jobId, new Error(diagnostic))
       } else if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
       } else {
         const job = this.jobs.get(jobId) ?? { baseId, importedBy, kind: 'directory' as const, startedAt: Date.now(),
-          done: true, cancelled: false, current: '', total: sync.items.length,
-          errors: [...errors], skipped: sync.unchanged + sync.deleted, imported: sync.created + sync.updated }
+          done: true, cancelled: false, current: '', recursiveTree: true, ...treeJobCounts(sync), errors: [...errors] }
         if (!await this.retireDirectoryJob(jobId, job)) {
           errors.push({ file: '.', error: job.errors.at(-1)!.error })
           sync = { ...sync, status: 'partial' }
@@ -4886,7 +4891,7 @@ export class KnowledgeService extends Service {
     const current = this.jobs.get(jobId)
     const total = record?.plan?.roots.length ?? 0
     const status: BackgroundJob = current ? { ...current, done: true, suspended: true, partial: true } : {
-      baseId, kind: record?.kind === 'reindex' ? 'reindex' : 'directory', startedAt: record?.startedAt ?? Date.now(),
+      baseId, recursiveTree: record?.kind === 'tree', kind: record?.kind === 'reindex' ? 'reindex' : 'directory', startedAt: record?.startedAt ?? Date.now(),
       current: '', total, unprocessed: total, errors: [], skipped: 0, imported: 0,
       cancelled: false, done: true, suspended: true, partial: true,
     }

@@ -1306,6 +1306,10 @@ describe('directory import resume', () => {
     expect(result.sync).toMatchObject({ status: 'partial', failed: 1, unprocessed: 3 })
     const job = service.importJobs().find(job => job.jobId === result.jobId)!
     expect(job).toMatchObject({ partial: true, unprocessed: 3, sourceId: result.sourceId })
+    expect(await service.pipelineSnapshot(base.id)).toMatchObject({
+      scanning: { unit: 'items', total: 5, done: false },
+      import: { total: 5, imported: 1, failed: 1, unprocessed: 3, partial: true },
+    })
     const other = join(home, 'another-tree')
     for (let i = 0; i < 4; i++) await writeSourceFile(other, i + '.md', 'different entry ' + i)
     service.setUserControls('importer', { storageLimitBytes: 1536 })

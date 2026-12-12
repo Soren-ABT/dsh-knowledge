@@ -333,7 +333,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       )}
       {!compact && base.value && !base.failed && <>
       <Line label="Scanning folders" detail={scanDetail} value={scanningPct} color="#6366f1" />
-      <Line label="Importing documents" detail={job === null ? 'idle' : recovering ? recoveryDetail : progressDetail(job)} value={importPct} color="#2563eb" />
+      <Line label={scanning.unit === 'items' ? 'Importing files and folders' : 'Importing documents'} detail={job === null ? 'idle' : recovering ? recoveryDetail : progressDetail(job)} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
         <Line
           label="Rebuilding index"
