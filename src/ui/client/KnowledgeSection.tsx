@@ -1057,9 +1057,9 @@ function KnowledgeWorkspace(props: {
     else await selectBase(baseId)
     const imported = accepted.length - failed - skipped
     if (failed === 0 && skipped === 0) {
-      notify('success', `${accepted.length} ${t('uploaded')}`)
+      notify('success', `${accepted.length} ${t('uploadAccepted')}`)
     } else {
-      if (imported > 0) notify('success', `${imported}/${accepted.length} ${t('uploaded')}`)
+      if (imported > 0) notify('success', `${imported}/${accepted.length} ${t('uploadAccepted')}`)
       if (skipped > 0) notify('warning', `${skipped} ${t('conflictSkipped')}`)
       if (failed > 0) notify('error', `${failed} ${t('importFailed')}: ${firstError}`)
     }
@@ -1147,7 +1147,7 @@ function KnowledgeWorkspace(props: {
     const rel = (file: File): string => file.webkitRelativePath || file.name
     const segments = (file: File): string[] => rel(file).split('/')
     const rootName = segments(supported[0])[0] ?? 'folder'
-    notify('info', `${t('tabDir')}: ${supported.length} ${t('uploaded')}…`)
+    notify('info', `${t('tabDir')}: ${supported.length} ${t('queuedFiles')}…`)
     // Counters live OUTSIDE the try so the success toast below can read them
     // even when the per-file loop never ran (whole-batch failure).
     let oversizedCount = 0
@@ -1198,7 +1198,7 @@ function KnowledgeWorkspace(props: {
         notify('warning', t('fileTooLarge').replace('{name}', `${oversizedCount} files`))
       }
       if (failed > 0) {
-        notify('warning', `${submitted}/${supported.length - oversizedCount} ${t('uploaded')}`)
+        notify('warning', `${submitted}/${supported.length - oversizedCount} ${t('uploadAccepted')}`)
         notify('error', `${failed} ${t('importFailed')}: ${firstError}`)
       }
     } catch (err) {
@@ -1206,8 +1206,8 @@ function KnowledgeWorkspace(props: {
     }
     await reloadDocuments()
     // Only claim success for work that happened: the toast used to fire outside
-    // the try, so a failed directory import showed the error AND "0 uploaded".
-    if (submitted > 0) notify('success', `${submitted} ${t('uploaded')}`)
+    // the try, so a failed directory import showed the error AND "0 accepted".
+    if (submitted > 0) notify('success', `${submitted} ${t('uploadAccepted')}`)
     if (skippedCount > 0) notify('info', t('skippedFiles').replace('{count}', String(skippedCount)))
   }, [api, notify, reloadDocuments, selectedBaseId, t])
 

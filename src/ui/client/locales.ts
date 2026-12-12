@@ -57,6 +57,7 @@ export type KnowledgeKey =
   | 'editBase'
   | 'confirmDeleteDoc'
   | 'uploaded'
+  | 'uploadAccepted'
   | 'importFailed'
   | 'tooManyFiles'
   | 'listEndReached'
@@ -543,6 +544,7 @@ export const zh: Record<KnowledgeKey, string> = {
   editBase: '编辑知识库',
   confirmDeleteDoc: '删除该文档及其全部分块？',
   uploaded: '已导入',
+  uploadAccepted: '个文件已接收，等待处理',
   importFailed: '导入失败',
   tooManyFiles: '单次最多选择 {count} 个文件，请分批导入',
   listEndReached: '已到底',
@@ -1030,6 +1032,7 @@ export const en: Record<KnowledgeKey, string> = {
   editBase: 'Edit base',
   confirmDeleteDoc: 'Delete this document and all its chunks?',
   uploaded: 'imported',
+  uploadAccepted: 'files accepted for processing',
   importFailed: 'import failed',
   tooManyFiles: 'At most {count} files per selection; split the import',
   listEndReached: 'End of list',

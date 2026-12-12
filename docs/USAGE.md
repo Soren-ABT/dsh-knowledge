@@ -662,11 +662,13 @@ container, and sums a chunk ceiling per file. It is still only a fast reject.
 
 Actual quota enforcement runs before each document commit: the job's running
 total starts from `usageOverview(importedBy)` and is increased by the document's
-real raw bytes + source chars + `chunks * (1024 * 4 + 256)` + 512-byte row. If
-that exceeds the limit, the import answers 413 `storage_quota_exceeded` and the
-staged raw copy, chunks and placeholder row are removed. This is what catches a
-compressed DOCX/PDF: the file can be a few kilobytes while its extracted text
-and vectors are hundreds of kilobytes. The storage figure is still not an exact
+real raw bytes + source chars + `chunks * (1024 * 4 + 256)` + 512-byte row. A
+preflight or synchronous rejection returns HTTP 413 `storage_quota_exceeded`.
+For a queued upload, acceptance means the file is waiting for processing.
+A compressed DOCX or PDF can exceed the limit once text and vectors are added.
+In that case the service removes the staged copy, chunks and placeholder and
+sends the uploader a private in-app notice. Check notifications for the file
+name, then free space or request a higher limit before trying again. The storage figure is still not an exact
 SQLite file size; FTS indexes, WAL, raw files, and artifacts are separate.
 
 Directory and path imports record the signed-in importer on every document they
@@ -735,7 +737,7 @@ The following rules apply.
 - each successful actual-bytes charge records its exact account and amount on the document (`quotaUserId`/`quotaChargedBytes`);
 - Deleting documents or a base returns the amount actually charged. An older document counted when the account ledger was opened returns its recorded starting balance. Uncounted documents do not increase headroom.
 - a same-name replacement reserves only the additional charge against the old row's marker. A rejected upload leaves the old file, chunks and charge intact. Successful replacement issues a new document ID. Conflict detection without content consumes no quota.
-- the batch pre-check runs before anything is added; a queued upload's actual-bytes rejection happens in the background and removes the placeholder instead of leaving a charged, unsearchable row.
+- the batch pre-check runs before anything is added; a queued upload's actual-bytes rejection happens in the background and removes the placeholder and notifies the uploader.
 
 The current check does not cover URL imports, administrator uploads, or SharePoint sync. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 

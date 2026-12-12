@@ -9249,6 +9249,15 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const live = store.getDocument(document.id)
     if (!live || live.baseId !== document.baseId || live.createdAt !== document.createdAt) return
+    // Queued uploads already returned an acceptance response. Keep this
+    // receipt private to the uploader, including when recovery finishes it.
+    if (live.quotaUserId && live.sourceType === 'file' && !live.sourcePath && !live.sharePointItemId) {
+      try {
+        store.addNotification({ id: crypto.randomUUID(), userId: live.quotaUserId, kind: 'import',
+          title: 'Upload exceeded storage limit', at: Date.now(),
+          body: `${live.fileName ?? live.title} could not be indexed after extraction. Free up storage or ask an administrator to raise your limit, then upload again.` })
+      } catch { /* A notification failure must not prevent quota cleanup. */ }
+    }
     const credits = await this.captureQuotaCredits([live])
     try {
       await this.removePublishedDocument(live, credits)

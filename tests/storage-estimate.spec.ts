@@ -454,6 +454,10 @@ describe('storage estimate', () => {
     // copy and staged chunks instead of leaving a charged, unsearchable row.
     expect(service.listDocuments(base.id)).toEqual([])
     expect((await service.usageOverview()).users.find(user => user.userId === 'dave')?.storageBytes ?? 0).toBe(0)
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    expect(store.listNotifications('dave')).toMatchObject([{ kind: 'import', title: 'Upload exceeded storage limit',
+      body: expect.stringContaining('compressed.docx') }])
+    expect(store.listNotifications('alice')).toEqual([])
   }, 60_000)
 
   it('credits a deleted document so a later import fits the same ceiling', async () => {
