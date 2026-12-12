@@ -3,6 +3,18 @@ import { renderMarkdown } from '../src/ui/client/source-markdown.js'
 import { CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
+  it.each([true, false])('preserves fence-like fragments across a split line (code %s)', code => {
+    const prefix = code ? '```\n' : ''
+    const source = prefix + 'x'.repeat(65536 - prefix.length) + '``` literal <text>\n' + (code ? '```\n' : '') + '# After'
+    const first = citationTextWindow(source, 'r', 't', { after: 0 })
+    const next = citationTextWindow(source, 'r', 't', { after: first.end })
+    expect(first.partialLast).toBe(true)
+    expect(next.partialFirst).toBe(true)
+    const html = renderMarkdown(next.text, next.inFence, next).map(block => block.html).join('')
+    expect(html).toContain('``` literal &lt;text&gt;')
+    expect(html).toContain('<h1')
+  })
+
   it('falls back to the verified passage only for inferred Markdown text', () => {
     const chunk = 'You **must** follow the [policy](https://example.org/).'
     const hint = 'You must follow the policy.'

@@ -18,8 +18,26 @@ export function inlineMarkdown(value: string): string {
   }).join('')
 }
 
-export function renderMarkdown(text: string, inFence = false): MarkdownBlock[] {
+export function renderMarkdown(text: string, inFence = false,
+  edges: { partialFirst?: boolean; partialLast?: boolean } = {}): MarkdownBlock[] {
   const lines = text.split('\n')
+  // A split physical line is literal source. Formatting an arbitrary suffix
+  // could consume it as a fence delimiter and hide the cited passage.
+  if (edges.partialFirst || edges.partialLast) {
+    const fragment = (line: string, n: number) => ({
+      html: `<div style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(line)}</div>`, start: n, end: n,
+    })
+    const offset = edges.partialFirst ? 1 : 0
+    const end = lines.length - (edges.partialLast ? 1 : 0)
+    const result = offset ? [fragment(lines[0]!, 1)] : []
+    if (end > offset) {
+      for (const block of renderMarkdown(lines.slice(offset, end).join('\n'), inFence)) {
+        result.push({ ...block, start: block.start + offset, end: block.end + offset })
+      }
+    }
+    if (edges.partialLast && end >= offset) result.push(fragment(lines[end]!, end + 1))
+    return result
+  }
   const blocks: MarkdownBlock[] = []
   const push = (html: string, start: number, end: number): void => { blocks.push({ html, start, end }) }
   let index = 0

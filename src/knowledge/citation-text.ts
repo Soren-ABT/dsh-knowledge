@@ -9,6 +9,8 @@ export interface CitationTextWindow extends TextRange {
   text: string
   line: number
   inFence?: boolean
+  partialFirst?: true
+  partialLast?: true
   total: number
   revision: string
   title: string
@@ -173,5 +175,7 @@ export function citationTextWindow(
   }
   const { line, inFence } = index.at(source, start)
   return { text: source.slice(start, end), revision, title, total, start, end, line, ...(inFence ? { inFence } : {}),
+    ...(start > 0 && source[start - 1] !== '\n' ? { partialFirst: true } : {}),
+    ...(end < total && source[end - 1] !== '\n' && source[end] !== '\n' ? { partialLast: true } : {}),
     ...(anchor.focus ? { focus: anchor.focus } : {}) }
 }
