@@ -48,10 +48,22 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // defaults. The switch lives inside the panel so an existing base stays
   // selected while filling in defaults for base-less conversation searches.
   const [scope, setScope] = useState<'base' | 'global'>('base')
-  const [values, setValues] = useState<KnowledgeConfig>(() => ({
+  const baseInitial = useMemo<KnowledgeConfig>(() => ({
     ...globalConfig,
     ...(base.config ?? {}),
-  }))
+  }), [globalConfig, base.config])
+
+  const initial = useMemo<KnowledgeConfig>(
+    () => (scope === 'global' ? { ...globalConfig } : baseInitial),
+    [scope, baseInitial, globalConfig],
+  )
+
+  // Only form controls populate this patch. The server summary may contain
+  // redacted values and partial nested objects that cannot be written back.
+  const [edits, setEdits] = useState<Partial<KnowledgeConfig>>({})
+  const values = { ...initial, ...edits }
+  const changedKeys = (Object.keys(edits) as Array<keyof KnowledgeConfig>)
+    .filter(key => values[key] !== initial[key])
   // `shared` is not a retrieval setting, so it lives outside the
   // KnowledgeConfig form values and is saved as a per-base flag.
   const [shared, setShared] = useState(base.config?.shared === true)
@@ -219,27 +231,18 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     return () => { cancelled = true; window.clearInterval(timer) }
   }, [api, values.embeddingProvider, values.embeddingModel])
 
-  const baseInitial = useMemo<KnowledgeConfig>(() => ({
-    ...globalConfig,
-    ...(base.config ?? {}),
-  }), [globalConfig, base.config])
-
-  const initial = useMemo<KnowledgeConfig>(
-    () => (scope === 'global' ? { ...globalConfig } : baseInitial),
-    [scope, baseInitial, globalConfig],
-  )
-
   // Switching scopes drops unsaved edits on purpose: the two forms describe
   // different rows (base overrides vs. global defaults), so carrying a
   // half-edited value across could apply it to the wrong one.
   const switchScope = (next: 'base' | 'global'): void => {
     if (next === scope) return
     setScope(next)
-    setValues(next === 'global' ? { ...globalConfig } : baseInitial)
+    setEdits({})
+    setShared(base.config?.shared === true)
     setSaveError(null)
   }
 
-  const dirty = JSON.stringify(values) !== JSON.stringify(initial)
+  const dirty = changedKeys.length > 0
     || (scope === 'base' && canManageShared && shared !== (base.config?.shared === true))
   const processorDirty = (['documentProcessorProvider', 'mineruLocalUrl', 'mineruLocalApiKey', 'mineruTier'] as const)
     .some(key => values[key] !== initial[key])
@@ -267,7 +270,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const hadModel = initial.embeddingProvider !== 'none' && (initial.embeddingModel ?? '').trim() !== ''
   const needsRebuild = embeddingChanged && hadModel && (base.documentCount ?? 0) > 0
 
-  const patch = (p: Partial<KnowledgeConfig>): void => setValues(prev => ({ ...prev, ...p }))
+  const patch = (p: Partial<KnowledgeConfig>): void => setEdits(prev => ({ ...prev, ...p }))
 
   // Number inputs. Two traps, both of which used to reach the durable schema and
   // come back as an opaque validation error on save:
@@ -341,9 +344,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       // unrelated overrides (and other settings that share the same domain
       // slot) stay exactly as they are.
       const patch: Record<string, unknown> = {}
-      for (const key of Object.keys(values) as Array<keyof KnowledgeConfig>) {
-        if (values[key] !== initial[key]) patch[key] = values[key]
-      }
+      for (const key of changedKeys) patch[key] = values[key]
       try {
         const next = await api.setConfig(patch as Partial<KnowledgeConfig>)
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -351,6 +352,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             detail: { collapseWorking: next.collapseWorking !== false },
           }))
         }
+        setEdits(current => current === edits ? {} : current)
         onSaved()
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : String(err))
@@ -358,18 +360,15 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       return
     }
     const overrides: BaseConfig = {}
-    const current = (base.config ?? {}) as Record<string, unknown>
-    for (const key of Object.keys(values) as Array<keyof KnowledgeConfig>) {
+    for (const key of changedKeys) {
       const value = values[key]
-      const wasOverridden = current[key] !== undefined
-      if (value !== globalConfig[key] || wasOverridden) {
-        // A string field set back to its global value clears the override.
-        ;(overrides as Record<string, unknown>)[key] = value === globalConfig[key] && typeof value === 'string' ? '' : value
-      }
+      // A string field set back to its global value clears the override.
+      ;(overrides as Record<string, unknown>)[key] = value === globalConfig[key] && typeof value === 'string' ? '' : value
     }
-    if (canManageShared) overrides.shared = shared
+    if (canManageShared && shared !== (base.config?.shared === true)) overrides.shared = shared
     try {
       await api.updateBase(base.id, { config: overrides })
+      setEdits(current => current === edits ? {} : current)
       onSaved()
     } catch (err) {
       // The host refuses switching an already-configured embedding model on a
@@ -1060,7 +1059,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         <button
           style={{ ...style.ghostButton, opacity: dirty ? 1 : 0.45 }}
           disabled={!dirty || busy}
-          onClick={() => { setValues(initial); setShared(base.config?.shared === true); setSaveError(null) }}
+          onClick={() => { setEdits({}); setShared(base.config?.shared === true); setSaveError(null) }}
         >
           <IconRefresh size={13} />{t('reset')}
         </button>

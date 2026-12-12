@@ -2349,6 +2349,7 @@ function KnowledgeWorkspace(props: {
         {ragOpen && settingsConfig !== null && selectedBase !== null && (
           <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
             <RagConfigPanel
+              key={selectedBase.id}
               base={selectedBase}
               globalConfig={settingsConfig}
               api={api}

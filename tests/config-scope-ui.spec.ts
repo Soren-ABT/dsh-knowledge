@@ -125,6 +125,22 @@ describe('issue #59 config scope UI', () => {
     expect(sectionTitles(lexical)).not.toContain('threshold')
   })
 
+  it.each([
+    { smb: { server: 'dc1', share: 'Data' }, notificationWebhookUrl: '', ovModelDir: '', embeddingApiKey: '' },
+    { ownerId: 'alice', shared: false, imageCaptionApiKey: '' },
+  ])('only saves the edited top-K field from a redacted base summary %j', async summary => {
+    const api = makeApi()
+    const props = { ...baseProps({ ...summary, topK: 4 }, api), canManageShared: true }
+    const ui = renderer('RagConfigPanel', props)
+    const slider = elements(ui.render()).find(element => element.props.max === 50 && element.props.min === 1)!
+    ;(slider.props.onChange as (v: number) => void)(9)
+    // A refresh in another tab must not turn untouched fields into edits.
+    props.base.config = { ...props.base.config, searchMode: 'lexical' }
+    const save = elements(ui.render()).find(element => element.type === 'button' && text(element) === 'save')!
+    await (save.props.onClick as () => Promise<void>)()
+    expect(api.updateBase).toHaveBeenCalledExactlyOnceWith('wiki', { config: { topK: 9 } })
+  })
+
   it('switches to global defaults and saves only the changed field through setConfig', async () => {
     const api = makeApi()
     const ui = renderer('RagConfigPanel', baseProps({ searchMode: 'vector', similarityThreshold: 0.5 }, api))

@@ -2222,13 +2222,13 @@ Base scope shows an effective-config summary and, for users with
 
 Saving:
 
-- Changing the embedding provider or model runs a dimension probe first; a
-  failure blocks the save and shows the error.
+- For users with models permission, selecting a different embedding provider
+  or model runs a dimension probe unless embeddings are disabled. A failed
+  probe blocks the save and shows the error.
 - Global saves send only changed fields as runtime overrides.
-- Base saves send fields that differ from the global defaults, and turn a
-  string set back to its global value into an empty string, which clears the
-  override.
-- A base save can include `shared`.
+- Base saves send only edited settings, including `shared` if changed.
+  Setting a string back to its global value clears the override. Saving
+  a retrieval setting preserves ownership, mounts and hidden credentials.
 - The host may refuse an embedding-model change on a non-empty base that
   already has vectors; the panel surfaces that message.
 
