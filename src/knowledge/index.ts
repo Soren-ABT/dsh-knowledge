@@ -15,6 +15,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { accessPolicy, currentGrantedRows, documentRevision, nextPublicationTime, sameAcl, samePublication, sha256, sha256Bytes } from './publication.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { documentGrep } from './document-grep.js'
+import { LocalChat } from './local-chat.js'
 import { MaintenanceReceipts } from './maintenance-receipts.js'
 import { migrateModelFiles } from './model-migration.js'
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
@@ -710,9 +711,24 @@ export class KnowledgeService extends Service {
   /** Managed OvisOCR3 installer (single-flight, cancellable background task). */
   private readonly ocr3Installer: Ocr3Installer
 
+  readonly localChat?: LocalChat
+  private chatRequired = false
+
+  enableChatFallback(): void {
+    if (!this.localChat || this.chatRequired) return
+    this.chatRequired = true
+    if (process.env.DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS !== '1' && this.store && !this.processingGate.paused && !this.shutdown.signal.aborted) {
+      this.runBackground('local chat provisioning', this.localChat.prepare(), false)
+    }
+  }
+
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
     this.baseConfig = config
+    if (config.localChat) this.localChat = new LocalChat(() => {
+      this.assertProcessingActive()
+      return AbortSignal.any([this.serviceSignal, this.processingGate.signal])
+    })
     this.resumeStore = new DirectoryImportResumeStore({
       home: dshHome(),
       chunkStorePath: resolveChunkStorePath(config.chunkStorePath),
@@ -937,7 +953,7 @@ export class KnowledgeService extends Service {
       this.disposeLocalEmbeddingWorkers(),
       disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
       disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
-      this.citationRuntime.drain(), Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), this.store?.drainCheckpoint?.(),
+      this.localChat?.drain(), this.citationRuntime.drain(), Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), this.store?.drainCheckpoint?.(),
     ] as const)
     for (const result of results) if (result.status === 'rejected') throw result.reason
     return results[0].status === 'fulfilled' && results[0].value
@@ -1348,6 +1364,7 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => clearInterval(checkpointTimer), 'knowledge: checkpoint timer')
     this.ctx.effect(() => async () => {
       this.shutdown.abort()
+      await this.localChat?.drain()
       for (const controller of this.processingControllers.values()) controller.abort()
       for (const active of this.indexing.values()) active.controller?.abort()
       // A completed admission or upload can schedule another writer. Recheck
@@ -8343,6 +8360,7 @@ export class KnowledgeService extends Service {
     const { accelerator, wanted } = this.setupRequirements()
     const models = wanted.length ? await this.listLocalModels() : []
     const steps: SetupStep[] = []
+    if (this.localChat && (this.chatRequired || this.localChat.status.state !== 'pending')) steps.push(this.localChat.status)
     if (accelerator) {
       const status = this.acceleratorStatus(accelerator)
       steps.push({ id: 'embedding', label: 'Embedding model', state: status.status === 'ready' ? 'ready' : 'error',
@@ -8397,6 +8415,11 @@ export class KnowledgeService extends Service {
       void this.downloadLocalModel(id).catch(error => {
         this.ctx.logger.warn(`knowledge: ${kind} model download failed: ${error instanceof Error ? error.message : String(error)}`)
       })
+    }
+    if (this.localChat && (this.chatRequired || this.localChat.status.state === 'error')
+      && ['pending', 'error'].includes(this.localChat.status.state)) {
+      this.runBackground('local chat provisioning', this.localChat.prepare(), false)
+      started.push('chat')
     }
     if (await this.ensureOcrSetup()) started.push('ocr')
     const status = await this.setupStatus()

@@ -7,6 +7,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { registerLocalChat } from './local-chat-adapter.js'
 import { registerToolAccess } from './tool-access.js'
 import { registerAutoRetrieve } from './auto-retrieve.js'
 import { registerResearchTool } from './research-tool.js'
@@ -27,6 +28,7 @@ export const inject = ['knowledge', 'tools', 'systemPrompt']
 
 export function apply(ctx: Context): void {
   registerToolAccess(ctx)
+  registerLocalChat(ctx)
   registerSearchTool(ctx)
   registerResearchTool(ctx)
   registerLibraryTools(ctx)

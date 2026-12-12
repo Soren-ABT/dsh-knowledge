@@ -34,6 +34,7 @@
         ocrInstallDir: ''
         # Only on first open of a fresh library on a supported platform.
         autoInstallOcr: true
+        localChat: true
         # Authentication for the panel/API: none (trusted local, default),
         # local (scrypt admin password), or ad (Kerberos + Samba LDAP groups).
         # See docs/authentication.md.
