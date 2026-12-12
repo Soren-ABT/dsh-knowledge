@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { ChunkDatabase, hashEmbeddingText, migrateLegacyChunkFile } from '../src/knowledge/chunkdb.js'
 import { MetadataWriteError } from '../src/knowledge/metadata-write.js'
-import { openStore, StorageUnavailableError } from '../src/knowledge/store.js'
+import { openStore, RawFileStorage, StorageUnavailableError } from '../src/knowledge/store.js'
 import type { StorageDomainFacility, Store } from '../src/knowledge/store.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
@@ -1018,8 +1018,14 @@ describe('directory sync lifecycle', () => {
       await vi.advanceTimersByTimeAsync(300_000)
       expect(oldScan).not.toHaveBeenCalled()
       expect(scan).toHaveBeenCalledExactlyOnceWith(imported.sourceId)
-      if (target === 'source') await current.service.deleteDocument(imported.sourceId)
-      else {
+      if (target === 'source') {
+        const store = (current.service as unknown as { store: Store }).store
+        vi.spyOn(store, 'deleteDocument').mockRejectedValueOnce(new Error('row rejected'))
+        await expect(current.service.deleteDocument(imported.sourceId)).rejects.toThrow('row rejected')
+        await vi.advanceTimersByTimeAsync(300_000)
+        expect(scan).toHaveBeenCalledTimes(2)
+        await current.service.deleteDocument(imported.sourceId)
+      } else {
         vi.spyOn(domain.table('bases'), 'delete').mockRejectedValueOnce(new Error('catalog rejected'))
         await expect(current.service.deleteBase(base.id)).rejects.toThrow('catalog rejected')
         expect(current.service.getDefaultBaseId()).toBe(base.id)
@@ -1105,6 +1111,36 @@ describe('local-path import source tracking', () => {
       expect(service.listGroups()).toEqual(target ? [target] : [])
       expect(service.listBases().map(base => base.group)).toEqual([target, target])
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it.each([0, 1])('reopens despite locked private material with %i other documents', async remaining => {
+    const dir = await tempDir()
+    const domain = fakeDomain()
+    let service = await mount(dir, domain)
+    const locked = vi.spyOn(RawFileStorage.prototype, 'delete')
+    try {
+      const { id: baseId } = await service.createBase({ name: 'cleanup' })
+      const upload = await service.addFileDocument({ baseId, fileName: 'a.txt', contentBase64: Buffer.from('original').toString('base64') })
+      await service.waitForIdle()
+      const store = storeOf(service)
+      const path = store.getDocument(upload.id)!.rawFilePath!
+      const unrelated = await store.raw!.write(baseId, 'unrelated', '.txt', Buffer.from('other'))
+      if (remaining) await service.addTextDocument({ baseId, title: 'keep', content: 'still searchable' })
+      locked.mockRejectedValue(Object.assign(new Error('file locked'), { code: 'EBUSY' }))
+      await service.deleteDocument(upload.id)
+      expect(await store.raw!.read(path)).toBeTruthy()
+      await closeStore(service)
+      service = await mount(dir, domain)
+      expect(service.listDocuments(baseId)).toHaveLength(remaining)
+      if (remaining) expect((await service.search({ baseId, query: 'searchable' })).hits).toHaveLength(1)
+      expect(await storeOf(service).raw!.read(path)).toBeTruthy()
+      await closeStore(service)
+      locked.mockRestore()
+      service = await mount(dir, domain)
+      expect(await storeOf(service).raw!.read(path)).toBeNull()
+      if (!remaining) expect(await storeOf(service).raw!.read(unrelated)).toBeTruthy()
+      expect((storeOf(service) as unknown as { chunkDb: ChunkDatabase }).chunkDb.documentRemovals()).toEqual([])
+    } finally { locked.mockRestore(); await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
   it('credits a removed base once even if its second row batch fails', async () => {

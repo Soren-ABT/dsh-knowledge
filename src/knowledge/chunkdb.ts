@@ -1184,7 +1184,13 @@ export class ChunkDatabase implements RetrievalLane {
     let deleted = false
     if (includeIndex) this.db.exec('BEGIN IMMEDIATE')
     try {
-      const base = includeIndex ? this.db.prepare('SELECT base_id FROM document WHERE id = ?').get(id)?.base_id : undefined
+      const doc = includeIndex ? this.getDocumentHeaderRow(id) : undefined
+      const base = doc?.baseId
+      if (doc) {
+        const staged = this.stagedDocumentHeaders(id).find(row => row.baseId === base && row.createdAt === doc.createdAt)
+        const paths = [...new Set([doc.rawFilePath, staged?.rawFilePath].filter(path => path !== undefined))]
+        this.writeMeta('remove-document:' + id, JSON.stringify({ baseId: base, paths }))
+      }
       deleted = Number(this.db.prepare('DELETE FROM document WHERE id = ?').run(id).changes) > 0
       if (includeIndex) {
         if (typeof base === 'string') {
@@ -1243,6 +1249,18 @@ export class ChunkDatabase implements RetrievalLane {
     return (this.db.prepare(`SELECT DISTINCT base_id FROM document UNION SELECT base_id FROM passage_count_base
       UNION SELECT base_id FROM document_generation_stage UNION SELECT base_id FROM document_generation_commit`)
       .all() as Array<{ base_id: string }>).map(row => row.base_id)
+  }
+
+  documentRemovals(id?: string): Array<{ id: string; baseId: string; paths: string[] }> {
+    const prefix = 'remove-document:'
+    const rows = id === undefined
+      ? this.db.prepare("SELECT key, value FROM chunk_meta WHERE key GLOB 'remove-document:*'").all()
+      : this.db.prepare('SELECT key, value FROM chunk_meta WHERE key = ?').all(prefix + id)
+    return rows.map(row => ({ ...JSON.parse(String(row.value)), id: String(row.key).slice(prefix.length) }))
+  }
+
+  forgetDocumentRemoval(id: string): void {
+    this.db.prepare('DELETE FROM chunk_meta WHERE key = ?').run('remove-document:' + id)
   }
 
   baseRemovals(): string[] {

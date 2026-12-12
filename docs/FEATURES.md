@@ -924,8 +924,8 @@ boot.
 
 | Cache | Key | Limit | Invalidation |
 |---|---|---|---|
-| Document payload cache | document id | 1,000 entries LRU | `PRAGMA data_version` change from another connection; own writes update in place |
-| Vector cache | base and document ID | 400,000 vectors per base by default (`KB_VECTOR_CACHE_LIMIT`) | Publication, deletion and cross-connection `data_version` changes |
+| Document payload cache | document id | 1,000 entries and 64 MiB LRU | `PRAGMA data_version` change from another connection; own writes update in place |
+| Vector cache | base and document ID | Shared 1 GiB by default (`KB_VECTOR_CACHE_BYTES`) across at most 128 bases | Publication, deletion and cross-connection `data_version` changes |
 | Binary coarse cache | base, document and width | One sign bit per dimension with exact rescoring | Same invalidation rules |
 | Query vector cache | runtime fingerprint, provider, base URL, model, query | 256 entries LRU | Process-local with no TTL |
 | OCR discovery | `DSH_HOME`, configured root generation | one install | 30 s cache; reset after install |
@@ -934,24 +934,27 @@ boot.
 
 Publication updates the affected document's segments. A legacy batch upsert
 can move chunk IDs between bases and invalidates all cached segments.
-A cold cache streams vector columns only. If a search times out, the next
-query can continue the scan while the underlying snapshot is unchanged.
+A cold cache streams vector columns only. Above 400,000 vectors in a base
+by default (`KB_VECTOR_CACHE_LIMIT`), the cache changes representation.
+The byte limit can bind sooner, especially with wide vectors. A later query
+can reuse a cached prefix while the underlying snapshot stays unchanged.
+Pages beyond the budget are streamed again from the end of that prefix,
+even if an earlier search timed out much further into the uncached tail.
 
 ### 3.8 Delete and space reclamation
 
-A base delete:
+A durable base deletion cancels jobs, records the intent and removes the
+catalog entry. If that write fails, the default base and schedules stay in
+place. After removal, the store clears the default if needed, deletes rows
+and journals in batches, removes chunks and tries to clear raw files and
+artifacts. The service releases quota and drops schedules once the catalog
+entry is gone, even if cleanup needs another attempt at startup.
 
-1. Cancels jobs and aborts indexing for the base.
-2. Clears the default-base pointer when it points at the base.
-3. Deletes the base row, then its document rows and recovery records in batches.
-4. Returns recorded quota charges and deletes chunks in bounded batches.
-5. Deletes the base's raw directory.
-6. Deletes the base's artifact directory.
-7. Clears ACL decisions and runs orphan-chunk cleanup plus reclamation.
-
-A document delete preflights recursive confirmation, aborts active work,
-deletes children for a directory container, then deletes raw bytes, chunks,
-the row, and artifacts. Bulk delete folds the selection to outermost roots,
+A document delete checks recursive confirmation, stops active work and
+deletes children first. SQLite removes the document, passages and generation
+journals in one transaction that also records private files for removal.
+Cleanup follows the commit. Locked files are retried on startup, even when
+the last document was deleted. Unrelated documents remain available. Bulk delete folds the selection to outermost roots,
 preflights every root before the first write, and reports the number of
 documents removed and the number of roots.
 

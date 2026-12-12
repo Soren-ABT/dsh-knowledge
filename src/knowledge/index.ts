@@ -5412,7 +5412,6 @@ export class KnowledgeService extends Service {
     const existing = store.getDocument(id)
     if (existing === undefined) return
     this.evictCitationCaches(id)
-    this.directorySyncScheduler.remove(id)
     // Invalidate any in-flight indexing for this document (Cherry cancels a
     // subtree's jobs before a delete): its finishing writes must not
     // resurrect the row or write chunks under the deleted item, and its
@@ -5451,12 +5450,12 @@ export class KnowledgeService extends Service {
   }
 
   private async removePublishedDocument(doc: KnowledgeDocument, credits: readonly PendingQuotaCredit[]): Promise<void> {
-    this.deferredDocuments.delete(doc.id)
     const store = this.requireStore()
-    // The row, published passages and recovery journals disappear atomically.
-    // A crash can only leave an unreferenced source for startup to collect.
     await store.deleteDocument(doc.id)
+    this.deferredDocuments.delete(doc.id)
+    this.directorySyncScheduler.remove(doc.id)
     await this.applyQuotaCredits(credits)
+    if (store.artifactRepository) return // The durable store owns material cleanup.
     if (doc.rawFilePath) await store.raw?.delete(doc.rawFilePath).catch(() => {
       this.ctx.logger.warn(`knowledge: raw-source cleanup deferred for ${doc.id}`)
     })

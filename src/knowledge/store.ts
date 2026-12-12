@@ -501,6 +501,7 @@ export async function openStore(
     if (store.startupGuard) console.warn('dsh-knowledge: ' + store.startupGuard)
     else try {
       await store.recoverDocumentGenerations()
+      await store.finishDocumentRemovals()
       // Startup self-healing: drop documents a crashed import left behind
       // (pure placeholders with no recoverable text), then reconcile stale
       // chunkCount metadata. Resume candidates (rawText present, chunks
@@ -854,6 +855,31 @@ class DomainStore implements Store {
     }
   }
 
+  /** A deletion intent names only material whose row was atomically
+   * removed. Replay it even when the base has no remaining documents. */
+  async finishDocumentRemovals(id?: string): Promise<void> {
+    const removals = this.chunkDb.documentRemovals(id)
+    if (!removals.length) return
+    const retained = new Set<string>()
+    if (id === undefined) {
+      for (const doc of this.listDocumentHeaders()) if (doc.rawFilePath) retained.add(doc.rawFilePath)
+      for (const doc of this.chunkDb.stagedDocumentHeaders()) if (doc.rawFilePath) retained.add(doc.rawFilePath)
+    }
+    for (const removal of removals) {
+      try {
+        if (!this.chunkDb.getDocumentHeaderRow(removal.id)) {
+          for (const path of removal.paths) {
+            if (path.startsWith(removal.baseId + '/') && !retained.has(path)) await this.rawStore.delete(path)
+          }
+          await this.artifactRepository.deleteDocument(removal.baseId, removal.id)
+        }
+        this.chunkDb.forgetDocumentRemoval(removal.id)
+      } catch {
+        console.warn(`dsh-knowledge: document material cleanup deferred for ${removal.id}`)
+      }
+    }
+  }
+
   putDocument(doc: KnowledgeDocument): Promise<void> {
     return this.writeDocuments(async () => {
       const pending = this.chunkDb.pendingDocumentGeneration(doc.id)
@@ -866,9 +892,8 @@ class DomainStore implements Store {
 
   deleteDocument(id: string): Promise<void> {
     return this.writeDocuments(async () => {
-      // Delete the authoritative object first. A crash before journal cleanup
-      // is safe: recovery never recreates a missing object.
       await this.writeDocumentRowDeletion(id)
+      await this.finishDocumentRemovals(id)
     })
   }
 
@@ -1151,6 +1176,7 @@ class DomainStore implements Store {
       if (removed >= removalCap || (doc.updatedAt ?? doc.createdAt) >= startedAt) continue
       await this.chunkDb.deleteChunks(id)
       await this.writeDocumentRowDeletion(id)
+      await this.finishDocumentRemovals(id)
       removed += 1
     }
     return { removed, resume }
@@ -1216,8 +1242,12 @@ class DomainStore implements Store {
     }
     let removed = 0
     for (const rel of orphaned) {
-      await this.rawStore.delete(rel)
-      removed += 1
+      try {
+        await this.rawStore.delete(rel)
+        removed += 1
+      } catch {
+        console.warn('dsh-knowledge: orphaned raw file is unavailable for cleanup. Retrying on next startup.')
+      }
     }
     return removed
   }
