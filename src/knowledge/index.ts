@@ -376,6 +376,7 @@ function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
 
 interface BackgroundJob {
   readonly baseId: string
+  readonly sourceId?: string
   /** Human label for the unit of work (file name or document title). */
   kind: 'directory' | 'reindex'
   /** Job initiator. Only directory imports stamp this identity on new files. */
@@ -1873,7 +1874,7 @@ export class KnowledgeService extends Service {
       }
       return
     }
-    const treeJob: BackgroundJob = { baseId: record.baseId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
+    const treeJob: BackgroundJob = { baseId: record.baseId, sourceId: record.sourceId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
       done: false, cancelled: false, current: '', total: 1, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
@@ -4243,7 +4244,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Active, suspended and recently finished background imports/reindexes. */
-  importJobs(): Array<{ jobId: string; baseId: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
+  importJobs(): Array<{ jobId: string; baseId: string; sourceId?: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
     const active = [...this.jobs.entries()]
       .filter(([, job]) => !job.done && !job.cancelled)
       .sort((a, b) => a[1].startedAt - b[1].startedAt)
@@ -4251,6 +4252,7 @@ export class KnowledgeService extends Service {
     return [...this.jobSnapshots()].map(([jobId, job]) => ({
       jobId,
       baseId: job.baseId,
+      ...(job.sourceId ? { sourceId: job.sourceId } : {}),
       kind: job.kind,
       imported: job.imported,
       skipped: job.skipped,
@@ -4587,6 +4589,25 @@ export class KnowledgeService extends Service {
     return this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId, undefined, importedBy))
   }
 
+  /** Called under the base directory lock. A fresh scan covers a prior
+   * quota stop only for the same source, payer and admission policy. */
+  private async supersededTreeJobs(baseId: string, rootId: string, path: string, importedBy?: string): Promise<string[]> {
+    const matches: string[] = []
+    if (!this.store?.raw) return matches
+    for (const [id, job] of this.jobs) {
+      if (job.baseId !== baseId || job.sourceId !== rootId || job.importedBy !== importedBy || !job.done || !job.retainResumeRecord
+        || job.unprocessed === undefined || job.explicitCancel || this.recoveringJobs.has(id)) continue
+      const saved = await this.resumeStore.owned(id)
+      if (saved?.kind === 'tree' && saved.baseId === baseId && saved.sourceId === rootId
+        && this.sameSourcePath(saved.path, path) && saved.importedBy === importedBy
+        && saved.requiresAD === (importedBy ? this.authMode === 'ad' : undefined)
+        && saved.processingAsAdmin === (this.authMode === 'ad' && importedBy ? !!this.sourceAdmin.getStore() : undefined)) {
+        matches.push(id)
+      }
+    }
+    return matches
+  }
+
   private async importDirectoryTreeUnlocked(
     baseId: string,
     path: string,
@@ -4600,6 +4621,8 @@ export class KnowledgeService extends Service {
     // uncharged container behind.
     const quota = await this.beginStorageQuota(importedBy)
     const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy, quota, resume !== undefined)
+    const previous = !resume && prepared.mode === 'synced'
+      ? await this.supersededTreeJobs(baseId, prepared.root.id, prepared.sourcePath, importedBy) : []
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // Persist the canonical source identity (prepareDirectoryImport resolved
     // it) before the first file is read. The record carries the tree root id
@@ -4634,7 +4657,7 @@ export class KnowledgeService extends Service {
         errors.push({ file: '.', error: diagnostic })
         if (!resume) {
           this.pruneJobs()
-          this.jobs.set(jobId, { baseId, importedBy, kind: 'directory', startedAt: Date.now(), done: true, cancelled: false,
+          this.jobs.set(jobId, { baseId, sourceId: prepared.root.id, importedBy, kind: 'directory', startedAt: Date.now(), done: true, cancelled: false,
             total: sync.items.length + sync.unprocessed, unprocessed: sync.unprocessed, current: '', errors: [...errors],
             partial: true, retainResumeRecord: true, skipped: sync.unchanged + sync.deleted, imported: sync.created + sync.updated })
         }
@@ -4648,6 +4671,17 @@ export class KnowledgeService extends Service {
         if (!await this.retireDirectoryJob(jobId, job)) {
           errors.push({ file: '.', error: job.errors.at(-1)!.error })
           sync = { ...sync, status: 'partial' }
+        }
+      }
+      // A second quota stop has its own durable continuation. A general
+      // failure with no replacement must leave the earlier retry available.
+      if (!sync.failed || sync.unprocessed !== undefined) {
+        for (const prior of previous) {
+          try { await this.cancelDirectoryImport(prior, baseId) }
+          catch {
+            errors.push({ file: '.', error: `Cancel the superseded job ${prior} before restarting. Its recovery record could not be removed.` })
+            sync = { ...sync, status: 'partial' }
+          }
         }
       }
       return {

@@ -847,7 +847,9 @@ When a running directory import reaches its storage quota, the service stops ass
 include the retained `jobId` beside `sourceId`. The Path warning shows this
 job ID. Use `POST /knowledge/import-directory/:jobId/cancel` with that
 specific ID to discard its saved remainder. Keep the ID from the response
-when several imports target the same base.
+when several imports target the same base. A successful manual retry of
+the same directory by the same account with the same permissions retires
+its earlier quota stop. A second quota stop replaces it with a new job ID.
 
 For local OpenVINO embeddings, `scripts/setup-local-embeddings.sh` validates the model weights and tokenizer before installing them. Automatic scheduling can use a qualified NVIDIA GPU alongside the Intel GPU, NPU and CPU. Set `localEmbeddingMainGpu` to `false` to exclude the discrete GPU from embedding. The standby control can also park a running main lane.
 
