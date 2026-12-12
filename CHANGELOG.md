@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Keep interrupted AD reindexes pending until the requester can resume. Show sign-in waits in the pipeline panel and count each recovered revision once.
+
 - Retain the original administrator's stored-text rechunk mode through restart. AD administrators need sync permission for live source reads.
 - Avoid repeating vector comparisons in MMR. Clarify the three alternative search phrasings used from up to 16 API inputs and the permissions that affect status responses.
 

@@ -41,6 +41,14 @@ checkpoint forces a new listing with a fresh identifier. It cannot make
 unconfirmed grants from an earlier attempt visible. A local file upload cannot
 replace a row in a connected drive.
 
+## How interrupted work settles
+
+A durable directory import or reindex has a job ID. The journal binds it to a profile and base, tracks attempts and, for a reindex, records pending roots. An attempt has a shorter lifetime. Pause can interrupt an attempt while keeping the job. Explicit cancellation retires its saved work. A failed checkpoint leaves a visible error and may require the operator to clear or retry the job.
+
+A document has a separate publication revision. When an AD sign-in recovers a document before its parent reindex runs, the service passes the exact recovered revision to that reindex. A match counts as an already completed root. A replacement invalidates the match. A revision identifies work and never grants access.
+
+The settings panel reports jobs and documents waiting for sign-in separately. The same document can belong to a waiting job. Recovery requires a fresh authorized session for the original account, with sync permission for live reads. Waiting for a sign-in does not consume a journal attempt. Repeated failed attempts stop at the journal limit. Suspended work needs intervention if the account, permissions or source are no longer available.
+
 ## Release checks
 
 A type check and build catch incompatible interfaces. Focused tests exercise cancellation, publication, access, and citation coordinates. The full suite and packed install catch integration and packaging faults. Hardware comparisons require the same input, model identity, quality checks and CPU budget in both arms. Real-domain tests and tenant fixtures establish different things. The [verification record](verification.md) states the extent of each check.

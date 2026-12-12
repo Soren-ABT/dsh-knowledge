@@ -1214,6 +1214,41 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(completed.processingAsAdmin).toBeUndefined()
   })
 
+  it('keeps the reindex plan until the original AD sign-in and counts the recovered revision once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-reindex-ad-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'pub.md')
+    await writeFile(path, 'Resumed administrative import')
+    vi.stubEnv('DSH_HOME', dir)
+    try {
+      const { root, service, engineeringBaseId: baseId, pubId: id } = await adFixture(dir)
+      const internal = service as unknown as { store: Store; resumeStore: import('../src/knowledge/import-resume.js').DirectoryImportResumeStore
+        queueResumePass(): Promise<void>; recoverStartupDocuments(ids: string[]): Promise<void>; resumePass: Promise<void>
+        extractDocumentText(): Promise<unknown> }
+      await internal.resumePass
+      const doc = internal.store.getDocument(id)!
+      await internal.store.putDocument({ ...doc, sourcePath: path, processingAccountId: 'bob',
+        processingAsAdmin: true, reindexPrior: 'indexed', incomplete: true })
+      const jobId = 'paused-admin-reindex'
+      await internal.resumeStore.remember({ jobId, baseId, kind: 'reindex', path: dir, importedBy: 'bob', plan: { mode: 'full', roots: [id] } })
+      const parse = vi.spyOn(internal, 'extractDocumentText')
+      await internal.recoverStartupDocuments([id])
+      await internal.queueResumePass()
+      await login(root, 'operator', 'operator-pw')
+      await internal.resumePass
+      expect((await internal.resumeStore.owned(jobId))?.attempts).toBe(0)
+      expect(service.reindexJobStatus(jobId)).toBeUndefined()
+      expect(service.processingStatus().waitingForSignIn).toEqual({ jobs: 1, documents: 1 })
+      await login(root, 'bob', 'bob-pw')
+      await internal.resumePass
+      expect(service.reindexJobStatus(jobId)).toMatchObject({ done: true, imported: 1, errors: [] })
+      expect(internal.store.getDocument(id)?.rawText).toBe('Resumed administrative import')
+      expect(parse).toHaveBeenCalledTimes(1)
+      expect(await internal.resumeStore.owned(jobId)).toBeUndefined()
+      expect(service.processingStatus().waitingForSignIn).toEqual({ jobs: 0, documents: 0 })
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it.each(['fresh', 'published', 'parse'])('settles delegated %s recovery once after sign-in', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-resume-ad-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

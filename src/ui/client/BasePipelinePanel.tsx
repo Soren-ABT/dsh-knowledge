@@ -5,6 +5,7 @@ import type { JSX } from 'react'
 interface ProcessingSnapshot {
   paused: boolean
   pausedAt?: number
+  waitingForSignIn?: { jobs: number; documents: number }
   active?: { imports: number; reindexes: number; documents: number }
   embedding?: {
     configured: string
@@ -253,6 +254,12 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
         <div style={{ color: '#92400e', marginBottom: 8, fontSize: 12 }}>
           Processing is paused across all bases. Imports, OCR, embedding and reindexing will continue when resumed.
           {' '}Reading and lexical search are available.
+        </div>
+      )}
+      {canManage && snapshot.processing?.waitingForSignIn && (snapshot.processing.waitingForSignIn.jobs > 0 || snapshot.processing.waitingForSignIn.documents > 0) && (
+        <div role="status" style={{ marginBottom: 8, fontSize: 12 }}>
+          Waiting for sign-in across all bases · {snapshot.processing.waitingForSignIn.jobs} jobs · {snapshot.processing.waitingForSignIn.documents} documents.
+          Sign in with the original account to resume. If work remains pending, check its permissions and access to the source.
         </div>
       )}
       {processingError !== null && (

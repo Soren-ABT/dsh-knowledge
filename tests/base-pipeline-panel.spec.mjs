@@ -47,7 +47,7 @@ describe('BasePipelinePanel polling', () => {
     page.window.fetch = async (url, init) => {
       requests.push([url, init?.method, init?.headers?.['x-dsh-knowledge-management']])
       if (url.endsWith('/resume')) paused = false
-      const value = { paused, embedding: { lanes: [{ device: 'GPU.1', backend: 'cuda', completed: 123, pending: 6, enabled: true }] } }
+      const value = { paused, waitingForSignIn: { jobs: 2, documents: 3 }, embedding: { lanes: [{ device: 'GPU.1', backend: 'cuda', completed: 123, pending: 6, enabled: true }] } }
       return { ok: true, json: async () => ({ ok: true, value }) }
     }
     page.window.eval(fixture)
@@ -58,6 +58,7 @@ describe('BasePipelinePanel polling', () => {
       await vi.waitFor(() => expect(doc.body.textContent).toContain('GPU.1 CUDA · 123 · active'))
       expect(requests).toContainEqual(['/knowledge/processing/resume', 'POST', '1'])
       expect(doc.body.textContent).toContain('Pause all')
+      expect(doc.body.textContent).toContain('Waiting for sign-in across all bases · 2 jobs · 3 documents')
       expect(doc.body.textContent).not.toContain('Scanning folders')
     } finally {
       page.window.unmountPipeline()

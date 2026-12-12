@@ -621,7 +621,7 @@ export class KnowledgeService extends Service {
   private readonly snapshotEvidence = new WeakMap<PathSnapshot, SourceEvidence & { actor: SessionUser; baseId: string; path: string; hash: string }>()
   private readonly snapshotLifetime = new WeakMap<PathSnapshot, AbortSignal>()
   private readonly deferredDocuments = new Map<string, string>()
-  private readonly waitingForSignIn = new Map<string, string>()
+  private readonly waitingForSignIn = new Map<string, { account: string; baseId: string }>()
   private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
   /** Startup recovery may still be listing records when the first HTTP
@@ -785,7 +785,8 @@ export class KnowledgeService extends Service {
 
   async login(username: string, password: string, peer?: string) {
     const result = await this.authService.login(username, password, peer)
-    if ([...this.waitingForSignIn.values(), ...this.deferredDocuments.values()].includes(result.user.id)) {
+    if ([...this.waitingForSignIn.values()].some(job => job.account === result.user.id)
+      || [...this.deferredDocuments.values()].includes(result.user.id)) {
       this.runBackground('authenticated import recovery', this.queueResumePass(result.user.id))
     }
     return result
@@ -900,12 +901,14 @@ export class KnowledgeService extends Service {
     paused: boolean
     pausedAt?: number
     active: { imports: number; reindexes: number; documents: number }
+    waitingForSignIn: { jobs: number; documents: number }
     embedding: { configured: string; workers: boolean; lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean; qualified: boolean; reason?: string }> }
   } {
     const jobs = [...this.jobs.values()]
     return {
       paused: this.processingGate.paused,
       ...(this.processingGate.pausedAt !== undefined ? { pausedAt: this.processingGate.pausedAt } : {}),
+      waitingForSignIn: { jobs: this.waitingForSignIn.size, documents: this.deferredDocuments.size },
       active: {
         imports: jobs.filter(job => job.kind === 'directory' && !job.done && !job.cancelled).length,
         reindexes: jobs.filter(job => job.kind === 'reindex' && !job.done && !job.cancelled).length,
@@ -1587,18 +1590,21 @@ export class KnowledgeService extends Service {
    */
   private queueResumePass(account?: string): Promise<void> {
     const run = async () => {
+      // Only a publication completed in this sign-in pass can satisfy a
+      // waiting reindex. A later edit invalidates the revision immediately.
+      const recovered = new Map<string, string>()
       if (account) {
         for (const [id, owner] of [...this.deferredDocuments]) {
-          if (owner === account) await this.resumeInterruptedDocument(id)
+          if (owner === account) await this.resumeInterruptedDocument(id, recovered)
         }
       }
-      await this.resumePersistedDirectoryImports(account)
+      await this.resumePersistedDirectoryImports(account, recovered)
     }
     this.resumePass = this.resumePass.then(run, run)
     return this.resumePass
   }
 
-  private async resumePersistedDirectoryImports(account?: string): Promise<void> {
+  private async resumePersistedDirectoryImports(account?: string, recovered?: ReadonlyMap<string, string>): Promise<void> {
     // Resume is meaningful only for the durable store; an in-memory library
     // disappears with the process and must not scan the operator's home.
     if (this.store?.raw === undefined || this.shutdown.signal.aborted) return
@@ -1620,8 +1626,8 @@ export class KnowledgeService extends Service {
       this.ctx.logger.info(`knowledge: found ${records.length} interrupted directory import record(s)`)
       for (const record of records) {
         if (this.shutdown.signal.aborted) return
-        if (account && (record.importedBy !== account || record.kind === 'reindex'
-          || this.waitingForSignIn.get(record.jobId) !== account)) continue
+        if (account && (record.importedBy !== account
+          || this.waitingForSignIn.get(record.jobId)?.account !== account)) continue
         try {
           this.recoveringJobs.add(record.jobId)
           if (!await this.eligibleResume(record)) {
@@ -1630,9 +1636,24 @@ export class KnowledgeService extends Service {
           }
           await this.processingGate.wait(record.baseId)
           if (this.jobs.get(record.jobId)?.explicitCancel) continue
+          if (this.authMode === 'ad' && record.importedBy && record.kind === 'reindex' && record.plan && record.plan.mode !== 'backfill') {
+            const pathRoots = record.plan.roots.filter(id => documentHeaderById(this.requireStore(), id)?.sourcePath)
+            this.waitingForSignIn.set(record.jobId, { account: record.importedBy, baseId: record.baseId })
+            const actor = this.authService.activeUser(record.importedBy)
+            if (!actor?.permissions.includes('settings') || !await this.canAccessBase(actor, record.baseId)) continue
+            if (pathRoots.some(id => this.deferredDocuments.has(id))) continue
+            if (!actor.permissions.includes('sync') && pathRoots.some(id => {
+              const current = this.requireStore().getDocument(id)
+              return current && !current.processingRechunk && recovered?.get(id) !== documentRevision(current)
+            })) continue
+            if (!this.authService.sessionActive(actor)) continue
+            this.waitingForSignIn.delete(record.jobId)
+            await this.withSourceAccess(actor, () => this.resumeDirectoryImport(record, recovered))
+            continue
+          }
           if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
             const actor = this.authService.activeUser(record.importedBy)
-            this.waitingForSignIn.set(record.jobId, record.importedBy)
+            this.waitingForSignIn.set(record.jobId, { account: record.importedBy, baseId: record.baseId })
             if (!actor || !actor.permissions.includes('sync') || !await this.canAccessBase(actor, record.baseId)) continue
             await this.withSourceAccess(actor, async () => {
               try {
@@ -1649,7 +1670,7 @@ export class KnowledgeService extends Service {
               } finally {
                 if (!this.authService.sessionActive(actor) && !this.waitingForSignIn.has(record.jobId)
                   && (await this.resumeStore.list()).some(row => row.jobId === record.jobId)) {
-                  this.deferSourceJob(record.jobId, actor)
+                  this.deferSourceJob(record.jobId, actor, record.baseId)
                 }
               }
             })
@@ -1701,17 +1722,17 @@ export class KnowledgeService extends Service {
     return true
   }
 
-  private resumeDirectoryImport(record: ResumeRecord): Promise<void> {
-    return this.recovery.run(true, () => this.recoverDirectoryJob(record))
+  private resumeDirectoryImport(record: ResumeRecord, recovered?: ReadonlyMap<string, string>): Promise<void> {
+    return this.recovery.run(true, () => this.recoverDirectoryJob(record, recovered))
   }
 
-  private async recoverDirectoryJob(record: ResumeRecord): Promise<void> {
+  private async recoverDirectoryJob(record: ResumeRecord, recovered?: ReadonlyMap<string, string>): Promise<void> {
     if (this.jobs.get(record.jobId)?.explicitCancel) return
     const store = this.requireStore()
     if (record.kind === 'reindex' && record.plan) {
       if (this.jobs.get(record.jobId)?.done === false) return
       const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
-      if (next && !this.jobs.get(record.jobId)?.explicitCancel) await this.launchReindex(record.baseId, record.plan, next)
+      if (next && !this.jobs.get(record.jobId)?.explicitCancel) await this.launchReindex(record.baseId, record.plan, next, recovered)
       return
     }
     if (this.jobs.get(record.jobId)?.done === false) return
@@ -1866,8 +1887,8 @@ export class KnowledgeService extends Service {
     return doc.chunkCount === 0 || !store.listChunksByDoc(doc.id, 1, doc.chunkCount - 1, false).length
   }
 
-  private resumeInterruptedDocument(id: string): Promise<void> {
-    return this.recovery.run(true, () => this.recoverDocumentJob(id))
+  private resumeInterruptedDocument(id: string, recovered?: Map<string, string>): Promise<void> {
+    return this.recovery.run(true, () => this.recoverDocumentJob(id, recovered))
   }
 
   private recoveryEnforcesQuota(doc: KnowledgeDocument): boolean {
@@ -1877,7 +1898,7 @@ export class KnowledgeService extends Service {
       && !doc.processingAsAdmin && !!(doc.quotaUserId || doc.importedBy))
   }
 
-  private async recoverDocumentJob(id: string): Promise<void> {
+  private async recoverDocumentJob(id: string, recovered?: Map<string, string>): Promise<void> {
     let claimed: KnowledgeDocument | undefined
     let stagedRaw: string | undefined
     let reserved = false
@@ -1911,6 +1932,7 @@ export class KnowledgeService extends Service {
             mode: 'reparse', strictSource: true, ...(path && path !== doc.sourcePath ? { replacementPath: path } : {}), quota,
           })
           if (!result.incomplete) {
+            recovered?.set(id, documentRevision(result))
             this.deferredDocuments.delete(id)
             if (candidate?.rawFilePath && candidate.rawFilePath !== result.rawFilePath && candidate.rawFilePath !== doc.rawFilePath) {
               await store.raw?.delete(candidate.rawFilePath)
@@ -2755,6 +2777,10 @@ export class KnowledgeService extends Service {
     // already gone and the leftovers are collectable storage, not a base that
     // still lists documents without chunks or raw files.
     await store.deleteBase(id)
+    for (const doc of documents) this.deferredDocuments.delete(doc.id)
+    for (const [jobId, job] of this.waitingForSignIn) {
+      if (job.baseId === id) this.waitingForSignIn.delete(jobId)
+    }
     // Every marked row the base held is gone now; return exactly the bytes it
     // paid for to the account ledgers so a later import is not rejected by a
     // stale total. Unmarked rows intentionally credit nothing.
@@ -4375,7 +4401,7 @@ export class KnowledgeService extends Service {
       if (!retainRecord) await this.retireDirectoryJob(jobId, job)
       else {
         const expired = this.expiredSourceActor()
-        if (expired && !job.cancelled) this.deferSourceJob(jobId, expired)
+        if (expired && !job.cancelled) this.deferSourceJob(jobId, expired, job.baseId)
       }
       job.done = true
       job.current = ''
@@ -4540,7 +4566,7 @@ export class KnowledgeService extends Service {
       if (baseGone) {
         await this.forgetResumeJob(jobId)
       } else if (this.expiredSourceActor()) {
-        this.deferSourceJob(jobId, this.expiredSourceActor()!)
+        this.deferSourceJob(jobId, this.expiredSourceActor()!, baseId)
       } else if (this.shutdown.signal.aborted || resume !== undefined) {
         // A graceful stop is resumable too. A resumed attempt that hit an
         // I/O or transient error must keep its record for the next boot.
@@ -4701,9 +4727,10 @@ export class KnowledgeService extends Service {
     if (this.expiredSourceActor()) throw new AuthError(401, 'unauthorized', 'Import suspended until the original account signs in again.')
   }
 
-  private deferSourceJob(jobId: string, actor: SessionUser): void {
+  private deferSourceJob(jobId: string, actor: SessionUser, baseId: string): void {
     if (!this.store?.raw || this.shutdown.signal.aborted || this.jobs.get(jobId)?.explicitCancel) return
-    this.waitingForSignIn.set(jobId, actor.id)
+    if (!this.store.getBase(baseId)) return
+    this.waitingForSignIn.set(jobId, { account: actor.id, baseId })
     // A replacement sign-in can race the drain of the old workers.
     if (this.authService.activeUser(actor.id)) {
       this.runBackground('renewed import recovery', this.queueResumePass(actor.id))
@@ -5721,6 +5748,7 @@ export class KnowledgeService extends Service {
         await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate() } })
       }, grant?.current)
       candidateCommitted = true
+      this.deferredDocuments.delete(id)
       if (quota) this.quotaLedgerOf(quota).baseline.delete(id)
       if (quota !== undefined && quotaCredit > 0) {
         // A smaller rebuild frees bytes. Apply the credit only after the commit
@@ -6923,7 +6951,8 @@ export class KnowledgeService extends Service {
     })
   }
 
-  private async launchReindex(baseId: string, plan: ReindexPlan, record: Pick<ResumeRecord, 'jobId' | 'startedAt' | 'attempts' | 'importedBy'>): Promise<void> {
+  private async launchReindex(baseId: string, plan: ReindexPlan, record: Pick<ResumeRecord, 'jobId' | 'startedAt' | 'attempts' | 'importedBy'>,
+    recovered?: ReadonlyMap<string, string>): Promise<void> {
     const { jobId, startedAt, attempts } = record
     this.pruneJobs()
     const job: BackgroundJob = {
@@ -6942,7 +6971,8 @@ export class KnowledgeService extends Service {
         if (this.shutdown.signal.aborted || job.cancelled) return
         pending.delete(id)
         if (pending.size > 0 && pending.size % every === 0) await snapshot()
-      })
+      }, recovered)
+      if (job.suspended) job.unprocessed = pending.size
     } catch (error) {
       job.partial = true
       job.unprocessed = pending.size
@@ -6962,6 +6992,8 @@ export class KnowledgeService extends Service {
         if (!job.explicitCancel && this.store?.raw && (pending.size || job.partial)) job.retainResumeRecord = true
         job.done = true
         job.current = ''
+        const admin = this.sourceAdmin.getStore()
+        if (job.suspended && admin) this.deferSourceJob(jobId, admin, baseId)
         this.notifyJobCompletion(job)
       }
     }
@@ -6978,7 +7010,8 @@ export class KnowledgeService extends Service {
     return this.cancelJob(jobId, 'reindex', expectedBase)
   }
 
-  private async runReindexJob(job: BackgroundJob, plan: ReindexPlan, settled: (id: string) => Promise<void>): Promise<void> {
+  private async runReindexJob(job: BackgroundJob, plan: ReindexPlan, settled: (id: string) => Promise<void>,
+    recovered?: ReadonlyMap<string, string>): Promise<void> {
     const { baseId } = job
     const { roots } = plan
     const store = this.requireStore()
@@ -6994,7 +7027,19 @@ export class KnowledgeService extends Service {
         if (stopped) return
         const id = roots[cursor++]
         if (id === undefined) return
+        const admin = plan.mode !== 'backfill' && job.importedBy && store.raw ? this.sourceAdmin.getStore() : undefined
+        if (admin && !this.authService.sessionActive(admin)) {
+          stopped = true
+          job.suspended = true
+          return
+        }
         const doc = store.getDocument(id)
+        if (doc?.baseId === baseId && recovered?.has(id) && recovered.get(id) === documentRevision(doc)) {
+          if (doc.embeddingError) job.errors.push({ file: doc.title, error: doc.embeddingError })
+          else job.imported++
+          await settled(id)
+          continue
+        }
         if (!doc || doc.baseId !== baseId || (this.indexing.has(id) && !(plan.mode === 'full' && this.directoryScans.has(id)))
           || (doc.sourceType === 'directory' && (doc.sourcePath === undefined || plan.mode !== 'full'))
           || (plan.mode === 'damaged' && !isDamageCandidate(doc))) {
@@ -7012,6 +7057,11 @@ export class KnowledgeService extends Service {
           } else job.imported += 1
         } catch (error) {
           if (job.cancelled || this.shutdown.signal.aborted) return
+          if (admin && !this.authService.sessionActive(admin)) {
+            stopped = true
+            job.suspended = true
+            return
+          }
           job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
         }
         await settled(id)
@@ -7921,7 +7971,7 @@ export class KnowledgeService extends Service {
     const source = await this.storedText(doc)
     const current = documentHeaderById(store, doc.id)
     if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
-    const published = citationRevision(doc)
+    const published = documentRevision(doc)
     const revision = doc.rawText === undefined
       ? sha256(JSON.stringify([published, source.approximate === true, sha256(source.text)])) : published
     const entry = { at: Date.now(), header: current, ...source, revision }
@@ -7934,9 +7984,9 @@ export class KnowledgeService extends Service {
     if (!header.contentHash && header.hasRawText) {
       const prior = this.citationTextSources.get(header.id)
       if (prior?.header === header) return prior.revision
-      return citationRevision(this.requireStore().getDocument(header.id) ?? header)
+      return documentRevision(this.requireStore().getDocument(header.id) ?? header)
     }
-    return citationRevision(header)
+    return documentRevision(header)
   }
 
   async getCitationText(documentId: string, options: {
@@ -8751,11 +8801,12 @@ export class KnowledgeService extends Service {
       const label = rebuilding ? 'Reindex' : 'Import'
       if (job.suspended && !job.cancelled) {
         const remaining = Math.max(0, job.total - job.imported - job.skipped - failedItems(job))
-        this.notify(userId, 'import', `Import suspended · ${base?.name ?? job.baseId}`,
+        this.notify(userId, rebuilding ? 'reindex' : 'import', `${label} suspended · ${base?.name ?? job.baseId}`,
           `${remaining} pending. Sign in again as the original importer to resume.`, job.baseId)
         return
       }
-      const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}` : `${label} finished`
+      const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}`
+        : failedItems(job) ? `${label} finished with errors` : `${label} finished`
       this.notify(userId, rebuilding ? 'reindex' : 'import', `${status} · ${base?.name ?? job.baseId}`,
         `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${failedItems(job)} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}`,
         job.baseId)
@@ -10130,7 +10181,7 @@ function baseSourceLines(base: KnowledgeBase, documents: KnowledgeDocument[]): B
 
 // Bind all page, OCR and text windows to one publication. Legacy uploads may
 // lack a processing revision, and multiple replacements can share a timestamp.
-function citationRevision(doc: KnowledgeDocument): string {
+function documentRevision(doc: KnowledgeDocument): string {
   return sha256(JSON.stringify([doc.id, doc.createdAt, doc.updatedAt, doc.rawFilePath, doc.sourceHash,
     doc.processing?.revision, doc.contentHash ?? (doc.rawText === undefined ? null : sha256(doc.rawText))]))
 }

@@ -393,6 +393,11 @@ Interrupted import resume (`import-resume.ts`):
   is permanent: its record is dropped with a warning. A base delete publishes a
   tombstone before waiting for the base lock, so a boot-resumed flat import
   cannot start (or queue) after the delete claims the base.
+- The processing status for settings users includes `waitingForSignIn.jobs` and
+  `waitingForSignIn.documents`. An AD reindex requested by a user waits for
+  that account's settings and base access. Live file reads also require sync.
+  The service counts a matching document recovered during the same sign-in
+  once. Automatic embedding backfill has no user sign-in requirement.
 - Directory resume reads the base's effective `resumeInterruptedOnStartup`.
   It is not bounded by `autoRepairMaxDocuments`, which exists for chunkless
   document repair and would otherwise block resumption of any large import.

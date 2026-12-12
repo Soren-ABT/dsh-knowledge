@@ -764,9 +764,9 @@ describe('directory import resume', () => {
     await service.logout(token)
     const jobId = 'waiting-for-ad'
     await records().remember({ jobId, kind: 'flat', baseId: base.id, path: source, importedBy: user.id })
-    const internal = service as unknown as { queueResumePass(): Promise<void>; waitingForSignIn: Map<string, string> }
+    const internal = service as unknown as { queueResumePass(): Promise<void>; waitingForSignIn: Map<string, { account: string }> }
     await internal.queueResumePass()
-    expect(internal.waitingForSignIn.get(jobId)).toBe(user.id)
+    expect(internal.waitingForSignIn.get(jobId)?.account).toBe(user.id)
     await service.cancelDirectoryImport(jobId)
     await service.login('anna', 'user-pw')
     await service.waitForIdle()

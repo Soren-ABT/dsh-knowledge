@@ -38,6 +38,7 @@ export interface AuthStatus {
 export interface ProcessingStatus {
   paused: boolean
   pausedAt?: number
+  waitingForSignIn?: { jobs: number; documents: number }
   active: { imports: number; reindexes: number; documents: number }
   embedding: { configured: string; workers: boolean }
 }
