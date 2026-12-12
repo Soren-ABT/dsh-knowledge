@@ -863,7 +863,8 @@ describe('desktop knowledge panel (#83)', () => {
     await click(() => doc.querySelector('.kb-card .kb-iconbtn'))
     await click(() => button('delete'))
     await vi.waitFor(() => expect(doc.body.textContent).toContain('confirmDeleteBase'))
-    await click(() => button('delete'))
+    // Initial loading can still disable confirmation after the menu closes.
+    await click(() => doc.querySelector('[role="dialog"] .kb-danger-primary:not(:disabled)'))
     await vi.waitFor(() => expect(release).toBeTruthy())
     expect(doc.querySelector('.kb-card')).toBeNull()
     release()

@@ -1370,7 +1370,7 @@ only bases that request an acknowledgement carry a marker.
 
 - the document still exists,
 - `sourceType` is `file`,
-- a raw file is stored (`rawFilePath`),
+- the indexer has a managed copy (`rawFilePath`) or a tracked original (`externalOriginal`),
 - and the listener origin is available.
 
 The href is absolute: `<origin>/knowledge/documents/<id>/raw?inline=1` plus
@@ -1410,10 +1410,11 @@ without page targeting. Non-PDF files never get a fragment.
 - Requires document read access; an inaccessible document answers 404.
 - Validates the id against the document-id alphabet before touching the raw
   store.
-- Returns the stored bytes with the derived MIME type, `Content-Disposition`
+- For a tracked original the indexer fetches the local or SharePoint file on demand and checks its size and SHA-256 against the published revision. A queued rebuild retains the previous publication. If the file changes, sync it before reopening the citation. If the source is offline, the original is unavailable until connectivity returns. Indexed text remains available subject to access and publication status.
+- Returns verified bytes with the derived MIME type, `Content-Disposition`
   `inline` when `?inline=1`, otherwise `attachment`, plus `nosniff`,
   `private, no-store`, and `sandbox; default-src 'none'`.
-- If a recorded original is missing, the plugin can reconstruct it from stored
+- If a managed copy is missing, the plugin can reconstruct it from stored
   text only when the UTF-8 bytes match the original SHA-256 digest. A digest
   mismatch, unavailable original or invalid ID leads to a source-unavailable
   response. Browser

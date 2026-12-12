@@ -78,7 +78,7 @@ export class SearchReranker {
     // already-ranked hits if the optional reranker runs out of time.
     const rerankTimeoutMs = deadlineAt === undefined ? modelBudget : Math.min(modelBudget, deadlineAt - rerankStartedAt - 2_000)
     if (rerankTimeoutMs <= 0) {
-      const rerank = this.degradedRerankStatus(rerankModel, candidateCount, 0,
+      const rerank = this.degradedRerankStatus(rerankModel, candidateCount, undefined,
         { code: 'timeout', message: 'Insufficient time for reranking', retryable: true, action: 'retry_later' })
       return { hits: original, reranked: false, rerank }
     }
@@ -172,8 +172,8 @@ export class SearchReranker {
     }
   }
 
-  private degradedRerankStatus(model: string, candidateCount: number, elapsedMs: number, error: RerankErrorDetail): RerankStatus {
-    const skipped = ['model_not_downloaded', 'model_checking', 'model_unhealthy', 'unsupported_model', 'circuit_open', 'busy'].includes(error.code)
+  private degradedRerankStatus(model: string, candidateCount: number, elapsedMs: number | undefined, error: RerankErrorDetail): RerankStatus {
+    const skipped = elapsedMs === undefined || ['model_not_downloaded', 'model_checking', 'model_unhealthy', 'unsupported_model', 'circuit_open', 'busy'].includes(error.code)
     return {
       configured: true,
       provider: this.rerankProvider(model),

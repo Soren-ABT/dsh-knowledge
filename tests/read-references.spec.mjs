@@ -18,3 +18,22 @@ it('links only the visible range of a repeated sentence hundreds of pages into a
     sourceSpans: [{ pageIndex: 300, blockStart: 4, blockEnd: 10 }] })
   expect(readReferences(store, doc, text, start, start + 6)).toEqual([])
 })
+
+it('maps repeated table headers separately from the next visible row', () => {
+  const text = 'Header\nRow one\nRow two'
+  const chunk = { index: 1, text: 'Header\nRow two',
+    sourceSpans: [0, 7].map(offset => ({ revision: 'r', blockId: 'table', blockType: 'table', pageIndex: 0,
+      chunkStart: offset, chunkEnd: offset ? 14 : 6, blockStart: offset ? 15 : 0, blockEnd: offset ? 22 : 6 })) }
+  const refs = readReferences({ listChunksByIndexRange: () => [chunk] }, { chunkCount: 1, processing: { revision: 'r' } },
+    text, 0, text.length, { text, blocks: [{ id: 'table', textStart: 0, textEnd: text.length }] })
+  expect(refs.map(r => r.readRange)).toEqual([{ start: 0, end: 6, offset: 0 }, { start: 15, end: 22, offset: 7 }])
+})
+
+it('includes both sides of a partial legacy read without guessing duplicate locations', () => {
+  const chunks = ['early note', 'late note'].map(text => ({ text }))
+  const store = { listChunksByIndexRange: () => chunks }
+  const text = chunks.map(c => c.text).join('\n')
+  const ranges = body => readReferences(store, { chunkCount: 2 }, body, 6, 15).map(r => r.readRange)
+  expect(ranges(text)).toEqual([{ start: 0, end: 4, offset: 6 }, { start: 5, end: 9, offset: 0 }])
+  expect(ranges(text + '\nearly note')).toEqual([{ start: 5, end: 9, offset: 0 }])
+})

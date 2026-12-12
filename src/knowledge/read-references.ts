@@ -13,10 +13,9 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
   const result: ReadReference[] = []
   if (end <= start) return result
   const blocks = new Map((parsed?.text === text ? parsed.blocks : []).map(block => [block.id, block]))
-  const excerpt = text.slice(start, end)
   const add = (chunk: KnowledgeChunk, at: number, from: number, to: number) => {
     const lo = Math.max(start, at + from), hi = Math.min(end, at + to)
-    if (lo >= hi || lo < at || hi > at + chunk.text.length) return
+    if (result.length >= 50 || lo >= hi || lo < at || hi > at + chunk.text.length) return
     const visible = chunk.text.slice(lo - at, hi - at)
     if (!visible.trim() || text.slice(lo, hi) !== visible) return
     result.push({ ...chunk, sourceSpans: sliceSourceSpans(chunk.sourceSpans, lo - at, hi - at),
@@ -49,13 +48,22 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
           if (!block || span.revision !== doc.processing?.revision) continue
           const at = block.textStart + span.blockStart - span.chunkStart
           if (at + span.chunkEnd <= start || at + span.chunkStart >= end) continue
-          if (!first) first = { at, from: span.chunkStart, to: span.chunkEnd, page: span.pageIndex }
-          else if (first.at === at && first.page === span.pageIndex) first.to = span.chunkEnd
-          else break
+          // A repeated table header and the rows below it may map to
+          // disjoint parts of the same block, even on the same page.
+          if (first && first.at === at && first.page === span.pageIndex &&
+              chunk.text.slice(first.to, span.chunkStart) === text.slice(at + first.to, at + span.chunkStart)) {
+            first.to = span.chunkEnd
+          } else {
+            if (first) add(chunk, first.at, first.from, first.to)
+            first = { at, from: span.chunkStart, to: span.chunkEnd, page: span.pageIndex }
+          }
         }
         if (first) add(chunk, first.at, first.from, first.to)
-      } else if (chunk.text && (excerpt.includes(chunk.text) || chunk.text.includes(excerpt))) {
-        // Legacy files have no block map. Only bind an unambiguous occurrence.
+      } else if (chunk.text) {
+        // A legacy read may begin and end inside different chunks. Check
+        // the overlap window before testing uniqueness in the entire file.
+        const margin = chunk.text.length - 1
+        if (!text.slice(Math.max(0, start - margin), end + margin).includes(chunk.text)) continue
         const at = text.indexOf(chunk.text)
         if (at >= 0 && text.indexOf(chunk.text, at + 1) < 0) add(chunk, at, 0, chunk.text.length)
       }

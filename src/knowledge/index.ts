@@ -9309,7 +9309,9 @@ export class KnowledgeService extends Service {
     if (!doc) return undefined
     const fileName = doc.fileName ?? doc.title
     if (doc.externalOriginal) {
-      if (doc.incomplete || doc.sharePointWithheld || !doc.sourceHash || !doc.fileSize ||
+      // A queued rebuild retains the previous publication until the atomic swap.
+      const unpublished = doc.incomplete && doc.reindexPrior !== 'indexed' && doc.reindexPrior !== 'empty'
+      if (unpublished || doc.sharePointWithheld || !doc.sourceHash || !doc.fileSize ||
           (expectedSize !== undefined && expectedSize !== doc.fileSize)) return undefined
       const active = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(120_000), ...(signal ? [signal] : [])])
       let bytes: Uint8Array

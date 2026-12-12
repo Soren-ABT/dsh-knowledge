@@ -203,6 +203,10 @@ describe('citation view resilience', () => {
     expect(!!knowledge.getDocument(docId).externalOriginal).toBe(tracked)
     const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')
     await knowledge.pauseAllProcessing()
+    const store = (knowledge as unknown as { store: Store }).store, doc = store.getDocument(docId)!
+    await store.putDocument({ ...doc, incomplete: true })
+    if (tracked) expect(await knowledge.getRawFile(docId)).toBeUndefined()
+    await store.putDocument({ ...doc, incomplete: true, reindexPrior: 'indexed' })
     const release = await sourceBufferBudget.acquire(sourceBufferBudget.limit)
     try {
       const view = await knowledge.getCitationView(docId, undefined, 0, '', AbortSignal.timeout(3000))
