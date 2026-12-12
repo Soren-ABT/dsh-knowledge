@@ -97,7 +97,7 @@ import {
   type PdfPageText,
 } from './citation-pdf.js'
 import { SUPPORTED_DOCUMENT_EXTENSIONS, disposePdfParseWorker, extensionOf, mimeTypeForFileName } from './parse.js'
-import { disposeOvis, resetOvisInstallCache, setOcrActivityListener } from './ovis.js'
+import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener } from './ovis.js'
 import {
   GraphClient,
   sharePointItemDigest,
@@ -687,6 +687,7 @@ export class KnowledgeService extends Service {
     withNativeOwner(this[nativeOwner], () => setConfiguredOcr3Root(config.ocrInstallDir))
     this.ocr3Installer = new Ocr3Installer({
       root: () => this.ocrInstallRoot(),
+      beginChange: () => withNativeOwner(this[nativeOwner], beginOvisChange),
       onInstalled: () => {
         withNativeOwner(this[nativeOwner], resetOvisInstallCache)
         // Installing or removing the managed OCR pipeline can change which
@@ -2200,9 +2201,12 @@ export class KnowledgeService extends Service {
       }
     }
     if (checking && this.indexing.size) throw new ConflictError('Indexing started while checking the embedding workers')
-    await store.setConfigOverrides(overrides)
+    const releaseOcr = previous.ocrInstallDir !== proposed.ocrInstallDir ? await beginOvisChange() : undefined
+    try {
+      await store.setConfigOverrides(overrides)
+      this.applyModelSettings(this.getConfig())
+    } finally { releaseOcr?.() }
     const resolved = this.getConfig()
-    this.applyModelSettings(resolved)
     if (changing && !this.processingGate.paused) await this.bindAcceleration(prepared)
     for (const baseId of backfill) await this.scheduleBackfill(baseId)
     return resolved
@@ -7349,12 +7353,10 @@ export class KnowledgeService extends Service {
 
   /** Start the managed install in the background (409 while running/ready). */
   async startOcrInstall(): Promise<OcrInstallStatus> {
-    this.assertProcessingActive()
-    // A previously spawned worker may still hold the old model files; stop it
-    // before any root is rewritten. The next OCR request respawns lazily.
-    await disposeOvis()
-    this.assertProcessingActive()
-    return this.ocr3Installer.install()
+    return this.processingGate.change(async () => {
+      this.assertProcessingActive()
+      return this.ocr3Installer.install()
+    })
   }
 
   cancelOcrInstall(): OcrInstallStatus {
@@ -7363,8 +7365,7 @@ export class KnowledgeService extends Service {
 
   /** Remove only the managed install; the legacy install is never touched. */
   async removeOcrInstall(): Promise<{ removed: boolean; root: string }> {
-    await disposeOvis()
-    return this.ocr3Installer.remove()
+    return this.processingGate.change(() => this.ocr3Installer.remove())
   }
 
   async downloadOcr(): Promise<OcrModelStatus> {

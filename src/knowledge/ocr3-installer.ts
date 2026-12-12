@@ -15,8 +15,9 @@
  * @module dsh-knowledge/knowledge/ocr3-installer
  */
 
+import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, open, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   assertManagedOcr3Root,
@@ -75,6 +76,8 @@ export interface Ocr3InstallerOptions {
   /** Resolve (and validate) the managed root; throws `OcrInstallError` when unsafe. */
   root: () => string
   deps?: Partial<Ocr3InstallerDeps>
+  /** Hold off new requests after eligibility and ownership are confirmed. */
+  beginChange?: () => Promise<() => void>
   /** Called after a managed install commits or is removed (drop discovery caches). */
   onInstalled?: () => void
   /** Observability hook; also makes state transitions deterministic in tests. */
@@ -113,6 +116,9 @@ export class Ocr3Installer {
   private readonly onInstalled?: () => void
   private readonly onState?: (status: OcrInstallStatus) => void
   private live: LiveStatus = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: '' }
+  private liveRoot?: string
+  private removing = false
+  private readonly beginChange?: Ocr3InstallerOptions['beginChange']
   private controller?: AbortController
   private task?: Promise<void>
   // Model progress helpers, reset at the start of every install.
@@ -126,6 +132,7 @@ export class Ocr3Installer {
   constructor(options: Ocr3InstallerOptions) {
     this.rootProvider = options.root
     this.onInstalled = options.onInstalled
+    this.beginChange = options.beginChange
     this.onState = options.onState
     this.deps = { ...defaults, ...options.deps }
   }
@@ -134,7 +141,7 @@ export class Ocr3Installer {
 
   /** True while a background install owns the lock/staging directory. */
   get running(): boolean {
-    return this.controller !== undefined
+    return this.removing || this.controller !== undefined
   }
 
   /** Current status; a ready managed/legacy install wins over stale error text. */
@@ -150,11 +157,11 @@ export class Ocr3Installer {
     }
     let legacyDetected = false
     try { legacyDetected = this.deps.findLegacy() !== undefined } catch { legacyDetected = false }
-    // The commit sets `ready` before the task callback clears the controller.
-    // Report it as managed immediately so a poll landing in that window still
-    // shows the remove action instead of a ready-but-unremovable card.
-    if (this.live.state === 'ready') return { ...this.live, root, managed: true, legacyDetected }
-    if (this.controller !== undefined) return { ...this.live, root, managed: false, legacyDetected }
+    if (this.liveRoot !== root && !this.running) {
+      this.liveRoot = root
+      this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: '' }
+    }
+    if (this.controller && this.live.state !== 'ready') return { ...this.live, root, managed: false, legacyDetected }
     let managed = false
     try { managed = this.deps.findManaged(root) !== undefined } catch { managed = false }
     if (managed) {
@@ -169,6 +176,7 @@ export class Ocr3Installer {
         root, managed: false, legacyDetected: true, message: 'OvisOCR3 detected (legacy install)',
       }
     }
+    if (this.live.state === 'ready') this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: '' }
     if (this.live.state === 'error') return { ...this.live, root, managed: false, legacyDetected }
     return { ...this.live, state: 'idle', progress: 0, root, managed: false, legacyDetected }
   }
@@ -179,7 +187,7 @@ export class Ocr3Installer {
    * install is left alone).
    */
   install(): OcrInstallStatus {
-    if (this.controller !== undefined) {
+    if (this.running) {
       throw new OcrInstallError('install_running', 'An OvisOCR3 installation is already running.', 409)
     }
     const current = this.status()
@@ -228,27 +236,33 @@ export class Ocr3Installer {
 
   /** Remove only the managed install; the legacy install is never touched. */
   async remove(): Promise<{ removed: boolean; root: string }> {
-    if (this.controller !== undefined) {
+    if (this.running) {
       throw new OcrInstallError('install_running', 'Cancel the running OvisOCR3 installation first.', 409)
     }
     const root = assertManagedOcr3Root(this.rootProvider())
-    const paths = ocr3Paths(root)
-    let marker: { schema?: unknown; owner?: unknown; root?: unknown }
+    this.removing = true
+    let release: (() => void) | undefined
+    let resume: (() => void) | undefined
     try {
-      marker = JSON.parse(await readFile(paths.marker, 'utf8')) as typeof marker
-    } catch {
-      throw new OcrInstallError('not_managed', 'No managed OvisOCR3 install was found at the configured directory; the legacy install is never removed.', 409)
+      const paths = ocr3Paths(root)
+      if (!await lstat(paths.marker).then(info => info.isFile(), () => false)) {
+        throw new OcrInstallError('not_managed', 'No managed OvisOCR3 install was found. Legacy installs are never removed.', 409)
+      }
+      release = await this.lock(root)
+      const marker = await readFile(paths.marker, 'utf8').then(value => JSON.parse(value)).catch(() => undefined)
+      if (marker?.schema !== 1 || marker.owner !== OWNER || marker.root !== root) {
+        throw new OcrInstallError('not_managed', 'The configured directory is not owned by this plugin. Refusing removal.', 409)
+      }
+      resume = await this.beginChange?.()
+      await rm(root, { recursive: true, force: true })
+      this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: 'OvisOCR3 was removed' }
+      this.onInstalled?.()
+      return { removed: true, root }
+    } finally {
+      resume?.()
+      release?.()
+      this.removing = false
     }
-    if (marker.schema !== 1 || marker.owner !== OWNER || marker.root !== root) {
-      throw new OcrInstallError('not_managed', 'The configured directory is not owned by this plugin; refusing to remove it.', 409)
-    }
-    if (!await this.staleLock(join(root, '.install.lock'))) {
-      throw new OcrInstallError('install_locked', 'Another process owns this installation; stop it before removing.', 409)
-    }
-    await rm(root, { recursive: true, force: true })
-    this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: 'OvisOCR3 was removed' }
-    this.onInstalled?.()
-    return { removed: true, root }
   }
 
   /** Cancel and wait; safe to call during plugin unload. */
@@ -262,9 +276,13 @@ export class Ocr3Installer {
     const staging = join(root, `.staging-${randomUUID()}`)
     const stagingRelease = join(staging, 'release')
     const stagingPackage = join(stagingRelease, 'package')
-    let releaseLock: (() => Promise<void>) | undefined
+    let releaseLock: (() => void) | undefined
+    let resume: (() => void) | undefined
     let committed = false
     try {
+      await mkdir(dirname(root), { recursive: true, mode: 0o700 })
+      releaseLock = await this.lock(root)
+      if (this.deps.findManaged(root) || this.deps.findLegacy()) throw new OcrInstallError('already_installed', 'OvisOCR3 is already installed.', 409)
       await mkdir(root, { recursive: true, mode: 0o700 })
       // Never adopt an arbitrary non-empty directory: this plugin later removes
       // the whole root, so only a fresh directory or one carrying our marker is
@@ -280,8 +298,10 @@ export class Ocr3Installer {
           )
         }
       }
-      releaseLock = await this.lock(root)
       await this.ensureMarker(paths)
+      signal.throwIfAborted()
+      resume = await this.beginChange?.()
+      signal.throwIfAborted()
       await this.cleanStaging(root, staging)
       await mkdir(stagingPackage, { recursive: true, mode: 0o700 })
 
@@ -373,7 +393,8 @@ export class Ocr3Installer {
       // No staging directory survives: committed releases were renamed out,
       // partial model data lives under models/<revision> and is not registered.
       await rm(staging, { recursive: true, force: true }).catch(() => undefined)
-      await releaseLock?.().catch(() => undefined)
+      resume?.()
+      releaseLock?.()
       this.update({})
       if (committed) this.live = { ...this.live, state: 'ready', progress: 100 }
     }
@@ -569,40 +590,36 @@ export class Ocr3Installer {
     }
   }
 
-  private async lock(root: string): Promise<() => Promise<void>> {
-    const path = join(root, '.install.lock')
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const handle = await open(path, 'wx', 0o600)
-        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }))
-        return async () => {
-          await handle.close().catch(() => undefined)
-          await rm(path, { force: true }).catch(() => undefined)
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        if (!await this.staleLock(path)) {
-          throw new OcrInstallError('install_locked', 'Another process is installing OvisOCR3. Wait for it to finish.', 409)
-        }
-        await rm(path, { force: true }).catch(() => undefined)
-      }
-    }
-    throw new OcrInstallError('install_locked', 'Could not acquire the OvisOCR3 install lock.', 409)
-  }
-
-  private async staleLock(path: string): Promise<boolean> {
+  /** Keep a stable inode outside the removable root. SQLite serializes
+   * owners across processes and connections. A crash releases the OS lock,
+   * so no age cutoff, PID reuse or unlink race can evict a live owner. */
+  private async lock(root: string): Promise<() => void> {
+    const path = join(dirname(root), '.' + basename(root) + '.ocr3-lock.sqlite')
+    const busy = () => new OcrInstallError('install_locked', 'Another process owns this OCR installation. Wait for it to finish.', 409)
+    const metadata = await lstat(path).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (metadata && !metadata.isFile()) throw busy()
+    const db = new DatabaseSync(path)
     try {
-      const value = JSON.parse(await readFile(path, 'utf8')) as { pid?: unknown; createdAt?: unknown }
-      if (typeof value.createdAt !== 'number' || Date.now() - value.createdAt > STALE_MS) return true
-      if (typeof value.pid !== 'number' || !Number.isInteger(value.pid) || value.pid <= 0) return true
-      try {
-        process.kill(value.pid, 0)
-        return false
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'ESRCH'
+      db.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE')
+      // Honor locks left by older installers. An unreadable owner may still
+      // be writing its receipt. Only a confirmed dead PID permits takeover.
+      const old = join(root, '.install.lock')
+      const contents = await readFile(old, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (contents !== undefined) {
+        const { pid } = JSON.parse(contents)
+        if (!Number.isSafeInteger(pid) || pid <= 0) throw busy()
+        try { process.kill(pid, 0); throw busy() }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw busy() }
+        await rm(old)
       }
+      return () => db.close()
     } catch {
-      return true
+      db.close()
+      throw busy()
     }
   }
 }

@@ -16,7 +16,7 @@ import { ChildShutdown } from './child-shutdown.js'
 import { Capacity, untilAbort } from './shared-work.js'
 import { WorkerLines } from './worker-lines.js'
 import { ocrError } from './ocr-protocol.js'
-import { findLegacyOcr3Install, findManagedOcr3Install, ocr3RootGeneration, type OcrInstall } from './ocr3-release.js'
+import { OcrInstallError, findLegacyOcr3Install, findManagedOcr3Install, ocr3RootGeneration, type OcrInstall } from './ocr3-release.js'
 
 /** @deprecated Name kept for the existing public surface; see {@link OcrInstall}. */
 export type OvisInstall = OcrInstall
@@ -335,9 +335,19 @@ async function checkFreeMemory(limit: number, device: CudaDevice): Promise<numbe
   }
 }
 
+export async function beginOvisChange(): Promise<() => void> {
+  const state = nativeState(OvisWorkers)
+  if (state.changing || state.activeRequests) throw new OcrInstallError('ocr_busy', 'Wait for active OCR work to finish.', 409)
+  state.changing = true
+  const release = () => { state.changing = false; state.cached = undefined }
+  try { await disposeOvis(); return release }
+  catch (error) { release(); throw error }
+}
+
 export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, required: ReadonlySet<number> = new Set(), force = false): Promise<OvisPage[]> {
   const ownerState = nativeState(OvisWorkers)
   signal?.throwIfAborted()
+  if (ownerState.changing) throw ocrError('ocr_busy', 'The OCR installation is changing')
   signal = signal ? AbortSignal.any([signal, ownerState.lifetime.signal]) : ownerState.lifetime.signal
   const started = ownerState.generation
   const install = findOvisInstall()
@@ -472,6 +482,7 @@ class OvisWorkers {
   readonly retiringOcr = new Set<OvisWorker>()
   generation = 0
   pendingAdmission: Promise<{ free: number | undefined; device: CudaDevice }> | undefined
+  changing = false
   activeRequests = 0
   idleRelease: ReturnType<typeof setTimeout> | undefined
 }

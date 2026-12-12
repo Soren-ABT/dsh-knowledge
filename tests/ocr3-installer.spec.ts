@@ -253,6 +253,54 @@ describe('managed OvisOCR3 installer state machine', () => {
     expect(() => ready.install()).toThrowError(/already installed/i)
   })
 
+  it('checks the current receipt and never interrupts OCR on a rejected request', async () => {
+    const { root, parent } = await fixture()
+    let path = root, changes = 0
+    const installer = new Ocr3Installer({ root: () => path, deps: fakeDeps(manifestFixture(), []),
+      beginChange: async () => { changes++; return () => {} } })
+    installer.install()
+    expect((await settled(installer)).state).toBe('ready')
+    expect(() => installer.install()).toThrow(/already installed/i)
+    path = join(parent, 'other')
+    expect(installer.status()).toMatchObject({ state: 'idle', managed: false })
+    await expect(installer.remove()).rejects.toMatchObject({ code: 'not_managed' })
+    expect(changes).toBe(1)
+    installer.install()
+    expect((await settled(installer)).state).toBe('ready')
+    await rm(ocr3Paths(path).receipt)
+    expect(installer.status().state).toBe('idle')
+    expect(changes).toBe(2)
+  })
+
+  it('shares an exclusive root lock across independent installers and removal', async () => {
+    const { root } = await fixture()
+    let entered!: () => void
+    const changing = new Promise<void>(resolve => { entered = resolve })
+    const owner = new Ocr3Installer({ root: () => root, deps: fakeDeps(manifestFixture(), [], { blockDownload: true }),
+      beginChange: async () => { entered(); return () => {} } })
+    const contender = new Ocr3Installer({ root: () => root, deps: fakeDeps(manifestFixture(), []) })
+    owner.install()
+    try {
+      await changing
+      await expect(contender.remove()).rejects.toMatchObject({ code: 'install_locked' })
+      contender.install()
+      expect((await settled(contender)).state).toBe('error')
+      expect(owner.running).toBe(true)
+    } finally { owner.cancel(); await settled(owner) }
+    await contender.remove()
+    expect(existsSync(root)).toBe(false)
+  })
+
+  it.each(['', JSON.stringify({ pid: process.pid, createdAt: 1 })])('respects a legacy lock without expiring a live owner (%s)', async contents => {
+    const { root } = await fixture()
+    await mkdir(root, { recursive: true })
+    await writeFile(join(root, '.install.lock'), contents)
+    const installer = new Ocr3Installer({ root: () => root, deps: fakeDeps(manifestFixture(), []) })
+    installer.install()
+    expect((await settled(installer)).state).toBe('error')
+    expect(existsSync(join(root, '.install.lock'))).toBe(true)
+  })
+
   it('removes only a managed install and never the legacy install', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'ocr3-remove-'))
     directories.push(parent)
