@@ -1,3 +1,4 @@
+import { nextFence, type MarkdownFence } from './markdown-fence.js'
 import type { DocumentSourceSpan, ParsedDocument } from './processing-types.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
@@ -9,6 +10,7 @@ export interface CitationTextWindow extends TextRange {
   text: string
   line: number
   inFence?: boolean
+  fence?: MarkdownFence
   partialFirst?: true
   partialLast?: true
   total: number
@@ -190,33 +192,32 @@ export function locateMappedText(source: string, chunk: string, quote: string | 
   return run && { start: run.from, end: run.to }
 }
 
-interface LineState { line: number; inFence: boolean }
+interface LineState { line: number; fence?: MarkdownFence }
 
 /** Sparse prefix summaries keep both forward and backward scrolling linear.
  * Hold neither the source text nor a row per newline. */
 export class CitationLineIndex {
-  private readonly checkpoints: LineState[] = [{ line: 1, inFence: false }]
+  private readonly checkpoints: LineState[] = [{ line: 1 }]
 
   at(source: string, offset: number): LineState {
     const advance = (from: number, end: number, state: LineState): LineState => {
-      let { line, inFence } = state
+      let { line, fence } = state
+      // Each checkpoint covers [from, end). A delimiter starting exactly
+      // at end belongs to the next window and is consumed there only once.
+      if (from < end && (!from || source[from - 1] === '\n')) fence = nextFence(source, from, fence)
       const slice = source.slice(from, end)
-      if (from === 0 && end > 0 && source.startsWith('```')) inFence = !inFence
       for (let at = slice.indexOf('\n'); at !== -1; at = slice.indexOf('\n', at + 1)) {
         line++
-        if (source.startsWith('```', from + at + 1)) inFence = !inFence
+        if (from + at + 1 < end) fence = nextFence(source, from + at + 1, fence)
       }
-      return { line, inFence }
+      return { line, fence }
     }
     const n = Math.floor(offset / WIDTH)
     while (this.checkpoints.length <= n) {
       const prev = this.checkpoints.length - 1
       this.checkpoints.push(advance(prev * WIDTH, (prev + 1) * WIDTH, this.checkpoints[prev]!))
     }
-    const result = advance(n * WIDTH, offset, this.checkpoints[n]!)
-    // A delimiter at the very start belongs to the new window, not the prefix.
-    if (offset && source[offset - 1] === '\n' && source.startsWith('```', offset)) result.inFence = !result.inFence
-    return result
+    return advance(n * WIDTH, offset, this.checkpoints[n]!)
   }
 }
 
@@ -242,8 +243,8 @@ export function citationTextWindow(
     const line = gap < 0 ? suffix.lastIndexOf('\n') : gap + 1
     end = line < 0 ? snapSliceEnd(source, end) : end - suffix.length + line + 1
   }
-  const { line, inFence } = index.at(source, start)
-  return { text: source.slice(start, end), revision, title, total, start, end, line, ...(inFence ? { inFence } : {}),
+  const { line, fence } = index.at(source, start)
+  return { text: source.slice(start, end), revision, title, total, start, end, line, ...(fence ? { inFence: true, fence } : {}),
     ...(start > 0 && source[start - 1] !== '\n' ? { partialFirst: true } : {}),
     ...(end < total && source[end - 1] !== '\n' && source[end] !== '\n' ? { partialLast: true } : {}),
     ...(anchor.focus ? { focus: anchor.focus } : {}) }

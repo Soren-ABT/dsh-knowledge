@@ -1,3 +1,5 @@
+import { nextFence, type MarkdownFence } from '../../knowledge/markdown-fence.js'
+
 /** Markdown rendering for the source viewer. Pure, no DOM or React imports. */
 export interface MarkdownBlock { html: string; start: number; end: number }
 
@@ -64,7 +66,8 @@ function cells(row: string): string[] {
 }
 
 export function renderMarkdown(text: string, inFence = false,
-  edges: { partialFirst?: boolean; partialLast?: boolean } = {}): MarkdownBlock[] {
+  edges: { partialFirst?: boolean; partialLast?: boolean; fence?: MarkdownFence } = {}): MarkdownBlock[] {
+  let fence = edges.fence ?? (inFence ? { marker: '`' as const, width: 3 } : undefined)
   const lines = text.split(/\r?\n/)
   // A split physical line is literal source. Formatting an arbitrary suffix
   // could consume it as a fence delimiter and hide the cited passage.
@@ -76,7 +79,7 @@ export function renderMarkdown(text: string, inFence = false,
     const end = lines.length - (edges.partialLast ? 1 : 0)
     const result = offset ? [fragment(lines[0]!, 1)] : []
     if (end > offset) {
-      for (const block of renderMarkdown(lines.slice(offset, end).join('\n'), inFence)) {
+      for (const block of renderMarkdown(lines.slice(offset, end).join('\n'), inFence, { fence })) {
         result.push({ ...block, start: block.start + offset, end: block.end + offset })
       }
     }
@@ -87,17 +90,18 @@ export function renderMarkdown(text: string, inFence = false,
   const push = (html: string, start: number, end: number): void => { blocks.push({ html, start, end }) }
   let index = 0
   const isBlockStart = (line: string): boolean =>
-    /^#{1,6}\s/.test(line) || /^```/.test(line) || /^>\s?/.test(line) || /^(?:[-*+]|\d+\.)\s/.test(line) || /^---+$/.test(line.trim()) || line.includes('|')
+    /^#{1,6}\s/.test(line) || nextFence(line, 0) !== undefined || /^>\s?/.test(line) || /^(?:[-*+]|\d+\.)\s/.test(line) || /^---+$/.test(line.trim()) || line.includes('|')
   while (index < lines.length) {
     const line = lines[index]!
-    if (!inFence && line.trim() === '') { index += 1; continue }
+    if (!fence && line.trim() === '') { index += 1; continue }
     const start = index + 1
-    if (inFence || /^```/.test(line)) {
+    const opening = fence ?? nextFence(line, 0)
+    if (opening) {
       const body: string[] = []
-      if (!inFence) index += 1
-      inFence = false
-      while (index < lines.length && !/^```/.test(lines[index]!)) { body.push(lines[index]!); index += 1 }
-      index += 1
+      if (!fence) index += 1
+      fence = undefined
+      while (index < lines.length && nextFence(lines[index]!, 0, opening)) { body.push(lines[index]!); index += 1 }
+      if (index < lines.length) index += 1
       push(`<pre style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.6"><code>${escapeHtml(body.join('\n'))}</code></pre>`, start, Math.min(index, lines.length))
       continue
     }
@@ -120,7 +124,7 @@ export function renderMarkdown(text: string, inFence = false,
     if (header && divider?.length === header.length && divider.every(cell => /^:?-{3,}:?$/.test(cell))) {
       index += 2
       const rows: string[][] = []
-      while (index < lines.length && lines[index]!.includes('|') && lines[index]!.trim() !== '') { rows.push(cells(lines[index]!)); index += 1 }
+      while (index < lines.length && !nextFence(lines[index]!, 0) && lines[index]!.includes('|') && lines[index]!.trim() !== '') { rows.push(cells(lines[index]!)); index += 1 }
       push(`<div style="overflow:auto;margin:12px 0"><table style="border-collapse:collapse;width:100%;font-size:13px"><thead><tr>${header.map(cell => `<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #8883">${inlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td style="padding:6px 10px;border-bottom:1px solid #8882;vertical-align:top">${inlineMarkdown(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`, start, index)
       continue
     }

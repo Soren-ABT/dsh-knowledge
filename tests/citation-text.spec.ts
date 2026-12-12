@@ -3,6 +3,27 @@ import { renderMarkdown } from '../src/ui/client/source-markdown.js'
 import { CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
+  it.each(['````', '~~~~'])('keeps shorter fences and language tags literal inside %s in both directions', delimiter => {
+    const body = '```ts\n# sample [literal](https://example.org)\n```\n' + delimiter + 'ts\n'
+    const source = '  ' + delimiter + 'md\n' + body.repeat(4200) + delimiter + delimiter[0] + '  \n# after'
+    const index = new CitationLineIndex()
+    for (const backwards of [false, true]) {
+      let cursor = backwards ? source.length : 0
+      const output: string[] = []
+      while (backwards ? cursor > 0 : cursor < source.length) {
+        const part = citationTextWindow(source, 'r', 't', backwards ? { before: cursor } : { after: cursor }, index)
+        const html = renderMarkdown(part.text, part.inFence, part).map(block => block.html).join('')
+        if (part.start > 0) expect(part.fence).toEqual({ marker: delimiter[0], width: 4 })
+        output.push(html)
+        cursor = backwards ? part.start : part.end
+      }
+      const html = output.join('')
+      expect(html.match(/(?<!`)```ts/g)).toHaveLength(4200)
+      expect(html.match(/<h1/g)).toHaveLength(1)
+      expect(html).not.toContain('<a ')
+    }
+  })
+
   it.each([true, false])('preserves fence-like fragments across a split line (code %s)', code => {
     const prefix = code ? '```\n' : ''
     const source = prefix + 'x'.repeat(65536 - prefix.length) + '``` literal <text>\n' + (code ? '```\n' : '') + '# After'
