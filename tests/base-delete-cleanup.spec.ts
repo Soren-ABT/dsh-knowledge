@@ -245,6 +245,36 @@ describe('startup recovery never resumes documents of a removed base', () => {
     } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('never uses another base to authorize sweeping the last passages and journals after a partial restore', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-cross-inventory-'))
+    const domain = fakeDomain()
+    let store = await domainStore(dir, domain)
+    try {
+      await store.putBase(base('lost'))
+      await store.putBase(base('healthy'))
+      await store.putDocument(doc('keeper', 'healthy', { rawText: 'keeper' }))
+      const first = doc('a', 'lost', { chunkCount: 1 })
+      const second = doc('b', 'lost')
+      await store.putDocument(first)
+      await store.putDocument(second)
+      const db = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
+      vi.spyOn(db, 'acknowledgeDocumentGeneration').mockImplementationOnce(() => { throw new Error('offline') })
+      await expect(store.commitDocumentGeneration(first, [chunk('ca', 'a', 'lost')])).rejects.toMatchObject({ published: true })
+      await store.stageDocumentGeneration(second, [chunk('cb', 'b', 'lost')])
+      db.deleteDocumentRow('a')
+      db.deleteDocumentRow('b')
+      await store.close()
+      store = await domainStore(dir, domain)
+      expect(store.startupGuard).toContain('Document metadata is empty')
+      expect(await store.recoverDocumentGenerations()).toBe(0)
+      expect(await store.reconcileOrphanChunks()).toBe(0)
+      const restored = (store as unknown as { chunkDb: ChunkDatabase }).chunkDb
+      expect(restored.pendingDocumentGeneration('a')).toBeDefined()
+      expect(restored.getStagedDocumentGeneration('b')).toBeDefined()
+      expect(store.listChunksByDoc('a')).toHaveLength(1)
+    } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('preserves a committed generation pending acknowledgement when a restored domain omits a base', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-kb-orphan-generation-'))
     const domain = fakeDomain()

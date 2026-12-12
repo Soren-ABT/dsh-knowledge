@@ -483,6 +483,7 @@ export async function openStore(
       await migrateLegacyChunkFile(options?.legacyJsonPath ?? legacyChunkFilePath(), chunkDb, message => console.warn(message),
         new Set(store.listBases().map(base => base.id)))
       await store.initialize()
+      store.startupGuard = store.inventoryProblem()
     }
     if (store.startupGuard) console.warn('dsh-knowledge: ' + store.startupGuard)
     else try {
@@ -563,10 +564,16 @@ class DomainStore implements Store {
     if (saved && saved !== this.chunkDb.storageIdentity()) return 'The domain metadata belongs to a different SQLite database. Restore its matching database and material tree.'
     const bases = new Set(this.listBases().map(base => base.id))
     const removals = new Set(saved ? this.chunkDb.baseRemovals() : [])
-    if (this.chunkDb.storedBaseIds().some(id => !bases.has(id) && !removals.has(id))
+    const stored = this.chunkDb.storedBaseIds()
+    if (stored.some(id => !bases.has(id) && !removals.has(id))
         || (!this.chunkDb.documentsMigrated() && [...this.legacyDocuments.entries()].some(([, doc]) => !bases.has(doc.baseId)))) {
       return (bases.size ? 'Base metadata does not cover the indexed sources.' : 'Base metadata is empty while indexed content exists.')
         + ' Restore the matching domain metadata and reopen the profile.'
+    }
+    // Never let a healthy base authorize deleting another base's last
+    // passages or recovery journal. Legacy document rows migrate first.
+    if ((this.chunkDb.documentsMigrated() || !this.legacyDocuments.size) && stored.some(id => bases.has(id) && this.chunkDb.countDocumentRows(id) === 0)) {
+      return 'Document metadata is empty for a base with saved passages or recovery records. Restore the matching database and catalog.'
     }
     return undefined
   }
