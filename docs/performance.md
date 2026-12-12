@@ -26,7 +26,7 @@ File counts above eight were experimental builds only.
 
 | CUDA batch | Concurrent files | Last layer | Documents/min |
 |---:|---:|---|---|
-| 16 | 8 | Ordinary | 278.88, 273.84 |
+| 16 | 8 | Ordinary | 278.87, 273.84 |
 | 16 | 16 | Ordinary | 280.62 |
 | 16 | 24 | Ordinary | 281.67, 294.35 |
 | 16 | 32 | Ordinary | 267.24 |
@@ -327,7 +327,7 @@ above were separate runs.
 
 A raster-only PDF fixture has a known sentence at a known position on each
 page. OvisOCR3 recognized all 24 reference sentences after normalizing case,
-spacing and punctuation. The last warm end-to-end run took 9.16 s, or 157.1
+spacing and punctuation. The first warm benchmark took 9.16 s, or 157.1
 pages/min. A three-page first load took 204.35 s with compilation and 44.69 s
 with the compiled cache present. Installing the model is outside these times.
 Page complexity, languages and available VRAM affect other documents.
@@ -339,6 +339,19 @@ for 25 documents and 1,408 vectors. The median was 20.16 s. Two immediate
 reimports reused vectors and were excluded. During one 6.12 s interval in
 the last run, the counters advanced by 1,097 CUDA, 16 iGPU, 34 NPU and 20
 CPU texts with OCR active. Peak NVIDIA allocation was 21,129 MiB that run.
+
+A separate repeat recognized all 24 pages in 10.173 s (141.55 pages/min)
+and completed the mixed workload in 14.59 s at a peak of 21,141 MiB.
+During the mixed run, the 6.09 s and 12.12 s polls both showed active OCR.
+Between them, GPU.1 completed 192 texts, the Intel GPU 19, the NPU 11
+and CPU workers 10. These counters establish progress during shared work.
+They do not measure instantaneous utilization.
+
+A clean installation of the managed OCR runtime took 1,584.65 s. With
+network access disabled, cold recognition of one test page took 185.76 s
+and returned the expected sentence. Removal of the isolated installation
+succeeded. The Python runtime logged a compilation statistics callback
+error and a semaphore cleanup warning after the inference server stopped.
 
 ### Cold OCR after pause
 
@@ -358,7 +371,7 @@ accelerators. Once loaded, OCR can share GPU.1 with CUDA as described in
 [the scheduler guide](SCHEDULER.md). This trial is separate from the
 Wikipedia-only measurements, which never call the OCR scheduler.
 
-In the last run, the GPU went from 21,129 MiB to 112 MiB and 0% activity.
+In the 105.05 s run, the GPU went from 21,129 MiB to 112 MiB and 0% activity.
 Pause returned in 0.39 s. The subsequent idle check found no inference
 children, zero host CPU ticks over three seconds and an unchanged cursor.
 New processing returned HTTP 409 and lexical search remained usable.

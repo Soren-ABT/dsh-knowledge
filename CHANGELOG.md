@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Stop recovery when one base has lost its document inventory. Reconcile quota balances for drive revisions, retained uploads and folders.
+- Apply parser limits to queued work, preserve CPU priority during reranks and announce reindex results after saving the final checkpoint.
+- Restore setup progress after sign-in. Clear resolved embedding failures on rename. Open unique quote-only citations in long documents.
+- Reject occupied ports in packed-install tests. Check declared folder counts and explain which files qualify for automatic repair.
+
 - Keep cancelled uploads stopped across restarts. Recover the latest staged URL snapshot and rebuild lost or outdated processing artifacts from verified saved files.
 - Retain tracked files restored during a rescan. Retry interrupted folders and notify uploaders when extraction exceeds quota. Restore missing Graph originals and account for exempt storage in future quota checks.
 - Keep the reading position when resizing late PDF pages. Keep title search and embeddings in sync with document renames while preserving citation IDs.
