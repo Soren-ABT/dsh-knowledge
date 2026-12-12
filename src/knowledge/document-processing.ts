@@ -81,7 +81,7 @@ export interface ProcessFileInput {
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
-  /** Graph can replay a delta without consuming a startup recovery attempt. */
+  /** A sync retry can reuse the result without consuming a startup recovery attempt. */
   readonly reuseCompleted?: boolean
   readonly sourceIdentity?: string
   readonly replacementTarget?: string

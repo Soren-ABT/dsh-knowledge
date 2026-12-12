@@ -660,9 +660,10 @@ settings. The plugin reuses the saved result without another provider
 request. The old document remains searchable until publication. Deleting
 the old document also removes its saved replacement attempts.
 
-For a SharePoint or OneDrive PDF, sync retries reuse the completed MinerU
-result for the same drive item, file bytes and processor settings. This
-works on first import and on updates. Graph keeps the item hidden until
+For a tracked folder, SharePoint or OneDrive PDF, sync retries reuse the completed MinerU
+result for the same source, file bytes and processor settings after an
+update fails to publish. An explicit file reparse requests fresh extraction.
+Graph also supports this recovery on first import and keeps the item hidden until
 it publishes both the index and the current access list.
 
 After MinerU returns a result, transient storage errors retry only the

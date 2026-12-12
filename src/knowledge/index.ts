@@ -6541,7 +6541,9 @@ export class KnowledgeService extends Service {
               documentId: document.id,
               fileName,
               bytes: buffer,
-              signal, grant, retrySubmission, sourcePath: document.sourcePath,
+              // Folder sync supplies a captured snapshot. An explicit file
+              // reparse reads its own bytes and requests fresh extraction.
+              signal, grant, retrySubmission, reuseCompleted: !!snapshot, sourcePath: document.sourcePath,
             })
             processed = extracted
             text = extracted.text

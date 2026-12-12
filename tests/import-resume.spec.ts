@@ -2001,6 +2001,31 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).not.toContain(jobId + '.json')
   })
 
+  it('reuses completed PDF extraction on a manual folder retry but honors explicit file reparse', async () => {
+    const source = join(home, 'manual-pdf')
+    await writeSourceFile(source, 'policy.pdf', '%PDF-1.7 original')
+    const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockResolvedValueOnce('First version').mockResolvedValue('Revised version')
+    try {
+      const { service } = await mountService({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
+      await waitForBootResumePass()
+      const { id } = await service.createBase({ name: 'folder retry' })
+      const { sourceId } = await service.importDirectoryTree(id, source)
+      const file = service.listDocuments(id).find(row => row.sourceType === 'file')!
+      await writeSourceFile(source, 'policy.pdf', '%PDF-1.7 changed')
+      const internal = service as unknown as { buildChunks(...args: unknown[]): Promise<unknown> }
+      vi.spyOn(internal, 'buildChunks').mockResolvedValueOnce({ chunks: [], embeddingError: 'offline' })
+      await service.reindexDocument(sourceId)
+      expect(service.getDocument(file.id).rawText).toBe('First version')
+      expect(submit).toHaveBeenCalledTimes(2)
+      await service.reindexDocument(sourceId)
+      expect(service.getDocument(file.id).rawText).toBe('Revised version')
+      expect(submit).toHaveBeenCalledTimes(2)
+      await service.reindexDocument(file.id, { mode: 'reparse' })
+      expect(submit).toHaveBeenCalledTimes(3)
+    } finally { submit.mockRestore() }
+  })
+
   it('retries publication of an extracted replacement without another cloud job', async () => {
     const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
       .mockResolvedValueOnce('First publication').mockResolvedValueOnce('Updated publication')
