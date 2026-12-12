@@ -2144,8 +2144,12 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(JSON.stringify(summaries.body.value)).not.toContain('deleted-base-job')
 
     // A job id from the other map is not addressable through this route.
-    expect((await call(root, 'GET', '/reindex/fake-directory-job', { cookie: bob })).status).toBe(404)
-    expect((await call(root, 'GET', '/import-directory/fake-reindex-job', { cookie: bob })).status).toBe(404)
+    for (const path of ['/reindex/fake-directory-job', '/import-directory/fake-reindex-job', '/reindex/missing', '/import-directory/missing']) {
+      expect(await call(root, 'GET', path, { cookie: bob })).toMatchObject({ status: 404, body: { error: { code: 'not_found' } } })
+    }
+    expect(await call(root, 'GET', '/reindex/missing/extra', { cookie: bob })).toMatchObject({
+      status: 404, body: { error: { code: 'not-found' } },
+    })
 
     // Settings sees the full record (including attribution when present).
     const adminReindex = await call(root, 'GET', '/reindex/fake-reindex-job', { cookie: bob })

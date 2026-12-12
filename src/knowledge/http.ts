@@ -1036,41 +1036,26 @@ async function dispatchRoute(
       item.status === 'failed' && !user.permissions.includes('settings') ? { ...item, error: { code: item.error.code, message: '' } } : item)
   }
 
-  // /import-directory/:jobId (status) and /import-directory/:jobId/cancel
-  if (segments[0] === 'import-directory' && segments.length >= 2) {
+  // Both job types use the same visibility and redaction rules. A missing
+  // record is distinct from an unknown route. Cancellation stays idempotent.
+  if ((segments[0] === 'import-directory' || segments[0] === 'reindex') && segments.length >= 2) {
     const jobId = segments[1]
-    if (method === 'GET') {
-      const job = service.directoryImportStatus(jobId)
-      // A job records the file names and failures of its base.
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('import job not found')
-      if (job === undefined || user.permissions.includes('settings')) return job
+    const directory = segments[0] === 'import-directory'
+    const missing = directory ? 'import job not found' : 'reindex job not found'
+    if (method === 'GET' && segments.length === 2) {
+      const job = directory ? service.directoryImportStatus(jobId) : service.reindexJobStatus(jobId)
+      if (!job || !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError(missing)
+      if (user.permissions.includes('settings')) return job
       return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
         ...(job.suspended && { suspended: true }), cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
-    if (segments[2] === 'cancel' && method === 'POST') {
-      const job = await service.jobForCancellation(jobId, 'directory')
-      // Same visibility rule as the status route: a job belongs to its base.
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('import job not found')
-      if (job) await service.cancelDirectoryImport(jobId, job.baseId)
-      return { cancelled: true }
-    }
-    return undefined
-  }
-
-  // /reindex/:jobId (status) and /reindex/:jobId/cancel
-  if (segments[0] === 'reindex' && segments.length >= 2) {
-    const jobId = segments[1]
-    if (method === 'GET') {
-      const job = service.reindexJobStatus(jobId)
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('reindex job not found')
-      if (job === undefined || user.permissions.includes('settings')) return job
-      return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
-        ...(job.suspended && { suspended: true }), cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
-    }
-    if (segments[2] === 'cancel' && method === 'POST') {
-      const job = await service.jobForCancellation(jobId, 'reindex')
-      if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('reindex job not found')
-      if (job) await service.cancelReindexJob(jobId, job.baseId)
+    if (segments.length === 3 && segments[2] === 'cancel' && method === 'POST') {
+      const job = await service.jobForCancellation(jobId, directory ? 'directory' : 'reindex')
+      if (job) {
+        if (!(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError(missing)
+        if (directory) await service.cancelDirectoryImport(jobId, job.baseId)
+        else await service.cancelReindexJob(jobId, job.baseId)
+      }
       return { cancelled: true }
     }
     return undefined

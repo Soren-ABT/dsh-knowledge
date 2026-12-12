@@ -2077,7 +2077,7 @@ Common responses include the following. Check the error code before retrying.
 | 400 | `invalid_request` (bad body, query, mode, interval, oversized body), `invalid_root` (OCR root), `auth_disabled` (login or password in the wrong mode). |
 | 401 | `unauthorized` (no session), `invalid_credentials`. |
 | 403 | `forbidden` (permission or first-run location), `no_permissions` (no Knowledge group), `account_disabled`, `local_management_only`, `invalid_host`, `management_header_required`, `cross_origin_request`. |
-| 404 | `not_found` (unknown base, document, job, evidence asset, route), `source unavailable`. |
+| 404 | `not_found` (missing base, document, job or evidence asset), `not-found` (unknown route), `source unavailable`. |
 | 409 | `processing_paused` (wait for resume), `conflict` (conflicting updates or source changes), `ambiguous_source`, `source_path_conflict`, `recursive_confirmation_required`, `install_running`, `already_installed`, `unsupported_platform`, `password_required`. |
 | 413 | `storage_quota_exceeded` (check the payer’s storage limit), `original_too_large` (the original exceeds the download buffer). |
 | 415 | `invalid_content_type` on managed MinerU non-GET requests. |
