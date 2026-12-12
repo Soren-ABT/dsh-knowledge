@@ -760,7 +760,7 @@ Search metering stores the user id, a token estimate (query length divided by 4)
 
 ### 4.7 Notifications
 
-Notifications are stored in the knowledge SQLite database. Background directory imports and reindex jobs send a completion notice to the account that started the job, including after a restart. It counts imported or reindexed items, skips and failures. Automatic jobs without an initiator use the base owner when available. The panel lists the current user's notices in the Usage section for administrators and marks one read when clicked.
+Notifications are stored in the knowledge SQLite database. Background directory imports and reindex jobs send a completion notice to the account that started the job, including after a restart. It counts imported or reindexed items, skips and failures. Automatic jobs without an initiator use the base owner when available. Open the notification inbox in the library header to see your notices. Select one to mark it as read.
 
 Endpoints:
 
