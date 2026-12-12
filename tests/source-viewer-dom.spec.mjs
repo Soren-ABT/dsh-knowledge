@@ -379,6 +379,21 @@ describe('continuous source viewer', () => {
     } finally { finish(); close() }
   })
 
+  it('shows a source range next to the pointer on a long rendered code block', async () => {
+    const text = ['```', ...Array(500).fill('example'), '```'].join('\n')
+    const { window, doc, close } = browser(() => ({ start: 0, end: text.length, total: text.length, text,
+      revision: 'r', title: 'Report.md', line: 1 }))
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelector('pre')).toBeTruthy())
+      const block = doc.querySelector('pre').closest('.kb-md-block')
+      block.getBoundingClientRect = () => ({ top: -9000 })
+      block.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true, clientY: 170 }))
+      await vi.waitFor(() => expect(block.querySelector('.kb-line-badge')?.textContent).toBe('Lines 1–502'))
+      expect(parseInt(block.querySelector('.kb-line-badge').style.top)).toBeGreaterThan(9100)
+    } finally { close() }
+  })
+
   it.each(['xlsx', 'txt'])('locates a late hovered %s row inside an exact highlight', async ext => {
     const text = Array.from({ length: 500 }, (_, i) => 'row ' + i + '\tvalue').join('\n')
     const start = text.indexOf('row 399')

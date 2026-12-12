@@ -128,14 +128,24 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
         // A single unbroken paragraph can fill the entire window. Center the
         // real passage inside it instead of scrolling to the block's middle.
         const precise = cited && (left < focus.start || right > focus.end)
+        // Rendered Markdown can collapse or reorder source characters.
+        // Report the block range rather than guessing a single source row.
+        const range = html !== undefined && !precise && end > start
+        const follow = (event: React.MouseEvent<HTMLDivElement>): void => {
+          if (html === undefined || precise) return hoverText(event, line, left)
+          const top = Math.max(0, event.clientY - event.currentTarget.getBoundingClientRect().top - 9)
+          setHover(old => old?.block === line && Math.abs(old.top - top) < 10 ? old : { block: line, line, top })
+        }
         return (
           <div key={start} className={`kb-md-block${cited && !precise ? ' kb-cited' : ''}`}
             data-line-start={line} data-line-end={part.line + end - 1}
-            onMouseEnter={() => setHover({ block: line, line, top: 3 })}
-            onMouseMove={html === undefined || precise ? event => hoverText(event, line, left) : undefined}
+            onMouseEnter={follow}
+            onMouseMove={follow}
             onMouseLeave={() => setHover(undefined)}
             style={{ position: 'relative', padding: '2px 8px', borderRadius: 6 }}>
-            {hover?.block === line && <span className="kb-line-badge" style={{ top: hover.top }}>L{hover.line}</span>}
+            {hover?.block === line && <span className="kb-line-badge" style={{
+              top: hover.top, ...(range ? { right: 'auto', left: -58, zIndex: 1 } : {}),
+            }}>{range ? `Lines ${line}–${part.line + end - 1}` : `L${hover.line}`}</span>}
             {precise ? <div style={{ whiteSpace: 'pre-wrap' }}>
               {part.text.slice(left - part.start, Math.max(left, focus.start) - part.start)}
               <mark className="kb-cited">{part.text.slice(Math.max(left, focus.start) - part.start, Math.min(right, focus.end) - part.start)}</mark>
