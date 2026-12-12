@@ -117,6 +117,16 @@ describe('citation OCR boxes', () => {
     expect(matchOcrCitation(page, a + b, { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
   })
 
+  it.each([
+    ['Value 10²', 'Value 102'], ['Value 10₂', 'Value 102'], ['Value 10²', 'Value 10₂'],
+    ['Scale 12 × 3', 'Scale 12 ÷ 3'], ['Scale 12 * 3', 'Scale 12 3'], ['Scale 12 ^ 3', 'Scale 12 3'],
+  ])('preserves the mathematical meaning of %s in exact matching', (text, wrong) => {
+    const words = text.split(' ').map((token, i) => word(token, i * 50, 20, 40, 18))
+    const page = parseOcrTsv(['header', ...words].join('\n'), 400, 100)
+    expect(matchOcrCitation(page, wrong, { explicit: true })).toEqual([])
+    expect(matchOcrCitation(page, text, { explicit: true })).toHaveLength(1)
+  })
+
   it.each(['5 1/2%', '5 ½%', '5½%', '5 1 / 2%'])('keeps the entire mixed amount %s in a quote', amount => {
     const words = ('Fee ' + amount).split(' ').map((value, i) => word(value, i * 50, 20, 40, 18))
     const page = parseOcrTsv(['header', ...words].join('\n'), 400, 100)

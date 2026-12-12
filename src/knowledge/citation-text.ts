@@ -25,7 +25,10 @@ const folded = (value: string): string => value.replace(/\s+/g, ' ')
 // Preserve the whole-number boundary when NFKC expands 5½ to 51⁄2.
 // Only use this in matching copies, never for original source offsets.
 export function normalizeCitationGlyphs(text: string): string {
-  return text.replace(/(\p{N})(?=[¼½¾⅐-⅞↉])/gu, '$1 ').normalize('NFKC')
+  // Superscripts and subscripts carry mathematical meaning. Compatibility
+  // folding would turn 10² into 102 or the subscript in H₂O into a digit.
+  const separated = text.replace(/(\p{N})(?=[¼½¾⅐-⅞↉])/gu, '$1 ')
+  return separated.replace(/[^¹²³⁰-₟]+/gu, run => run.normalize('NFKC'))
 }
 
 // A literal substring can reverse the meaning of a number. Check both
