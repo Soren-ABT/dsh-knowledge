@@ -61,7 +61,11 @@ function parseTarget(href: string): CitationTarget | undefined {
 }
 
 async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { credentials: 'same-origin', signal })
+  const timeout = AbortSignal.timeout(90_000)
+  const response = await fetch(path, {
+    credentials: 'same-origin',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
   checkSession(response)
   const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string } }
   if (!response.ok || body.ok !== true) throw new Error(body.error?.message ?? `HTTP ${response.status}`)
@@ -513,13 +517,24 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     setDisplayPageState(next)
   }, [view, moveStrip])
 
+  const toCitation = useCallback((): void => {
+    const container = scroller.current
+    if (container === null || view === undefined) return
+    anchoredToCitation.current = true
+    moveStrip(container, citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0))
+    onScroll()
+  }, [view, onScroll, moveStrip])
+
   useLayoutEffect(() => {
     const container = scroller.current
     if (container === null || view === undefined) return
     const measure = (): void => {
       const measured = Math.max(0, container.clientWidth - 24)
       setPageWidth(measured)
-      if (measured === pageWidth && pageWidth > 0) onScroll()
+      if (measured === pageWidth && pageWidth > 0) {
+        if (anchoredToCitation.current && container.clientHeight !== position.current.height) toCitation()
+        else onScroll()
+      }
     }
     measure()
     if (typeof ResizeObserver === 'undefined') {
@@ -529,15 +544,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const observer = new ResizeObserver(measure)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [view, pageWidth, onScroll, showText])
-
-  const toCitation = useCallback((): void => {
-    const container = scroller.current
-    if (container === null || view === undefined) return
-    anchoredToCitation.current = true
-    moveStrip(container, citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0))
-    onScroll()
-  }, [view, onScroll, moveStrip])
+  }, [view, pageWidth, onScroll, showText, toCitation])
 
   useLayoutEffect(() => {
     const container = scroller.current
@@ -607,6 +614,10 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         // Programmatic jumps record the actual scrollTop synchronously.
         // Only a subsequent move by the reader releases the citation anchor.
         const panel = event.currentTarget
+        if (anchoredToCitation.current && panel.clientHeight !== position.current.height) {
+          toCitation()
+          return
+        }
         if (panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop + origin.current - position.current.top) > 0.5) {
           anchoredToCitation.current = false
         }

@@ -193,6 +193,39 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each([true, false])('offers reload when the citation JSON stalls, original %s', async original => {
+    const { window, doc, close } = browser(() => {})
+    const timeout = new window.AbortController()
+    window.AbortSignal.timeout = () => timeout.signal
+    window.fetch = vi.fn((_, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('deadline reached')))
+    }))
+    try {
+      window.show(original)
+      await vi.waitFor(() => expect(window.fetch).toHaveBeenCalled())
+      timeout.abort()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('deadline reached'))
+      expect(doc.body.textContent).toContain('Reload citation')
+    } finally { close() }
+  })
+
+  it('keeps an anchored short PDF page in view on a height-only resize', async () => {
+    const { window, doc, close } = browser(() => ({
+      kind: 'pdf', page: 10, pageCount: 30, width: 500, height: 100, revision: 'r1',
+      imageUrl: 'page-image', boxes: [{ x: .1, y: .49, w: .4, h: .02 }],
+    }))
+    try {
+      window.show()
+      await vi.waitFor(() => expect(doc.querySelector('[data-kb-page="10"] img')).toBeTruthy())
+      const scroller = doc.querySelector('.kb-original-scroll')
+      const previous = scroller.scrollTop
+      Object.defineProperty(scroller, 'clientHeight', { value: 200 })
+      window.dispatchEvent(new window.Event('resize'))
+      await vi.waitFor(() => expect(scroller.scrollTop).toBeCloseTo(previous + 250))
+      expect(doc.querySelector('.kb-original-bar').textContent).toContain('Page 11 of 30')
+    } finally { close() }
+  })
+
   it('admits four page images at a time and frees the slot on load', async () => {
     const { window, doc, close } = browser(() => ({
       kind: 'pdf', page: 12, pageCount: 40, width: 1000, height: 110, revision: 'r1',
