@@ -273,6 +273,26 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
       vector: { succeeded: false, errorCode: 'embedding_unavailable' } })
   })
 
+  it.each([0, Number.MAX_VALUE])('discards a local query with invalid norm (%s) before caching or scoring', async value => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'invalid query', config: { embeddingProvider: 'local', embeddingModel: 'test/embedding' } })
+    for (const text of ['mountain ridge', 'ocean waves']) {
+      await service.addTextDocument({ baseId: base.id, title: text, content: text })
+    }
+    const request = { query: 'mountain', baseId: base.id, threshold: 0 }
+    embedTextsMock.mockClear()
+    for (let attempt = 0; attempt < 2; attempt++) embedTextsMock.mockResolvedValueOnce([[value, value, value, value]])
+    const vector = await service.search({ ...request, mode: 'vector' })
+    expect(vector.hits).toEqual([])
+    expect(vector.retrieval?.vector).toMatchObject({ succeeded: false, errorCode: 'embedding_unavailable' })
+    const hybrid = await service.search({ ...request, mode: 'hybrid' })
+    expect(hybrid.hits.map(hit => service.getDocument(hit.docId).title)).toEqual(['mountain ridge'])
+    expect(hybrid.retrieval?.vector.succeeded).toBe(false)
+    const retry = await service.search({ ...request, mode: 'vector' })
+    expect(retry.retrieval?.vector.succeeded).toBe(true)
+    expect(embedTextsMock).toHaveBeenCalledTimes(3)
+  })
+
   it('checks encoder width even for a new document with no overlapping chunks', async () => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'dimensions', config: {

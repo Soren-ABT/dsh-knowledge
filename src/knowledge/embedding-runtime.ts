@@ -19,6 +19,15 @@ export function effectiveEmbeddingModel(config: Pick<KnowledgeConfig, 'embedding
   return config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? DEFAULT_LOCAL_MODEL : '')
 }
 
+export function hasValidEmbeddingNorm(vector: readonly number[]): boolean {
+  let squared = 0
+  for (const value of vector) {
+    if (!Number.isFinite(value)) return false
+    squared += value * value
+  }
+  return squared > 0 && Number.isFinite(squared)
+}
+
 export function runtimeSettings(config: KnowledgeConfig): string {
   return JSON.stringify([
     config.embeddingProvider, effectiveEmbeddingModel(config), config.localEmbeddingDevice,

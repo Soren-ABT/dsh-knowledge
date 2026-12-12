@@ -1,4 +1,4 @@
-import { embeddingKey, EmbeddingChangedError, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { embeddingKey, EmbeddingChangedError, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { documentHeaders, documentHeadersByIds } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
@@ -496,6 +496,7 @@ export class KnowledgeSearch {
       throwIfAborted(signal)
       if (identity !== embeddingKey(config, this.runtimeFor?.(config))) throw new EmbeddingChangedError()
       const width = identity && this.getStore().embeddingWidthFor(identity)
+      if (!hasValidEmbeddingNorm(vector)) throw new Error('Query embedding has an invalid norm')
       if (width && vector.length !== width) throw new Error('Query dimensions differ from the indexed encoder')
       this.queryVectors.delete(cacheKey)
       if (this.queryVectors.size >= QUERY_VECTOR_CACHE_MAX) this.queryVectors.delete(this.queryVectors.keys().next().value!)

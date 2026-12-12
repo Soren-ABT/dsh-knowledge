@@ -10,7 +10,7 @@ import { withSourceRequestGuard } from './net.js'
  */
 
 import { resolveModelCacheDir } from './model-cache.js'
-import { EmbeddingChangedError, cpuModelLocation, effectiveEmbeddingModel, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { EmbeddingChangedError, cpuModelLocation, effectiveEmbeddingModel, embeddingKey, encoderEndpoint, fingerprintRuntime, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { accessPolicy, currentGrantedRows, documentRevision, sameAcl, samePublication, sha256, sha256Bytes } from './publication.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -10327,7 +10327,7 @@ export class KnowledgeService extends Service {
             throw new EmbeddingDimensionError(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
           }
           const width = vectors[0]?.length ?? 0
-          if (width === 0 || vectors.some(vector => !vector.some(value => value !== 0) || vector.some(value => !Number.isFinite(value)))) {
+          if (width === 0 || vectors.some(vector => !hasValidEmbeddingNorm(vector))) {
             throw new Error('embedding returned empty or invalid vectors')
           }
           // Another job can finish the first batch while this one awaits inference.
