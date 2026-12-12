@@ -2251,8 +2251,8 @@ visible to chat. An empty list selects none. The tool respects per-agent
 omissions. A changed selection, changed source or loss of access during a
 decision can stop the investigation.
 
-Each call has 3–12 model decisions (default 8), at most 12 distinct searches,
-up to four matches per query and a three-minute deadline. Two investigations
+Each call has 3–16 model decisions (default 16), at most 12 distinct searches,
+up to four matches per query and a five-minute deadline after confirmation. Two investigations
 can run at once per tool registration. The model can request up to two
 extra searches alongside a follow-up and can read up to two passages either
 side of a source per action. The last decision is reserved for synthesis.

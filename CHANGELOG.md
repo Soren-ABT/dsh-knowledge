@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Deep research now allows 16 model decisions and five minutes after confirmation. Repeated searches show the attempted query and the reason for retrying.
+
 - When LFM3 returns only thinking after a knowledge lookup, chat makes one answer-only attempt using the existing evidence. If that fails to produce a complete answer, the sources remain available.
 
 - Local chat asks once per research decision, even when LFM3 repeats a tool call. The expanded research row shows the confirmation status once.

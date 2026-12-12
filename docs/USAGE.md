@@ -1724,7 +1724,7 @@ A live lexical query in this environment returned `result.ok: true`, a top hit, 
 
 ### 9.4 Tool naming and access
 
-Ask in your own words. You can also follow up on an answer with “Can you do some deep research?” When the model calls the research tool, the chat shows “This will use one credit.” Choose **Confirm** to start or **Cancel** to continue with ordinary search without using a credit. Only completed investigations count. No answer within three minutes leaves the request unconfirmed.
+Ask in your own words. You can also follow up on an answer with “Can you do some deep research?” When the model calls the research tool, the chat shows “This will use one credit.” Choose **Confirm** to start or **Cancel** to continue with ordinary search without using a credit. Only completed investigations count. No answer within three minutes leaves the request unconfirmed. Once you confirm, research has up to five minutes and 16 model decisions to verify the answer.
 
 Local LFM3 shows one confirmation even if it repeats the research request. If it runs out of space for an answer after a lookup, it tries once more with the sources it already found. If the second attempt also comes back empty, you can still open those sources.
 

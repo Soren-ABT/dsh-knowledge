@@ -235,6 +235,7 @@ describe('model-facing knowledge tool contracts', () => {
     const beforeRuns = (await harness.knowledge.usageOverview()).research
     const tool = 'knowledge_research'
     const question = 'invoice'
+    expectToolError(await execute(ctx, tool, { question, maxSteps: 17 }), /maxSteps|integer/)
     expectToolError(await execute(ctx, tool, { question, maxSteps: 3.5 }), /maxSteps|integer/)
     expectToolError(await execute(ctx, tool, { question, baseIds: [], baseId: primaryBase.id }), /either/)
     expectToolError(await execute(ctx, tool, { question: ' ' }), /question/)
@@ -319,12 +320,29 @@ describe('model-facing knowledge tool contracts', () => {
     expect(JSON.stringify(report)).not.toContain('not supported')
   })
 
+  it('allows sixteen decisions, identifies repeated searches and keeps the last decision for review', async () => {
+    const remaining: number[] = []
+    const retries: string[] = []
+    const report = await runResearch(harness.knowledge, {
+      question: 'invoice', signal, baseIds: [harness.primaryBase.id],
+      progress: (_, step) => { if (step?.kind === 'retry') retries.push(step.request) },
+    }, async turn => {
+      remaining.push(turn.remaining)
+      if (turn.remaining === 1) return { name: 'finish_research', args: { gaps: ['Missing date'], findings: [] } }
+      return { name: 'search_library', args: { plan: ['Find invoice'], query: 'invoice' } }
+    })
+    expect(remaining).toEqual(Array.from({ length: 16 }, (_, i) => 16 - i))
+    expect(retries).toEqual(Array(14).fill('invoice'))
+    expect(report.gaps).toContain('Missing date')
+    expect(report.steps.filter(s => s.startsWith('Search'))).toHaveLength(1)
+  })
+
   it('times out without waiting for a stalled model and reports no fabricated evidence', async () => {
     const timeout = new AbortController()
     const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal)
     try {
       const task = runResearch(harness.knowledge, { question: 'test', signal }, () => new Promise(() => {}))
-      expect(spy).toHaveBeenCalledWith(180_000)
+      expect(spy).toHaveBeenCalledWith(300_000)
       timeout.abort()
       expect(await task).toMatchObject({ status: 'unavailable', findings: [], gaps: ['Research time limit reached.'] })
     } finally { spy.mockRestore() }

@@ -85,8 +85,10 @@ a planned date can change and a period in business days can exclude holidays.
 A partial result can mean a missing fact, a failed search or a time limit.
 Ask about the missing fact separately or add the document that would settle it.
 
-Research takes extra model calls. It allows eight steps by default, including
-the conclusion, and stops after three minutes. The research tool reads the
+Research takes extra model calls. It allows up to 16 model decisions, including
+the conclusion, and stops after five minutes of research. A repeated search
+appears as **Retry** with the query and an explanation. It does not spend
+another credit. The research tool reads the
 library. The chat assistant can use other available tools if your request
 allows that. Say “library only” when you want to exclude outside information.
 **Recall Test** shows matching passages and scores. Use chat for a written answer.

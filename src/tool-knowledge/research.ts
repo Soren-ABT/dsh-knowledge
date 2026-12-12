@@ -100,11 +100,11 @@ export async function runResearch(service: KnowledgeService, input: {
 }, decide?: Decide): Promise<ResearchReport> {
   const question = text(input.question, 2000)
   if (!question) throw new Error('Research requires a question of 1 to 2,000 characters.')
-  const limit = input.maxSteps ?? 8
-  if (!Number.isInteger(limit) || limit < 3 || limit > 12) throw new Error('maxSteps must be an integer from 3 to 12.')
+  const limit = input.maxSteps ?? 16
+  if (!Number.isInteger(limit) || limit < 3 || limit > 16) throw new Error('maxSteps must be an integer from 3 to 16.')
   const lifetime = AbortSignal.any([input.signal, service.serviceSignal])
   lifetime.throwIfAborted()
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(180_000)])
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(300_000)])
   const scope = () => service.resolveInvocationScope(input.baseIds).enabled.map(b => b.id)
     .filter(id => service.baseVisibleToService(id)).sort()
   const bases = scope()
@@ -147,6 +147,7 @@ export async function runResearch(service: KnowledgeService, input: {
   }
 
   let feedback: string | undefined
+  let rejectedQuery: string | undefined
   let retrievalGap = false
   let invalidDecisions = 0
   let retriedLimit = false
@@ -158,7 +159,8 @@ export async function runResearch(service: KnowledgeService, input: {
         source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index, text: excerpt,
       })),
     }
-    if (feedback) log('retry', 'Check the previous request', feedback)
+    if (feedback) log('retry', rejectedQuery ?? 'Check the previous request', feedback)
+    rejectedQuery = undefined
     input.progress?.(!plan.length ? 'Planning the search…'
       : turn.evidence.length ? `Checking ${turn.evidence.length} passages for missing facts…` : 'Looking for another source…')
     let action
@@ -220,7 +222,13 @@ export async function runResearch(service: KnowledgeService, input: {
         continue
       }
       const queries = [...new Set([query, ...extra])].filter(q => !seen.has(q)).slice(0, 12 - seen.size)
-      if (!queries.length) { feedback = 'Choose a new query, read a source or finish. At most 12 searches are allowed.'; continue }
+      if (!queries.length) {
+        rejectedQuery = query
+        feedback = seen.size >= 12
+          ? 'All 12 searches have been used. Read a source or finish with the evidence and any gaps.'
+          : 'This search already ran. Use a different query for a missing fact, read a passage or finish with the evidence.'
+        continue
+      }
       if (!plan.length) {
         const questions = strings(args.plan, 5)
         if (!questions?.length) continue

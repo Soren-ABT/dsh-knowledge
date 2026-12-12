@@ -216,7 +216,7 @@ export function registerResearchTool(ctx: Context): void {
       question: { type: 'string', required: true, description: 'Research question, up to 2,000 characters.' },
       baseId: { type: 'string', description: 'Restrict to one enabled base. Cannot be combined with baseIds.' },
       baseIds: { type: 'array', items: { type: 'string' }, description: 'Restrict to these enabled bases. An empty list matches nothing.' },
-      maxSteps: { type: 'number', description: 'Maximum model decisions including synthesis. Integer from 3 to 12, default 8.' },
+      maxSteps: { type: 'number', description: 'Maximum model decisions including synthesis. Integer from 3 to 16, default 16.' },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
