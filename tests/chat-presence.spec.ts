@@ -108,6 +108,28 @@ describe('chat page lifetime', () => {
     registry.dispose()
   })
 
+  it('does not interrupt zero-grace research during a normal long-poll renewal', async () => {
+    const { registry, begin, watch } = fixture()
+    const tab = watch()
+    registry.observe(submit, 'alice', signal)
+    begin(rpcId)
+    const run = registry.research(session, 0)!
+    const call = vi.fn(async (active: AbortSignal) => {
+      await new Promise<void>(resolve => setTimeout(resolve, 31_000))
+      active.throwIfAborted()
+      return 'ok'
+    })
+    const pending = run.decide(signal, call)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await tab.done
+    await vi.advanceTimersByTimeAsync(350)
+    watch(page, 2)
+    await vi.advanceTimersByTimeAsync(650)
+    expect(call).toHaveBeenCalledOnce()
+    await expect(pending).resolves.toBe('ok')
+    registry.dispose()
+  })
+
   it('honours Stop while Harness decisions are suspended', async () => {
     const { registry, begin, watch } = fixture()
     const tab = watch()

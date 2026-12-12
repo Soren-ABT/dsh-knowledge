@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Tracked originals survive interrupted imports, reparsing and rebuilds. The split chat bridge follows the indexer’s prompt settings and reports unavailable searches. The indexer can reclaim a stale local socket after a crash.
+
 - Separate Harness and indexing profiles can share one knowledge service. Administrators can switch planning between the indexing model and the active chat model. The research history shows which ran each step.
 - New tracked imports can keep originals at their source. The viewer verifies the indexed digest before showing an external original.
 - Split chat can resolve quotations within overlapping search results. Only the matching words become the highlight.

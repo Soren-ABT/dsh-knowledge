@@ -179,9 +179,13 @@ Use these service environment variables. The socket transport requires Unix. Win
 3. Import documents through **Knowledge** on the indexing profile. Ordinary Harness attachments follow the host's own upload path. Configure the host separately if those must be disallowed. Harness receives the question, metadata, selected passages, model output and step history. Its transcripts can contain sensitive material. Chat tools operate as the service identity. Browser sign-in does not delegate AD credentials to the model.
 4. Verify an allowed and a withheld document in both the browser and chat. Check the two citation links in the browser network panel and verify only the indexing service handled document requests. Stop the staging tunnel and verify explicit searches report unavailability. Restore it and start a new turn. Inspect the profile logs if the socket directory, origin or model route fails validation.
 
+The bridge fetches current usage guidance with each prompt assembly. Disabling knowledge or turning off usage guidance for every selected base removes that guidance. A disabled or empty selection cannot request confirmation for research. If the indexer exits abruptly, it can reclaim its own inactive socket on restart. A live listener or another kind of file at the same path blocks startup of the connection. Check the indexer log before testing chat.
+
 ### Keep originals at their source
 
 Enable `externalOriginals` in the indexing service config for new tracked file imports and supported SharePoint or OneDrive items. The indexer stages bytes for processing and recovery, then retains the reference, digest, extracted text, vectors and available geometry. Uploads and existing managed copies can still occupy local space. This option does not migrate the archive or remove backups.
+
+External downloads share the viewer’s byte budget. Its size follows `DSH_KNOWLEDGE_SOURCE_BUFFER_MIB` (512 MiB by default). Lowering that setting after import can prevent opening larger originals. Allow memory for concurrent indexing as well.
 
 Opening an external original requires the source to be online. The indexer checks the retrieved bytes against the indexed digest. A changed or unavailable file can leave the original viewer unavailable while authorized indexed text remains searchable. Check the source binding, run a fresh scan or sync, and cite the new revision. Schedule permission synchronization separately. A matching digest does not establish current directory membership.
 

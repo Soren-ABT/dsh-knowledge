@@ -185,6 +185,20 @@ describe('model-facing knowledge tool contracts', () => {
     vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_MODEL', 'remote')
     try {
       await knowledge.setEnabledBaseIds([primaryBase.id])
+      await knowledge.setConfig({ acknowledgeFirst: true, injectUsagePrompt: true })
+      expect(await client.usage(signal)).toContain('briefly acknowledge')
+      await knowledge.setConfig({ injectUsagePrompt: false })
+      expect(await client.usage(signal)).toBe('')
+      await knowledge.setConfig({ injectUsagePrompt: true })
+      await knowledge.setEnabled(false)
+      expect(await client.usage(signal)).toBe('')
+      await client.watch('off', 'message', undefined, vi.fn())
+      const blocked = vi.fn(async () => true)
+      const inactive = await client.execute({ question: 'Invoice policy?' }, 'off', signal, blocked, undefined, vi.fn())
+      expect(inactive.status).toBe('unavailable')
+      expect(blocked).not.toHaveBeenCalled()
+      client.end('off')
+      await knowledge.setEnabled(true)
       for (const placement of ['harness', 'indexer'] as const) {
         const name = 'chat-' + placement
         await knowledge.setConfig({ researchPlacement: placement, researchDisconnectSeconds: 1 })
@@ -192,6 +206,16 @@ describe('model-facing knowledge tool contracts', () => {
         const result = await client.request(name, signal, { kind: 'search', query: 'needle' })
         expect(result).toContain('needle invoice policy')
         expect(result).not.toContain('foreign')
+        const offline = { attempted: true, succeeded: false, returnedCount: 0, errorCode: 'offline' }
+        const search = vi.spyOn(knowledge, 'search').mockResolvedValueOnce({
+          query: 'probe', mode: 'hybrid', total: 0, hits: [], reranked: false, elapsedMs: 4,
+          retrieval: { requestedMode: 'hybrid', effectiveMode: 'hybrid', lexical: offline, vector: offline },
+        })
+        try {
+          const failure = await client.request(name, signal, { kind: 'search', query: 'probe' })
+          expect(failure).toContain('Search unavailable')
+          expect(failure).toContain('vector (offline)')
+        } finally { search.mockRestore() }
         expect(await client.request(name, signal, { kind: 'read', documentId: primaryDoc.id, index: 1 })).toContain('needle')
         await expect(client.request(name, signal, { kind: 'read', documentId: foreignDoc.id, index: 0 })).rejects.toThrow()
         const confirm = vi.fn(async () => true)

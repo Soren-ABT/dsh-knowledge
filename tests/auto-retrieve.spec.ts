@@ -1,3 +1,4 @@
+import { renderAutoRetrieveHit } from '../src/tool-knowledge/render.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   adaptiveEvidenceCount,
@@ -144,6 +145,16 @@ afterEach(() => {
 })
 
 describe('autoRetrieveBackground', () => {
+  it('projects remote excerpts onto canonical offsets when the context window already cropped the anchor', () => {
+    const text = 'Budget approval followed the handover.'
+    const item = withWindow(hit(text, 1), [], text, [])
+    const scope = item.contextWindow!
+    const anchor = { ...scope.anchor, textStart: 4100, textEnd: 4100 + text.length, truncatedStart: true }
+    const remote = renderAutoRetrieveHit({ ...item, contextWindow: { ...scope, anchor } }, 'test', 'handover', 180,
+      { href: 'https://example.org/file', label: 'record' }, true)
+    expect(remote.text).toContain('; span=4100-' + (4100 + text.length) + ']')
+  })
+
   it('isolates injection history when two service instances see the same agent id', async () => {
     const search = async (): Promise<SearchResult> => ({
       query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,

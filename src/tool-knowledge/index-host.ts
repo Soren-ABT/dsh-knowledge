@@ -5,8 +5,8 @@ import { Capacity, untilAbort } from '../knowledge/shared-work.js'
 import { serveIndex, type Channel } from './index-channel.js'
 import { runResearch, ResearchOutputLimit, type Decide } from './research.js'
 import { indexerRoute, modelDecisions } from './research-tool.js'
-import { clipRange, portableEvidence, sourceLabel, CITATION_GUIDANCE } from './render.js'
-import { requireDocumentEnabled } from './tool-access.js'
+import { clipRange, portableEvidence, searchNotices, sourceLabel, CITATION_GUIDANCE } from './render.js'
+import { requireDocumentEnabled, knowledgeUsage } from './tool-access.js'
 import { retrieveForTurn } from './auto-retrieve.js'
 
 const id = z.string().min(1).max(160)
@@ -14,6 +14,7 @@ const scope = z.array(id).max(128).optional()
 const session = z.object({ session: id })
 const turn = session.extend({ run: z.string().regex(/^[a-f0-9]{64}$/) })
 const request = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('usage'), origin: z.string().max(512) }),
   session.extend({ kind: z.literal('watch'), origin: z.string().max(512), message: id, rpc: id.optional() }),
   turn.extend({ kind: z.literal('context'), text: z.string().max(16000) }),
   turn.extend({ kind: z.literal('bases') }),
@@ -42,15 +43,16 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   }
   const omitted = service.omittedFor(req.session)
   const query = req.kind === 'search' ? req.query : ''
-  const hits = req.kind === 'search'
-    ? (await service.search({ query, baseIds: bases, topK: req.topK ?? 4 }, { signal, accepts, omitted })).hits
-    : (() => {
+  const result = req.kind === 'search'
+    ? await service.search({ query, baseIds: bases, topK: req.topK ?? 4 }, { signal, accepts, omitted })
+    : undefined
+  const hits = req.kind === 'read' ? (() => {
       const doc = requireDocumentEnabled(service, req.documentId)
       if (!bases.includes(doc.baseId) || !accepts(doc.id)) return []
       return service.listChunks(doc.id, 1, req.index, undefined, false).map(chunk => ({
         ...chunk, chunkId: chunk.id, docId: doc.id, documentTitle: doc.title, baseId: doc.baseId, score: 1,
       }))
-    })()
+    })() : result!.hits
   signal.throwIfAborted()
   const visible = new Set(scopeOf(service, bases).map(base => base.id))
   const lines: string[] = []
@@ -59,7 +61,9 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
         !service.documentVisibleToService(hit.docId)) continue
     lines.push(portableEvidence(sourceLabel(hit), hit.text, clipRange(hit.text, query, 480), service.citationFor(hit)))
   }
-  return lines.length ? CITATION_GUIDANCE + '\n\n' + lines.join('\n\n') : 'No matching passages.'
+  const { warning, unavailable } = result ? searchNotices(result) : { warning: '', unavailable: false }
+  return warning + (lines.length ? CITATION_GUIDANCE + '\n\n' + lines.join('\n\n')
+    : unavailable ? 'Search unavailable.' : 'No matching passages.')
 }
 
 function harnessDecisions(connection: Channel): Decide {
@@ -98,6 +102,10 @@ export function indexHandler(ctx: Context) {
     const req = request.parse(await untilAbort(connection.read(), AbortSignal.any([signal, AbortSignal.timeout(5000)])))
     await untilAbort(service.whenReady(), signal)
     const send = (value: unknown) => connection.send({ kind: 'result', value })
+    if (req.kind === 'usage') {
+      if (req.origin !== service.citationOrigin()) throw new Error('Public origins must match.')
+      return send(knowledgeUsage(service))
+    }
     if (req.kind === 'watch') {
       if (req.origin !== service.citationOrigin()) throw new Error('Public origins must match.')
       if (watchers.has(req.session)) throw new Error('Turn already running.')
@@ -137,6 +145,7 @@ export function indexHandler(ctx: Context) {
       context.commit()
       return
     }
+    if (!scopeOf(service, req.baseIds).length) return connection.send({ kind: 'disabled' })
     const config = service.getConfig()
     const harness = config.researchPlacement === 'harness'
     const route = harness ? undefined : indexerRoute()

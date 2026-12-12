@@ -118,31 +118,15 @@ export function renderKnowledgeSearchResult(
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
   citationFor?: CitationResolver,
 ): string {
-  // `skipped` is not a failure — the reranker was never invoked (a readiness,
-  // queue or circuit gate refused it). Say so distinctly so the model can act on
-  // it instead of reading it as a degraded rerank.
   // Preserve the full queries in the structured result. Keep the heading
   // short enough that even four long variants leave space for evidence.
   const research = value.research
   const heading = research === undefined ? '' : `Multi-round search · ${research.rounds} rounds, queries: ${
     research.queries.map(q => q.length > 160 ? q.slice(0, snapSliceEnd(q, 160)) + '…' : q).join(' | ')
   }\n\n`
-  const rerank = value.rerank
-  const rerankWarning = rerank?.status === 'degraded'
-    ? `Rerank degraded (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'using retrieval order'}\n`
-    : rerank?.status === 'skipped'
-      ? `Rerank skipped (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'ranking without a reranker'}\n`
-      : ''
-  const roundWarnings = research?.reranks?.filter(row => row.status === 'degraded' || row.status === 'skipped')
-    .map(row => `Round ${row.round} rerank ${row.status} (${row.errorCode ?? 'unknown'})\n`).join('') ?? ''
-  const retrieval = value.retrieval
-  const failures = retrieval ? (['lexical', 'vector'] as const).flatMap(lane => {
-    const status = retrieval[lane]
-    return status.errorCode || (status.attempted && !status.succeeded) ? [`${lane} (${status.errorCode ?? 'failed'})`] : []
-  }) : []
-  const warning = rerankWarning + roundWarnings + (failures.length ? `Retrieval issue with ${failures.join(', ')}\n` : '')
+  const { warning, unavailable } = searchNotices(value)
   if (value.hits.length === 0) {
-    const message = retrieval && !retrieval.lexical.succeeded && !retrieval.vector.succeeded ? 'search unavailable' : 'no matches'
+    const message = unavailable ? 'search unavailable' : 'no matches'
     return ensureWellFormed(`${heading}${warning}${message} for "${value.query}"`)
   }
 
@@ -187,6 +171,28 @@ export function renderKnowledgeSearchResult(
   return ensureWellFormed(`${header}${lines.join('\n\n')}${continuation}`)
 }
 
+export function searchNotices(value: SearchResult & { research?: Pick<DeepResearchReport, 'reranks'> }) {
+  const research = value.research
+  // `skipped` is not a failure — the reranker was never invoked (a readiness,
+  // queue or circuit gate refused it). Say so distinctly so the model can act on
+  // it instead of reading it as a degraded rerank.
+  const rerank = value.rerank
+  const rerankWarning = rerank?.status === 'degraded'
+    ? `Rerank degraded (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'using retrieval order'}\n`
+    : rerank?.status === 'skipped'
+      ? `Rerank skipped (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'ranking without a reranker'}\n`
+      : ''
+  const roundWarnings = research?.reranks?.filter(row => row.status === 'degraded' || row.status === 'skipped')
+    .map(row => `Round ${row.round} rerank ${row.status} (${row.errorCode ?? 'unknown'})\n`).join('') ?? ''
+  const retrieval = value.retrieval
+  const failures = retrieval ? (['lexical', 'vector'] as const).flatMap(lane => {
+    const status = retrieval[lane]
+    return status.errorCode || (status.attempted && !status.succeeded) ? [`${lane} (${status.errorCode ?? 'failed'})`] : []
+  }) : []
+  const warning = rerankWarning + roundWarnings + (failures.length ? `Retrieval issue with ${failures.join(', ')}\n` : '')
+  return { warning, unavailable: !!retrieval && !retrieval.lexical.succeeded && !retrieval.vector.succeeded }
+}
+
 function evidenceText(hit: SearchHit): string {
   if (hit.contextWindow !== undefined) return serializeContextWindow(hit.contextWindow)
   return `${sourceSpanLabel(hit.sourceSpans)}${hit.text}`
@@ -195,8 +201,8 @@ function evidenceText(hit: SearchHit): string {
 // A search preview is not a verified quote. Keep the offset in the label,
 // leaving the original link unmarked until the answer cites specific words.
 export function portableEvidence(label: string, text: string, { start, end }: { start: number; end: number },
-  citation?: OriginalSourceCitation) {
-  return label.slice(0, -1) + '; span=' + start + '-' + end + ']\n' + text.slice(start, end) +
+  citation?: OriginalSourceCitation, offset = 0) {
+  return label.slice(0, -1) + '; span=' + (offset + start) + '-' + (offset + end) + ']\n' + text.slice(start, end) +
     (citation ? '\n[' + citation.label + '](' + citation.href + ')' : '')
 }
 
@@ -220,7 +226,7 @@ export function renderAutoRetrieveHit(
     const { start, end } = clipRange(anchor, query, evidenceBudget - 10)
     const evidence = anchor.slice(start, end)
     if (evidence.trim()) {
-      const text = portableEvidence(label, anchor, { start, end }, citation)
+      const text = portableEvidence(label, anchor, { start, end }, citation, hit.contextWindow?.anchor.textStart)
       if (estimateContextTokens(text) <= budget) return { text, evidence, chunkIds: [hit.chunkId] }
     }
   }

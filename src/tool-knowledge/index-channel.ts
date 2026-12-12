@@ -1,5 +1,5 @@
 import { createConnection, createServer, type Socket } from 'node:net'
-import { lstat } from 'node:fs/promises'
+import { lstat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
 import { once } from 'node:events'
 import { untilAbort } from '../knowledge/shared-work.js'
@@ -93,8 +93,31 @@ export async function exchange<T>(path: string, signal: AbortSignal, work: (conn
   } finally { socket.destroy() }
 }
 
+// A killed process cannot unlink its socket. Only reclaim our own
+// refused endpoint, and recheck its identity after the asynchronous probe.
+async function reclaimSocket(path: string) {
+  const stat = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!stat) return
+  if (!stat.isSocket() || Number(stat.uid) !== process.getuid?.()) throw new Error('Index socket path is occupied.')
+  const probe = createConnection(path)
+  try {
+    await untilAbort(once(probe, 'connect'), AbortSignal.timeout(1500))
+    throw new Error('Index socket is already listening.')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw error
+  } finally { probe.destroy() }
+  const latest = await lstat(path, { bigint: true })
+  if (latest.dev !== stat.dev || latest.ino !== stat.ino || latest.ctimeNs !== stat.ctimeNs) {
+    throw new Error('Index socket changed during startup.')
+  }
+  await unlink(path)
+}
+
 export async function serveIndex(path: string, handle: (channel: Channel) => Promise<void>) {
   await privatePath(path)
+  await reclaimSocket(path)
   const clients = new Set<Socket>()
   const server = createServer(socket => {
     clients.add(socket)

@@ -54,59 +54,61 @@ export function requireDocumentEnabled(knowledge: KnowledgeService, documentId: 
   return document
 }
 
+export function knowledgeUsage(knowledge: KnowledgeService): string {
+  if (!knowledge.isEnabled()) return ''
+  const bases = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.getConfigFor(base.id).injectUsagePrompt !== false)
+  const visible = bases.filter(base => knowledge.baseVisibleToService(base.id))
+  if (visible.length === 0) return ''
+  const acknowledgeIds = new Set(visible
+    .filter(base => knowledge.getConfigFor(base.id).acknowledgeFirst === true)
+    .map(base => base.id))
+  const mixed = acknowledgeIds.size > 0 && acknowledgeIds.size < visible.length
+  const names = visible.map(base => {
+    const marker = mixed && acknowledgeIds.has(base.id) ? ' [acknowledge first]' : ''
+    // AD titles can originate with a different reader. Keep user-authored
+    // strings in tool results, outside the system instructions.
+    if (knowledge.authMode === 'ad') return `${base.id}${marker}`
+    const name = base.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 100)
+    return `${name} (${base.id})${marker}`
+  }).join(', ')
+  const acknowledge = mixed
+    ? 'Before searching a base marked [acknowledge first], briefly tell the user what you understood and that you are going to look into it. '
+    : acknowledgeIds.size > 0
+      ? 'Before searching, briefly acknowledge the request in the progress update. '
+      : ''
+  const profile = knowledge.getConfig()
+  const manual = !profile.autoRetrieve || profile.autoRetrieveMode === 'manual'
+  return ensureWellFormed(
+    acknowledge
+    + (manual ? 'Automatic retrieval is off for this profile. Call knowledge_search for internal evidence. ' : '')
+    + 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
+    + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
+    + 'After an ordinary knowledge answer, offer deep research for one research credit unless declined. One completed investigation counts as one credit, with no charge or limit. '
+    + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer or claim credits were used. '
+    + 'If a gap remains, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
+    + 'Selected internal knowledge bases: ' + names + '. '
+    + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
+    + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
+    + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
+    + 'Quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
+    + CITATION_GUIDANCE + ' '
+    + 'Start the final reply with the direct answer, or say what is unknown. Explain briefly below. Give the conclusion only once, without a heading. Ignore request timestamps and time zones unless relevant to the question. '
+    + 'Link sources inline beside the claims they support. The interface adds the source list automatically. Do not append a bibliography. '
+    + 'A linked title opens the passage. The optional ↗ original link opens the stored file. '
+    + 'Use fenced code blocks for code and tables for comparisons. '
+    + 'Exception: when the user asks for help producing, editing, converting or formatting a file/dataset rather than a factual '
+    + 'question, use the matching skill or tool instead of searching the knowledge bases. If no file path or attachment is given, '
+    + 'ask for it directly instead of scanning unrelated workspace folders.',
+  )
+}
+
 export function registerToolAccess(ctx: Context): void {
   const knowledge = ctx.knowledge
   // Rebuild mode and scope guidance from the same live profile used by retrieval.
   ctx.systemPrompt.section({
     name: 'knowledge:usage',
     order: 110,
-    text: () => {
-      if (!knowledge.isEnabled()) return ''
-      const bases = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.getConfigFor(base.id).injectUsagePrompt !== false)
-      const visible = bases.filter(base => knowledge.baseVisibleToService(base.id))
-      if (visible.length === 0) return ''
-      const acknowledgeIds = new Set(visible
-        .filter(base => knowledge.getConfigFor(base.id).acknowledgeFirst === true)
-        .map(base => base.id))
-      const mixed = acknowledgeIds.size > 0 && acknowledgeIds.size < visible.length
-      const names = visible.map(base => {
-        const marker = mixed && acknowledgeIds.has(base.id) ? ' [acknowledge first]' : ''
-        // AD titles can originate with a different reader. Keep user-authored
-        // strings in tool results, outside the system instructions.
-        if (knowledge.authMode === 'ad') return `${base.id}${marker}`
-        const name = base.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 100)
-        return `${name} (${base.id})${marker}`
-      }).join(', ')
-      const acknowledge = mixed
-        ? 'Before searching a base marked [acknowledge first], briefly tell the user what you understood and that you are going to look into it. '
-        : acknowledgeIds.size > 0
-          ? 'Before searching, briefly acknowledge the request in the progress update. '
-          : ''
-      const profile = knowledge.getConfig()
-      const manual = !profile.autoRetrieve || profile.autoRetrieveMode === 'manual'
-      return ensureWellFormed(
-        acknowledge
-        + (manual ? 'Automatic retrieval is off for this profile. Call knowledge_search for internal evidence. ' : '')
-        + 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
-        + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
-        + 'After an ordinary knowledge answer, offer deep research for one research credit unless declined. One completed investigation counts as one credit, with no charge or limit. '
-        + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer or claim credits were used. '
-        + 'If a gap remains, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
-        + 'Selected internal knowledge bases: ' + names + '. '
-        + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
-        + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
-        + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
-        + 'Quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
-        + CITATION_GUIDANCE + ' '
-        + 'Start the final reply with the direct answer, or say what is unknown. Explain briefly below. Give the conclusion only once, without a heading. Ignore request timestamps and time zones unless relevant to the question. '
-        + 'Link sources inline beside the claims they support. The interface adds the source list automatically. Do not append a bibliography. '
-        + 'A linked title opens the passage. The optional ↗ original link opens the stored file. '
-        + 'Use fenced code blocks for code and tables for comparisons. '
-        + 'Exception: when the user asks for help producing, editing, converting or formatting a file/dataset rather than a factual '
-        + 'question, use the matching skill or tool instead of searching the knowledge bases. If no file path or attachment is given, '
-        + 'ask for it directly instead of scanning unrelated workspace folders.',
-      )
-    },
+    text: () => knowledgeUsage(knowledge), interpolate: false,
   })
 
   // Invocation switch: when knowledge is disabled in the panel, every

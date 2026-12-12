@@ -71,7 +71,15 @@ export class ChatPresence {
         }
         resolve()
       }
-      const timer = setTimeout(finish, 30_000)
+      // A successful long poll needs a network round trip to renew. Keep
+      // the lease for that handoff even if research grace is set to zero.
+      // An explicit disconnect still calls finish immediately.
+      let timer = setTimeout(() => {
+        connection.removeEventListener('abort', finish)
+        timer = setTimeout(finish, 3000)
+        timer.unref()
+        resolve()
+      }, 30_000)
       timer.unref()
       view.disconnect = finish
       this.reconcile(session)
