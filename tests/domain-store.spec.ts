@@ -1078,6 +1078,32 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it('accounts for an exempt folder and retained failed upload through manual recovery and deletion', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const { id: baseId } = await service.createBase({ name: 'admin', config: { ownerId: 'alice' } })
+      service.setUserControls('alice', { storageLimitBytes: 1 })
+      const ledger = (await service.beginStorageQuota('alice'))!
+      const usage = async () => (await service.usageOverview()).users.find(u => u.userId === 'alice')!.storageBytes
+      const folder = await service.createDirectory(baseId, 'manual')
+      expect(ledger.usedBytes).toBe(512)
+      vi.spyOn(service as unknown as { extractDocumentText(): Promise<unknown> }, 'extractDocumentText')
+        .mockRejectedValueOnce(new Error('temporary failure'))
+      const upload = await service.addFileDocument({ baseId, parentDirectoryId: folder.id, fileName: 'notes.txt',
+        contentBase64: Buffer.from('retry this please').toString('base64') })
+      await service.waitForIdle()
+      expect(storeOf(service).getDocument(upload.id)?.errorCode).toBe('parse_failed')
+      expect(ledger.usedBytes).toBeGreaterThan(1024)
+      expect(ledger.usedBytes).toBe(await usage())
+      await service.reindexDocument(upload.id)
+      expect(ledger.usedBytes).toBe(await usage())
+      await service.deleteDocument(folder.id, { recursive: true })
+      expect(ledger.usedBytes).toBe(0)
+      expect(await usage()).toBe(0)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('accounts for exempt Graph writes and repairs missing or corrupt originals without rebuilding chunks', async () => {
     const dir = await tempDir()
     const service = await mount(dir)
@@ -1106,8 +1132,17 @@ describe('local-path import source tracking', () => {
         expect(service.listChunks(documentId)).toEqual(chunks)
         expect(await store.raw!.read(path)).toBeNull()
       }
-      await ingest('updated longer document')
+      await ingest('updated longer document. '.repeat(180))
       expect(ledger.usedBytes).toBe(await usage())
+      await store.setConfigOverrides({ chunkSize: 100, chunkOverlap: 10 })
+      await service.reindexDocument(documentId, { mode: 'rechunk' })
+      expect(store.getDocument(documentId)?.quotaUserId).toBe('alice')
+      expect(ledger.usedBytes).toBe(await usage())
+      for (const text of ['small', 'updated longer document. '.repeat(240)]) {
+        await ingest(text)
+        expect(ledger.usedBytes).toBe(await usage())
+        expect(store.getDocument(documentId)?.quotaChargedBytes).toBe(ledger.usedBytes)
+      }
     } finally {
       await closeStore(service)
       await rm(dir, { recursive: true, force: true })

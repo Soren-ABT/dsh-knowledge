@@ -2435,7 +2435,7 @@ export class KnowledgeService extends Service {
           await this.processingGate.wait(base.id, signal)
           await authorize([doc])
           const id = directoryIds.get(doc.id)!
-          await store.putDocument({
+          const folder: KnowledgeDocument = {
             id,
             baseId: base.id,
             title: doc.title,
@@ -2448,7 +2448,9 @@ export class KnowledgeService extends Service {
             chunkCount: 0,
             createdAt: Date.now(),
             updatedAt: Date.now(),
-          })
+          }
+          await store.putDocument(folder)
+          await this.reconcileExemptStorage(folder)
         }
         for (const header of sourceHeaders) {
           if (header.sourceType === 'directory') continue
@@ -3068,10 +3070,9 @@ export class KnowledgeService extends Service {
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
           if (repair || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
-            await store.putDocument({ ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
-              updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
+            await this.writeDriveRevision(current, { ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
+              updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }, next => store.putDocument(next))
           }
-          if (repair) await this.reconcileExemptStorage(store.getDocument(documentId)!)
           return undefined
         }
         // Revoke access before parsing changed bytes. Keep the old revision
@@ -3111,13 +3112,13 @@ export class KnowledgeService extends Service {
         const contentHash = sha256(extracted.text)
         // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
-        await this.publishGeneration(store, {
+        await this.writeDriveRevision(marker, {
           ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, sharePointReconciliation: input.reconciliation,
           updatedAt: Math.max(Date.now(), marker.updatedAt! + 1),
-        }, chunks, { expectedUpdatedAt: marker.updatedAt })
+        }, next => this.publishGeneration(store, next, chunks, { expectedUpdatedAt: marker.updatedAt }))
       })
       if (marker.rawFilePath) await store.raw?.delete(marker.rawFilePath).catch(() => {})
       await this.touchBase(input.baseId)
@@ -3400,6 +3401,7 @@ export class KnowledgeService extends Service {
           ...(quota ? { importedBy: quota.userId, quotaUserId: quota.userId, quotaChargedBytes: initialBytes } : {}) }
         lifetime.throwIfAborted()
         await store.putDocument(storedDoc)
+        if (!storedDoc.quotaUserId) await this.reconcileExemptStorage(storedDoc)
         return { stored: storedDoc }
       } catch (error) {
         if (!store.getDocument(newDocId)) {
@@ -4268,6 +4270,7 @@ export class KnowledgeService extends Service {
       if (quota) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
       try {
         await store.putDocument(document)
+        if (!document.quotaUserId) await this.reconcileExemptStorage(document)
       } catch (error) {
         if (quota && !store.getDocument(document.id)) await this.creditStorageQuota(quota, DOCUMENT_ROW_BYTES)
         throw error
@@ -9181,6 +9184,7 @@ export class KnowledgeService extends Service {
       try {
         signal?.throwIfAborted()
         await store.putDocument(halfDoc)
+        if (!halfDoc.quotaUserId) await this.reconcileExemptStorage(halfDoc)
         if (input.quota) this.quotaLedgerOf(input.quota).baseline.delete(docId)
       } catch (error) {
         const live = store.getDocument(docId)
@@ -9341,6 +9345,32 @@ export class KnowledgeService extends Service {
       structured: structured ? config.structuredChunking !== false : false, smartChunk: config.smartChunk,
       separator: config.chunkSeparator, tokenLimit: config.chunkTokenLimit,
     })
+  }
+
+  /** A reindexed Graph document may already carry a paid marker. Its new
+   * size is exempt from the ceiling, but must replace that exact balance.
+   * The caller serializes changes to the item with the base write lock. */
+  private async writeDriveRevision(previous: KnowledgeDocument, next: KnowledgeDocument,
+    write: (doc: KnowledgeDocument) => Promise<void>): Promise<void> {
+    const quota = previous.quotaUserId ? await this.beginStorageQuota(previous.quotaUserId) : undefined
+    if (!quota) {
+      await write(next)
+      // Generation publication handles this for changed bytes. The metadata
+      // path can restore a missing original without writing new chunks.
+      if (next.sourceHash === previous.sourceHash) await this.reconcileExemptStorage(next)
+      return
+    }
+    const actual = storedDocumentBytes(await this.rawBytesOf(next.rawFilePath), next.charCount, next.chunkCount)
+    const delta = actual - (this.quotaCreditOf(previous)?.bytes ?? 0)
+    await this.chargeStorageQuota(quota, delta, false)
+    try {
+      await write({ ...next, quotaChargedBytes: actual })
+    } catch (error) {
+      await this.creditRemovedStorage(quota, delta, quota.userId)
+      throw error
+    }
+    this.quotaLedgerOf(quota).baseline.delete(next.id)
+    await this.creditRemovedStorage(quota, -delta, quota.userId)
   }
 
   /** An exempt write can change what is left for future quota-bound jobs.
