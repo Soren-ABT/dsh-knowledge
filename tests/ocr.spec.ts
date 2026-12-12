@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { deflateSync } from 'node:zlib'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseDocumentBuffer } from '../src/knowledge/parse.js'
 import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
+import * as releaseDiscovery from '../src/knowledge/ocr3-release.js'
 import { resetOvisInstallCache } from '../src/knowledge/ovis.js'
 import {
   buildOcrUrl,
@@ -174,8 +175,14 @@ describe('local OCR fallback', () => {
     await mkdir(join(release, 'package', 'ovisocr3_pipeline'), { recursive: true })
     await mkdir(join(root, 'models', 'm1'), { recursive: true })
     const python = join(release, 'venv', 'bin', 'python')
-    await writeFile(python, '#!/bin/sh\nexit 1\n')
-    await chmod(python, 0o755)
+    await writeFile(python, 'fixture')
+    // Exercise the actual worker exit path on all platforms. Node rejects
+    // the Python module arguments immediately, without a shell fixture.
+    const discover = releaseDiscovery.findLegacyOcr3Install
+    const legacy = vi.spyOn(releaseDiscovery, 'findLegacyOcr3Install').mockImplementation(path => {
+      const installation = discover(path)
+      return installation && { ...installation, python: process.execPath }
+    })
     await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
     vi.stubEnv('DSH_HOME', dir)
     setLocalModelCacheDir(dir)
@@ -190,6 +197,7 @@ describe('local OCR fallback', () => {
       // finds nothing and therefore attempts no recognition at all).
       await expect(ocrPdfText(makeScannedPdf(8, 20, 20))).rejects.toThrow(/OvisOCR3 worker exited|OCR could not process/)
     } finally {
+      legacy.mockRestore()
       setLocalModelCacheDir(undefined)
       resetOvisInstallCache()
       await rm(dir, { recursive: true, force: true })

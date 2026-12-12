@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractCaches, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
@@ -17,25 +14,34 @@ function pngHeader(width = 100, height = 100): Uint8Array {
   return png
 }
 
-const tempDirs: string[] = []
-
-afterEach(async () => {
-  vi.unstubAllEnvs()
-  resetTesseractProbeCache()
-  resetTesseractLanguageCache()
-  await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
+// Replace only the executable, not the child-process protocol or timeouts.
+// Node is available on every CI platform, including Windows without a shell.
+const fixture = vi.hoisted(() => ({ calls: [] as string[], missing: false }))
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  const { promisify } = await import('node:util')
+  const execute = promisify(actual.execFile)
+  const script = [
+    "const args = process.argv.slice(1)",
+    "if (args[0] === '--version') console.log('tesseract 5')",
+    "else if (args[0] === '--list-langs') console.log('List of available languages (2):\\neng\\nchi_sim')",
+    "else if (args.at(-1) === 'tsv') console.log('header\\n5\\t1\\t1\\t1\\t1\\t1\\t10\\t10\\t20\\t20\\t90\\tword')",
+    "else process.exit(1)",
+  ].join('\n')
+  return { ...actual, execFile: Object.assign(vi.fn(), {
+    [promisify.custom]: (file: string, args: string[], options: import('node:child_process').ExecFileOptions) => {
+      if (file !== 'tesseract') throw new Error('Unexpected test program')
+      fixture.calls.push(args.join(' '))
+      return execute(process.execPath, ['-e', fixture.missing ? 'process.exit(1)' : script, '--', ...args], options)
+    },
+  }) }
 })
 
-async function fakeTesseract(body: string): Promise<{ dir: string; bin: string }> {
-  const dir = await mkdtemp(join(tmpdir(), 'kb-citation-ocr-test-'))
-  tempDirs.push(dir)
-  const bin = join(dir, 'bin')
-  await mkdir(bin, { recursive: true })
-  const path = join(bin, 'tesseract')
-  await writeFile(path, `#!/bin/sh\n${body}\n`)
-  await chmod(path, 0o755)
-  return { dir, bin }
-}
+afterEach(() => {
+  fixture.calls.length = 0
+  fixture.missing = false
+  resetTesseractCaches()
+})
 
 describe('OCR cache language key', () => {
   it('keys on the installed selection, not the requested script', () => {
@@ -51,10 +57,6 @@ describe('OCR cache language key', () => {
   })
 
   it('resolves the key from the installed probe and records the selection used', async () => {
-    const { bin } = await fakeTesseract(`if [ "$1" = "--version" ]; then echo 'tesseract 5'; exit 0; fi
-if [ "$1" = "--list-langs" ]; then printf 'List of available languages (2):\\neng\\nchi_sim\\n'; exit 0; fi
-printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n5\\t1\\t1\\t1\\t1\\t1\\t95\\t10\\t10\\t20\\t20\\t90\\tword\\n'`)
-    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
     resetTesseractProbeCache()
     resetTesseractLanguageCache()
 
@@ -67,77 +69,42 @@ printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\tto
   })
 
   it('does not let an in-flight binary probe repopulate the cache after a reset', async () => {
-    const { dir, bin } = await fakeTesseract('exit 1')
-    // Replace the fixture script with one that records every invocation and
-    // keeps `--version` in flight long enough to reset the cache mid-probe.
-    const calls = join(dir, 'probe-calls.log')
-    const path = join(bin, 'tesseract')
-    await writeFile(path, `#!/bin/sh
-echo "$@" >> '${calls}'
-if [ "$1" = "--version" ]; then sleep 0.25; echo 'tesseract 5'; exit 0; fi
-if [ "$1" = "--list-langs" ]; then printf 'List of available languages (1):\neng\n'; exit 0; fi
-exit 1
-`)
-    await chmod(path, 0o755)
-    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
     resetTesseractCaches()
     const inFlight = ocrLanguageKey('plain latin')
     // Let the version probe start, then simulate an install/removal reset while
     // it is still running. Its answer must not become the new cache entry.
-    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(fixture.calls).toEqual(['--version'])
     resetTesseractCaches()
     await expect(inFlight).resolves.toBe('eng')
     expect(await ocrLanguageKey('plain latin')).toBe('eng')
-    const invocations = (await readFile(calls, 'utf8')).trim().split('\n')
+    const invocations = fixture.calls
     expect(invocations.filter(line => line === '--version')).toHaveLength(2)
   }, 15_000)
 
   it('shares one in-flight binary probe between concurrent lookups', async () => {
-    const { dir, bin } = await fakeTesseract('exit 1')
-    const calls = join(dir, 'probe-calls.log')
-    const path = join(bin, 'tesseract')
-    await writeFile(path, `#!/bin/sh
-echo "$@" >> '${calls}'
-if [ "$1" = "--version" ]; then sleep 0.25; echo 'tesseract 5'; exit 0; fi
-if [ "$1" = "--list-langs" ]; then printf 'List of available languages (1):\neng\n'; exit 0; fi
-exit 1
-`)
-    await chmod(path, 0o755)
-    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
     resetTesseractCaches()
     // Both callers start while the first `--version` child is still running;
     // they must join that probe instead of spawning a second process.
     const keys = await Promise.all([ocrLanguageKey('plain latin'), ocrLanguageKey('plain latin')])
     expect(keys).toEqual(['eng', 'eng'])
-    const invocations = (await readFile(calls, 'utf8')).trim().split('\n')
+    const invocations = fixture.calls
     expect(invocations.filter(line => line === '--version')).toHaveLength(1)
     expect(invocations.filter(line => line === '--list-langs')).toHaveLength(1)
   }, 15_000)
 
   it('resetTesseractCaches invalidates both the binary and language probes', async () => {
-    const { dir, bin } = await fakeTesseract('exit 1')
-    const calls = join(dir, 'probe-calls.log')
-    const path = join(bin, 'tesseract')
-    await writeFile(path, `#!/bin/sh
-echo "$@" >> '${calls}'
-if [ "$1" = "--version" ]; then echo 'tesseract 5'; exit 0; fi
-if [ "$1" = "--list-langs" ]; then printf 'List of available languages (1):\\neng\\n'; exit 0; fi
-exit 1
-`)
-    await chmod(path, 0o755)
-    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
     resetTesseractCaches()
 
     expect(await ocrLanguageKey('plain latin')).toBe('eng')
     // Both probes are cached: a second call spawns nothing.
     expect(await ocrLanguageKey('plain latin')).toBe('eng')
-    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(2)
+    expect(fixture.calls).toHaveLength(2)
 
     // The install/removal hook drops both caches, so the next lookup probes
     // again instead of reporting the pre-install state for up to a minute.
     resetTesseractCaches()
     expect(await ocrLanguageKey('plain latin')).toBe('eng')
-    const invocations = (await readFile(calls, 'utf8')).trim().split('\n')
+    const invocations = fixture.calls
     expect(invocations.filter(line => line === '--version')).toHaveLength(2)
     expect(invocations.filter(line => line === '--list-langs')).toHaveLength(2)
   })
@@ -314,10 +281,6 @@ describe('citation OCR boxes', () => {
 
 describe('tesseract process gate', () => {
   it('caps concurrent recognitions at two and rejects when the waiter list is full', async () => {
-    const { bin } = await fakeTesseract(`if [ "$1" = "--version" ]; then echo 'tesseract 5'; exit 0; fi
-sleep 0.5
-printf 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t95\t10\t10\t20\t20\t90\tword\n'`)
-    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
     resetTesseractProbeCache()
     const results = await Promise.allSettled(Array.from({ length: 11 }, () => ocrPageWords(pngHeader())))
     const rejected = results.filter(result => result.status === 'rejected')
@@ -327,18 +290,11 @@ printf 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidt
   }, 15_000)
 
   it('probes a missing tesseract once and fails fast afterwards', async () => {
-    const { dir, bin } = await fakeTesseract('sleep 0.01; exit 1')
-    const calls = join(dir, 'calls.log')
-    // Replace the script with one that records every invocation and always
-    // fails, then call twice. A cached negative probe means one invocation.
-    const path = join(bin, 'tesseract')
-    await writeFile(path, `#!/bin/sh\necho "$@" >> '${calls}'\nexit 1\n`)
-    await chmod(path, 0o755)
-    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? '/bin:/usr/bin'}`)
     resetTesseractProbeCache()
+    fixture.missing = true
     await expect(ocrPageWords(pngHeader())).resolves.toBeUndefined()
     await expect(ocrPageWords(pngHeader())).resolves.toBeUndefined()
-    const invocations = (await readFile(calls, 'utf8')).trim().split('\n').filter(Boolean)
+    const invocations = fixture.calls
     expect(invocations).toEqual(['--version'])
   })
 })
