@@ -6480,6 +6480,13 @@ export class KnowledgeService extends Service {
       prefetched ?? this.importDigest(document.baseId, sourcePath),
       this.savedSourceDigest(document),
     ])
+    const adopting = document.sourcePath === undefined
+    const verifyAdoption = (digest: string) => {
+      if (adopting && (!storedHash || digest !== storedHash)) {
+        throw new DirectorySourceError('source_path_conflict', 'A manual upload has the same name but its original bytes could not be matched. Rename one file and sync again.')
+      }
+    }
+    verifyAdoption(info.sourceHash)
     const moved = document.sourcePath !== sourcePath
     const unchanged = !moved && info.fileSize > 0 && info.sourceHash === storedHash
     // Identical bytes do not prove the index is finished. A crash can leave the
@@ -6508,6 +6515,7 @@ export class KnowledgeService extends Service {
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
     const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath)
     try {
+      verifyAdoption(snapshot.sourceHash)
       const result = await this.reindexDocument(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
       if (result.embeddingError) throw new Error(result.embeddingError)
       return 'updated'

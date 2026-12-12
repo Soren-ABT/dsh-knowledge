@@ -1132,6 +1132,26 @@ describe('KnowledgeService', () => {
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(3)
   })
 
+  it.each([false, true])('protects unbound uploads from same-name disk files (replace %s)', async replace => {
+    const service = await mountService(), base = await service.createBase({ name: 'manual upload' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-manual-collision-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const disk = join(root, 'manual.md')
+    if (replace) await writeFile(disk, 'Original disk text')
+    const { sourceId } = await service.importDirectoryTree(base.id, root)
+    const upload = await service.addFileDocument({ baseId: base.id, fileName: 'manual.md', parentDirectoryId: sourceId,
+      conflict: 'replace', contentBase64: Buffer.from('Independent upload').toString('base64') })
+    await service.waitForIdle()
+    await writeFile(disk, 'New disk text')
+    const result = await service.reindexDocument(sourceId)
+    expect(result.sync?.items).toContainEqual(expect.objectContaining({ action: 'failed', error: expect.objectContaining({ code: 'source_path_conflict' }) }))
+    expect(service.getDocumentHeader(upload.id).sourcePath).toBeUndefined()
+    expect(service.listChunks(upload.id)[0]?.text).toContain('Independent upload')
+    await writeFile(disk, 'Independent upload')
+    expect((await service.reindexDocument(sourceId)).sync?.failed).toBe(0)
+    expect(service.getDocumentHeader(upload.id).sourcePath).toBe(disk)
+  })
+
   it.each(['removed', 'replaced with a file'])('preserves manual documents when their tracked folder is %s', async transition => {
     const service = await mountService(), base = await service.createBase({ name: 'mixed hierarchy' })
     const root = await mkdtemp(join(tmpdir(), 'kb-mixed-tree-')), child = join(root, 'sources')
