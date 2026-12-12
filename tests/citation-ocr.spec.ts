@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractCaches, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
+import { CitationOcrRuntime, selectedTesseractLanguages, matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractCaches, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 
 function word(text: string, left: number, top: number, width: number, height: number, line = 1): string {
   return ['5', '1', '1', String(line), '1', '95', String(left), String(top), String(width), String(height), '90', text].join('\t')
@@ -16,7 +16,7 @@ function pngHeader(width = 100, height = 100): Uint8Array {
 
 // Replace only the executable, not the child-process protocol or timeouts.
 // Node is available on every CI platform, including Windows without a shell.
-const fixture = vi.hoisted(() => ({ calls: [] as string[], missing: false }))
+const fixture = vi.hoisted(() => ({ calls: [] as string[], closed: [] as string[], delay: '', missing: false }))
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>()
   const { promisify } = await import('node:util')
@@ -32,13 +32,17 @@ vi.mock('node:child_process', async importOriginal => {
     [promisify.custom]: (file: string, args: string[], options: import('node:child_process').ExecFileOptions) => {
       if (file !== 'tesseract') throw new Error('Unexpected test program')
       fixture.calls.push(args.join(' '))
-      return execute(process.execPath, ['-e', fixture.missing ? 'process.exit(1)' : script, '--', ...args], options)
+      const delay = fixture.delay && args.includes(fixture.delay) ? 'setTimeout(() => {}, 5000)\n' : ''
+      const child = execute(process.execPath, ['-e', fixture.missing ? 'process.exit(1)' : delay + script, '--', ...args], options)
+      child.child.once('close', () => fixture.closed.push(args.join(' ')))
+      return child
     },
   }) }
 })
 
 afterEach(() => {
-  fixture.calls.length = 0
+  fixture.calls.length = fixture.closed.length = 0
+  fixture.delay = ''
   fixture.missing = false
   resetTesseractCaches()
 })
@@ -73,6 +77,7 @@ describe('OCR cache language key', () => {
     const inFlight = ocrLanguageKey('plain latin')
     // Let the version probe start, then simulate an install/removal reset while
     // it is still running. Its answer must not become the new cache entry.
+    await Promise.resolve() // SharedResources starts the owner on the next microtask.
     expect(fixture.calls).toEqual(['--version'])
     resetTesseractCaches()
     await expect(inFlight).resolves.toBe('eng')
@@ -324,6 +329,28 @@ describe('citation OCR boxes', () => {
 })
 
 describe('tesseract process gate', () => {
+  it.each(['--version', '--list-langs', 'tsv'])('drains a cancelled %s child without affecting a second mount', async stage => {
+    const one = new CitationOcrRuntime()
+    const two = new CitationOcrRuntime()
+    const owner = new AbortController()
+    fixture.delay = stage
+    const request = stage === 'tsv'
+      ? ocrPageWords(pngHeader(), 'word', ['eng'], owner.signal, one)
+      : selectedTesseractLanguages('word', owner.signal, one)
+    const done = Promise.allSettled([request])
+    await vi.waitFor(() => expect(fixture.calls.at(-1)?.split(' ')).toContain(stage))
+    const started = fixture.calls.slice()
+    fixture.delay = ''
+    const other = selectedTesseractLanguages('中文', undefined, two)
+    owner.abort()
+    await one.drain()
+    expect(fixture.closed).toEqual(expect.arrayContaining(started))
+    await done
+    expect(await other).toContain('chi_sim')
+    expect(fixture.calls.slice(started.length)).toEqual(['--version', '--list-langs'])
+    expect(await selectedTesseractLanguages('中文', undefined, one)).toContain('chi_sim')
+  }, 10_000)
+
   it('caps concurrent recognitions at two and rejects when the waiter list is full', async () => {
     resetTesseractProbeCache()
     const results = await Promise.allSettled(Array.from({ length: 11 }, () => ocrPageWords(pngHeader())))

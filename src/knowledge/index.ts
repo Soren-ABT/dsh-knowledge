@@ -87,7 +87,7 @@ import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-work
 import { pruneBoundedCache } from './bounded-cache.js'
 import { CitationLineIndex, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
-import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
+import { CitationOcrRuntime, matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
   isPdfBytes,
   legacyCitationPage, matchCitation,
@@ -652,6 +652,7 @@ export class KnowledgeService extends Service {
   // Cache the recognized page, not a chunk-specific highlight: two chunks on
   // the same scanned page must not inherit each other's boxes.
   private readonly citationOcr = new Map<string, { at: number; page: OcrPage }>()
+  private readonly citationRuntime = new CitationOcrRuntime()
   private readonly citationOcrPending = new SharedResources<OcrPage | undefined>()
   private readonly citationScans = new Capacity(2, 8, () => new PdfViewBusyError())
   private readonly downloadSlots = new Capacity(4, 24, () => new AuthError(503, 'busy', 'All original downloads are busy. Retry shortly.'))
@@ -917,7 +918,7 @@ export class KnowledgeService extends Service {
       this.disposeLocalEmbeddingWorkers(),
       disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeOcrWorker(), disposeOvis(),
       disposePdfParseWorker(), this.mineruDeployment.pause(), this.ocr3Installer.dispose(),
-      Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), this.store?.drainCheckpoint?.(),
+      this.citationRuntime.drain(), Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), this.store?.drainCheckpoint?.(),
     ] as const)
     for (const result of results) if (result.status === 'rejected') throw result.reason
     return results[0].status === 'fulfilled' && results[0].value
@@ -1306,7 +1307,7 @@ export class KnowledgeService extends Service {
       while (this.backgroundTasks.size || this.directorySyncChains.size) {
         await Promise.allSettled([...this.backgroundTasks, ...this.directorySyncChains.values()])
       }
-      await Promise.allSettled([...this.activeSearches])
+      await Promise.allSettled([...this.activeSearches, this.citationRuntime.drain()])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
@@ -5879,7 +5880,7 @@ export class KnowledgeService extends Service {
         // Only a general recovery/reindex may reuse previous evidence.
         const strict = path !== undefined || options.strictSource === true
           || (target.sourceType === 'file' && options.mode === 'reparse')
-        if (recoverSubmission) {
+        if (recoverSubmission && admin) {
           this.ctx.logger.warn(`knowledge: explicit submission recovery ${JSON.stringify({ documentId: id, admin: admin.id, original: account })}`)
         }
         rebuilt = await this.sourceTextOf(target, signal, strict, options.snapshot, options.retrySubmission)
@@ -8670,10 +8671,17 @@ export class KnowledgeService extends Service {
     // a CJK quote with `eng`, so those requests share one page result. When CJK
     // traineddata is installed the selection differs and the CJK quote gets its
     // own recognition (the selection is included in the returned OcrPage too).
-    const epoch = this.processingGate.signal
+    const epoch = AbortSignal.any([this.processingGate.signal, this.shutdown.signal])
+    const demand = signal ? AbortSignal.any([epoch, signal]) : epoch
+    let languages: string[]
+    try {
+      languages = await selectedTesseractLanguages(chunkText, demand, this.citationRuntime)
+    } catch (error) {
+      if (epoch.aborted) return undefined
+      throw error
+    }
     signal?.throwIfAborted()
-    const languages = await selectedTesseractLanguages(chunkText)
-    signal?.throwIfAborted()
+    if (epoch.aborted) return undefined
     const key = `${documentId}:${revision}:${page}:${languages.join('+')}`
     const locate = (words: OcrPage) => {
       let ambiguous = false
@@ -8692,7 +8700,7 @@ export class KnowledgeService extends Service {
         if (combined.aborted) return undefined
         const image = await this.getDocumentPageImage(documentId, page, revision, combined)
         if (!image || combined.aborted) return undefined
-        const ocr = await ocrPageWords(image.png, chunkText, languages, combined)
+        const ocr = await ocrPageWords(image.png, chunkText, languages, combined, this.citationRuntime)
         if (!ocr || combined.aborted) return undefined
         this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()

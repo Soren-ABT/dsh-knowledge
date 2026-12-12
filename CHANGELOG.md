@@ -10,9 +10,10 @@
 ### Reading and search
 
 - Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
-- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, comparisons, mixed fractions and units. Leave ambiguous evidence unhighlighted.
+- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions and units. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
 - Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking. Skip model startup for bases with no eligible passages.
 - Respect source permissions, omitted passages and document revisions across automatic retrieval, follow-up searches and neighboring passages. See the [search guide](docs/search-guide.md) for examples and limits.
+- Retain short country codes and numbers next to Chinese text in keyword searches.
 
 ### Import, OCR and acceleration
 
@@ -24,6 +25,8 @@
 
 ### Recovery and administration
 
+- Log explicit administrator retries after a delegated PDF submission loses its reply. Reconcile folder moves even when Graph omits the change type. Show failed recovery separately from processed items.
+- Return an input error for empty or conflicting document submissions. Include disabled accounts and directory outages in sign-in history.
 - Recover flat and tree imports, reindexes, stored-text repairs and pending cleanup. Preserve cancellation and the original account. Show jobs waiting for sign-in. Reject mismatched storage inventories before cleanup.
 - Charge actual storage across concurrent imports, replacements and deletions. Apply quota credits in publication order. Readers can open their own notices.
 - Verify AD group membership, delegated SMB access and restricted drive permissions. Recheck permissions on recovery. Invalidate obsolete scheduled scans and retain Graph continuation state.

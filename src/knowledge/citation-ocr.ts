@@ -1,6 +1,6 @@
 import { normalizeCitationGlyphs } from './citation-text.js'
 import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
-import { Capacity } from './shared-work.js'
+import { Capacity, SharedResources } from './shared-work.js'
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,51 +31,70 @@ export class OcrCapacityError extends Error {
 
 const tesseractSlots = new Capacity(MAX_TESSERACT_PROCESSES, MAX_TESSERACT_WAITERS, () => new OcrCapacityError())
 
-/** Cache the `tesseract --version` probe so an absent binary is not spawned
- *  (and does not create a temp directory) on every citation click. */
-let tesseractProbe: { at: number; available: boolean } | undefined
-let probingTesseract: Promise<boolean> | undefined
-/** Generation that owns {@link probingTesseract}; an older in-flight probe is
- *  never joined after a reset because its answer describes the pre-install host. */
-let probingTesseractGeneration = -1
-/** Incremented by every cache reset so an in-flight probe cannot repopulate a
- *  cache that the install/removal hook already invalidated. */
-let tesseractProbeGeneration = 0
+// Install/removal invalidates completed probes across all mounts. Running
+// children and their last-viewer cancellation belong to only one mount.
+let binaryGeneration = 0
+let languageGeneration = 0
+export function resetTesseractProbeCache(): void { binaryGeneration++ }
+export function resetTesseractLanguageCache(): void { languageGeneration++ }
 
-async function tesseractAvailable(): Promise<boolean> {
-  if (tesseractProbe !== undefined && Date.now() - tesseractProbe.at < TESSERACT_PROBE_TTL_MS) return tesseractProbe.available
-  // Share one child process between callers that start together, but only
-  // while the in-flight probe belongs to the current cache generation.
-  if (probingTesseract !== undefined && probingTesseractGeneration === tesseractProbeGeneration) return probingTesseract
-  const generation = tesseractProbeGeneration
-  const probe = run('tesseract', ['--version'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, maxBuffer: 64 * 1024 })
-    .then(() => true, () => false)
-    .then(available => {
-      // A reset that happened while this process ran means its answer describes
-      // the pre-install host. Drop it instead of reviving the old cache entry.
-      if (generation === tesseractProbeGeneration) tesseractProbe = { at: Date.now(), available }
-      return available
+class Probe<T> {
+  private readonly pending = new SharedResources<T>()
+  private cached?: { generation: number; at: number; value: T }
+
+  async read(generation: number, signal: AbortSignal | undefined, load: (owner: AbortSignal) => Promise<T>): Promise<T> {
+    signal?.throwIfAborted()
+    if (this.cached?.generation === generation && Date.now() - this.cached.at < TESSERACT_PROBE_TTL_MS) return this.cached.value
+    return this.pending.run(String(generation), signal, async owner => {
+      const value = await load(owner)
+      owner.throwIfAborted()
+      if (!this.cached || generation >= this.cached.generation) this.cached = { at: Date.now(), generation, value }
+      return value
     })
-    .finally(() => {
-      // Only clear the single-flight slot if it still points at this probe; a
-      // reset + new caller may already have installed a newer one.
-      if (probingTesseract === probe) {
-        probingTesseract = undefined
-        probingTesseractGeneration = -1
-      }
-    })
-  probingTesseract = probe
-  probingTesseractGeneration = generation
-  return probe
+  }
 }
 
-/** Test hook: forget the binary probe after changing PATH or installing tesseract. */
-export function resetTesseractProbeCache(): void {
-  tesseractProbe = undefined
-  probingTesseract = undefined
-  probingTesseractGeneration = -1
-  tesseractProbeGeneration += 1
+export class CitationOcrRuntime {
+  private readonly version = new Probe<boolean>()
+  private readonly languages = new Probe<string[]>()
+  private readonly children = new Set<Promise<void>>()
+
+  async execute(args: string[], signal?: AbortSignal, recognition = false): Promise<string> {
+    signal?.throwIfAborted()
+    const task = run('tesseract', args, {
+      timeout: recognition ? TESSERACT_TIMEOUT_MS : TESSERACT_PROBE_TIMEOUT_MS,
+      maxBuffer: recognition ? MAX_TSV_BYTES : 64 * 1024, encoding: 'utf8', killSignal: 'SIGKILL',
+    })
+    // execFile's abort rejection can precede close. Keep the capacity slot
+    // and the mount's drain barrier until the process actually exits.
+    const closed = new Promise<void>(resolve => task.child.once('close', () => resolve()))
+    this.children.add(closed)
+    const cancel = () => { task.child.kill('SIGKILL') }
+    signal?.addEventListener('abort', cancel, { once: true })
+    try { return (await task).stdout }
+    finally {
+      await closed
+      signal?.removeEventListener('abort', cancel)
+      this.children.delete(closed)
+    }
+  }
+
+  async drain(): Promise<void> { await Promise.all(this.children) }
+
+  available(signal?: AbortSignal): Promise<boolean> {
+    return this.version.read(binaryGeneration, signal, async owner =>
+      this.execute(['--version'], owner).then(() => true, () => false))
+  }
+
+  installed(signal?: AbortSignal): Promise<string[]> {
+    return this.languages.read(languageGeneration, signal, async owner =>
+      this.execute(['--list-langs'], owner)
+        .then(stdout => stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '' && !/^List of available languages/i.test(line)))
+        .catch(() => ['eng']))
+  }
 }
+
+const defaultRuntime = new CitationOcrRuntime()
 
 export interface OcrWord {
   readonly text: string
@@ -180,11 +199,11 @@ export function selectTesseractLanguages(text: string, available: readonly strin
  * serve both scripts instead of re-running the page for a key that can never
  * occur.
  */
-export async function selectedTesseractLanguages(text: string): Promise<string[]> {
+export async function selectedTesseractLanguages(text: string, signal?: AbortSignal, runtime = defaultRuntime): Promise<string[]> {
   // Reuse the cached binary probe: a host without tesseract must not spawn a
   // `--list-langs` process on every citation click just to build a cache key.
-  if (!(await tesseractAvailable())) return selectTesseractLanguages(text, [])
-  return selectTesseractLanguages(text, await tesseractLanguages())
+  if (!(await runtime.available(signal))) return selectTesseractLanguages(text, [])
+  return selectTesseractLanguages(text, await runtime.installed(signal))
 }
 
 /** Pure form of {@link selectedTesseractLanguages}, for callers/tests that
@@ -455,19 +474,6 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
   return dedupeRects(boxForRun(boxes, start, length))
 }
 
-let tesseractLanguageProbe: { at: number; value: Promise<string[]> } | undefined
-async function tesseractLanguages(): Promise<string[]> {
-  if (tesseractLanguageProbe !== undefined && Date.now() - tesseractLanguageProbe.at < TESSERACT_PROBE_TTL_MS) return tesseractLanguageProbe.value
-  const value = run('tesseract', ['--list-langs'], { timeout: TESSERACT_PROBE_TIMEOUT_MS, encoding: 'utf8' })
-    .then(result => result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '' && !/^List of available languages/i.test(line)))
-    .catch(() => ['eng'])
-  tesseractLanguageProbe = { at: Date.now(), value }
-  return value
-}
-
-/** Test hook: forget the language probe. */
-export function resetTesseractLanguageCache(): void { tesseractLanguageProbe = undefined }
-
 /**
  * Invalidate both tesseract probes after an install/removal changes what the
  * host can run. The binary probe and the traineddata probe cache independently
@@ -487,9 +493,10 @@ export async function ocrPageWords(
   quotedText = '',
   languages?: readonly string[],
   signal?: AbortSignal,
+  runtime = defaultRuntime,
 ): Promise<OcrPage | undefined> {
   if (signal?.aborted) return undefined
-  if (!(await tesseractAvailable())) return undefined
+  if (!(await runtime.available(signal))) return undefined
   const release = await tesseractSlots.acquire(1, signal)
   let directory: string | undefined
   try {
@@ -499,13 +506,9 @@ export async function ocrPageWords(
     await writeFile(imagePath, png)
     const selected = languages !== undefined && languages.length > 0
       ? [...languages]
-      : await selectedTesseractLanguages(quotedText)
+      : await selectedTesseractLanguages(quotedText, signal, runtime)
     signal?.throwIfAborted()
-    const { stdout } = await run(
-      'tesseract',
-      [imagePath, 'stdout', '--psm', '6', '-l', selected.join('+'), 'tsv'],
-      { signal, timeout: TESSERACT_TIMEOUT_MS, maxBuffer: MAX_TSV_BYTES, encoding: 'utf8' },
-    )
+    const stdout = await runtime.execute([imagePath, 'stdout', '--psm', '6', '-l', selected.join('+'), 'tsv'], signal, true)
     const size = readPngSize(png)
     if (size === undefined) return undefined
     return { ...parseOcrTsv(stdout, size.width, size.height), languages: selected }
