@@ -242,8 +242,10 @@ Key ingestion properties:
 - A row is created before parsing; the panel shows `pending`/`processing` and
   then `completed`/`failed`. A failed import keeps its row and raw copy so it can
   be reindexed.
-- Duplicate bytes in the same base are skipped (source hash), and re-importing
-  path sources synchronises a single tree rather than creating duplicates.
+- Ordinary uploads use the source hash to detect duplicates within a base.
+  Reimporting a path synchronizes its existing tree. Separate SMB paths and
+  distinct Graph items can contain identical bytes and have different access
+  rules, so they keep separate records.
 - `chunkSize`/`chunkOverlap` are **token budgets** converted to characters using
   the document's measured chars/token ratio (`src/knowledge/chunk.ts`). The
   deployment patch sets 800/100; the schema defaults are 1024/200.

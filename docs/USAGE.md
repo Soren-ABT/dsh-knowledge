@@ -1211,7 +1211,7 @@ making it available to readers.
 ### 6.6 Known gaps
 
 - No live Microsoft tenant is available in this environment. The integration test uses a local HTTP fixture for token, site/drive resolution, delta paging, download, permissions, deletion, and ACL filtering.
-- The client does not implement Graph throttling or backoff. A 429 fails the run; the previous cursor is retained.
+- The client does not automatically back off on HTTP 429. Throttling while requesting a token or fetching a delta page fails the run. Throttling on an individual item leaves the sync partial unless a later change for that item succeeds in the same run. An unresolved failure keeps the previous cursor. Wait before retrying.
 - Sharing links, sensitivity labels, conditional-access policies, site-level permission inheritance edge cases, and tenant-level restrictions are not evaluated.
 - Only item role assignments from `/permissions` are used.
 - The plugin saves the complete, validated Graph delta link, including `$deltatoken` or other opaque cursor forms. Older token-only records use `?token=` until the next successful sync. If a later page fails, the receipt retains completed changes and reports the error. Retry the sync to finish the remaining work.

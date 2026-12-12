@@ -145,5 +145,5 @@ if (!Array.isArray(installed) || [...bundles].some(name => !installed.includes(n
 JS
 
 echo "installed dsh-knowledge into profile '$PROFILE'"
-echo "start it with: dsh $PROFILE"
+echo "start it with: dsh --profile $PROFILE"
 echo "optional local models: bash scripts/setup-local-embeddings.sh"

@@ -52,7 +52,9 @@ cp "$DSH_HOME/package/"* "$root/"
   })
   it('keeps other settings, user comments and approved builds across repeat installs', () => {
     writeFileSync(workspace, 'packages:\n  - projects/*\n# custom\nallowBuilds:\n  unrelated: true\n  sharp: true\nnodeLinker: isolated\n')
-    expect(install().status).toBe(0)
+    const installed = install()
+    expect(installed.status).toBe(0)
+    expect(installed.stdout).toContain('dsh --profile web')
     const text = readFileSync(workspace, 'utf8')
     expect(text).toContain('projects/*\n# custom')
     expect(text).toContain('unrelated: true')
