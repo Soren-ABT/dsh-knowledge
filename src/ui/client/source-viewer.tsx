@@ -45,8 +45,18 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-original-bar button{padding:2px 8px;border:1px solid #8884;border-radius:4px;background:#8881;cursor:pointer}
 .kb-original-bar button:disabled{opacity:.5;cursor:default}
 .kb-line-badge{position:absolute;right:100%;white-space:nowrap;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
-.kb-setup-banner progress{display:block;width:100%;height:8px;accent-color:#2563eb;margin:7px 0}
-.kb-setup-banner{position:fixed;right:16px;bottom:16px;z-index:9999;box-sizing:border-box;width:min(320px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;padding:10px 12px;border:1px solid #2563eb44;border-radius:10px;background:#ffffffee;box-shadow:0 8px 24px #0002;color:#111;font:12px/1.6 system-ui,sans-serif}
+.kb-setup-banner progress{display:block;width:100%;height:3px;accent-color:#518eef;margin:5px 0 0;border:0;border-radius:2px;overflow:hidden}
+.kb-setup-banner progress::-webkit-progress-bar{background:#8b98b044}
+.kb-setup-banner progress::-webkit-progress-value{background:#518eef}
+.kb-setup-host:empty{display:none}
+.kb-setup-host{width:100%;min-width:0;-webkit-app-region:no-drag}
+.kb-setup-banner{box-sizing:border-box;max-height:26vh;overflow:auto;overflow-wrap:anywhere;padding:5px 10px;color:inherit;font:12px/1.5 system-ui,sans-serif}
+.kb-setup-banner summary{cursor:pointer;list-style:none;padding-bottom:4px}
+.kb-setup-banner summary span{float:right;font-variant-numeric:tabular-nums;opacity:.8}
+.kb-setup-triangle{display:none}
+.kb-setup-host[data-wide=false] .kb-setup-banner{padding:0;background:none;border:0;display:grid;place-items:center;height:36px}
+.kb-setup-host[data-wide=false] .kb-setup-banner>:not(.kb-setup-triangle){display:none}
+.kb-setup-host[data-wide=false] .kb-setup-triangle{display:block;color:#dc9411;font-size:20px}
 `
 
 const english: Translate = key => en[key]
@@ -942,6 +952,11 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
       // required step reports ready, with one action that starts all missing
       // downloads.
       let banner: HTMLDivElement | undefined
+      const mountSetup = () => {
+        const host = document.querySelector('.kb-setup-host')
+        if (host && banner && banner.parentElement !== host) host.append(banner)
+      }
+      document.addEventListener('knowledge-setup-mount', mountSetup)
       let timer: ReturnType<typeof setInterval> | undefined
       const stopPolling = (): void => {
         if (timer !== undefined) { clearInterval(timer); timer = undefined }
@@ -959,10 +974,12 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         if (banner === undefined) {
           banner = document.createElement('div')
           banner.className = 'kb-setup-banner'
-          document.body.append(banner)
+          mountSetup()
         }
-        banner.replaceChildren()
-        const title = document.createElement('strong')
+        const previous = banner.querySelector('details')
+        const details = document.createElement('details')
+        details.open = previous?.open ?? false
+        const title = document.createElement('summary')
         const downloading = required.some(step => step.state === 'downloading')
         title.textContent = t(downloading ? 'viewerDownloading' : starting ? 'viewerSetup' : 'viewerSetupIncomplete')
         const progress = document.createElement('progress')
@@ -973,17 +990,28 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         const percent = (step: typeof required[number]) => step.state === 'ready' ? 100
           : Number.isFinite(step.progress) ? Math.max(0, Math.min(99, Math.round(step.progress))) : 0
         progress.value = Math.floor(required.reduce((total, step) => total + percent(step), 0) / required.length)
-        banner.append(title, progress)
+        const triangle = document.createElement('span')
+        triangle.className = 'kb-setup-triangle'
+        triangle.textContent = '⚠'
+        triangle.title = title.textContent
+        triangle.setAttribute('role', 'img')
+        triangle.setAttribute('aria-label', title.textContent)
+        const pct = document.createElement('span')
+        pct.textContent = progress.value + '%'
+        title.prepend(pct)
+        title.append(progress)
+        details.append(title)
+        banner.replaceChildren(triangle, details)
         for (const step of required) {
           const row = document.createElement('div')
           row.textContent = `${step.state === 'ready' ? '✓' : step.state === 'downloading' ? `${percent(step)}%` : step.state === 'error' ? '!' : '…'} ${step.label}`
-          banner.append(row)
+          details.append(row)
           if (step.manualRepair && step.detail) {
-            banner.append(document.createElement('br'), document.createTextNode(step.detail))
+            details.append(document.createElement('br'), document.createTextNode(step.detail))
           }
         }
         if (value.canStart && required.some(step => step.unregistered)) {
-          banner.append(document.createElement('br'), t('viewerChooseModel'))
+          details.append(document.createElement('br'), t('viewerChooseModel'))
         }
         if (!value.canStart || required.every(step => step.unregistered || step.manualRepair || step.state === 'ready' || step.state === 'downloading')) {
           feedback = ''
@@ -1023,9 +1051,10 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
             }
           }
         })
-        banner.append(action)
-        if (feedback) banner.append(document.createElement('br'), document.createTextNode(feedback))
+        details.append(action)
+        if (feedback) details.append(document.createElement('br'), document.createTextNode(feedback))
       }
+      let lastSetup = ''
       let latest: Parameters<typeof renderSetup>[0] | undefined
       let poll: AbortController | undefined
       const resetSetup = (): void => {
@@ -1034,6 +1063,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         starting = undefined
         feedback = ''
         latest = undefined
+        lastSetup = ''
         poll?.abort()
         poll = undefined
         banner?.remove()
@@ -1050,7 +1080,11 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           if (response.status === 403) resetSetup()
           if (!response.ok) return
           const body = await response.json() as { ok?: boolean; value?: Parameters<typeof renderSetup>[0] }
-          if (!owner.signal.aborted && body.ok === true && body.value !== undefined) renderSetup(latest = body.value)
+          if (!owner.signal.aborted && body.ok === true && body.value !== undefined &&
+            JSON.stringify(body.value) !== lastSetup) {
+            lastSetup = JSON.stringify(body.value)
+            renderSetup(latest = body.value)
+          }
         } catch {
           // Keep polling through temporary service interruptions.
         } finally {
@@ -1069,6 +1103,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
       return () => {
         disposed = true
         unwatch()
+        document.removeEventListener('knowledge-setup-mount', mountSetup)
         resetSetup()
         observer.disconnect()
         for (const owner of originals.keys()) release(owner)

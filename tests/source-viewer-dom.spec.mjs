@@ -47,7 +47,7 @@ beforeAll(async () => {
 })
 
 function browser(api, width = () => 524) {
-  const { window } = new JSDOM('<div id="root"></div>', {
+  const { window } = new JSDOM('<div class="kb-setup-host" data-wide="true"></div><div id="root"></div>', {
     url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
   })
   window.HTMLElement.prototype.scrollIntoView = vi.fn()

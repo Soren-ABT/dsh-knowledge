@@ -122,23 +122,27 @@ export function SidebarKnowledgeAction(props: {
   wide: boolean
 }): JSX.Element {
   const open = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
+  useLayoutEffect(() => { document.dispatchEvent(new Event('knowledge-setup-mount')) }, [props.wide])
   return (
-    <button
-      type="button"
-      className="kb-sidebar-action"
-      data-wide={props.wide}
-      style={{
-        ...style.sidebarAction,
-        ...(props.wide ? {} : style.sidebarActionRail),
-        ...(open ? style.sidebarActionActive : {}),
-      }}
-      onClick={() => props.store.toggle()}
-      title={props.t('nav')}
-      aria-label={props.t('nav')}
-    >
-      <IconBook size={props.wide ? 16 : 18} />
-      {props.wide ? <span>{props.t('nav')}</span> : null}
-    </button>
+    <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <div className="kb-setup-host" data-wide={props.wide} />
+      <button
+        type="button"
+        className="kb-sidebar-action"
+        data-wide={props.wide}
+        style={{
+          ...style.sidebarAction, flex: 'none',
+          ...(props.wide ? {} : style.sidebarActionRail),
+          ...(open ? style.sidebarActionActive : {}),
+        }}
+        onClick={() => props.store.toggle()}
+        title={props.t('nav')}
+        aria-label={props.t('nav')}
+      >
+        <IconBook size={props.wide ? 16 : 18} />
+        {props.wide ? <span>{props.t('nav')}</span> : null}
+      </button>
+    </div>
   )
 }
 
