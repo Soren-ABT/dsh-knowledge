@@ -972,7 +972,11 @@ Pipeline (`src/tool-knowledge/auto-retrieve.ts`):
    candidates; the local cross-encoder is deliberately not loaded on this path.
 6. Filter: remove already-injected chunks, omitted chunks, hits with no shared
    keyword, and hits missing any strict identifier.
-7. Require the lexical leader to score at least 0.12 and, below 0.24, at
+7. In a small base even an exact match can have a near-zero keyword score.
+   For a standalone ID or a complete Chinese phrase of at least four Han
+   characters in the passage, move the score halfway toward 1. This also
+   applies to a retry after removing a question word inside the phrase.
+   Require the lexical leader to score at least 0.12 and, below 0.24, at
    least 1.2 times the runner-up if present. Other hits need 60% of that
    leader’s score. For example, a leader at 0.15 admits a second hit at
    0.10. Reranked results use a separate minimum of 0.3 per hit. Apply

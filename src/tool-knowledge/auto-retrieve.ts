@@ -4,7 +4,7 @@ import type { KnowledgeService } from '../knowledge/index.js'
 import { estimateContextTokens, serializeContextWindow } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import {
-  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, matchesPassage, findNamedBase,
+  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, containsStrictIdentifier, matchesPassage, findNamedBase,
   planAutoRetrieveQueries, retrievalIntent, passageIdentifiers,
 } from './auto-retrieve-query.js'
 import { selectAutoRetrieveEvidence } from './auto-retrieve-selection.js'
@@ -261,7 +261,9 @@ export async function buildAutoRetrieveMessage(
     const omittedAuto = new Set([...knowledge.omittedFor(agent.id), ...history.chunks])
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
-    let exactFallback: string | undefined
+    const literal = text.trim().replace(/[!?。！？.,，]+$/u, '')
+    const exactId = identifiers.find(id => id.value === literal)
+    let exactCompound = /^\p{Script=Han}{4,}$/u.test(currentQuery) ? currentQuery : undefined
     try {
       searchResult = await awaitWithSignal(
         knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }),
@@ -271,7 +273,7 @@ export async function buildAutoRetrieveMessage(
       // original trigrams occur in the article. Retry only an empty result.
       const compound = currentQuery.replace(/(?<=\p{Script=Han})(?:怎么|如何|怎样)(?=\p{Script=Han})/gu, '')
       if (!searchResult.hits.length && compound !== currentQuery && !queryPlan.enhanced) {
-        if (/^\p{Script=Han}{4,}$/u.test(compound)) exactFallback = compound
+        if (/^\p{Script=Han}{4,}$/u.test(compound)) exactCompound = compound
         if (!scopeCurrent()) return undefined
         searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, query: compound },
           { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }), executionSignal)
@@ -314,15 +316,15 @@ export async function buildAutoRetrieveMessage(
       .filter(hit => basesById.has(hit.baseId) && accepts(hit.docId))
       .map(hit => pruneInjectedEvidence(hit, injected))
       .filter((hit): hit is SearchHit => hit !== undefined)
-      .map(hit => ({
-        hit,
-        // BM25 IDF approaches zero in a one-document library. For this
-        // retry, the complete compound in the actual passage is direct
-        // evidence. Preserve the BM25 order among exact matches.
-        score: exactFallback && hit.text.includes(exactFallback) ? (1 + hit.score) / 2
-          : searchResult.scoreKind === 'rrf' ? hit.lexicalScore ?? 0 : hit.score,
-        evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)).evidence,
-      }))
+      .map(hit => {
+        const evidence = renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)).evidence
+        const lexical = searchResult.scoreKind === 'rrf' ? hit.lexicalScore ?? 0 : hit.score
+        // A complete literal can have near-zero IDF in a small library.
+        // Require it in the passage itself on both primary and retry searches.
+        const exact = exactId ? containsStrictIdentifier(hit.text, exactId)
+          : exactCompound && hit.text.includes(exactCompound) && evidence.includes(exactCompound)
+        return { hit, evidence, score: exact ? (1 + lexical) / 2 : lexical }
+      })
       .filter(candidate => matchesPassage(relevanceQuery, candidate.evidence, candidate.hit, identifiers))
       .sort((a, b) => b.score - a.score)
 

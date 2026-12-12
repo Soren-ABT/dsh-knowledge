@@ -165,14 +165,17 @@ describe('auto retrieval through the real SQLite lane', () => {
 
   it.each([
     ['年假', '年假申请需要提前三天在员工系统提交。', '年假'],
+    ['年假申请', '年假申请需要提前三天在员工系统提交。', '年假申请'],
+    ['E-1234', 'Fault E-1234 indicates a missing document.', 'E-1234'],
+    ['12345678', 'Order 12345678 has arrived.', '12345678'],
     ['年假怎么申请？', '年假申请需要提前三天在员工系统提交。', '年假申请'],
     ['体检', '年度体检可在健康中心页面预约时段。', '体检'],
     ['发票', '电子发票需要上传原件并填写费用归属。', '发票'],
     ['审批', '普通审批会在两个工作日内完成。', '审批'],
-  ])('lets the short Chinese query %s clear the real auto gate', async (query, content, expected) => {
+  ])('lets the exact or short query %s clear the real auto gate', async (query, content, expected) => {
     const mounted = await mountService()
     try {
-      const base = await mounted.service.createBase({ name: `短中文-${expected}` })
+      const base = await mounted.service.createBase({ name: 'manuals' })
       await mounted.service.addTextDocument({ baseId: base.id, title: expected, content })
 
       const background = await buildAutoRetrieveMessage(mounted.service, agent() as never, query)
