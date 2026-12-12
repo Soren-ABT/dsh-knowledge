@@ -473,6 +473,21 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('preserves literal JSON in the initial window and adjacent text', async () => {
+    const first = '{"formula":"2*3*4",\n'
+    const last = '"value":"**literal**"}'
+    const { window, doc, close } = browser(url => {
+      const common = { total: first.length + last.length, revision: 'r', title: 'data.JSON' }
+      if (url.searchParams.has('after')) return { ...common, start: first.length, end: common.total, text: last, line: 2 }
+      return { ...common, start: 0, end: first.length, text: first, line: 1 }
+    })
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect([...doc.querySelectorAll('.kb-md-block')].map(block => block.textContent)).toEqual([first, last]))
+      expect(doc.querySelector('.kb-md-block em, .kb-md-block strong')).toBeNull()
+    } finally { close() }
+  })
+
   it.each(['xlsx', 'txt'])('locates a late hovered %s row inside an exact highlight', async ext => {
     const text = Array.from({ length: 500 }, (_, i) => 'row ' + i + '\tvalue').join('\n')
     const start = text.indexOf('row 399')

@@ -91,7 +91,7 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   const blocks = useMemo(() => {
     // Plain text and worksheet rows use whitespace as data. Keep it in
     // every window, including those above and below the cited passage.
-    if (/\.(?:txt|csv|tsv|xls[xmb]?|ods|log)$/i.test(part.title)) {
+    if (/\.(?:txt|csv|tsv|xls[xmb]?|ods|json|log)$/i.test(part.title)) {
       return [{ start: 1, end: offsets.length, html: undefined, left: part.start, right: part.end }]
     }
     return renderMarkdown(part.text, part.inFence, part).map(block => ({
