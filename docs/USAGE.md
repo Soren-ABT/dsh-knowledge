@@ -1095,8 +1095,10 @@ A directory or folder base opts into per-user checks by carrying `config.smb`:
 `localRoot` is optional, but without it the root is derived from the topmost directory container that has a `sourcePath`. If neither exists, or the path is not absolute, or the document path is outside the root, the document is denied. Uploaded files, text notes, and URL documents have no share identity and are allowed in an SMB base.
 
 Configure SMB with the [signed-in client](#91-two-apis-two-auth-layers).
-The AD account needs `read`, `settings` and access to the base. This PATCH
-replaces the entire `smb` object. Substitute the actual share and host mount.
+An AD administrator with `read` and `settings` can update SMB settings
+using a known base ID, including for a private base. Listing or reading
+the documents still requires access to that base. This PATCH replaces
+the entire `smb` object. Substitute the actual share and host mount.
 
 ```python
 base_id = urllib.parse.quote(input("Base ID: ").strip(), safe="")
