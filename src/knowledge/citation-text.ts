@@ -63,6 +63,18 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
   return false
 }
 
+// Units are case-sensitive tokens. At a tight boundary, keep their suffix,
+// power or denominator attached (5 mWh, 5 m², 5 mg/kg). A space before
+// ordinary prose still ends the unit even after an OCR or PDF line break.
+function splitsUnit(source: string, left: number, right: number, before: string, suffix: string): boolean {
+  if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
+  if (!/[\p{L}\p{M}°/⁄∕·⋅×*^]$/u.test(before)) return false
+  const insideToken = left === right && /^[\p{L}\p{M}\p{N}]/u.test(suffix)
+  const continuation = /^(?:[/⁄∕·⋅×*]\s*[\p{L}°(]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N}|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹])/u.test(suffix)
+  if (!insideToken && !continuation) return false
+  return /\p{N}\s*[°\p{L}][\p{L}\p{M}°/⁄∕·⋅×*^]*$/u.test(source.slice(Math.max(0, left - 96), left))
+}
+
 // A literal substring can reverse the meaning of a number. Check both
 // edges against the original source, including signs split by PDF spacing.
 export function splitsNumber(source: string, at: number): boolean {
@@ -74,6 +86,7 @@ export function splitsNumber(source: string, at: number): boolean {
   const suffix = source.slice(right, right + 24)
   // Inspect raised and lowered signs before NFKC makes them ordinary signs.
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
+  if (splitsUnit(source, left, right, before, suffix)) return true
   const after = suffix.normalize('NFKC')
   // Parentheses can mark negative amounts. Comparisons and unit signs
   // change the meaning even when a PDF puts them in separate text runs.
