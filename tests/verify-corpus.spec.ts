@@ -114,7 +114,7 @@ it('checks complete guide actions across parameter syntaxes', () => {
   mkdirSync(join(dir, 'scripts'))
   mkdirSync(join(dir, 'docs'))
   copyFileSync('scripts/check-guides.mjs', join(dir, 'scripts/check-guides.mjs'))
-  for (const file of ['architecture', 'search-guide']) writeFileSync(join(dir, 'docs', file + '.md'), '')
+  for (const file of ['architecture', 'search-guide', 'retrieval-controls']) writeFileSync(join(dir, 'docs', file + '.md'), '')
   writeFileSync(join(dir, 'docs/FEATURES.md'), '`POST /knowledge/bases/:id/source-path`')
   function run(action: string, extra = '') {
     writeFileSync(join(dir, 'docs/it-runbook.md'), '`POST /knowledge/bases/{baseId}/' + action + '`\n' + extra)
