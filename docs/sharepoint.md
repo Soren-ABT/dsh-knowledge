@@ -122,8 +122,10 @@ HTTP surface:
   can resolve an earlier failure. Even when this run has zero failures,
   earlier items can keep the sync partial. The plugin saves up to 2,048
   unresolved IDs. If the list cannot be retained, `pendingRetriesLowerBound`
-  is true. The count then covers known items only and can be zero. Run sync
-  again until `deltaCommitted` is true.
+  is true. The count then covers known items only and can be zero. Finish
+  the remaining pages. If the retry list overflowed, the next sync starts
+  a full drive listing to reconcile current files and deletions. Check
+  persistent item failures before retrying a full listing.
 - When parsing, OCR or embedding fails, the plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync. Restoring a base also requires access to every source revision, including in local authentication modes. A paused sync waits before publishing an item or saving its cursor and renews a permission check interrupted by the pause.
   File bytes, passages and permissions become visible together on success.
 - If a MinerU submission loses its response, check the provider before

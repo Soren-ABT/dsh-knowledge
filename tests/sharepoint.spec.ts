@@ -472,6 +472,36 @@ describe('SharePoint Graph ingestion', () => {
     expect(service.listDocuments(id)).toEqual([])
   })
 
+  it('starts a fresh listing when the incremental retry list overflowed before the final page', async () => {
+    const queries: Array<string | null> = []
+    const { server } = startFakeGraph((url, res) => {
+      queries.push(url.searchParams.get('token'))
+      const link = `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=`
+      res.end(JSON.stringify({ value: [], deltaLink: link + 'after' }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'Overflow', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const cursor = origin + '/v1.0/drives/drive-hr/root/delta?token='
+    // The previous slice exceeded 2,048 pending IDs. It retained a retry flag
+    // but no list, so even a final page of deletions cannot reconcile them.
+    await store.patchBase(id, base => ({ ...base, config: { ...base.config, sharepoint: {
+      ...base.config!.sharepoint!, deltaLink: cursor + 'before',
+      continuation: { path: cursor + 'tail', offset: 0, retry: true, directorySids: false },
+    } } }))
+    expect(await service.syncSharePointBase(id)).toMatchObject({ pendingRetriesLowerBound: true, deltaCommitted: false })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deltaCommitted: true })
+    expect(queries).toEqual(['tail', null])
+    expect(store.getBase(id)?.config?.sharepoint?.deltaLink).toBe(cursor + 'after')
+  })
+
   it('discards uncheckpointed marks when a resumed full scan cannot save its cursor', async () => {
     let disappeared = false
     const { server } = startFakeGraph((url, res) => {

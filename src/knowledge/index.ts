@@ -3434,6 +3434,11 @@ export class KnowledgeService extends Service {
       if (current.config?.sharepoint?.driveId !== driveId) throw new ConflictError('Graph source changed during synchronization')
       const nextSource: SharePointSource = {
         ...current.config.sharepoint,
+        // Once a window ends without a complete retry list, replaying the
+        // same delta may overflow forever even if later deletions resolved
+        // every item. Reconcile from the drive root on the next invocation.
+        ...(lastSync.pendingRetriesLowerBound && !continuation
+          ? { deltaLink: undefined, deltaToken: undefined, reconciliation: undefined } : {}),
         continuation,
         ...(deltaLink !== undefined ? { deltaToken, deltaLink, reconciliation: undefined, directorySids: this.authService.usesDirectorySids } : {}),
         lastSync,
