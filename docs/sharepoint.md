@@ -5,6 +5,9 @@ through Microsoft Graph. Files are downloaded and ingested through the same
 parser → OCR → chunk → embedding pipeline as panel uploads; deletion in the
 drive removes the local document on the next delta sync.
 
+Upload changes in the connected drive, then run a sync. Direct file uploads
+to a Graph base are rejected to protect the drive identity and permissions.
+
 A current file confirmed as zero bytes is skipped. If it replaced an indexed
 file, the old publication is withdrawn. A short or failed download remains
 a retryable error. An interrupted full listing that could not save its next

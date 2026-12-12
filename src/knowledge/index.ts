@@ -3211,6 +3211,13 @@ export class KnowledgeService extends Service {
     })
   }
 
+  private requireLocalUpload(baseId: string, parentDirectoryId?: string): void {
+    if (this.requireStore().getBase(baseId)?.config?.sharepoint) {
+      throw new ConflictError('Upload files to the connected drive and run Graph sync, or choose a local knowledge base.')
+    }
+    this.requireUploadParent(baseId, parentDirectoryId)
+  }
+
   private requireUploadParent(baseId: string, parentDirectoryId?: string): void {
     if (parentDirectoryId === undefined) return
     const parent = this.requireStore().getDocument(parentDirectoryId)
@@ -3223,6 +3230,7 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    this.requireLocalUpload(request.baseId, request.parentDirectoryId)
     // Reject unsupported formats before the row is created (Cherry's
     // `assertSupportedKnowledgeFilePath`): a binary/image/archive must not be
     // decoded into garbage text and imported as a real document.
@@ -3265,7 +3273,7 @@ export class KnowledgeService extends Service {
       if (store.getBase(request.baseId) === undefined) {
         throw new Error(`knowledge base not found: ${request.baseId}`)
       }
-      this.requireUploadParent(request.baseId, request.parentDirectoryId)
+      this.requireLocalUpload(request.baseId, request.parentDirectoryId)
       // Content-hash idempotency first: re-dropping the same bytes must be a
       // no-op regardless of the conflict strategy or file name. This also
       // covers a placeholder whose parse is still running (its sourceHash is
@@ -3499,7 +3507,7 @@ export class KnowledgeService extends Service {
         return { old, validate, account, credits }
       }, async ({ old, validate, account: quota, credits }) => {
         validate()
-        this.requireUploadParent(baseId, request.parentDirectoryId)
+        this.requireLocalUpload(baseId, request.parentDirectoryId)
         if (!samePublication(old, store.getDocument(previous.id)) || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
         this.assertUniqueContent(baseId, contentHash, old.id)
         const actual = storedDocumentBytes(rawFilePath ? bytes.byteLength : undefined, file.text.length, chunks.length)
@@ -3552,6 +3560,7 @@ export class KnowledgeService extends Service {
   /** Resolve skips before rejecting a batch at the ceiling. Actual writes
    * repeat the access checks and charge the committed generation. */
   async estimateUploadGrowth(request: AddFilesRequest, actor: SessionUser): Promise<number> {
+    this.requireLocalUpload(request.baseId, request.parentDirectoryId)
     const store = this.requireStore(), config = this.getConfigFor(request.baseId)
     const strategy = request.conflict ?? config.conflictStrategy
     const incoming = new Set<string>(), names = new Set<string>(), replaced = new Set<string>()
@@ -3591,7 +3600,7 @@ export class KnowledgeService extends Service {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
-    this.requireUploadParent(request.baseId, request.parentDirectoryId)
+    this.requireLocalUpload(request.baseId, request.parentDirectoryId)
     for (const file of request.files) {
       if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
         throw new Error(`Unsupported knowledge file type: ${file.fileName}`)
