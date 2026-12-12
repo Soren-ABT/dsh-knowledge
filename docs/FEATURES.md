@@ -1669,7 +1669,9 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
   its live file and increase the payer’s usage beyond the limit. The service
   still records the new size. Reimporting the path or rescanning a live
   directory enforces the limit, including when a full base rebuild
-  processes unchanged files again.
+  processes unchanged files again. Restored copies count toward the
+  destination owner’s usage. Newly discovered files on a restored
+  directory rescan count toward the original directory importer’s limit.
   The pre-checks run under the per-user quota lock. The batch estimate covers the decoded upload bytes plus
   extracted text, its chunks (`estimated chunks * (1024 * 4 + 256)`) and a
   512-byte document row per file. Because `chunkSize` is a token budget, chunks

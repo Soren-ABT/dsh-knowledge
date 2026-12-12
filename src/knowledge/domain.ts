@@ -198,6 +198,7 @@ const documentSchema = z.object({
   /** Importing user for directory/path imports; usageOverview uses it to
    *  attribute storage when the base itself has no owner. */
   importedBy: z.string().optional(),
+  directorySyncUserId: z.string().optional(),
   /** Exact quota charge recorded for this committed generation. */
   quotaUserId: z.string().optional(),
   quotaChargedBytes: z.number().int().gte(0).optional(),

@@ -2660,6 +2660,7 @@ export class KnowledgeService extends Service {
             title: doc.title,
             sourceType: 'directory',
             sourcePath: doc.sourcePath, directoryIdentity: doc.directoryIdentity,
+            directorySyncUserId: doc.sourcePath ? doc.directorySyncUserId ?? doc.importedBy : undefined,
             ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
               ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
               : {}),
@@ -5253,7 +5254,7 @@ export class KnowledgeService extends Service {
       await sourceDirectory(canonical)
       const bound = await this.bindDocumentSourcePath(source, canonical, true)
       if (bound.relocatingSource) {
-        const outcome = await this.syncDirectorySource(bound, canonical, 'rebound', [], undefined, bound.importedBy)
+        const outcome = await this.syncDirectorySource(bound, canonical, 'rebound', [], undefined, bound.directorySyncUserId ?? bound.importedBy)
         if (outcome.failed) throw new Error(`Moved directory has ${outcome.failed} unresolved items. Retry the scan.`)
       }
     } else {
@@ -6152,7 +6153,8 @@ export class KnowledgeService extends Service {
       if (source === undefined) throw new NotFoundError('directory source no longer exists')
       // New files discovered by a rescan keep the source root's importer so a
       // scheduled tree sync cannot move their storage back to the owner row.
-      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId, source.importedBy, undefined, rebuildTree)
+      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId,
+        source.directorySyncUserId ?? source.importedBy, undefined, rebuildTree)
       const current = this.requireStore().getDocument(source.id) ?? source
       return { ...current, sync }
     })

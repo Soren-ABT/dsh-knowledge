@@ -443,6 +443,9 @@ export interface KnowledgeDocument {
    * sync operator importing into an unowned base accumulates quota usage.
    */
   readonly importedBy?: string
+  /** On restored folders only. New files found on disk retain the source
+   * operator's quota even though the copy is charged to its owner. */
+  readonly directorySyncUserId?: string
   /**
    * Exact storage reserved for this row, its source and any published chunks.
    * A failed upload can retain a paid source. Rows counted when an account

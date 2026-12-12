@@ -1100,6 +1100,34 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('charges new files to the original directory operator after restore and restart', async () => {
+    const dir = await tempDir(), domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      const path = join(dir, 'source')
+      await mkdir(path)
+      await writeFile(join(path, 'first.txt'), 'first article')
+      const source = await service.createBase({ name: 'original', config: { ownerId: 'alice' } })
+      await service.importDirectoryTree(source.id, path, undefined, 'bob')
+      const initial = (await service.beginStorageQuota('bob'))!.usedBytes
+      const copy = await service.restoreBase(source.id, 'copy')
+      const root = service.listDocuments(copy.id).find(doc => doc.sourceType === 'directory')!
+      await closeStore(service)
+      service = await mount(dir, domain)
+      expect((await service.beginStorageQuota('bob'))!.usedBytes).toBe(initial)
+      await writeFile(join(path, 'second.txt'), 'new article')
+      service.setUserControls('bob', { storageLimitBytes: initial })
+      const denied = await service.reindexDocument(root.id)
+      expect(denied.sync!.failed).toBeGreaterThan(0)
+      expect(service.listDocuments(copy.id)).toHaveLength(2)
+      service.setUserControls('bob', { storageLimitBytes: initial + 100_000 })
+      const accepted = await service.reindexDocument(root.id)
+      expect(accepted.sync!.created).toBe(1)
+      const second = service.listDocuments(copy.id).find(doc => doc.title === 'second.txt')!
+      expect(storeOf(service).getDocument(second.id)).toMatchObject({ importedBy: 'bob', quotaUserId: 'bob' })
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('restores converged paths and retains the owner charge through another importer and restart', async () => {
     const dir = await tempDir(), domain = fakeDomain()
     let service = await mount(dir, domain)
