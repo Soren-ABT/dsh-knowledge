@@ -11,8 +11,8 @@ the item identity and permissions supplied by Graph. Attach a drive to a
 new or empty base after local imports finish. Even an empty folder counts
 as a local item.
 
-A current file confirmed as zero bytes is skipped. If it replaced an indexed
-file, the old publication is withdrawn. A short or failed download remains
+Sync skips confirmed zero-byte files and text files containing only whitespace.
+Sync withdraws the previous revision if a file becomes blank. A short or failed download remains
 a retryable error. An interrupted full listing that could not save its next
 checkpoint restarts from the beginning, so unconfirmed permissions stay hidden.
 

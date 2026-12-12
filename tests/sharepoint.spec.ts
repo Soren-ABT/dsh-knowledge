@@ -41,7 +41,7 @@ const FILES = {
 } as const
 
 /** Local stand-in for the subset of Microsoft Graph this feature uses. */
-function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean, empty = new Set<string>(), currentNames = new Map<string, string>()): {
+function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean, empty = new Set<string>(), currentNames = new Map<string, string>(), blank = new Set<string>()): {
   server: Server
   seen: { deltaTokens: Array<string | null>; downloads: string[]; permissions: string[]; tokenRequests: number }
 } {
@@ -113,7 +113,7 @@ function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => 
     const metadata = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)$/.exec(pathname)
     if (metadata) {
       const id = metadata[1] as keyof typeof FILES
-      return json({ id, name: currentNames.get(id) ?? FILES[id].name, ...(empty.has(id) ? { size: 0 } : {}), eTag: 'version-1', file: { mimeType: 'text/markdown' },
+      return json({ id, name: currentNames.get(id) ?? FILES[id].name, ...(empty.has(id) ? { size: 0 } : blank.has(id) ? { size: 1 } : {}), eTag: 'version-1', file: { mimeType: 'text/markdown' },
         parentReference: { path: '/drives/drive-hr/root:/' + ({ item1: 'Policies', item2: 'Engineering', item3: 'Board' })[id] } })
     }
     const content = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)\/content$/.exec(pathname)
@@ -129,7 +129,7 @@ function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => 
         return res.end(readFileSync(new URL('./fixtures/citation-page.pdf', import.meta.url)))
       }
       res.writeHead(200, { 'content-type': 'text/markdown' })
-      return res.end(file.text)
+      return res.end(blank.has(content[1]!) ? '\n' : file.text)
     }
     const permissions = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)\/permissions$/.exec(pathname)
     if (permissions !== null) {
@@ -391,13 +391,13 @@ describe('SharePoint Graph ingestion', () => {
     expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
   })
 
-  it('publishes valid neighbors of an empty file and withdraws a revision that becomes empty', async () => {
+  it.each(['zero bytes', 'whitespace'])('publishes valid neighbors and withdraws a replacement with %s', async kind => {
     const empty = new Set(['item2'])
     const { server, seen } = startFakeGraph((_url, res) => {
       res.end(JSON.stringify({ value: [{ id: 'item1', name: 'policy.md', file: {} }, { id: 'item2', name: 'handbook.md', file: {} }],
         deltaLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=after` }))
       return true
-    }, empty)
+    }, kind === 'zero bytes' ? empty : undefined, undefined, kind === 'whitespace' ? empty : undefined)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
     const address = server.address()
@@ -412,7 +412,7 @@ describe('SharePoint Graph ingestion', () => {
     empty.add('item1')
     expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, failed: 0, deltaCommitted: true })
     expect(service.listDocuments(id)).toEqual([])
-    expect(seen.downloads).toEqual(['item1'])
+    expect(seen.downloads).toEqual(kind === 'zero bytes' ? ['item1'] : ['item1', 'item2', 'item1', 'item2'])
   })
 
   it.each(['touch', 'ack'])('retires a committed item on a later deletion after a %s fault', async failure => {
@@ -884,7 +884,7 @@ describe('SharePoint Graph vocabulary', () => {
 
   it('keeps completed item reports when a later folder event restarts a delta', async () => {
     let stage = 0
-    const { server } = startFakeGraph((url, res) => {
+    const { server } = startFakeGraph((_url, res) => {
       const file = { id: 'item1', name: 'policy.md', file: {} }
       const value = stage === 0 ? [] : stage === 1 ? [file, { id: 'folder', folder: {} }] : [file]
       const link = `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=sync-${++stage}`

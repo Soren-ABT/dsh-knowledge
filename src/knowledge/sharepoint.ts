@@ -14,6 +14,7 @@
 
 import { createHash } from 'node:crypto'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { decodeText } from './text-encoding.js'
 import { sourceBufferBudget } from './source-files.js'
 import type { Capacity } from './shared-work.js'
 import { readJsonResponse, readResponseBytes } from './response-body.js'
@@ -442,6 +443,15 @@ export function isSupportedSharePointFile(name: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extensionOf(name))
 }
 
+// A blank source is different from a failed extraction. Never infer it from
+// parser output for PDF, Office or HTML. Skip a second decode when text starts
+// with a printable ASCII character and has no declared charset.
+function blankTextSource(name: string, bytes: Uint8Array, mime?: string): boolean {
+  if (!bytes.length || !/\.(?:txt|md|markdown|mdx|csv|json|log)$/i.test(name)) return false
+  if (bytes[0]! > 32 && bytes[0]! < 127 && !mime?.toLowerCase().includes('charset')) return false
+  return !decodeText(bytes, mime).trim()
+}
+
 export interface SharePointSyncOptions {
   readonly baseId: string
   readonly source: SharePointSource
@@ -637,6 +647,10 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           if (body.byteLength > maximum) throw new Error('SharePoint download exceeded its reservation')
           if (known !== undefined && body.byteLength !== known) throw new Error('SharePoint download length does not match the current file')
           const acl = await refreshGrant()
+          if (blankTextSource(current.name, body, current.file.mimeType)) {
+            await withdraw('Blank text file')
+            continue
+          }
           result = await host.ingest({
             baseId, driveId: source.driveId,
             ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
