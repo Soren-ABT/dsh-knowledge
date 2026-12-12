@@ -39,7 +39,7 @@ pnpm install --frozen-lockfile
 
 | When you change | Start here |
 | --- | --- |
-| Search filters, candidate retrieval, or fusion across queries | [Search engine](src/knowledge/search.ts). Both the tool and the HTTP API call `KnowledgeService.search()`. |
+| Search filters, candidate retrieval, or fusion across queries | [Search engine](src/knowledge/search.ts). HTTP calls `searchAuthorized(user, …)` with the signed-in identity. The tool calls `search()` or `deepResearch()`. Both paths converge on `searchAuthorized`. Test both callers when changing directory access rules. |
 | Reranker behavior or the context attached to a hit | [Search reranking](src/knowledge/search-rerank.ts) and [context assembly](src/knowledge/search-context.ts). The service owns reranker state for its lifetime. |
 | Automatic retrieval on a new message or follow-up | [Query planning](src/tool-knowledge/auto-retrieve-query.ts) handles intent and identifiers. [Evidence selection](src/tool-knowledge/auto-retrieve-selection.ts) applies score thresholds and per-base limits. [The pre-step hook](src/tool-knowledge/auto-retrieve.ts) owns cancellation and per-agent history. |
 | Source labels, clipping, or the text shown to the model | [Evidence rendering](src/tool-knowledge/render.ts) applies the explicit-search and automatic-injection budgets. |
