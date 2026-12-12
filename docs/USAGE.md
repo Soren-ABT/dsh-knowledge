@@ -385,17 +385,10 @@ Directory and Path are different operations:
 - Directory uploads the chosen folder's files as copies. It creates directory container documents and is useful for a one-time import from the browser. If a file’s upload cannot be confirmed, the panel names that file, stops and reports how many files were never sent. Check the named file in the document list before selecting what remains.
 - Path reads an absolute path on the DSH server. A directory creates a bound source with a `sourcePath`, which enables Rescan directory and optional scheduled sync. A single file is imported once. If a folder operation is running or paused, let it finish before changing the schedule. A rejected change will not be applied later.
 
-Server path imports require `sync`. In Active Directory (AD) mode, you need
-both `settings` and `sync` to bind or change a source path. With both
-permissions you can import from any path the host can read, including
-outside the configured SMB mount. Readers still need access to the files.
-
-Other AD operators can import only within a restricted library’s configured
-`smb.localRoot`. The service checks the target with the operator’s ticket
-before scanning for quota. Use a trusted mount with stable paths. Delegated
-imports reject symbolic links and paths outside the mount. In local and
-trusted modes, a configured SMB root still limits server paths.
-Rescans require access to the bound source. See [the permission and resume rules](authentication.md#group-policy-file).
+To import from the server you need `sync`. Only AD users with both
+`sync` and `settings` may import outside a configured SMB mount or bind
+a new path outside it. In local and trusted modes, stay within the
+configured mount. See [server paths and interrupted imports](authentication.md#server-paths-and-interrupted-imports).
 
 When an administrator imports a single file through a symbolic link, both
 the link and the target must have supported extensions. The link name

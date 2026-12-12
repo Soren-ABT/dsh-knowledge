@@ -102,6 +102,8 @@ Base and content administration, managed MinerU, OCR installation and
 model cache selection or relocation require `settings`. Use `policy` to read
 the group policy.
 
+### Server paths and interrupted imports
+
 Server path imports require `sync`. In Active Directory (AD) mode, you need
 both `settings` and `sync` to bind or change a source path. With both
 permissions you can import from any path the host can read, including
@@ -112,8 +114,9 @@ Other AD operators can import only within a restricted library’s configured
 before scanning for quota. Use a trusted mount with stable paths. Delegated
 imports reject symbolic links and paths outside the mount. In local and
 trusted modes, a configured SMB root still limits server paths.
-Rescans require access to the bound source. After an interrupted path import,
-sign back in with the original account. An administrator’s host-path import
+Rescans require access to the bound source.
+
+After an interrupted path import, sign back in with the original account. An administrator’s host-path import
 requires that account to retain both settings and sync permissions. This also
 works with a root derived from a directory container. Delegated work still
 requires the configured mount and a renewed file check, even if the operator
