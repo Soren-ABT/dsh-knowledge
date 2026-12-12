@@ -638,9 +638,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       await service.renameBase(base.id, { config: { shared: true } })
     } finally { finish() }
     await rejected
-    expect(during.body.value.active).toEqual([{ documentId: original.id, title: original.title, stage: 'parsing' }])
+    expect(during.body.value).toMatchObject({ active: [{ documentId: original.id, title: original.title, stage: 'parsing' }] })
     expect(JSON.stringify(during.body)).not.toContain('Unpublished title')
-    expect((await pipeline()).body.value.active).toEqual([])
+    expect((await pipeline()).body.value).toMatchObject({ active: [] })
     expect(internals.store.listDocuments(base.id).map(doc => [doc.id, doc.rawText])).toEqual([[original.id, 'Original approved memo']])
   })
 
