@@ -1064,7 +1064,7 @@ allows neighbors across heading boundaries.
 
 ### 4.6 Multi-query retrieval
 
-- `POST /knowledge/search` accepts a `queries` array of up to 16 strings, each
+- `POST /knowledge/search` accepts a `queries` array of up to three strings, each
   up to 2,000 characters.
 - `knowledge_search` accepts `keywords` and `extraQueries`, combines them, and
   passes at most three.
@@ -1828,7 +1828,7 @@ never as filesystem paths.
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `POST /knowledge/search` | `read` | `SearchRequest`: `query` (1 to 2,000 chars), `queries[]` (up to 16, each 2,000), `baseId?`, `baseIds?`, `topK?`, `mode?`, `threshold?`, `mmr?`, `filter?` | `SearchResult`: query, mode, scoreKind, retrieval status, total, reranked, rerank status, ACL status, elapsedMs, hits. |
+| `POST /knowledge/search` | `read` | `SearchRequest`: `query` (1 to 2,000 chars), `queries[]` (up to 3, each 2,000), `baseId?`, `baseIds?`, `topK?`, `mode?`, `threshold?`, `mmr?`, `filter?` | `SearchResult`: query, mode, scoreKind, retrieval status, total, reranked, rerank status, ACL status, elapsedMs, hits. |
 | `POST /knowledge/import` | `settings` | `{files[], baseId?, conflict?, parentDirectoryId?}` | `DefaultImportResult` with `baseId`, `baseName`, `baseCreated`. Validates every filename and requires `contentBase64` outside conflict detection before creating the default base if needed. |
 | `GET /knowledge/default-base` | `read` + base access | none | `{baseId: string or null, base: BaseSummary or null}`. Returns nulls when the default base is not readable by the caller. |
 | `PUT /knowledge/default-base` | `settings` | `{baseId: string or null}` | Same shape. |

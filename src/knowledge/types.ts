@@ -948,7 +948,7 @@ export interface SearchFilter {
 /** Payload for a search. */
 export interface SearchRequest {
   readonly query: string
-  /** Additional query phrasings searched alongside `query` (multi-query
+  /** Up to three additional query phrasings searched alongside `query` (multi-query
    *  retrieval): each variant retrieves independently and the hits are
    *  fused by reciprocal rank after normalization/deduplication, so
    *  paraphrased/translated rephrasings widen recall without comparing

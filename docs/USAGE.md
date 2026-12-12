@@ -1529,7 +1529,7 @@ Request fields:
 | Field | Meaning |
 | --- | --- |
 | `query` | Required, non-empty, at most 2,000 characters |
-| `queries` | Up to 16 additional phrasings, each at most 2,000 characters, fused with reciprocal rank |
+| `queries` | Up to three additional phrasings, each at most 2,000 characters, fused with reciprocal rank |
 | `baseId` | One base |
 | `baseIds` | A subset; an explicitly empty array matches nothing; omitted with no `baseId` searches the enabled scope |
 | `topK` | 1 through 50 |
