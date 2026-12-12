@@ -191,7 +191,7 @@ export class KnowledgeSearch {
         : undefined
 
       const queryVector = (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && key !== undefined
-        ? await this.embedQuery(encoder, query, signal)
+        ? await this.embedQuery(encoder, key, query, signal)
         : undefined
 
       const useVector = queryVector !== undefined && requestedMode !== 'lexical'
@@ -306,7 +306,7 @@ export class KnowledgeSearch {
     }))
 
     const queryVector = requestedMode !== 'lexical' && key !== undefined
-      ? await this.embedQuery(encoder, query, signal)
+      ? await this.embedQuery(encoder, key, query, signal)
       : undefined
 
     // Retrieval produces a candidate pool; rerank (if configured) re-scores it
@@ -474,10 +474,13 @@ export class KnowledgeSearch {
     }
   }
 
-  private async embedQuery(config: KnowledgeConfig, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
+  private async embedQuery(config: KnowledgeConfig, expectedKey: string, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
     try {
       const runtime = this.runtimeFor?.(config)
       const identity = embeddingKey(config, runtime)
+      // A different group may have waited for model preparation. Pin both
+      // cache reads and new query vectors to the index selected at grouping.
+      if (identity !== expectedKey) throw new EmbeddingChangedError()
       const cacheKey = JSON.stringify([identity, query])
       const cached = this.queryVectors.get(cacheKey)
       if (cached !== undefined) {

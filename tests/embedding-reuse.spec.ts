@@ -104,6 +104,31 @@ async function mountService(): Promise<KnowledgeServiceType> {
 }
 
 describe('embedding hash reuse (Cherry decision A4)', () => {
+  it.each([false, true])('rejects a replacement encoder after grouping, including cached queries (%s)', async cached => {
+    const service = await mountService()
+    const bases = await Promise.all(['one', 'two'].map(name => service.createBase({ name })))
+    for (const base of bases) await service.addTextDocument({ baseId: base.id, title: base.name, content: 'matched' })
+    const [first, second] = bases.map(row => row.id)
+    const store = (service as unknown as { store: Store }).store
+    let identity = 'replacement'
+    const warnings: string[] = []
+    const engine = new KnowledgeSearch(() => store, id => ({
+      ...service.getConfigFor(id), embeddingProvider: 'local', embeddingModel: id === second ? 'test/limited' : 'test/embedding',
+    }), message => warnings.push(message), config => ({
+      identity: config.embeddingModel === 'test/limited' ? 'stable' : identity, settings: '',
+      unchanged: () => true, embed: async () => [],
+    }), undefined, async config => {
+      if (config.embeddingModel === 'test/limited') identity = 'replacement'
+    })
+    const query = 'matched'
+    if (cached) await engine.search({ baseId: first, query, mode: 'hybrid' })
+    identity = 'original'
+    vi.mocked(embedTexts).mockClear()
+    await engine.search({ baseIds: [first!, second!], query, mode: 'hybrid' })
+    expect(vi.mocked(embedTexts).mock.calls.map(call => call[2])).toEqual(['test/limited'])
+    expect(warnings.join(' ')).toMatch(/changed/i)
+  })
+
   it('prepares both local routes after a cache restore in either base order', async () => {
     const service = await mountService()
     const a = await service.createBase({ name: 'accelerator' })
