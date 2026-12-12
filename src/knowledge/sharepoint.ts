@@ -14,6 +14,7 @@
 
 import { createHash } from 'node:crypto'
 import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { sameAcl } from './publication.js'
 import { decodeText } from './text-encoding.js'
 import { sourceBufferBudget } from './source-files.js'
 import type { Capacity } from './shared-work.js'
@@ -127,6 +128,11 @@ export interface SharePointIngestInput {
 
 /** Service-side operations the delta loop needs. */
 export interface SharePointSyncHost {
+  reconciledFiles?(epoch: string): Array<{
+    id: string
+    path: string | undefined
+    acl: readonly SharePointAclEntry[] | undefined
+  }>
   findDocument(
     baseId: string,
     driveId: string,
@@ -509,6 +515,23 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     ? `/drives/${encodeURIComponent(source.driveId)}/root/delta?token=${encodeURIComponent(source.deltaToken)}`
     : `/drives/${encodeURIComponent(source.driveId)}/root/delta`)
 
+  const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
+  const itemUrl = (id: string) => `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(id)}?$select=id,name,eTag,file,folder,size,parentReference`
+  // A pause can span a grant change. Discard both responses and repeat
+  // the pair if a pause occurred during either request.
+  const readGrant = async (id: string) => {
+    for (;;) {
+      await options.checkpoint?.()
+      const epoch = options.processingEpoch?.()
+      if (epoch?.aborted) continue
+      const acl = await client.permissions(source.driveId, id, signal)
+      await options.checkpoint?.()
+      if (epoch?.aborted) continue
+      const checked = await client.get<GraphDriveItem>(itemUrl(id), signal)
+      await options.checkpoint?.()
+      if (!epoch?.aborted) return { checked, acl, epoch }
+    }
+  }
   const directorySids = options.directorySids === true
   const resume = source.continuation?.directorySids === directorySids ? source.continuation : undefined
   // Keep unresolved events across page limits. A later authoritative event
@@ -540,6 +563,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   let offset = resume?.offset ?? 0
   let prefixHash = resume?.prefixHash
   if (resume) path = resume.path
+  let folderCheck = resume?.folderCheck ?? (resume ? 'required' : 'empty')
+  let verifiedThrough = resume?.verifiedThrough
   // The set detects short loops immediately. Brent's cycle detector carries
   // one page digest across runs, even if a loop exceeds the per-sync limit.
   const visited = new Set<string>()
@@ -552,6 +577,10 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     item.size, graphFacet(item.file), item.file?.mimeType, graphFacet(item.folder), graphFacet(item.deleted),
   ]))).digest('hex')
 
+  if (!incremental && verifiedThrough !== undefined) {
+    deltaLink = path
+    path = undefined
+  }
   while (path !== undefined && path !== '') {
     if (enumeration.pages >= maxPages || enumeration.items >= maxItems) {
       truncated = true
@@ -588,14 +617,14 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       await options.checkpoint?.()
       enumeration.items += 1
       let relPath = sharePointRelPath(item)
-      const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
       const folder = graphFacet(item.folder)
       const deleted = graphFacet(item.deleted)
       const handleFolder = () => {
         if (incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
+        if (folderCheck === 'files') folderCheck = 'required'
         clearItem(item.id)
       }
-      if (folder && (incremental || !deleted)) { handleFolder(); continue }
+      if (folder) { handleFolder(); continue }
       // Stop serving the previous revision as soon as the pass observes a changed item.
       await host.restrict?.(source.driveId, item.id)
       let itemPath = relPath ?? item.name ?? item.id
@@ -617,7 +646,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       }
       if (deleted) {
         const knownFile = !!item.file || unresolved.get(item.id) === true
-        if (!await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
+        if (!await withdraw() && !knownFile) handleFolder()
         continue
       }
       try {
@@ -626,8 +655,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         // cannot confirm its type, failItem holds both cursor and sweep.
         // A delta page may be old. Bind the download and permission pages
         // to the current drive item, never to the event's stale name or path.
-        const itemUrl = `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(item.id)}?$select=id,name,eTag,file,folder,size,parentReference`
-        const current = await client.get<GraphDriveItem>(itemUrl, signal)
+        const current = await client.get<GraphDriveItem>(itemUrl(item.id), signal)
         if (current.id === item.id && graphFacet(current.folder)) {
           handleFolder()
           continue
@@ -650,23 +678,13 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         }
         let grantEpoch: AbortSignal | undefined
         const refreshGrant = async () => {
-          for (;;) {
-            await options.checkpoint?.()
-            const epoch = options.processingEpoch?.()
-            if (epoch?.aborted) continue
-            const snapshot = await client.permissions(source.driveId, item.id, signal)
-            await options.checkpoint?.()
-            if (epoch?.aborted) continue
-            const checked = await client.get<GraphDriveItem>(itemUrl, signal)
-            await options.checkpoint?.()
-            if (epoch?.aborted) continue
-            if (checked.id !== current.id || checked.eTag !== current.eTag || checked.name !== current.name
-              || !graphFacet(checked.file) || sharePointRelPath(checked) !== sharePointRelPath(current)) {
-              throw new Error('SharePoint item changed during synchronization')
-            }
-            grantEpoch = epoch
-            return snapshot
+          const { checked, acl, epoch } = await readGrant(item.id)
+          if (checked.id !== current.id || checked.eTag !== current.eTag || checked.name !== current.name
+            || !graphFacet(checked.file) || sharePointRelPath(checked) !== sharePointRelPath(current)) {
+            throw new Error('SharePoint item changed during synchronization')
           }
+          grantEpoch = epoch
+          return acl
         }
         await options.checkpoint?.()
         const budget = options.sourceBudget ?? sourceBufferBudget
@@ -698,6 +716,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           })
         } finally { releaseBytes() }
         clearItem(item.id)
+        if (!incremental && folderCheck === 'empty') folderCheck = 'files'
         counts[result.action]++
         report.push({ path: itemPath, action: result.action, documentId: result.documentId })
       } catch (error) {
@@ -729,11 +748,38 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
 
   const { created, updated, unchanged, deleted, failed } = counts
   const retry = failed > 0
-  const continuation = truncated && path ? { path, offset, prefixHash, cycle, retry, directorySids,
-    ...(!unknownRetry && retry ? { unresolved: [...unresolved].map(([id, file]) => ({ id, file })) } : {}) } : undefined
   // Delta URLs are opaque. Some valid Graph cursors use an OData expression
   // without a token query parameter. Preserve the exact URL for the next run.
   const validLink = typeof deltaLink === 'string' && /^https?:\/\//i.test(deltaLink) ? client.validateCursor(deltaLink) : undefined
+  // Folder moves and deletions need not repeat child events. Verify staged
+  // paths and grants before making this snapshot visible. Use the same item
+  // budget as enumeration and persist only a position, never the list.
+  if (validLink && !retry && !incremental && folderCheck === 'required') {
+    if (!source.reconciliation || !host.reconciledFiles) {
+      throw new GraphDeltaExpired('A folder changed after staging files. Restart synchronization.')
+    }
+    const staged = host.reconciledFiles(source.reconciliation)
+    staged.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    for (const file of staged) {
+      if (file.id <= (verifiedThrough ?? '')) continue
+      if (enumeration.items >= maxItems) {
+        truncated = true
+        path = validLink
+        verifiedThrough ??= ''
+        break
+      }
+      enumeration.items++
+      const { checked, acl } = await readGrant(file.id)
+      if (checked.id !== file.id || !graphFacet(checked.file) || !file.path
+        || sharePointRelPath(checked) !== file.path || !sameAcl(file.acl, acl)) {
+        throw new GraphDeltaExpired('A staged file changed after a folder event. Restart synchronization.')
+      }
+      verifiedThrough = file.id
+    }
+  }
+  const continuation = truncated && path ? { path, offset, prefixHash, cycle, retry, directorySids,
+    ...(!incremental ? { folderCheck, verifiedThrough } : {}),
+    ...(!unknownRetry && retry ? { unresolved: [...unresolved].map(([id, file]) => ({ id, file })) } : {}) } : undefined
   const deltaToken = validLink ? deltaTokenOf(validLink) : undefined
   const finishedAt = Date.now()
   return {

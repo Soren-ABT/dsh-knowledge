@@ -129,6 +129,7 @@ export const baseConfigSchema = z.object({
     continuation: z.object({
       path: z.string().min(1).max(65_536), offset: z.number().int().nonnegative(),
       cycle: z.object({ anchor: z.string().length(64), distance: z.number().int().nonnegative(), span: z.number().int().positive() }).optional(),
+      folderCheck: z.enum(['empty', 'files', 'required']).optional(), verifiedThrough: z.string().optional(),
       prefixHash: z.string().optional(), retry: z.boolean(), directorySids: z.boolean(),
       unresolved: z.array(z.object({ id: z.string().min(1).max(512), file: z.boolean() })).max(2048).optional(),
     }).optional(),

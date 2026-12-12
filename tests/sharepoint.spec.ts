@@ -983,6 +983,40 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.ingest).toHaveBeenCalledOnce()
   })
 
+  it.each(['unchanged', 'moved', 'revoked', 'deleted', 'untyped'])('checks staged descendants after a late folder change (%s)', async kind => {
+    const file = { id: 'child', name: 'file.md', file: {}, size: 2, eTag: 'v1', parentReference: { path: '/drive/root:/Old' } }
+    const cursor = 'https://graph.test/v1.0/next'
+    let changed = false
+    const client = {
+      validateCursor,
+      get: async (path: string) => {
+        if (path.includes('/items/child')) {
+          if (changed && kind === 'deleted') throw new Error('child is gone')
+          return changed && ['moved', 'untyped'].includes(kind) ? { ...file, parentReference: { path: '/drive/root:/New' } } : file
+        }
+        if (path !== 'second') return { value: [file], nextLink: 'second' }
+        changed = true
+        const event = kind === 'untyped' ? { deleted: {} } : { folder: {}, ...(kind === 'deleted' ? { deleted: {} } : {}) }
+        return { value: [{ id: 'F', ...event }], deltaLink: cursor }
+      },
+      permissions: async () => changed && kind === 'revoked' ? [{ principal: 'new' }] : [],
+      downloadItem: vi.fn(async () => Buffer.from('ok')),
+    } as unknown as GraphClient
+    const host = { findDocument: async () => undefined,
+      ingest: async () => ({ action: 'created', documentId: 'child' }),
+      reconciledFiles: () => [{ id: 'child', path: 'Old/file.md', acl: [] }],
+    } as unknown as SharePointSyncHost
+    const options = { client, host, baseId: 'b', maxItems: 1, maxPages: 1 }
+    const source = { target: 'drive' as const, driveId: 'd', reconciliation: 'epoch' }
+    const first = await syncSharePoint({ ...options, source })
+    const second = await syncSharePoint({ ...options, source: { ...source, continuation: first.continuation } })
+    expect(second).toMatchObject({ deltaCommitted: false, continuation: { verifiedThrough: '', folderCheck: 'required' } })
+    const last = syncSharePoint({ ...options, source: { ...source, continuation: second.continuation } })
+    if (kind === 'unchanged') expect(await last).toMatchObject({ deltaCommitted: true, deltaLink: cursor })
+    else await expect(last).rejects.toThrow(/staged file changed|child is gone/)
+    expect(client.downloadItem).toHaveBeenCalledOnce()
+  })
+
   it('handles a move identified as a folder only by the current-item lookup', async () => {
     const item = { id: 'F', name: 'Moved' }
     const client = { validateCursor, get: vi.fn(async (path: string) => path.includes('/items/F')

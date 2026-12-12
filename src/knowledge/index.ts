@@ -3318,6 +3318,9 @@ export class KnowledgeService extends Service {
       return (item ? doc.sharePointItemId === item : doc.sharePointPath === path) ? doc : undefined
     }
     return {
+      reconciledFiles: epoch => documentHeaders(store, baseId).flatMap(doc =>
+        doc.sharePointDriveId === driveId && doc.sharePointReconciliation === epoch && doc.sharePointItemId
+          ? [{ id: doc.sharePointItemId, path: doc.sharePointPath, acl: doc.acl }] : []),
       findDocument: async (_base, _drive, item, path) => {
         const doc = lookup(item, path)
         return doc === undefined ? undefined : { id: doc.id, sourceHash: doc.sourceHash }

@@ -105,6 +105,9 @@ export interface SharePointSource {
     readonly path: string
     readonly offset: number
     readonly prefixHash?: string
+    /** A late folder event may invalidate previously staged descendants. */
+    readonly folderCheck?: 'empty' | 'files' | 'required'
+    readonly verifiedThrough?: string
     /** Constant-space cycle detection across bounded sync slices. */
     readonly cycle?: { anchor: string; distance: number; span: number }
     readonly unresolved?: Array<{ id: string; file: boolean }>
