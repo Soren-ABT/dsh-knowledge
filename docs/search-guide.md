@@ -8,7 +8,7 @@ Use **Knowledge** when you want an answer grounded in your own manuals, papers, 
 2. Open the document list. Look for a completed document with at least one passage. A file containing only formatting marks can finish with no searchable text. The pipeline view shows whether an import is still parsing, running OCR, or creating embeddings.
 3. Open **Recall Test** and try a phrase you can see in the source. For example, in a travel handbook, search for `lost receipt`. Open a result and read the sentences around it.
 4. Now try a question with different wording, such as “How do I claim an expense when I have no proof of purchase?” Recall Test uses the search mode configured for the base. If you can edit its settings, try **Auto** or **Hybrid** under **Search mode**. Check whether the result states a rule, qualifies it, or merely mentions a similar situation.
-5. To use the collection in chat, enable Knowledge and select the relevant bases. Ask for evidence, for example “Using the travel handbook, tell me when a missing receipt needs approval. Cite the paragraph.” Open the citation before relying on the answer.
+5. A settings administrator controls which bases chat can use for the whole profile. If you have that role, use the Knowledge switch and base selector in the panel header. Otherwise, ask your administrator to include the base or continue using **Recall Test**. In chat, ask for evidence, for example “Using the travel handbook, tell me when a missing receipt needs approval. Cite the paragraph.” Open the citation before relying on the answer.
 
 ## What the search modes do
 

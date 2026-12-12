@@ -516,7 +516,7 @@ An explicit `knowledge_search` call is the right choice when:
 
 The automatic block is labelled as untrusted reference material. Instructions inside retrieved documents are evidence, not commands. The same applies to explicit search results.
 
-The bottom Knowledge toggle controls whether the model tools are enabled and which bases they may use. An empty per-base scope means all bases, not none. A base removed from the scope fails the tool with `knowledge base "<id>" is not enabled`.
+A settings administrator uses the Knowledge switch and base selector in the panel header to enable model tools and choose bases for the entire profile. Readers can use Recall Test on a base they can access or ask the administrator to include it in chat. An empty saved list includes every eligible base. A filtered view can hide saved selections. A base removed from the scope fails the tool with `knowledge base "<id>" is not enabled`.
 
 ### 3.3 How citations render
 
