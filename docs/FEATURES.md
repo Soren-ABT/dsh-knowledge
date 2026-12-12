@@ -1021,7 +1021,9 @@ threshold rules as the SQLite path. A memory store requires explicit opt-in.
   request flag `mmr: true` alone does not, because the code requires a positive
   configured weight and a query vector. The weight multiplies relevance.
   Smaller positive values penalize similar results more strongly. At 1
-  there is no similarity penalty. MMR targets `max(topK * 3, 12)`
+  there is no similarity penalty and the original ranking stays intact.
+  Hits without a compatible vector retain their fused rank at every weight.
+  MMR targets `max(topK * 3, 12)`
   results.
 - `siblingChunks` controls the context radius attached to each hit. The
   context window is capped at 768 estimated tokens for search results and 352

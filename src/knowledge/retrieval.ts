@@ -136,24 +136,24 @@ export function maximalMarginalRelevance(
   topK: number,
   encoder?: string,
 ): RankedHit[] {
+  if (lambda === 1) return [...hits]
   const remaining: RankedHit[] = []
-  const withoutEmbedding: RankedHit[] = []
-  for (const hit of hits) {
+  const slots: number[] = []
+  for (const [index, hit] of hits.entries()) {
     const row = byId.get(hit.id)
     const valid = row?.embedding?.length === queryVector.length && (encoder === undefined || row.embeddingModel === encoder)
-    if (valid) remaining.push(hit)
-    else withoutEmbedding.push(hit)
+    if (valid) { remaining.push(hit); slots.push(index) }
   }
   if (remaining.length < 2) return [...hits]
 
   const selected: RankedHit[] = []
-  const target = Math.min(remaining.length, topK)
+  const target = slots.filter(index => index < topK).length
   // The penalty is the maximum over all previous picks. Only the newest
   // pick can raise it, so evaluate each pair once and preserve tie order.
   const penalties = new Map<RankedHit, number>()
   while (selected.length < target && remaining.length > 0) {
     const latest = selected.at(-1)
-    const picked = latest && lambda !== 1 ? byId.get(latest.id)!.embedding : undefined
+    const picked = latest ? byId.get(latest.id)!.embedding : undefined
     let bestIndex = 0
     let bestScore = Number.NEGATIVE_INFINITY
     for (let i = 0; i < remaining.length; i += 1) {
@@ -172,7 +172,11 @@ export function maximalMarginalRelevance(
     }
     selected.push(remaining.splice(bestIndex, 1)[0])
   }
-  return [...selected, ...remaining, ...withoutEmbedding]
+  // A lexical hit has no defensible similarity penalty. Keep its fused
+  // rank and diversify only the slots with comparable vectors.
+  const ranked = [...hits]
+  for (const [index, hit] of [...selected, ...remaining].entries()) ranked[slots[index]!] = hit
+  return ranked
 }
 
 // ── orchestration ───────────────────────────────────────────────────────────

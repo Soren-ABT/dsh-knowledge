@@ -112,6 +112,18 @@ it('penalizes duplicates more at lower positive MMR relevance weights', () => {
   expect(rank(1)).toEqual(['a', 'b', 'c', 'd'])
 })
 
+it.each([1, 0.2])('retains lexical evidence at its fused rank with MMR weight %s', weight => {
+  const hits = ['exact', 'a', 'stale', 'b', 'c'].map((id, i) => ({ id, score: 1 - i / 10 }))
+  const rows = new Map([
+    ['a', { embedding: [1, 0], embeddingModel: 'current' }],
+    ['b', { embedding: [1, 0], embeddingModel: 'current' }],
+    ['c', { embedding: [0, 1], embeddingModel: 'current' }],
+    ['stale', { embedding: [1, 0], embeddingModel: 'old' }],
+  ])
+  const ranked = maximalMarginalRelevance(hits, rows, [1, 0], weight, 4, 'current')
+  expect(ranked.map(hit => hit.id)).toEqual(weight === 1 ? ['exact', 'a', 'stale', 'b', 'c'] : ['exact', 'a', 'stale', 'c', 'b'])
+})
+
 it('ignores stale same-width embeddings from the lexical lane when diversifying hybrid hits', () => {
   const hits = [{ id: 'a', score: 1 }, { id: 'b', score: 0.9 }, { id: 'c', score: 0.8 }]
   const rows = new Map([
