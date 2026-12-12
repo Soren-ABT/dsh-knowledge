@@ -1217,9 +1217,13 @@ populated base's embedding model is rejected until the base is rebuilt.
 - Built-in parsing handles PDF (pdf-parse/pdfjs, anydoc fallback, Ovis OCR),
   DOCX (mammoth), DOC (word-extractor), PPTX/XLSX/EPUB (JSZip), HTML
   (turndown), and text-like formats.
-- `mineru` (cloud) sends PDFs to the MinerU API; requires an API key. Failure
-  falls back to the built-in parser with a warning; a double failure is reported
-  as `parse_failed`.
+- `mineru` (cloud) sends PDFs to the MinerU API and requires an API key. If
+  the service rejects the job or reports a failed extraction, the built-in
+  parser tries the file and records a warning. If both fail, look for `parse_failed`.
+  A missing acknowledgement or interrupted upload, poll or download can leave a
+  paid job running or already complete. On `submission_unknown` or `result_not_saved`,
+  check the provider before selecting **Reparse**. Automatic scans leave the
+  submission on hold to avoid duplicate charges.
 - `mineru-local` uses a self-hosted MinerU 4.x V1 HTTP service, optional bearer
   key, tier check, and a whole-processing timeout. Local failures can fall back
   to built-in parsing; there is no automatic cloud fallback.

@@ -54,6 +54,37 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { post.mockRestore() }
   })
 
+  it.each(['upload', 'poll', 'download', 'failed'])('guards accepted cloud jobs through %s', async stage => {
+    const input = await interrupted(0)
+    const host = 'http://127.0.0.1'
+    const config = { ...input.config, documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', mineruApiHost: host } as KnowledgeConfig
+    const args = { ...input, config, sourceIdentity: 'drive:item' }
+    const delay = vi.spyOn(await import('../src/knowledge/processor-transport.js'), 'processingDelay').mockResolvedValue()
+    const calls: string[] = []
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      const path = String(url)
+      calls.push(path)
+      if (path.endsWith('/file-urls/batch')) return Response.json({ code: 0, data: { batch_id: 'job', file_urls: [host + '/upload'] } })
+      if (path.endsWith('/upload') && stage !== 'upload') return new Response(null)
+      if (path.endsWith('/batch/job') && stage !== 'poll') {
+        return Response.json({ code: 0, data: { extract_result: [{ state: stage === 'failed' ? 'failed' : 'done', full_zip_url: host + '/download' }] } })
+      }
+      return new Response(null, { status: 400 })
+    })
+    try {
+      if (stage === 'failed') {
+        expect((await processDocumentFile(args)).text).toBe('complete local text')
+        expect(parse).toHaveBeenCalledOnce()
+      } else {
+        await expect(processDocumentFile(args)).rejects.toMatchObject({ code: 'submission_unknown' })
+        await expect(processDocumentFile({ ...args, documentId: 'later' })).rejects.toMatchObject({ code: 'submission_unknown' })
+        expect(parse).not.toHaveBeenCalled()
+        expect(calls.at(-1)).toContain(stage === 'poll' ? '/batch/job' : '/' + stage)
+      }
+      expect(calls.filter(url => url.endsWith('/file-urls/batch'))).toHaveLength(1)
+    } finally { request.mockRestore(); delay.mockRestore() }
+  })
+
   it('tracks the effective caption endpoint across fallback and explicit routing', () => {
     const route = { ...config, imageCaptionProvider: 'openai' as const, imageCaptionBaseUrl: '', embeddingBaseUrl: 'https://example.test/v1/' }
     expect(processorFingerprint(route)).toBe(processorFingerprint({ ...route, imageCaptionBaseUrl: 'https://example.test/v1' }))

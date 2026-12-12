@@ -3,14 +3,14 @@
  * Used for scanned / complex-layout PDFs when configured: the file is
  * uploaded to the MinerU API (batch task → PUT upload → poll → download the
  * result zip), and the extracted Markdown replaces the local parse output.
- * Falls back to the local pipeline on any API failure.
+ * Only definitive provider failures allow automatic fallback.
  *
  * API shape mirrors Cherry's `processors/mineru/*` (file-urls/batch +
  * extract-results/batch + zip download).
  * @module dsh-knowledge/knowledge/mineru
  */
 
-import { processingBudget, processingDelay } from './processor-transport.js'
+import { processingBudget, processingDelay, ProcessorError } from './processor-transport.js'
 import type { ProcessingGate } from './processing-gate.js'
 import JSZip from 'jszip'
 import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, withValidatedHost, normalizeHostname } from './net.js'
@@ -109,7 +109,7 @@ async function apiJson<T>(
  * Extract a PDF's text through the MinerU API. Returns the Markdown text;
  * throws on API/processing failure so the caller can fall back to local.
  * An external `signal` (e.g. the document was deleted) aborts the polling
- * loop and the in-flight requests so a paid remote batch is not left running.
+ * loop and in-flight requests. Remote processing may still continue.
  */
 export async function extractPdfWithMineru(
   bytes: Uint8Array,
@@ -150,13 +150,28 @@ export async function extractPdfWithMineru(
     || typeof uploadUrl !== 'string' || !uploadUrl.trim()) {
     throw Object.assign(new Error('MinerU batch acknowledgement is incomplete'), { code: 'submission_unknown' })
   }
+  try {
+    return await collectBatch(host, hostPrivate, settings, batch.data, uploadUrl, bytes, signal, gate)
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error instanceof ProcessorError && error.code === 'processing_failed') throw error
+    // There is no resumable cloud job ID in the local artifact. A dropped PUT,
+    // poll or download must leave the source receipt intact for the next scan.
+    throw new ProcessorError('submission_unknown', 'Check the existing MinerU batch before explicitly reparsing.')
+  }
+}
+
+async function collectBatch(
+  host: string, hostPrivate: boolean, settings: MineruSettings, batch: BatchData,
+  uploadUrl: string, bytes: Uint8Array, signal?: AbortSignal, gate?: ProcessingGate,
+): Promise<string> {
   const safeUploadUrl = await safeProcessorUrl(uploadUrl, 'upload URL', hostPrivate)
 
   // 2. PUT the file bytes to the signed URL.
   await gate?.wait(undefined, signal)
   const upload = await withValidatedHost(safeUploadUrl.url, safeUploadUrl.addresses, () => httpFetchPinnedNoRedirect(safeUploadUrl.url, {
     method: 'PUT',
-    headers: batch.data.headers?.[0],
+    headers: batch.headers?.[0],
     body: bytes,
     timeoutMs: 120000,
     ...(signal !== undefined ? { signal } : {}),
@@ -166,7 +181,7 @@ export async function extractPdfWithMineru(
   // 3. Poll the batch result until the file is done (or failed).
   const budget = processingBudget(EXTRACT_TIMEOUT_MS, signal, gate)
   const poll = (attempt: AbortSignal) => apiJson<{ extract_result?: ExtractFileResult[] }>(
-    `${host}/api/v4/extract-results/batch/${encodeURIComponent(batch.data.batch_id)}`, settings, { signal: attempt },
+    `${host}/api/v4/extract-results/batch/${encodeURIComponent(batch.batch_id)}`, settings, { signal: attempt },
   )
   try {
     for (;;) {
@@ -176,7 +191,7 @@ export async function extractPdfWithMineru(
       const fileResult = result.data.extract_result?.[0]
       if (fileResult === undefined) continue
       if (fileResult.state === 'failed') {
-        throw new Error(`mineru extract failed: ${fileResult.err_msg ?? 'unknown error'}`)
+        throw new ProcessorError('processing_failed', 'MinerU reported that extraction failed.')
       }
       if (fileResult.state === 'done') {
         if (!fileResult.full_zip_url) throw new Error('mineru extract done without a result zip')
