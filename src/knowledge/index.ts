@@ -2434,6 +2434,10 @@ export class KnowledgeService extends Service {
             ...(restoredOwner !== undefined ? { ownerId: restoredOwner } : {}),
           },
     })
+    // A draft is invisible to concurrent quota scans. Open the owner
+    // ledger before its first row so every exempt publication and any
+    // rollback reconcile against the same baseline.
+    await this.beginStorageQuota(restoredOwner || 'public')
     // No other request can discover or import into this destination until
     // all rows, ACLs and vectors are ready. Its UUID is private to this task.
     await store.withDraftBase(base, async () => {
@@ -2493,7 +2497,7 @@ export class KnowledgeService extends Service {
               source.id, doc.id, doc.processing, base.id, documentId) : undefined
             await authorize([header])
             const next = await this.ingestDocument({
-              documentId, processed, authorize: () => authorize([header]), validate: () => validate([header]),
+              restoring: true, documentId, processed, authorize: () => authorize([header]), validate: () => validate([header]),
               baseId: base.id,
               title: doc.title,
               sourceType: doc.sourceType,
@@ -5427,7 +5431,7 @@ export class KnowledgeService extends Service {
       const grant = rebuilt.grant ?? this.namedSource(document.baseId, rebuilt.replacementPath ?? document.sourcePath,
         rebuilt.processed?.processing.sourceHash ?? document.sourceHash, signal)
       if (grant) signal = AbortSignal.any([signal, grant.signal])
-      if (document.quotaUserId && quota?.userId !== owner || !quota && (this.storageQuotaLedgers.has(owner) || this.storageLimitFor(owner) !== undefined)) {
+      if (quota ? quota.userId !== owner : document.quotaUserId || this.storageQuotaLedgers.has(owner) || this.storageLimitFor(owner) !== undefined) {
         quota = await this.beginStorageQuota(owner)
       }
       signal.throwIfAborted()
@@ -6174,7 +6178,7 @@ export class KnowledgeService extends Service {
             // repeating OCR or consuming the changed-file scan budget.
             await this.processingGate.nextItem(directory.baseId)
             this.assertSourceSession()
-            const owner = document.quotaUserId ?? document.importedBy
+            const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
             const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
             const result = await this.reindexDocument(document.id, { mode: 'rechunk', quota: account })
             if (result.embeddingError) throw new Error(result.embeddingError)
@@ -6493,7 +6497,7 @@ export class KnowledgeService extends Service {
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
     await this.processingGate.wait(document.baseId)
-    const owner = document.quotaUserId ?? document.importedBy
+    const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
     const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath)
     try {
@@ -8572,7 +8576,7 @@ export class KnowledgeService extends Service {
         // Directory/path imports record the signed-in importer. Existing rows
         // (and uploads, URL documents, and SharePoint syncs) have no marker and
         // keep the historical owner/public attribution.
-        const holder = document.importedBy !== undefined && document.importedBy !== '' ? document.importedBy : owner
+        const holder = document.quotaUserId || document.importedBy || owner
         const user = entry(holder)
         user.documents += 1
         user.chunks += document.chunkCount
@@ -9029,6 +9033,8 @@ export class KnowledgeService extends Service {
   }
 
   private async ingestDocument(input: {
+    /** A private draft must preserve distinct source rows that converged. */
+    restoring?: boolean
     baseId: string
     title: string
     sourceType: DocumentSourceType
@@ -9086,7 +9092,7 @@ export class KnowledgeService extends Service {
       if (input.placeholderId !== undefined && store.getDocument(input.placeholderId) === undefined) {
         throw new Error('document no longer exists (deleted while indexing)')
       }
-      if (!input.sharePointItemId && !this.pathHasOwnAccess(input.baseId, input.sourcePath)) this.assertUniqueContent(input.baseId, contentHash, input.placeholderId)
+      if (!input.restoring && !input.sharePointItemId && !this.pathHasOwnAccess(input.baseId, input.sourcePath)) this.assertUniqueContent(input.baseId, contentHash, input.placeholderId)
       const docId = input.placeholderId ?? input.documentId ?? crypto.randomUUID()
       const prior = input.placeholderId !== undefined ? store.getDocument(docId) : undefined
       const createdAt = prior?.createdAt ?? Date.now()

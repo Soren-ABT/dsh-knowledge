@@ -1078,6 +1078,40 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it('restores converged paths and retains the owner charge through another importer and restart', async () => {
+    const dir = await tempDir(), domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      const source = await service.createBase({ name: 'original', config: { ownerId: 'alice' } })
+      const a = join(dir, 'a.txt'), b = join(dir, 'b.txt')
+      await writeFile(a, 'same bytes')
+      await writeFile(b, 'different')
+      for (const path of [a, b]) await service.importFileFromPath(source.id, path)
+      await writeFile(b, 'same bytes')
+      await service.importFileFromPath(source.id, b)
+      const store = storeOf(service)
+      const commit = store.commitDocumentGeneration.bind(store)
+      let ledger: Awaited<ReturnType<typeof service.beginStorageQuota>>
+      vi.spyOn(store, 'commitDocumentGeneration').mockImplementation(async (...args) => {
+        await commit(...args)
+        ledger ??= await service.beginStorageQuota('alice')
+      })
+      const copy = await service.restoreBase(source.id, 'copy')
+      expect(service.listDocuments(copy.id)).toHaveLength(2)
+      const actual = async () => (await service.usageOverview()).users.find(user => user.userId === 'alice')!.storageBytes
+      expect(ledger!.usedBytes).toBe(await actual())
+      await writeFile(a, 'expanded article '.repeat(150))
+      await service.importFileFromPath(copy.id, a, 'bob')
+      const total = await actual()
+      expect(ledger!.usedBytes).toBe(total)
+      expect((await service.beginStorageQuota('bob'))!.usedBytes).toBe(0)
+      await closeStore(service)
+      service = await mount(dir, domain)
+      expect((await service.beginStorageQuota('alice'))!.usedBytes).toBe(total)
+      expect((await service.beginStorageQuota('bob'))!.usedBytes).toBe(0)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it.each([true, false])('settles restored multibyte originals even if later publication fails (paid %s)', async paid => {
     const dir = await tempDir()
     const domain = fakeDomain()
