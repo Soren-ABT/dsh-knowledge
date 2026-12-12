@@ -29,6 +29,7 @@ export interface ProcessingJobRecord {
   readonly fingerprint: string
   /** Extraction identity, independent of local caption settings. */
   readonly submissionFingerprint?: string
+  readonly submissionOwner?: string
   readonly state: 'running' | 'completed' | 'failed' | 'canceled'
   readonly progress: ProcessingProgress
   readonly updatedAt: number
@@ -42,7 +43,7 @@ export interface ProcessingJobRecord {
  * filesystem names: asset ids select bounded blobs through a manifest. */
 export class ArtifactRepository {
   private readonly memory = new Map<string, { manifest: Manifest; output: ProcessingOutput }>()
-  private readonly pendingSubmissions = new Set<string>()
+  private readonly pendingSubmissions = new Map<string, string>()
   private readonly memoryJobs = new Map<string, ProcessingJobRecord>()
   private readonly jobWrites = new Map<string, Promise<void>>()
   private readonly deleting = new Map<string, number>()
@@ -214,24 +215,41 @@ export class ArtifactRepository {
 
   /** A regenerated path placeholder may have a different document ID. Keep
    * the submission receipt outside document GC, with no path or source text. */
-  async reserveSubmission(baseId: string, identity: string, sourceHash: string, explicit: boolean): Promise<() => Promise<void>> {
-    const dir = `${component(baseId)}/.submissions`
-    const key = `${dir}/${digest(JSON.stringify([identity, sourceHash]))}`
-    if (this.unavailable(baseId, key)) throw new Error('artifact target deleted')
-    if (this.root === undefined) {
-      if (!explicit && this.pendingSubmissions.has(key)) throw new Error('pending submission')
-      this.pendingSubmissions.add(key)
-      return async () => { this.pendingSubmissions.delete(key) }
-    }
-    // Exclusive creation is also the admission check across restarts.
-    await mkdir(this.path(dir), { recursive: true, mode: 0o700 })
-    if (this.unavailable(baseId, key)) throw new Error('artifact target deleted')
-    const file = this.path(key)
-    try { await writeFile(file, '', { flag: 'wx', mode: 0o600 }) }
-    catch (error) {
-      if (!explicit || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    }
-    return async () => { await rm(file, { force: true }) }
+  async reserveSubmission(baseId: string, identity: string, sourceHash: string, explicit: boolean): Promise<string> {
+    const key = this.submissionKey(baseId, identity, sourceHash)
+    const owner = randomUUID()
+    await this.queueWrite(baseId, key, async () => {
+      if (this.root === undefined) {
+        if (!explicit && this.pendingSubmissions.has(key)) throw new Error('pending submission')
+        this.pendingSubmissions.set(key, owner)
+        return
+      }
+      // Exclusive creation is also the admission check across restarts.
+      await mkdir(this.path(`${baseId}/.submissions`), { recursive: true, mode: 0o700 })
+      await writeFile(this.path(key), owner, { flag: explicit ? 'w' : 'wx', mode: 0o600 })
+    })
+    return owner
+  }
+
+  private submissionKey(baseId: string, identity: string, sourceHash: string): string {
+    return `${component(baseId)}/.submissions/${digest(JSON.stringify([identity, sourceHash]))}`
+  }
+
+  /** A replay of an old result must never release a newer pending request. */
+  settleSubmission(baseId: string, identity: string, sourceHash: string, owner: string): Promise<void> {
+    const key = this.submissionKey(baseId, identity, sourceHash)
+    return this.queueWrite(baseId, key, async () => {
+      if (this.root === undefined) {
+        if (this.pendingSubmissions.get(key) === owner) this.pendingSubmissions.delete(key)
+        return
+      }
+      const file = this.path(key)
+      try {
+        if ((await this.boundedRead(file, 128)).toString() === owner) await rm(file, { force: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    })
   }
 
   // Keep replacement attempts with their published target. Candidate IDs
@@ -259,14 +277,18 @@ export class ArtifactRepository {
   saveJob(job: ProcessingJobRecord, replacementHash?: string): Promise<void> {
     const key = this.key(job.baseId, job.documentId)
     const path = this.jobPath(key, replacementHash)
-    if (this.unavailable(job.baseId, key)) return Promise.reject(new Error('artifact target deleted'))
-    const write = (this.jobWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    return this.queueWrite(job.baseId, key, async () => {
       if (this.root === undefined) { this.memoryJobs.set(path, job); return }
       await mkdir(this.path(key), { recursive: true })
       const candidate = this.path(`${key}/job-${randomUUID()}.tmp`)
       await writeFile(candidate, JSON.stringify(job), { flag: 'wx', mode: 0o600 })
       await rename(candidate, this.path(path))
     })
+  }
+
+  private queueWrite(baseId: string, key: string, work: () => Promise<void>): Promise<void> {
+    if (this.unavailable(baseId, key)) return Promise.reject(new Error('artifact target deleted'))
+    const write = (this.jobWrites.get(key) ?? Promise.resolve()).then(work, work)
     this.jobWrites.set(key, write)
     void write.finally(() => { if (this.jobWrites.get(key) === write) this.jobWrites.delete(key) }).catch(() => {})
     return write
@@ -350,7 +372,7 @@ export class ArtifactRepository {
     await this.removing(baseId, async () => {
       await Promise.allSettled([...this.saves].filter(([key]) => key.startsWith(prefix)).flatMap(([, pending]) => [...pending]))
       for (const [key, pending] of this.jobWrites) if (key.startsWith(prefix)) await pending.catch(() => {})
-      for (const key of this.pendingSubmissions) if (key.startsWith(prefix)) this.pendingSubmissions.delete(key)
+      for (const key of this.pendingSubmissions.keys()) if (key.startsWith(prefix)) this.pendingSubmissions.delete(key)
       for (const key of this.memory.keys()) if (key.startsWith(prefix)) this.memory.delete(key)
       for (const key of this.memoryJobs.keys()) if (key.startsWith(prefix)) this.memoryJobs.delete(key)
       if (this.root !== undefined) await rm(this.path(component(baseId)), { recursive: true, force: true })

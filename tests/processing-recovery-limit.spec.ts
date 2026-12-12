@@ -102,6 +102,47 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { post.mockRestore() }
   })
 
+  it.each(['memory', 'disk'])('keeps a newer %s submission protected from old completion', async where => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-generation-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const artifacts = new ArtifactRepository(where === 'disk' ? dir : undefined)
+    const key = ['base', 'path:same', 'digest'] as const
+    const first = await artifacts.reserveSubmission(...key, false)
+    const next = await artifacts.reserveSubmission(...key, true)
+    await artifacts.settleSubmission(...key, first)
+    await expect(artifacts.reserveSubmission(...key, false)).rejects.toThrow()
+    await artifacts.settleSubmission(...key, next)
+    await expect(artifacts.reserveSubmission(...key, false)).resolves.toEqual(expect.any(String))
+  })
+
+  it.each(['path', 'graph', 'replacement'])('settles the original %s receipt on verified recovery after a crash', async mode => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-receipt-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const input = await interrupted(0)
+    const args = { ...input, sourceIdentity: mode + ':same', replacementTarget: mode === 'replacement' ? 'target' : undefined,
+      config: { ...input.config, documentProcessorProvider: 'mineru' as const, mineruApiKey: 'fixture' } }
+    const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru').mockResolvedValue('confirmed')
+    try {
+      const repo = new ArtifactRepository(dir)
+      const save = repo.saveJob.bind(repo)
+      let stopped = false
+      vi.spyOn(repo, 'saveJob').mockImplementation(async (record, key) => {
+        if (!stopped) await save(record, key)
+        if (record.state === 'completed') stopped = true
+        if (stopped) throw new Error('stopped just after checkpoint')
+      })
+      await expect(processDocumentFile({ ...args, artifacts: repo })).rejects.toThrow()
+      const artifacts = new ArtifactRepository(dir)
+      const resumed = await processDocumentFile({ ...args, artifacts, resume: mode === 'path', reuseCompleted: mode === 'graph' })
+      expect(resumed.processing.reused).toBe(true)
+      expect(submit).toHaveBeenCalledOnce()
+      await artifacts.deleteDocument(args.baseId, args.documentId)
+      if (args.replacementTarget) await artifacts.deleteDocument(args.baseId, args.replacementTarget)
+      await processDocumentFile({ ...args, artifacts, documentId: 'new' })
+      expect(submit).toHaveBeenCalledTimes(2)
+    } finally { submit.mockRestore() }
+  })
+
   it('reuses a completed cloud replacement after the unpublished candidate is discarded', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-replacement-result-'))
     onTestFinished(() => rm(dir, { recursive: true, force: true }))

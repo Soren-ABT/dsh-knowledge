@@ -113,6 +113,11 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
   const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
   const save = input.retryStorage ?? (<T>(work: () => Promise<T>) => work())
+  const settleSubmission = async (record: ProcessingJobRecord): Promise<void> => {
+    const identity = input.sourceIdentity
+    const owner = record.submissionOwner
+    if (identity && owner) await save(() => artifacts.settleSubmission(baseId, identity, sourceHash, owner))
+  }
   if (target && prior?.state === 'completed') {
     const info = prior.artifact
     if (!info || info.sourceHash !== sourceHash || info.optionsFingerprint !== fingerprint || prior.fingerprint !== fingerprint) {
@@ -122,6 +127,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     // the verified output to the fresh candidate, without another submission.
     const copy = await save(() => artifacts.copyRevision(baseId, target, info, baseId, documentId))
     if (copy.parsed.optionsFingerprint !== fingerprint) throw new Error('Invalid replacement artifact settings')
+    await settleSubmission(prior)
     input.signal?.throwIfAborted()
     const processing = { ...copy.processing, reused: true }
     await save(() => artifacts.saveJob({ ...prior, documentId, artifact: processing, updatedAt: Date.now() }))
@@ -143,6 +149,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     const parsed = await artifacts.load(baseId, documentId, matching.artifact).catch(() => undefined)
     if (parsed?.sourceHash === sourceHash && parsed.optionsFingerprint === fingerprint &&
       matching.artifact.sourceHash === sourceHash && matching.artifact.optionsFingerprint === fingerprint) {
+      await settleSubmission(matching)
       return { text: parsed.text, parsed, processing: { ...matching.artifact, reused: true } }
     }
   }
@@ -153,19 +160,14 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const resumeJobId = matching?.state !== 'completed' ? matching?.progress.jobId : undefined
   let job: ProcessingJobRecord = {
     version: 1, baseId, documentId, sourceHash, fingerprint, submissionFingerprint, state: 'running',
+    // Carry the owner through polling. Older jobs without an owner
+    // acquire one when a known provider job is resumed.
+    submissionOwner: resumeJobId && input.sourceIdentity
+      ? matching?.submissionOwner ?? await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, true) : undefined,
     progress: { stage: 'checking', ...(resumeJobId === undefined ? {} : { jobId: resumeJobId }) }, updatedAt: Date.now(),
     startupAttempts: input.resume ? (matching?.startupAttempts ?? 0) + 1 : 0,
   }
   await checkpoint(job)
-  // Keep the source receipt through polling. A lost provider job must
-  // stay blocked even if the local document is later recreated with a new ID.
-  let receipt = resumeJobId && input.sourceIdentity
-    ? await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, true) : undefined
-  const settleSubmission = async (): Promise<void> => {
-    if (!receipt) return
-    await receipt()
-    receipt = undefined
-  }
   let progressWrite: Promise<void> = Promise.resolve()
   const progress = (value: ProcessingProgress): void => {
     const retainedId = value.jobId ?? job.progress.jobId
@@ -182,7 +184,10 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     await progressWrite
     job = { ...job, errorCode: 'submission_unknown', updatedAt: Date.now() }
     try {
-      if (input.sourceIdentity) receipt = await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, input.retrySubmission === true)
+      if (input.sourceIdentity) {
+        const submissionOwner = await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, input.retrySubmission === true)
+        job = { ...job, submissionOwner }
+      }
       await checkpoint(job)
     } catch {
       throw Object.assign(new Error('Could not confirm a unique MinerU submission. Check the processor before explicit reparse.'), { code: 'submission_unknown' })
@@ -237,7 +242,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     }
     receivedResult = output !== undefined
     if (output === undefined) {
-      if (remoteFailure !== undefined) await settleSubmission()
+      if (remoteFailure !== undefined) await settleSubmission(job)
       if (remoteFailure !== undefined) warnings.push({ code: 'processor_fallback', message: `${processorErrorMessage(remoteFailure)}; used built-in local parsing` })
       progress({ stage: 'parsing' })
       try {
@@ -296,10 +301,10 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       artifact, progress: { stage: 'completed' }, updatedAt: Date.now() }
     await save(() => checkpoint(completed))
     job = completed
+    await settleSubmission(completed)
     input.signal?.throwIfAborted()
     const processing = target ? await save(() => artifacts.save(baseId, documentId, result)) : artifact
     if (target) await save(() => artifacts.saveJob({ ...completed, artifact: processing }))
-    await settleSubmission()
     return { text: output.document.text, parsed: output.document, processing }
   } catch (error) {
     await progressWrite.catch(() => {})
