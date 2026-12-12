@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep streamed citation links and table text intact. Stop watching a directory scan after permanent request errors.
+- Preserve local generation priority when a worker pool starts mid-turn. Keep completed Graph item details when a sync restarts.
+
 - Keep interrupted AD reindexes pending until the requester can resume. Show sign-in waits in the pipeline panel and count each recovered revision once.
 
 - Retain the original administrator's stored-text rechunk mode through restart. AD administrators need sync permission for live source reads.

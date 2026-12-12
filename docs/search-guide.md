@@ -63,7 +63,14 @@ If a citation says **Saved passages**, you are seeing text recovered from an old
 ## Asking for a deeper search
 
 Ask the assistant for a deep search when you want a comparison across sources.
-It tries alternate phrasings, then searches within up to two promising documents.
+The assistant can call `knowledge_search` with `depth` set to `deep`.
+The plugin starts with up to four phrasings in total, including the original.
+It then searches within up to two promising documents and checks access again.
 A passage that ranks well in several searches rises in the combined results.
 The assistant gets at most four passages per document, so a deep search can
-still miss details. Try a specific name or a quoted phrase for a second look.
+still miss details. The chat model writes the answer from the evidence it sees.
+
+Each deep search follows a fixed sequence. It does not decide which claims
+still need proof or investigate until every question has an answer. For a
+comparison, ask the assistant to cite each side, flag gaps, and run a separate
+search for any missing evidence. Try a specific name or quoted phrase.
