@@ -287,6 +287,22 @@ describe('ChunkDatabase vector lane', () => {
     db.close()
   })
 
+  it('excludes omitted passages before lexical and cached vector limits', async () => {
+    const db = open()
+    try {
+      const rows = Array.from({ length: 21 }, (_, index) => ({
+        id: 'c' + index, docId: 'd', baseId: 'b', index, text: 'term ' + 'a'.repeat(index), embedding: [1, index],
+      }))
+      db.putChunks(rows)
+      const filter = { docIds: ['d'], excludeChunkIds: rows.slice(0, 20).map(row => row.id) }
+      for (const result of [await db.lexical('term', ['b'], 1, filter), await db.lexical('te', ['b'], 1, filter),
+        await db.vector([1, 0], ['b'], 1, filter)]) {
+        expect(result.total).toBe(1)
+        expect(result.hits.map(hit => hit.id)).toEqual(['c20'])
+      }
+    } finally { db.close() }
+  })
+
   it('excludes higher-scoring documents before counting and limiting vectors', async () => {
     const db = open()
     try {

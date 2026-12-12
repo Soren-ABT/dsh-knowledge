@@ -151,7 +151,8 @@ export class KnowledgeSearch {
 
     // Both retrieval paths apply the same document selection before their
     // candidate limits, so excluded rows cannot consume retrieval seats.
-    const documentFilter = resolveSearchFilter(store, request)
+    const documents = resolveSearchFilter(store, request)
+    const documentFilter = omitted?.size ? { ...documents, excludeChunkIds: [...omitted] } : documents
     // A present-but-empty allow-list is an explicit "match nothing" result.
     // Never pass it to a storage implementation that might interpret [] as
     // unrestricted scope.
@@ -282,7 +283,7 @@ export class KnowledgeSearch {
       : request.baseIds !== undefined && request.baseIds.length > 0
         ? request.baseIds.flatMap(id => store.listChunks(id))
         : store.listBases().flatMap(base => store.listChunks(base.id)))
-      .filter(chunk => (allowed === undefined || allowed.has(chunk.docId)) && !excluded.has(chunk.docId))
+      .filter(chunk => !omitted?.has(chunk.id) && (allowed === undefined || allowed.has(chunk.docId)) && !excluded.has(chunk.docId))
       .filter(chunk => requestedMode !== 'vector' || (key !== undefined && chunk.embeddingModel === key))
     if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0)
 

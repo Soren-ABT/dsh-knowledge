@@ -968,8 +968,8 @@ embedding failure logs a warning and degrades to lexical.
 
 A requested `vector` search is the exception to fallback: it does not run the
 lexical lane, so a failed query embedding or vector lane returns no hits. The
-result reports effective mode `lexical` because no vector lane succeeded, even
-though no lexical ranking ran.
+effective mode remains `vector` even for an empty result. During a processing
+pause the service explicitly switches to lexical search.
 
 The lexical lane uses FTS5 trigram matching. Queries with no trigram-indexable
 term (symbols only, or every token shorter than three characters) use a LIKE
@@ -992,8 +992,8 @@ For a single query with the SQLite lane:
 
 For the in-memory store path (no retrieval lane), the pure `rank()` function
 computes BM25 over all chunks in scope, uses unweighted RRF at `k = 60`, and
-applies the threshold to every mode. That path is used by tests and by
-deployments whose store has no SQLite lane.
+excludes lexical nonmatches before fusion. The service applies the same
+threshold rules as the SQLite path. A memory store requires explicit opt-in.
 
 ### 4.3 Thresholds and MMR
 
@@ -1026,8 +1026,8 @@ A reranker is configured when `rerankModel` is non-empty:
 - A reranked hit is re-sorted by rerank score with original order as the
   tie-breaker. If the reranker returns no scored candidates, the original
   order is retained and the status is `degraded`.
-- `RerankStatus.status`: `applied`, `not_needed` (fewer than two candidates or
-  no model), `skipped` (a readiness, queue, or circuit gate refused before any
+- With no enabled model, the `rerank` field is absent. A configured reranker
+  can report `applied`, `not_needed` (fewer than two candidates), `skipped` (a readiness, queue, or circuit gate refused before any
   work), `degraded` (attempted and failed).
 - Skipped codes: `model_not_downloaded`, `model_checking`, `model_unhealthy`,
   `unsupported_model`, `circuit_open`, `busy`. Other errors are degraded.
@@ -1073,14 +1073,15 @@ allows neighbors across heading boundaries.
 
 ### 4.7 ACL filtering in retrieval
 
-AD mode only (`authMode: ad`); `none` and `local` skip ACL filtering.
-
-AD retrieval always filters before ranking:
+AD searches and searches that include a Graph drive use permission checks
+before ranking. The drive publication filter applies even in `none` and
+`local` modes. Local searches also respect private base ownership.
 
 - Enumerates every document in the requested scope, calls `access.allowed`,
   intersects the request filter with the allowed ids, then searches.
-- Reports `acl.mode: 'prefilter'`, `checked` (distinct documents in scope),
-  `hidden` (checked minus allowed), and elapsed time.
+- Reports `acl.mode: 'prefilter'` and elapsed time. Settings administrators see
+  document counts in `checked` and `hidden`. Other signed-in readers see a
+  zero or one in each field indicating whether any document was checked or hidden.
 - Avoids hidden documents consuming retrieval seats; cost scales with the
   whole scope on a cold cache.
 - The alternative rank-first strategy was removed: it sent forbidden passages

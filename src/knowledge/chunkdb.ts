@@ -174,6 +174,11 @@ function docFilterSql(filter: RetrievalDocumentFilter | undefined, column: strin
     conditions.push(` AND ${column} NOT IN (SELECT value FROM json_each(?))`)
     params.push(JSON.stringify(filter.excludeDocIds))
   }
+  if (filter.excludeChunkIds?.length) {
+    const chunk = column === 'c.doc_id' ? 'c.chunk_id' : 'chunk_id'
+    conditions.push(` AND ${chunk} NOT IN (SELECT value FROM json_each(?))`)
+    params.push(JSON.stringify(filter.excludeChunkIds))
+  }
   return conditions.length > 0 ? { sql: conditions.join(''), params } : null
 }
 
@@ -276,6 +281,7 @@ export interface LaneResult {
 /** Document selection shared by lexical and vector candidate retrieval. */
 export interface RetrievalDocumentFilter {
   /** A query vector is comparable only within its generating model. */
+  readonly excludeChunkIds?: readonly string[]
   readonly encoder?: string
   /** Absent means unrestricted; an empty array matches no documents. */
   readonly docIds?: readonly string[]
@@ -1903,9 +1909,17 @@ export class ChunkDatabase implements RetrievalLane {
     const deadlineSql = deadlineAt !== undefined || signal ? ' AND knowledge_before_deadline(?, c.rowid)' : ''
     const scopeSql = `c.base_id IN (${placeholders})${docFilter?.sql ?? ''}${deadlineSql}`
     const params: Array<string | number> = [...scope, ...(docFilter?.params ?? []), ...(deadlineSql ? [deadlineAt ?? Number.MAX_SAFE_INTEGER] : [])]
-    const countTable = docFilter ? 'passage_count_doc' : 'passage_count_base'
-    const count = { sql: `SELECT coalesce(sum(n), 0) AS c FROM ${countTable} c WHERE c.base_id IN (${placeholders})${docFilter?.sql ?? ''}`,
-      params: [...scope, ...(docFilter?.params ?? [])] }
+    // Count exclusions by primary key. Scanning the entire chunk table
+    // for each omitted passage would lose the aggregate-count fast path.
+    const counts = filter?.excludeChunkIds?.length ? docFilterSql({ ...filter, excludeChunkIds: undefined }, 'c.doc_id') : docFilter
+    const countTable = counts ? 'passage_count_doc' : 'passage_count_base'
+    const countScope = `c.base_id IN (${placeholders})${counts?.sql ?? ''}`
+    const countParams = [...scope, ...(counts?.params ?? [])]
+    const count = { sql: `SELECT coalesce(sum(n), 0) AS c FROM ${countTable} c WHERE ${countScope}`, params: countParams }
+    if (filter?.excludeChunkIds?.length) {
+      count.sql = `SELECT (${count.sql}) - (SELECT count(*) FROM chunk c WHERE c.chunk_id IN (SELECT value FROM json_each(?)) AND ${countScope}) AS c`
+      count.params = [...countParams, JSON.stringify(filter.excludeChunkIds), ...countParams]
+    }
 
     const shortTerms = extractShortTerms(query)
     const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
@@ -2018,6 +2032,7 @@ export class ChunkDatabase implements RetrievalLane {
     const scope = new Set(baseIds)
     const allowed = filter?.docIds === undefined ? undefined : new Set(filter.docIds)
     const excluded = new Set(filter?.excludeDocIds)
+    const omitted = filter?.excludeChunkIds?.length ? new Set(filter.excludeChunkIds) : undefined
     const visible = (docId: string) => (!allowed || allowed.has(docId)) && !excluded.has(docId)
     const query = Float32Array.from(embedding)
     const queryNorm = magnitude(query)
@@ -2037,7 +2052,10 @@ export class ChunkDatabase implements RetrievalLane {
             throwIfDeadlineExpired(deadlineAt)
           }
           if (!visible(docId)) continue
-          if (filter?.encoder === undefined) total += doc.count
+          if (filter?.encoder === undefined) {
+            total += doc.count
+            if (omitted) for (const part of doc.widths.values()) for (const id of part.ids) if (omitted.has(id)) total--
+          }
           const segment = doc.widths.get(query.length)
           if (!segment) continue
           for (let i = 0; i < segment.ids.length; i++) {
@@ -2047,6 +2065,7 @@ export class ChunkDatabase implements RetrievalLane {
               signal?.throwIfAborted()
               throwIfDeadlineExpired(deadlineAt)
             }
+            if (omitted?.has(segment.ids[i]!)) continue
             if (filter?.encoder !== undefined) {
               if (segment.models[i] !== filter.encoder) continue
               total++

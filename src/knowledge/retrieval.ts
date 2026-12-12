@@ -209,7 +209,10 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   const lexical = new Map<string, number>()
   if (mode !== 'vector') {
     const scorer = buildBm25(candidates)
-    for (const candidate of candidates) lexical.set(candidate.id, normalizeBm25(scorer.score(candidate.id, queryTokens)))
+    for (const candidate of candidates) {
+      const score = normalizeBm25(scorer.score(candidate.id, queryTokens))
+      if (score > 0) lexical.set(candidate.id, score)
+    }
   }
 
   const vector = new Map<string, number>()
@@ -231,7 +234,7 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
     const lexicalOrder = [...lexical.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
     const fused = reciprocalRankFusion([vectorOrder, lexicalOrder])
     const maxFused = 2 / (RRF_K + 1)
-    ranked = candidates.map(candidate => ({
+    ranked = candidates.filter(candidate => fused.has(candidate.id)).map(candidate => ({
       id: candidate.id,
       score: (fused.get(candidate.id) ?? 0) / maxFused,
       vectorScore: vector.get(candidate.id),

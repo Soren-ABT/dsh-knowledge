@@ -46,6 +46,16 @@ describe('rank', () => {
     { id: 'c', text: 'totally different topic', embedding: normalize([0, 0, 1]) },
   ]
 
+  it('does not vote for lexical nonmatches in the memory fallback', () => {
+    const options = { topK: 3, threshold: 0, mmr: false, mmrLambda: 0 }
+    expect(rank('unrelated', candidates, { ...options, mode: 'lexical' })).toEqual([])
+    const hybrid = rank('unrelated', [...candidates, { id: 'other', text: 'absent' }], {
+      ...options, mode: 'hybrid', queryVector: [1, 0, 0],
+    })
+    expect(hybrid).toHaveLength(3)
+    expect(hybrid.every(h => h.lexicalScore === undefined)).toBe(true)
+  })
+
   it('ranks lexically', () => {
     const hits = rank('quick brown fox', candidates, { mode: 'lexical', topK: 3, threshold: 0, mmr: false, mmrLambda: 0 })
     expect(hits[0].id).toBe('a')

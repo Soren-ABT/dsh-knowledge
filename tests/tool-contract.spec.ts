@@ -523,9 +523,13 @@ describe('model-facing knowledge tool contracts', () => {
       { titleExcludes: [' PRIMARY ', '', 'primary'] },
     ]) {
       const result = valueOf<{ hits: Array<{ docId: string; baseId: string }> }>(await execute(harness.ctx, 'knowledge_search', {
-        query: 'needle', topK: 10, ...exclusions,
+        query: 'invoice', topK: 10, ...exclusions,
       }))
       expect(result.hits.map(hit => hit.docId)).toEqual([harness.grepDoc.id])
+      const absent = valueOf<{ hits: unknown[] }>(await execute(harness.ctx, 'knowledge_search', {
+        query: 'needle', mode: 'lexical', ...exclusions,
+      }))
+      expect(absent.hits).toEqual([])
       expect(result.hits.every(hit => hit.baseId === harness.primaryBase.id)).toBe(true)
     }
     const overlapping = valueOf<{ hits: unknown[] }>(await execute(harness.ctx, 'knowledge_search', {
@@ -550,8 +554,8 @@ describe('model-facing knowledge tool contracts', () => {
   it.each(['extraQueries', 'keywords'])('keeps an exact alternate term from %s in deep lexical search', async field => {
     const result = valueOf<{ research: { queries: string[] }; hits: Array<{ docId: string }> }>(
       await execute(harness.ctx, 'knowledge_search', { depth: 'deep', mode: 'lexical', query: 'astronomyzzzz',
-        [field]: ['needle'], baseId: harness.primaryBase.id, docIds: [harness.grepDoc.id] }))
-    expect(result.research.queries).toContain('needle')
+        [field]: ['invoice'], baseId: harness.primaryBase.id, docIds: [harness.grepDoc.id] }))
+    expect(result.research.queries).toContain('invoice')
     expect(result.hits.map(hit => hit.docId)).toContain(harness.grepDoc.id)
     expect(result.hits.every(hit => hit.docId === harness.grepDoc.id)).toBe(true)
   })
