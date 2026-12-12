@@ -740,7 +740,11 @@ describe('KnowledgeService', () => {
     expect(read.approximate).toBeUndefined()
     const view = await service.getCitationText(doc.id, {chunkId: 'end', quote: 'measured answer'})
     expect(view.focus?.start).toBe(source.indexOf('measured answer'))
-    await service.reindexDocument(doc.id, {mode:'reparse'})
+    // A verified artifact can recover the published text but cannot prove
+    // that an explicit parse of the missing original succeeded.
+    await expect(service.reindexDocument(doc.id, { mode: 'reparse' })).rejects.toThrow('Original file unavailable')
+    expect(store.getDocument(doc.id)?.rawText).toBeUndefined()
+    await service.reindexDocument(doc.id)
     expect(store.getDocument(doc.id)?.rawText).toBe(source)
   })
 
