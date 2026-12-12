@@ -34,7 +34,7 @@ a.kb-original-link:hover{text-decoration:underline}
 .kb-original-bar{display:flex;flex-wrap:wrap;flex:none;align-items:center;gap:8px;padding:8px 14px;font:12px/1.6 system-ui,sans-serif;border-bottom:1px solid #8882}
 .kb-original-bar button{padding:2px 8px;border:1px solid #8884;border-radius:4px;background:#8881;cursor:pointer}
 .kb-original-bar button:disabled{opacity:.5;cursor:default}
-.kb-line-badge{position:absolute;left:-44px;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
+.kb-line-badge{position:absolute;right:100%;white-space:nowrap;top:3px;font:11px/1.4 ui-monospace,monospace;color:#777;background:#fff;padding:1px 5px;border-radius:4px;border:1px solid #ddd;pointer-events:none}
 .kb-setup-banner{position:fixed;right:16px;bottom:16px;z-index:9999;max-width:340px;padding:10px 12px;border:1px solid #2563eb44;border-radius:10px;background:#ffffffee;box-shadow:0 8px 24px #0002;color:#111;font:12px/1.6 system-ui,sans-serif}
 `
 
@@ -78,9 +78,12 @@ const MAX_TEXT_WINDOWS = 5
 const TextSegment = React.memo(function TextSegment({ part, focus }: {
   part: CitationTextWindow; focus?: TextRange
 }): React.ReactElement {
-  const blocks = useMemo(() => {
+  const offsets = useMemo(() => {
     const offsets = [0]
     for (let i = part.text.indexOf('\n'); i !== -1; i = part.text.indexOf('\n', i + 1)) offsets.push(i + 1)
+    return offsets
+  }, [part])
+  const blocks = useMemo(() => {
     // Plain text and worksheet rows use whitespace as data. Keep it in
     // every window, including those above and below the cited passage.
     if (/\.(?:txt|csv|tsv|xls[xmb]?|ods|log)$/i.test(part.title)) {
@@ -90,11 +93,33 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
       ...block, left: part.start + offsets[block.start - 1]!,
       right: part.start + (offsets[block.end] ?? part.text.length),
     }))
-  }, [part])
+  }, [part, offsets])
   // A 64 KiB Markdown window can render as a single short heading. Give
   // multi-window sources a scroll range even when every window is sparse.
   const segmented = part.start > 0 || part.end < part.total
-  const [hover, setHover] = useState<number>()
+  const [hover, setHover] = useState<{ block: number; line: number; top: number }>()
+  // Keep a single text run even for tens of thousands of short lines.
+  // A precise highlight can split it into several nodes, so resolve the
+  // caret relative to the content (excluding the badge) before looking up its row.
+  const hoverText = (event: React.MouseEvent<HTMLDivElement>, block: number, left: number) => {
+    const container = event.currentTarget
+    const content = container.lastElementChild
+    if (!content) return
+    const doc = container.ownerDocument
+    const { clientX, clientY } = event
+    const caret = doc.caretPositionFromPoint?.(clientX, clientY)
+    const legacy = caret ? null : doc.caretRangeFromPoint?.(clientX, clientY)
+    const node = caret?.offsetNode ?? legacy?.startContainer
+    const offset = caret?.offset ?? legacy?.startOffset
+    if (!node || offset === undefined || !content.contains(node)) return
+    const range = doc.createRange()
+    range.setStart(content, 0)
+    range.setEnd(node, offset)
+    const index = left - part.start + range.toString().length
+    const line = part.line + pageAtOffset(offsets, index)
+    const top = Math.max(0, clientY - container.getBoundingClientRect().top - 9)
+    setHover(previous => previous?.line === line && Math.abs(previous.top - top) < 10 ? previous : { block, line, top })
+  }
   return (
     <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere', minHeight: segmented ? '65%' : undefined }}>
       {blocks.map(({ start, end, html, left, right }) => {
@@ -106,9 +131,11 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
         return (
           <div key={start} className={`kb-md-block${cited && !precise ? ' kb-cited' : ''}`}
             data-line-start={line} data-line-end={part.line + end - 1}
-            onMouseEnter={() => setHover(line)} onMouseLeave={() => setHover(undefined)}
+            onMouseEnter={() => setHover({ block: line, line, top: 3 })}
+            onMouseMove={html === undefined || precise ? event => hoverText(event, line, left) : undefined}
+            onMouseLeave={() => setHover(undefined)}
             style={{ position: 'relative', padding: '2px 8px', borderRadius: 6 }}>
-            {hover === line && <span className="kb-line-badge">L{line}</span>}
+            {hover?.block === line && <span className="kb-line-badge" style={{ top: hover.top }}>L{hover.line}</span>}
             {precise ? <div style={{ whiteSpace: 'pre-wrap' }}>
               {part.text.slice(left - part.start, Math.max(left, focus.start) - part.start)}
               <mark className="kb-cited">{part.text.slice(Math.max(left, focus.start) - part.start, Math.min(right, focus.end) - part.start)}</mark>

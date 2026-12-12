@@ -367,6 +367,25 @@ describe('continuous source viewer', () => {
     } finally { finish(); close() }
   })
 
+  it.each(['xlsx', 'txt'])('locates a late hovered %s row inside an exact highlight', async ext => {
+    const text = Array.from({ length: 500 }, (_, i) => 'row ' + i + '\tvalue').join('\n')
+    const start = text.indexOf('row 399')
+    const { window, doc, close } = browser(() => ({ start: 0, end: text.length, total: text.length, text,
+      revision: 'r', title: 'Report.' + ext, line: 1, focus: { start, end: start + 7 } }))
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelector('mark')).toBeTruthy())
+      const mark = doc.querySelector('mark')
+      const block = mark.closest('.kb-md-block')
+      block.getBoundingClientRect = () => ({ top: -9000 })
+      doc.caretPositionFromPoint = () => ({ offsetNode: mark.firstChild, offset: 3 })
+      mark.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true, clientY: 170 }))
+      await vi.waitFor(() => expect(block.querySelector('.kb-line-badge')?.textContent).toBe('L400'))
+      expect(parseInt(block.querySelector('.kb-line-badge').style.top)).toBeGreaterThan(9100)
+      expect(mark.parentElement.textContent).toBe(text)
+    } finally { close() }
+  })
+
   it.each(['xlsx', 'txt'])('retains tabs and line breaks around an adjacent %s citation', async ext => {
     const { window, doc, close } = browser(url => {
       const common = { total: 16, revision: 'r', title: 'Report.' + ext }
