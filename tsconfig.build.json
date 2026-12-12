@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": false,
+    "allowJs": false,
     "emitDeclarationOnly": true,
     "declaration": true,
     "declarationMap": true,

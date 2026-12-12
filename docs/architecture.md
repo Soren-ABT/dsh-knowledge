@@ -26,6 +26,11 @@ The domain holds base definitions and profile settings. SQLite holds searchable 
 
 An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. A delegated file import binds the captured bytes to the account, path and digest. Before processing resumes or a check ages past one minute, the plugin renews the file evidence before dispatching work. It checks the evidence again when publishing. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
 
+The citation viewer and evaluation scripts use the same quantity boundaries in
+`shared/quantity-boundaries.mjs`. A fraction, sign or tolerance belongs to the
+measurement even when OCR splits it across several words. Matching uses
+normalized copies and keeps source offsets in the original text.
+
 ### How competing operations stay consistent
 
 The HTTP layer imports only types from the main service. `service-errors.ts`

@@ -16,6 +16,8 @@ it('discovers the private question set under a checkout with spaces and Unicode'
   try {
     const scripts = join(root, 'scripts')
     await mkdir(scripts)
+    await mkdir(join(root, 'shared'))
+    await copyFile(new URL('../shared/quantity-boundaries.mjs', import.meta.url), join(root, 'shared', 'quantity-boundaries.mjs'))
     await mkdir(join(root, 'eval'))
     const cli = join(scripts, 'eval-retrieval.mjs')
     for (const script of ['eval-retrieval', 'eval-rag', 'eval-options', 'evidence-recall', 'cli-entry']) {
@@ -82,6 +84,16 @@ it('keeps numeric punctuation, signs and passage boundaries when measuring recal
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: 'Shipping costs' }, { text: '1.25 dollars.' }])).toBe(0)
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: 'Shipping costs', siblingContext: '1.25 dollars.' }])).toBe(0)
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ siblingContext: 'Shipping costs 1.25 dollars.' }])).toBe(1)
+})
+
+it('requires complete quantities in raw and rendered evidence', () => {
+  for (const value of ['1/2', '1 / 2', '1⁄2', '1∕2', '1.2', '1e2', '1 × 10²', '1 ± 2', '−2', '$2', '≥ 2']) {
+    const text = `Weight ${value} kg.`
+    expect(contextRecall('2 kg.', [{ text }]), value).toBe(0)
+    expect(recallFromText('2 kg.', text), value).toBe(0)
+    expect(contextRecall(value + ' kg.', [{ text }]), value).toBe(1)
+  }
+  expect(contextRecall('2 kg.', [{ text: 'Weight 2 kg.' }])).toBe(1)
 })
 
 it('allows soft wrapping and numeric sentence starts without combining excerpts', () => {

@@ -31,6 +31,7 @@ const REQUIRED_FILES = [
   'scripts/smoke-cuda-embedding.py',
   'scripts/check-guides.mjs',
   'scripts/cli-entry.mjs',
+  'shared/quantity-boundaries.mjs',
   'scripts/evidence-recall.mjs',
   'scripts/eval-options.mjs',
   'docs/mineru-self-hosted.md',
@@ -113,8 +114,8 @@ async function main() {
   if (pkg.version !== manifest.version) errors.push(`manifest version ${manifest.version} differs from package version ${pkg.version}`)
   const exported = new Set([pkg.main, pkg.types, ...exportedPaths(pkg.exports)])
   for (const path of pkg.files) {
-    if (!/^(?:scripts|benchmarks|docs)(?:\/|$)/.test(path)) continue
-    if (!/^(?:scripts|benchmarks|docs)\/[\w./+~-]+\.\w+$/.test(path)) errors.push(`select each documentation, script and benchmark file explicitly: ${path}`)
+    if (!/^(?:scripts|benchmarks|shared|docs)(?:\/|$)/.test(path)) continue
+    if (!/^(?:scripts|benchmarks|shared|docs)\/[\w./+~-]+\.\w+$/.test(path)) errors.push(`select each documentation, script and benchmark file explicitly: ${path}`)
     else allowed.add(path)
   }
   for (const path of exported) {

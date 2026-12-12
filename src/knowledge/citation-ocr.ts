@@ -1,4 +1,4 @@
-import { normalizeCitationGlyphs, splitsNumber } from './citation-text.js'
+import { normalizeCitationGlyphs, splitsNumber } from '../../shared/quantity-boundaries.mjs'
 import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { execFile } from 'node:child_process'

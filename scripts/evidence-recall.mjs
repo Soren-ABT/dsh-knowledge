@@ -1,3 +1,5 @@
+import { completeCitationRange } from '../shared/quantity-boundaries.mjs'
+
 // A literal coverage metric. Keep signs, separators, units and internal
 // punctuation. Whitespace and sentence terminators may vary by renderer.
 const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' })
@@ -16,7 +18,7 @@ function covers(sentence, key) {
     const after = sentence.slice(at + key.length).trimStart()
     if (after && !/^(?:[;；:：、]|[,，](?!\s*\p{N}))/u.test(after)) continue
     const before = sentence.slice(0, at)
-    if (/^\p{N}/u.test(key) && /(?:[\p{N}.,]|[\p{Sc}\p{Pd}−+±≤≥<>]\s*)$/u.test(before)) continue
+    if (!completeCitationRange(sentence, at, at + key.length)) continue
     if (/^[\p{Script=Latin}\p{N}]/u.test(key) && /[\p{Script=Latin}\p{N}]$/u.test(before)) continue
     return true
   }

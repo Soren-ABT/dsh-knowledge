@@ -21,7 +21,7 @@ describe('package source names and runtime allowlist', () => {
     const allowed = new Set(['scripts/compare-hardware.py', 'scripts/eval-rag.example.json',
       'benchmarks/corpus/en-api.md', 'benchmarks/questions.json', 'scripts/secret.json', 'benchmarks/report.sqlite'])
     for (const file of ['benchmarks/report.sqlite', 'benchmarks/questions-copy.json', 'benchmarks/raw.md',
-      'scripts/secret.json', 'scripts/raw.db-shm', 'scripts/profile.jsonl', 'scripts/private.mjs']) {
+      'scripts/secret.json', 'scripts/raw.db-shm', 'scripts/profile.jsonl', 'scripts/private.mjs', 'shared/private.mjs']) {
       expect(disallowedArtifact(file, allowed)).toBe(true)
     }
     for (const file of [...allowed].slice(0, 4)) expect(disallowedArtifact(file, allowed)).toBe(false)

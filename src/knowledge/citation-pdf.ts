@@ -1,4 +1,4 @@
-import { completeCitationRange, normalizeCitationGlyphs } from './citation-text.js'
+import { completeCitationRange, normalizeCitationGlyphs } from '../../shared/quantity-boundaries.mjs'
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { PdfViewWorkers } from './pdf-view-workers.js'

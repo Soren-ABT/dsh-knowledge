@@ -26,7 +26,7 @@ export function portableBundle(bundle) {
 export function disallowedArtifact(path, allowed) {
   if (/(?:^|\/)__pycache__(?:\/|$)|\.py[co]$/i.test(path)) return true
   if (/(?:^|\/)\.{1,2}(?:\/|$)|\.(?:sqlite3?|db)(?:-wal|-shm|-journal)?$/i.test(path)) return true
-  if (path.startsWith('docs/')) return !allowed.has(path)
+  if (path.startsWith('docs/') || path.startsWith('shared/')) return !allowed.has(path)
   if (path.startsWith('benchmarks/') || path.startsWith('scripts/')) {
     if (!allowed.has(path)) return true
     if (/\.json$/i.test(path)) return !/^(?:benchmarks\/(?:baseline|questions|corpus\/manifest)|scripts\/(?:embedding-generation|eval-(?:questions|rag)\.example))\.json$/.test(path)
