@@ -1823,7 +1823,7 @@ prompt; that prompt is a user decision, not an authorization boundary.
 - Provider keys, the SharePoint client secret, and the admin password hash live
   in the domain unit or SQLite without OS-level secret storage.
 - Login throttling is per process.
-- Sessions and Kerberos tickets are process-local and die on restart.
+- Restarting ends all AD sessions. Normal sign-out or session disposal removes the Kerberos cache. A crash can leave temporary `kb-ad-*` directories behind. Exclude them from backups and check that no active session uses them before removing stale directories.
 - Changing the local administrator password revokes the account’s sessions immediately.
 - Private-base content is protected from other readers, but an administrator
   can mark a private base shared. Administrators also see aggregate counts and

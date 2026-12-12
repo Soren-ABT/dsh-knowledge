@@ -1074,7 +1074,7 @@ If a file's own ACL denies a user but its containing folder allows the user, the
 ### 5.6 Session lifetime and fail-closed behavior
 
 - `sessionMinutes` sets both the session TTL and the Kerberos ticket lifetime, clamped to 1 through 60. The default is 10.
-- Sessions and ticket caches are process-local. Restarting the server clears every AD session and every ticket cache it created.
+- Restarting ends all AD sessions. Normal sign-out or session disposal removes the Kerberos cache. A crash can leave temporary `kb-ad-*` directories behind. Exclude them from backups and check that no active session uses them before removing stale directories.
 - Logout disposes the session's ticket cache.
 - Local admin sessions last 8 hours and are also process-local; the password hash is durable.
 

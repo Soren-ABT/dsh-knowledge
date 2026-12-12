@@ -86,8 +86,8 @@ The implementation is deliberately split:
 - It is not an SMB ACL index. The chunk database does not store SMB ACLs; AD
   access is checked live against the file server (or against a Graph snapshot for
   SharePoint), either before or after ranking. See §8.
-- It is not a multi-tenant server. Sessions and Kerberos tickets are
-  process-local; two profiles that share `DSH_HOME` share the same library and
+- It is not a multi-tenant server. Sessions end on restart. Crashes can leave
+  temporary Kerberos caches behind. Two profiles that share `DSH_HOME` share the same library and
   the same plaintext domain file. See §6.7.
 - It does not rewrite already-rendered chat context. `knowledge_omit_results`
   only filters future retrieval; text already returned stays in history until
@@ -1672,7 +1672,7 @@ rescans require access to the bound source.
 | Panel signs in but bases are empty | User cannot list the SMB base prefix; base is hidden. | Check share/folder ACLs; test the probe manually. |
 | Documents disappear | Folder/file probe denied; `localRoot` wrong; `verifyFiles` digest missing/changed; SMB error. | Check base source paths; reindex; run the worker with a ticket; inspect the cache window. |
 | All documents hidden with `verifyFiles: true` | Documents lack `sourceHash` (legacy/path edge), or file bytes changed. | Reindex from source; verify digest; temporarily use folder probes only if acceptable. |
-| `kb-ad-*` temp dirs accumulate | Process crashed before logout/expiry. | Remove stale dirs after confirming no live session; add cleanup in a future fix. |
+| `kb-ad-*` temp dirs accumulate | Process crashed before logout/expiry. | Exclude these directories from backups. Remove stale ones only after confirming no live session uses them. |
 | Worker timeout / no detail | Node ignores worker stderr; SMB slow/locked, LDAP slow. | Run `check_access.py` manually to see the traceback; raise `timeoutMs`; check SMB signing/encryption. |
 | SMB signing/encryption error | Server policy mismatch. | Enable SMB signing/encryption on the share/server; test with `smbclient -k`. |
 | Tools cannot see SMB base | Expected: no ticket in tool context. | Use the panel to search; or mark the base shared only if it is truly public. |

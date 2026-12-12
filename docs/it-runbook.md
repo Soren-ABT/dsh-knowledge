@@ -57,6 +57,8 @@ A model operator can supply a public HTTP endpoint. The plugin connects directly
 
 ## Sign-in and AD administration
 
+Restarting ends all AD sessions. Normal sign-out or session disposal removes the Kerberos cache. A crash can leave temporary `kb-ad-*` directories behind. Exclude them from backups and check that no active session uses them before removing stale directories.
+
 **Trusted local** (`authMode: none`) gives the trusted loopback user full control. **Local administrator** (`local`) uses a scrypt-protected password. Bootstrap from loopback with the one-time setup token from the service log. Rotating the password revokes existing local-admin sessions. **Active Directory** (`ad`) uses Kerberos to authenticate and the Samba backend to read current group membership. The Harness URL token and the plugin session cookie have separate purposes. A host token alone does not grant a reader’s SMB access.
 
 For AD, start with the [configuration and policy examples](authentication.md). Use a service account for running the host, protect configuration and storage at the OS level, configure DNS and time synchronization, and verify that Kerberos, LDAP and encrypted SMB work against your own domain. The reader authenticates with their own ticket. Configure TLS and a trusted proxy for users connecting over the network. Keep local runtime management bound to loopback.
