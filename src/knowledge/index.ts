@@ -2058,7 +2058,7 @@ export class KnowledgeService extends Service {
       reserved = true
       const staged = store.getStagedDocument(id)
       let candidate = staged ?? doc
-      const quota = await this.beginStorageQuota(doc.quotaUserId || doc.importedBy || store.getBase(doc.baseId)?.config?.ownerId || 'public')
+      const quota = await this.beginStorageQuota(this.storagePayer(doc))
       const admission = this.recoveryEnforcesQuota(doc) ? quota : undefined
       if (doc.processingRechunk || (!staged && !doc.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined))) {
         // Reuse the original stored-text path even if the configured processor
@@ -3924,7 +3924,7 @@ export class KnowledgeService extends Service {
         }
         if (actor && !await this.canAccessDocument(actor, old.id, signal)) throw new NotFoundError('document not found')
         validate()
-        const account = quota ?? await this.beginStorageQuota(old.quotaUserId || old.importedBy || store.getBase(baseId)?.config?.ownerId || 'public')
+        const account = quota ?? await this.beginStorageQuota(this.storagePayer(old))
         const credits = await this.captureQuotaCredits([old])
         return { old, validate, account, credits }
       }, async ({ old, validate, account: quota, credits }) => {
@@ -5279,14 +5279,14 @@ export class KnowledgeService extends Service {
     const paidElsewhere = (file: string): boolean => {
       const doc = existing.get(this.sourcePathKey(file))
       return !!userId && doc?.sourceType === 'file'
-        && (doc.quotaUserId || doc.importedBy || baseOwner || 'public') !== userId
+        && this.storagePayer(doc, baseOwner || 'public') !== userId
     }
     const replacementCredit = async (file: string, bytes: number): Promise<number> => {
       const doc = existing.get(this.sourcePathKey(file))
       // A failed embedding can still have a fully charged generation.
       // The final publication checks the actual delta against the ledger.
       if (!userId || !doc || doc.sourceType !== 'file'
-        || (doc.quotaUserId || doc.importedBy || baseOwner || 'public') !== userId) return 0
+        || this.storagePayer(doc, baseOwner || 'public') !== userId) return 0
       const oldRaw = await this.rawBytesOf(doc.rawFilePath)
       const actual = storedDocumentBytes(oldRaw, doc.charCount, doc.chunkCount)
       const previousEstimate = estimateFileStorageBytes(oldRaw ?? doc.fileSize ?? 0, size)
@@ -5943,7 +5943,7 @@ export class KnowledgeService extends Service {
       }
     }
     const bypassCeiling = quota === undefined
-    const owner = document.quotaUserId || document.importedBy || store.getBase(document.baseId)?.config?.ownerId || 'public'
+    const owner = this.storagePayer(document)
     let generationStarted = false
     let candidateCommitted = false
     let reservedBytes = 0
@@ -6775,7 +6775,7 @@ export class KnowledgeService extends Service {
             // repeating OCR or consuming the changed-file scan budget.
             await this.processingGate.nextItem(directory.baseId)
             this.assertSourceSession()
-            const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+            const owner = this.storagePayer(document)
             const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
             const result = await this.continueReindex(document.id, { mode: 'rechunk', quota: account })
             if (result.embeddingError) throw new Error(result.embeddingError)
@@ -7148,7 +7148,7 @@ export class KnowledgeService extends Service {
     // The unified source reader validates and parses once. A changed live
     // source must not silently fall back to the previous snapshot.
     await this.processingGate.wait(document.baseId)
-    const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+    const owner = this.storagePayer(document)
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
     const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath)
     try {
@@ -9316,15 +9316,13 @@ export class KnowledgeService extends Service {
     return this.requireStore().usageTimeseries(days)
   }
 
-  /**
-   * Admin overview: search metering merged with storage held by each owner.
-   * A document imported through a server-side directory/path import is charged
-   * to its `importedBy` user instead of the base owner (both absent/empty means
-   * the historical owner/public attribution), so repeated sync imports into an
-   * unowned base accumulate against the importer's quota. Storage is an
-   * estimate (source chars + chunk text + 1024-dim float vectors); the
-   * overview never exposes document contents.
-   */
+  /** A recorded payer survives changes of base ownership or visibility.
+   * Pass the known owner during a bulk scan to avoid repeated catalog reads. */
+  private storagePayer(doc: Pick<KnowledgeDocument, 'quotaUserId' | 'importedBy' | 'baseId'>, owner?: string): string {
+    return doc.quotaUserId || doc.importedBy || owner || this.requireStore().getBase(doc.baseId)?.config?.ownerId || 'public'
+  }
+
+  /** Storage estimates and search usage by account, without document contents. */
   async usageOverview(): Promise<{
     users: Array<{ userId: string; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
     totals: { users: number; searches: number; tokens: number; totalMs: number; storageBytes: number; bases: number; documents: number; chunks: number }
@@ -9351,10 +9349,7 @@ export class KnowledgeService extends Service {
       const owner = base.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public'
       entry(owner).bases += 1
       for (const document of documentHeaders(store, base.id)) {
-        // Directory/path imports record the signed-in importer. Existing rows
-        // (and uploads, URL documents, and SharePoint syncs) have no marker and
-        // keep the historical owner/public attribution.
-        const holder = document.quotaUserId || document.importedBy || owner
+        const holder = this.storagePayer(document, owner)
         const user = entry(holder)
         user.documents += 1
         user.chunks += document.chunkCount
@@ -9524,7 +9519,7 @@ export class KnowledgeService extends Service {
       for (const base of store.listBases()) {
         const owner = base.config?.ownerId || 'public'
         for (const doc of documentHeaders(store, base.id)) {
-          if ((doc.quotaUserId || doc.importedBy || owner) !== userId) continue
+          if (this.storagePayer(doc, owner) !== userId) continue
           // A charge taken just before publication may still be in flight.
           // On renewal only add settled unmarked rows, never all usage again.
           if (!initial && (doc.quotaUserId || ledger.baseline.has(doc.id) || doc.incomplete || this.indexing.has(doc.id))) continue
@@ -9599,7 +9594,7 @@ export class KnowledgeService extends Service {
 
   /** Credit only bytes from a published charge or the initial usage snapshot. */
   private quotaCreditOf(document: KnowledgeDocument): PendingQuotaCredit | undefined {
-    const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+    const owner = this.storagePayer(document)
     const baseline = this.storageQuotaLedgers.get(owner)?.baseline.get(document.id)
     if (baseline !== undefined) return { userId: owner, bytes: baseline, baselineIds: [document.id] }
     const bytes = document.quotaChargedBytes
@@ -9616,7 +9611,7 @@ export class KnowledgeService extends Service {
     const byUser = new Map<string, { bytes: number; baselineIds: string[] }>()
     const handles = new Map<string, ImportQuota | undefined>()
     for (const document of documents) {
-      const owner = document.quotaUserId || document.importedBy || this.requireStore().getBase(document.baseId)?.config?.ownerId || 'public'
+      const owner = this.storagePayer(document)
       if (!handles.has(owner) && (document.quotaUserId || this.storageQuotaLedgers.has(owner) || this.storageLimitFor(owner) !== undefined)) {
         handles.set(owner, await this.quotaForRemovedStorage(owner))
       }
@@ -10185,7 +10180,7 @@ export class KnowledgeService extends Service {
    * new row directly. Caller holds the base publication lock. */
   private async reconcileExemptStorage(doc: KnowledgeDocument, removed = false): Promise<void> {
     if (doc.quotaUserId) return
-    const owner = doc.importedBy || this.requireStore().getBase(doc.baseId)?.config?.ownerId || 'public'
+    const owner = this.storagePayer(doc)
     const ledger = this.storageQuotaLedgers.get(owner)
     if (!ledger) return
     await this.withStorageQuotaLock(ledger, async () => {

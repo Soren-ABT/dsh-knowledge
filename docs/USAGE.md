@@ -749,12 +749,13 @@ sends the uploader a private in-app notice. Open **Notifications** in the librar
 name, then free space or request a higher limit before trying again. The storage figure is still not an exact
 SQLite file size; FTS indexes, WAL, raw files, and artifacts are separate.
 
-Directory and path imports record the signed-in importer on every document they
-create. `usageOverview` charges those documents to the importer even when the
-base has no owner, so repeated imports into an unowned catalogue base accumulate
-against the operator's quota. Documents without that marker (uploads, URL
-snapshots, SharePoint syncs, legacy rows) stay with the base owner or the
-`public` bucket.
+Storage is attributed first to the recorded payer (`quotaUserId`), then to
+the importer (`importedBy`), then to the current base owner. If none is
+available, the charge goes to `public`. Ordinary uploads can record a payer
+even without a storage limit. Making the base public later keeps that charge
+with the original account. Directory and path imports record the importer.
+An exempt administrator upload without either marker follows the current
+base owner or `public`.
 
 Search metering stores the user id, a token estimate (query length divided by 4), latency, and a timestamp. It does not store the query text. There is no automatic retention job in the current source; the `usage_event` table grows until an operator removes rows or replaces the database.
 
