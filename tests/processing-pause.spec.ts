@@ -369,6 +369,21 @@ describe('processing pause (service)', () => {
     expect(service.listDocuments(base.id)).toHaveLength(0)
   })
 
+  it('shows an interrupted replacement as pending even with the previous vectors intact', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'old generation', config: { embeddingProvider: 'ollama', embeddingModel: 'fixture', embeddingBaseUrl: 'http://127.0.0.1:11434' } })
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ embeddings: [[0.6, 0.8]] }))
+    try {
+      const doc = await service.addTextDocument({ baseId: base.id, title: 'seed', content: 'previous version' })
+      const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+      expect(service.listDocuments(base.id)[0]).toMatchObject({ embedded: true, status: 'completed' })
+      await store.putDocument({ ...store.getDocument(doc.id)!, incomplete: true })
+      expect(service.listDocuments(base.id)[0]).toMatchObject({ embedded: true, status: 'pending' })
+      expect(service.modelInventory(base.id, 0, 10, true).rows[0]?.status).toBe('pending')
+      expect(service.listBaseOutline(base.id).nodes[0]?.status).toBe('pending')
+    } finally { post.mockRestore() }
+  })
+
   it('blocks imports, uploads, directory jobs and reindexes while paused', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'paused' })

@@ -7577,6 +7577,13 @@ export class KnowledgeService extends Service {
     })
   }
 
+  private indexStatus(doc: KnowledgeDocument, available: boolean): 'pending' | 'processing' | 'completed' | 'failed' {
+    if (doc.embeddingError !== undefined || doc.errorCode !== undefined) return 'failed'
+    if (this.indexing.has(doc.id)) return 'processing'
+    if (hasCompletedEmptyIndex(doc) || (available && hasCompleteIndex(doc))) return 'completed'
+    return 'pending'
+  }
+
   listDocuments(baseId: string, forTools = false): DocumentSummary[] {
     const store = this.requireStore()
     // One grouped pass over the base's chunks (embedding is all-or-nothing per
@@ -7596,12 +7603,7 @@ export class KnowledgeService extends Service {
       const directoryScan = this.activeDirectoryScan(doc)
       const embedded = withChunks.has(doc.id) && !missingEmbedding.has(doc.id)
       const active = this.indexing.get(doc.id)
-      let status: 'pending' | 'processing' | 'completed' | 'failed' = 'pending'
-      if (doc.sourceType !== 'directory') {
-        if (doc.embeddingError !== undefined) status = 'failed'
-        else if (active !== undefined) status = 'processing'
-        else if (embedded || hasCompletedEmptyIndex(doc) || (lexicalOnly && withChunks.has(doc.id) && hasCompleteIndex(doc))) status = 'completed'
-      }
+      const status = this.indexStatus(doc, lexicalOnly ? withChunks.has(doc.id) : embedded)
       return {
         id: doc.id,
         baseId: doc.baseId,
@@ -7685,12 +7687,8 @@ export class KnowledgeService extends Service {
       if (!doc || doc.baseId !== baseId || (quarantine && graphPublicationPending(base, doc))) return []
       let status = 'completed'
       if (outline && doc.sourceType !== 'directory') {
-        if (doc.embeddingError) status = 'failed'
-        else if (this.indexing.has(id)) status = 'processing'
-        else if (!hasCompletedEmptyIndex(doc)) {
-          const { chunks, vectors } = store.vectorProgress(baseId, [id])
-          if (!chunks || (lexical ? !hasCompleteIndex(doc) : vectors !== chunks)) status = 'pending'
-        }
+        const { chunks, vectors } = store.vectorProgress(baseId, [id])
+        status = this.indexStatus(doc, chunks > 0 && (lexical || vectors === chunks))
       }
       return [{ id, depth, status, title: doc.title, sourceType: doc.sourceType, chunkCount: doc.chunkCount,
         charCount: doc.charCount, ...(this.authMode !== 'ad' && doc.sourcePath ? { sourcePath: doc.sourcePath } : {}) }]
