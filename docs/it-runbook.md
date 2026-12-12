@@ -291,7 +291,9 @@ string. Matching uses case-sensitive substrings. Use distinctive titles
 to avoid giving credit to another file with a similar name. Both tools
 validate every row before sending a search. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
 or `node scripts/eval-rag.mjs --file /path/to/rag.json`. Use `--base` to select
-one library. Both accept `--topK` from 1 to 50. It overrides the numeric
+one library for the entire run. Without it, each row uses its own `baseId`
+or searches all available libraries if the field is absent. Both tools reject
+blank library IDs. Both accept `--topK` from 1 to 50. It overrides the numeric
 `topK` in the file, which defaults to 5. Both report the actual search mode
 for each question. To compare modes, run the retrieval script with
 `--mode lexical`, `--mode vector` or `--mode hybrid`. It stops without

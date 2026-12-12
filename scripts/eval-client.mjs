@@ -18,5 +18,5 @@ export async function request(path, input) {
 }
 
 export function search(query, baseId, topK, mode) {
-  return request('/search', { query, ...(baseId ? { baseId } : {}), topK, ...(mode ? { mode } : {}) })
+  return request('/search', { query, baseId, topK, mode })
 }

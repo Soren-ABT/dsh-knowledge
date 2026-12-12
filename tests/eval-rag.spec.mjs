@@ -64,6 +64,10 @@ it('discovers the private question set under a checkout with spaces and Unicode'
         await writeFile(file, JSON.stringify({ questions: [valid, { query: 'second', expect: expectTitles }] }))
         expect(() => run(command, '--file', file)).toThrow('Question 2 needs an expect array')
       }
+      await writeFile(file, JSON.stringify({ questions: [{ ...valid, baseId: 'selected' }] }))
+      expect(() => run(command, '--file', file, '--base', '')).toThrow('--base must be a nonblank library ID')
+      await writeFile(file, JSON.stringify({ questions: [valid, { ...valid, baseId: '  ' }] }))
+      expect(() => run(command, '--file', file)).toThrow('Question 2 has an invalid baseId')
       await write(1)
       expect(run(command, '--file', file)).toContain('sent 1')
       expect(run(command, '--file', file, '--topK', '50')).toContain('sent 50')
