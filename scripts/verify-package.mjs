@@ -30,6 +30,7 @@ const REQUIRED_FILES = [
   'scripts/smoke-mineru-local.mjs',
   'scripts/smoke-cuda-embedding.py',
   'scripts/check-guides.mjs',
+  'scripts/cli-entry.mjs',
   'docs/mineru-self-hosted.md',
   'docs/architecture.md',
   'docs/it-runbook.md',

@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { dirname, resolve } from 'node:path'
+import { dirname } from 'node:path'
+import { isCliEntry } from './cli-entry.mjs'
 
 const SEVERITIES = Object.freeze(['info', 'low', 'moderate', 'high', 'critical'])
 
@@ -152,7 +152,7 @@ function runAudit() {
   console.log(`production audit policy passed (critical=${counts.critical}, high=${counts.high})`)
 }
 
-const isMain = process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])
+const isMain = isCliEntry(import.meta)
 if (isMain) {
   try {
     if (process.argv.includes('--self-test')) selfTest()

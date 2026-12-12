@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -26,6 +26,18 @@ it('discovers the private question set under a checkout with spaces and Unicode'
       questions: [{ query: 'example', expect: ['example'] }],
     }))
     expect(execFileSync(process.execPath, [cli], { cwd: scripts, encoding: 'utf8' })).toContain('1/1 questions')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('executes CLI entry points through a linked package directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kb-cli-'))
+  try {
+    const linked = join(root, 'linked-package')
+    await symlink(process.cwd(), linked, process.platform === 'win32' ? 'junction' : 'dir')
+    const cli = join(linked, 'scripts', 'verify-build-policy.mjs')
+    expect(execFileSync(process.execPath, [cli, '--self-test'], { encoding: 'utf8' })).toContain('self-test passed')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

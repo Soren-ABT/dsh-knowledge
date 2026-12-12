@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isCliEntry } from './cli-entry.mjs'
 
 const EXPECTED_DECISIONS = new Map([
   ['esbuild', true],
@@ -85,7 +85,7 @@ function verifyFile() {
   console.log(`workspace build policy verified (${EXPECTED_DECISIONS.size} explicit decisions)`)
 }
 
-const isMain = process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])
+const isMain = isCliEntry(import.meta)
 if (isMain) {
   try {
     if (process.argv.includes('--self-test')) selfTest()

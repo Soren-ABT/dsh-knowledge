@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isCliEntry } from './cli-entry.mjs'
 import { formatUninstallWarning, runSupervised, terminateProcessTree, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
 
 const STARTUP_TIMEOUT_MS = 120_000
@@ -216,7 +216,7 @@ async function main() {
   }
 }
 
-const isMain = process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])
+const isMain = isCliEntry(import.meta)
 if (isMain) {
   main().catch(error => {
     console.error(error instanceof Error ? error.message : String(error))

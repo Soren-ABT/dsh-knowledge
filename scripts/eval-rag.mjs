@@ -34,7 +34,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isCliEntry } from './cli-entry.mjs'
 
 import { search } from './eval-client.mjs'
 
@@ -128,7 +128,7 @@ async function main() {
   console.log(`  MRR (expect): ${mrr.toFixed(3)}`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch(error => {
+if (isCliEntry(import.meta)) main().catch(error => {
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)
 })
