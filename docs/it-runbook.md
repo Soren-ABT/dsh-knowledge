@@ -203,6 +203,9 @@ with a new operation ID for each new request. Inspect partial results and
 resolve any failures. Require `deltaCommitted: true` and `failed: 0` on the
 final response. Check a known file with an authorized reader account.
 The SQLite row check (`scripts/verify-index.mjs`) cannot confirm publication.
+A nonzero `partialDocuments` count fails verification. `unknownCoverage`
+reports documents whose extraction coverage is unconfirmed. See
+[the corpus checks](USAGE.md#98-verify-corpus-completeness) for details.
 A full scan can withhold the mirror across several runs even when all stored
 rows have vectors. An owner’s completion flag alone cannot confirm this step.
 

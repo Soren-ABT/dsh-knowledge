@@ -1773,6 +1773,14 @@ Use a folder containing only the source files you expect to be searchable
 with vectors. The read-only check compares source paths, SHA-256 digests,
 declared counts and actual chunk rows. It rejects missing, duplicate,
 changed or deleted sources, unfinished or empty indexes and absent vectors.
+Both `verify-corpus.mjs` and `verify-index.mjs` fail when a parser explicitly
+reports partial coverage (`partialDocuments`), even if every stored passage
+has a vector. The corpus report lists up to five affected paths in `partialSample`.
+`unknownCoverage` counts files without a definite coverage result, including
+built-in parsers that cannot confirm every page. This count alone does not
+fail the checks. Inspect a sample against the originals before relying on a
+scan or a long document.
+
 Each vector must be finite, normalized within 0.002 and the expected width.
 Other bases and paths outside the chosen folder are ignored. Supply the full
 expected `embeddingModel` key from the trusted run report, including the

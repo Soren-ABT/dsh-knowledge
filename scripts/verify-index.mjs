@@ -22,10 +22,13 @@ try {
       count(*) FILTER (WHERE managed) AS graphDocuments,
       count(*) FILTER (WHERE leaf AND total = 0) AS chunklessDocuments,
       count(*) FILTER (WHERE total IS NOT declared AND (leaf OR total > 0 OR declared IS NOT NULL)) AS wrongChunkCounts,
+      count(*) FILTER (WHERE leaf AND coverage = 'partial') AS partialDocuments,
+      count(*) FILTER (WHERE leaf AND coverage IS NOT 'complete' AND coverage IS NOT 'partial') AS unknownCoverage,
       count(*) FILTER (WHERE incomplete OR failed) AS unfinishedDocuments
     FROM (
       SELECT json_extract(payload, '$.sourceType') IS NOT 'directory' AS leaf,
         json_extract(payload, '$.sharePointDriveId') IS NOT NULL AS managed,
+        json_extract(payload, '$.processing.completeness') AS coverage,
         json_extract(payload, '$.chunkCount') AS declared, coalesce(n, 0) AS total,
         json_extract(payload, '$.incomplete') OR json_extract(payload, '$.sharePointWithheld') AS incomplete,
         json_extract(payload, '$.errorCode') IS NOT NULL OR json_extract(payload, '$.embeddingError') IS NOT NULL AS failed
@@ -45,7 +48,7 @@ try {
     ...(documents.graphDocuments ? { publicationCheck: 'Confirm deltaCommitted on the final administrator Graph sync before release' } : {}),
   }, null, 2))
   if (!documents.contentDocuments || documents.chunklessDocuments || documents.wrongChunkCounts ||
-      documents.unfinishedDocuments || chunks.orphanChunks || chunksWithoutVectors) process.exitCode = 1
+      documents.partialDocuments || documents.unfinishedDocuments || chunks.orphanChunks || chunksWithoutVectors) process.exitCode = 1
 } finally {
   db.close()
 }

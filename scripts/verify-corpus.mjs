@@ -61,6 +61,7 @@ try {
     )
     SELECT d.id, json_extract(d.payload, '$.sourcePath') AS path,
       json_extract(d.payload, '$.sourceHash') AS hash,
+      json_extract(d.payload, '$.processing.completeness') AS coverage,
       json_extract(d.payload, '$.chunkCount') AS declared,
       json_extract(d.payload, '$.incomplete') OR json_extract(d.payload, '$.sharePointWithheld') AS incomplete,
       json_extract(d.payload, '$.embeddingError') IS NOT NULL OR
@@ -99,12 +100,16 @@ try {
 const missing = [...expected].filter(([key]) => !indexed.has(key)).map(([, file]) => file.path)
 const noChunks = []
 const mismatched = []
+const partial = []
+let unknownCoverage = 0
 const unfinished = []
 const unembedded = []
 for (const row of indexed.values()) {
   const path = row.path
   if (!row.total) noChunks.push(path)
   if (row.declared !== row.total) mismatched.push(path)
+  if (row.coverage === 'partial') partial.push(path)
+  else if (row.coverage !== 'complete') unknownCoverage++
   if (row.incomplete || row.failed) unfinished.push(path)
   if (row.absent > 0) unembedded.push({ path, absent: row.absent, total: row.total })
 }
@@ -123,6 +128,8 @@ const report = {
   duplicateSources: duplicates.size,
   documentsWithoutChunks: noChunks.length,
   mismatchedCounts: mismatched.length,
+  partialDocuments: partial.length, unknownCoverage,
+  partialSample: partial.slice(0, 5),
   unfinishedDocuments: unfinished.length,
   chunksWithoutVectors: unembedded.reduce((sum, entry) => sum + entry.absent, 0),
   missingSample: missing.slice(0, 5),
@@ -134,4 +141,4 @@ const report = {
 }
 console.log(JSON.stringify(report, null, 2))
 if (!expected.size || stale.size || unexpected.size || wrongEncoder || malformed || missing.length || duplicates.size || noChunks.length ||
-    mismatched.length || unfinished.length || unembedded.length) process.exitCode = 1
+    mismatched.length || partial.length || unfinished.length || unembedded.length) process.exitCode = 1

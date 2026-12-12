@@ -19,6 +19,8 @@
 
 ### Reading and search
 
+- Reject explicitly partial extraction in corpus and index checks, even when stored vectors are complete.
+- Use the panel language for citation controls and respect accented library names in chat.
 - Validate all evaluation questions and expected titles before searching. Show the actual search mode for each question and stop forced comparisons on fallback.
 - Score evaluation sentences inside individual passages. Keep decimal points, signs and units intact when checking evidence.
 - Recall Test distinguishes a search that never ran from one with zero matches. It explains skipped and failed reranking in the panel language.
