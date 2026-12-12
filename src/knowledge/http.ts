@@ -550,6 +550,18 @@ async function withModelEndpoint<T>(raw: unknown, user: SessionUser | undefined,
   return await run(url.toString())
 }
 
+// Both usage and the ceiling can change while a filesystem scan or
+// replacement estimate is waiting on I/O. Read both at the decision point.
+function exceedsQuota(quota: ImportQuota | undefined, growth: number): boolean {
+  return quota !== undefined && growth > 0 && quota.usedBytes + growth > quota.limit
+}
+
+function checkEstimatedGrowth(quota: ImportQuota | undefined, growth: number): void {
+  if (exceedsQuota(quota, growth)) {
+    throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${growth} more bytes`)
+  }
+}
+
 /**
  * Fast pre-scan for a server-side path import. It rejects an obviously
  * oversized job before a durable record is written, but it is not the quota
@@ -571,8 +583,7 @@ async function assertPathImportQuota(
   includesDirectories = true,
   caller?: AbortSignal,
 ): Promise<void> {
-  const limit = service.storageLimitFor(user.id)
-  if (limit === undefined) return
+  if (service.storageLimitFor(user.id) === undefined) return
   const estimate = await service.estimatePathImport(path, baseId, user.id, includesDirectories ? 'tree' : 'flat', caller)
   if (estimate.files === 0 && (estimate.directories === 0 || !includesDirectories)) return
   const chunkSize = service.getConfigFor(baseId).chunkSize
@@ -582,11 +593,8 @@ async function assertPathImportQuota(
     directories: includesDirectories ? estimate.directories : 0,
     fileBytes: estimate.fileBytes,
   })
-  const used = (await service.beginStorageQuota(user.id))?.usedBytes ?? 0
-  const additional = Math.max(0, incoming - (estimate.replacementCredit ?? 0))
-  if (additional > 0 && used + additional > limit) {
-    throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${additional} more bytes`)
-  }
+  const quota = await service.beginStorageQuota(user.id)
+  checkEstimatedGrowth(quota, incoming - (estimate.replacementCredit ?? 0))
 }
 
 function requiredPermission(method: string, segments: string[]): Permission | undefined {
@@ -1275,14 +1283,12 @@ async function dispatchRoute(
           if (detection.status === 'conflicts' || files.some(file => file.contentBase64 === undefined)) return detection
         }
         if (!user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)) {
-          const limit = service.storageLimitFor(user.id)
-          if (limit !== undefined) {
+          if (service.storageLimitFor(user.id) !== undefined) {
             return withQuotaLock(user.id, async () => {
               // Estimate the whole batch before adding anything. Adding one file
               // at a time and synthesizing an `added` result hid `detect`'s
               // clean/conflicts outcome and let a conflict bypass the quota read.
               const quota = await service.beginStorageQuota(user.id)
-              const used = quota?.usedBytes ?? 0
               const chunkSize = service.getConfigFor(baseId).chunkSize
               const incoming = files.reduce((sum, file) => {
                 const encoded = file.contentBase64?.length ?? 0
@@ -1292,10 +1298,8 @@ async function dispatchRoute(
                 // characters; treating `chunkSize` as bytes overcharged ~2x.
                 return sum + estimateFileStorageBytes(Math.ceil(encoded * 0.75), chunkSize)
               }, 0)
-              const ceiling = quota?.limit ?? limit
-              const net = used + incoming > ceiling ? await service.estimateUploadGrowth(request, user) : incoming
-              if (net > 0 && used + net > ceiling) {
-                throw new AuthError(413, 'storage_quota_exceeded', `This account's storage limit does not allow an estimated ${net} more bytes`)
+              if (exceedsQuota(quota, incoming)) {
+                checkEstimatedGrowth(quota, await service.estimateUploadGrowth(request, user))
               }
               // The pre-check is only a fast reject. Queue each document with a
               // running actual-bytes reservation; the background commit rejects

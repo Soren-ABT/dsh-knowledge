@@ -828,6 +828,27 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(names).not.toContain('direct-denial.md')
   })
 
+  it.each([100_000, null])('honors a quota changed to %s during a path estimate', async storageLimitBytes => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-path-limit-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const { service, root, engineeringBaseId } = await adFixture(dir)
+    await writeFile(join(dir, 'sample.md'), 'content')
+    service.setUserControls('dave', { storageLimitBytes: 1 })
+    const cookie = await login(root, 'dave', 'dave-pw')
+    const estimate = service.estimatePathImport.bind(service)
+    const spy = vi.spyOn(service, 'estimatePathImport').mockImplementationOnce(async (...args) => {
+      const result = await estimate(...args)
+      service.setUserControls('dave', { storageLimitBytes })
+      return result
+    })
+    try {
+      const response = await call(root, 'POST', `/bases/${engineeringBaseId}/import-directory`, { cookie, body: { path: dir } })
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+      await service.waitForIdle()
+      expect(service.listDocuments(engineeringBaseId).some(doc => doc.title === 'sample.md')).toBe(true)
+    } finally { spy.mockRestore() }
+  })
+
   it('applies a sync operator storage quota to server-side path imports', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-path-'))
     const { service, root, engineeringBaseId } = await adFixture(dir)
@@ -1727,6 +1748,16 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       cookie: alice, body: { conflict: 'replace', files: [{ fileName: 'same.txt', contentBase64: Buffer.from('less').toString('base64') }] },
     })
     expect(smaller.status).toBe(200)
+    const estimate = service.estimateUploadGrowth.bind(service)
+    const spy = vi.spyOn(service, 'estimateUploadGrowth').mockImplementationOnce(async (...args) => {
+      const result = await estimate(...args)
+      service.setUserControls('alice', { storageLimitBytes: null })
+      return result
+    })
+    try {
+      expect((await sequence(same('larger replacement after quota removal'))).status).toBe(200)
+      expect(spy).toHaveBeenCalledOnce()
+    } finally { spy.mockRestore() }
   }, 30_000)
 
   it('credits an earlier shrink without spending a later replacement in advance', async () => {
