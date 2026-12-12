@@ -1795,13 +1795,15 @@ describe('KnowledgeService', () => {
     })
     await service.waitForIdle()
     const store = (service as unknown as { store: Store }).store
-    const stage = vi.spyOn(store, 'stageDocumentGeneration').mockImplementation(async () => {
+    const build = vi.spyOn(service as unknown as { buildChunks(): Promise<never> }, 'buildChunks').mockImplementationOnce(async () => {
+      expect(store.getDocument(doc.id)?.incomplete).toBe(true)
+      expect(store.getStagedDocument(doc.id)).toBeDefined()
       const current = store.getDocument(doc.id)
       if (current !== undefined) await store.putDocument({ ...current, title: 'renamed while rebuilding', updatedAt: Date.now() + 1 })
       throw new Error('simulated rebuild failure')
     })
     await expect(service.reindexDocument(doc.id)).rejects.toThrow(/simulated rebuild failure/)
-    stage.mockRestore()
+    build.mockRestore()
     const after = store.getDocument(doc.id)
     expect(after?.title).toBe('renamed while rebuilding')
     expect(after?.incomplete).toBeUndefined()
