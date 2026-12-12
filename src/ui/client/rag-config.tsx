@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { limitSetting, settingLimits, overlapLimits, type NumericSetting } from '../../setting-limits.js'
-import { KnowledgeApi } from './api.js'
+import { watchLocalModel, KnowledgeApi } from './api.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
 import { accentSoft, C, style } from './theme.js'
 import { IconRefresh } from './icons.js'
@@ -227,21 +227,11 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const listId = (kind: 'embedding' | 'local' | 'rerank'): string => `kb-${kind}-models-${scope === 'base' ? base.id : 'global'}`
 
   useEffect(() => {
-    if (values.embeddingProvider !== 'local') { setLocalStatus(null); return }
-    let cancelled = false
-    const model = values.embeddingModel.trim() === '' ? 'onnx-community/Qwen3-Embedding-0.6B-ONNX' : values.embeddingModel.trim()
-    const poll = async (): Promise<void> => {
-      try {
-        const status = await api.getLocalModelStatus(model)
-        if (!cancelled) setLocalStatus(status)
-      } catch {
-        // keep the last known status on transient failures
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => { void poll() }, 800)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [api, values.embeddingProvider, values.embeddingModel])
+    setLocalStatus(null)
+    if (values.embeddingProvider !== 'local') return
+    const model = values.embeddingModel.trim() || 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    return watchLocalModel(api, model, scope === 'base' ? base.id : undefined, setLocalStatus)
+  }, [api, values.embeddingProvider, values.embeddingModel, scope, base.id])
 
   // Switching scopes drops unsaved edits on purpose: the two forms describe
   // different rows (base overrides vs. global defaults), so carrying a

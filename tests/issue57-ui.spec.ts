@@ -36,7 +36,7 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
   const modules: Record<string, unknown> = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '../../setting-limits.js': limits,
-    './api.js': { permanentRequestFailure },
+    './api.js': { watchLocalModel: () => () => {}, permanentRequestFailure },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
     './OcrInstallCard.js': { OcrInstallCard: () => null },

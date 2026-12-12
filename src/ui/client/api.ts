@@ -617,8 +617,30 @@ export function permanentRequestFailure(error: unknown): boolean {
     && ![408, 425, 429].includes(error.status)
 }
 
+// One request at a time, including on slow hosts. A scope change cancels
+// the request and invalidates late replies even if the transport ignores abort.
+export function watchLocalModel(
+  api: Pick<KnowledgeApi, 'getLocalModelStatus'>, model: string, baseId: string | undefined,
+  update: (status: LocalModelStatus) => void,
+): () => void {
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const poll = async (): Promise<void> => {
+    try {
+      const status = await api.getLocalModelStatus(model, baseId, signal)
+      if (!signal.aborted) update(status)
+    } catch (error) {
+      if (permanentRequestFailure(error)) return
+    }
+    if (!signal.aborted) timer = setTimeout(() => { void poll() }, 800)
+  }
+  void poll()
+  return () => { controller.abort(); clearTimeout(timer) }
+}
+
 export class KnowledgeApi {
-  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`/knowledge${path}`, {
       method,
       headers: {
@@ -632,7 +654,7 @@ export class KnowledgeApi {
       // call with a clear error instead of an indefinite spinner. Long-running
       // jobs (reindex of a whole base) pass a larger budget so a slow sweep is
       // not cut short while the server is still working.
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     })
     if (!path.startsWith('/auth/')) checkSession(response)
     let envelope: Envelope<T>
@@ -723,9 +745,11 @@ export class KnowledgeApi {
     return this.call('POST', '/processors/check', baseId === undefined ? {} : { baseId })
   }
 
-  getLocalModelStatus(model?: string): Promise<LocalModelStatus> {
-    const query = model !== undefined ? `?model=${encodeURIComponent(model)}` : ''
-    return this.call('GET', `/local-model-status${query}`)
+  getLocalModelStatus(model?: string, baseId?: string, signal?: AbortSignal): Promise<LocalModelStatus> {
+    const query = new URLSearchParams()
+    if (model) query.set('model', model)
+    if (baseId) query.set('baseId', baseId)
+    return this.call('GET', `/local-model-status${query.size ? '?' + query : ''}`, undefined, undefined, signal)
   }
 
   getModelSuggestions(): Promise<ModelSuggestions> {

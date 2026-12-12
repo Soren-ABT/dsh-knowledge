@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
 import { serializeContextWindow } from '../../knowledge/context.js'
-import { KnowledgeApi, OperationUnconfirmed, permanentRequestFailure } from './api.js'
+import { watchLocalModel, KnowledgeApi, OperationUnconfirmed, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import { NotificationInbox } from './NotificationInbox.js'
@@ -1540,23 +1540,10 @@ function KnowledgeWorkspace(props: {
     return model === '' ? 'onnx-community/Qwen3-Embedding-0.6B-ONNX' : model
   }, [selectedBase, globalConfig])
 
-  // Poll the model's download/runtime status while the base uses it (Cherry
-  // polls the same 800ms cadence for its header status label + list overlay).
   useEffect(() => {
-    if (selectedBaseLocalModel === null) { setLocalModelStatus(null); return }
-    let cancelled = false
-    const poll = async (): Promise<void> => {
-      try {
-        const status = await api.getLocalModelStatus(selectedBaseLocalModel)
-        if (!cancelled) setLocalModelStatus(status)
-      } catch {
-        // keep the last known status on transient failures
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => { void poll() }, 800)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [api, selectedBaseLocalModel])
+    setLocalModelStatus(null)
+    if (selectedBaseLocalModel && selectedBaseId) return watchLocalModel(api, selectedBaseLocalModel, selectedBaseId, setLocalModelStatus)
+  }, [api, selectedBaseLocalModel, selectedBaseId])
 
   const selectedDoc = documents.find(doc => doc.id === selectedDocId) ?? null
   // Folders show "importing" while any descendant file is still parsing/embedding.

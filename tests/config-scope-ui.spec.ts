@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { watchLocalModel, type LocalModelStatus } from '../src/ui/client/api.js'
 import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
 import { accentSoft, C, style } from '../src/ui/client/theme.js'
@@ -41,7 +42,7 @@ function renderer(exportName: string, props: Record<string, unknown>) {
     react,
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '../../setting-limits.js': limits,
-    './api.js': { KnowledgeApi: class {} },
+    './api.js': { watchLocalModel: () => () => {}, KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
@@ -275,4 +276,33 @@ describe('issue #59 config scope UI', () => {
     expect(api.setConfig).toHaveBeenCalledExactlyOnceWith({ embeddingModel: 'new-model' })
     expect(props.onSaved).not.toHaveBeenCalled()
   })
+})
+
+it('serializes slow model polls and ignores late replies from the previous base', async () => {
+  vi.useFakeTimers()
+  const replies: Array<(status: LocalModelStatus) => void> = []
+  const api = { getLocalModelStatus: vi.fn((_model?: string, _base?: string, _signal?: AbortSignal) =>
+    new Promise<LocalModelStatus>(resolve => replies.push(resolve))) }
+  const update = vi.fn()
+  const stop = watchLocalModel(api, 'model', 'a', update)
+  try {
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(api.getLocalModelStatus).toHaveBeenCalledTimes(1)
+    stop()
+    expect(api.getLocalModelStatus.mock.calls[0]?.[2]?.aborted).toBe(true)
+    const done = watchLocalModel(api, 'model', 'b', update)
+    const ready = { model: 'model', status: 'ready', progress: 100, message: '' } as const
+    replies[1]!(ready)
+    replies[0]!({ ...ready, status: 'downloading' })
+    await vi.advanceTimersByTimeAsync(799)
+    expect(update).toHaveBeenCalledExactlyOnceWith(ready)
+    expect(api.getLocalModelStatus).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.getLocalModelStatus).toHaveBeenCalledTimes(3)
+    done()
+    replies[2]!(ready)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { stop(); vi.useRealTimers() }
 })
