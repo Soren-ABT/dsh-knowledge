@@ -1814,7 +1814,7 @@ function readUploadItems(rawFiles: readonly unknown[], conflict: AddFilesRequest
       throw new InvalidRequestError(`${route} entry ${index} requires a string fileName`)
     }
     const entry = file as AddFilesItem
-    if (typeof entry.contentBase64 !== 'string' && conflict !== 'detect') {
+    if (typeof entry.contentBase64 !== 'string' && (conflict !== 'detect' || entry.contentBase64 !== undefined)) {
       throw new InvalidRequestError(`${route} entry ${index} requires contentBase64 unless conflict is "detect"`)
     }
     return {

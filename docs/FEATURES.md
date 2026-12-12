@@ -561,6 +561,10 @@ Same-name conflict strategies for `addFileDocument` and `files-batch`:
 | `keep` | Keeps the existing document and skips the incoming file (`skipped: true`). |
 | `detect` | For one file, identical bytes return the existing document with `skipped: true` before the name check. A name collision with different bytes returns HTTP 409. |
 
+Both `files-batch` and `import` validate supplied file data before adding
+any documents or creating a default base. Empty files are rejected. The
+browser file and folder pickers skip them with a warning.
+
 For a batch, `detect` checks names against existing files and within the
 batch first. Collisions return HTTP 200 with `status: "conflicts"` and no
 additions. **For a preflight, send only names.** If any file lacks content,

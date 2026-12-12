@@ -1003,7 +1003,8 @@ function KnowledgeWorkspace(props: {
     directoryId: string | null = currentDirectoryId,
   ): Promise<void> => {
     if (files.length === 0) return
-    const { accepted, oversized, unsupported } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS)
+    const { empty, accepted, oversized, unsupported } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS)
+    if (empty) notify('warning', t('emptyFilesSkipped').replace('{count}', String(empty)))
     if (unsupported) notify('warning', unsupported === files.length ? t('noSupportedFiles')
       : t('unsupportedFilesSkipped').replace('{count}', String(unsupported)))
     for (const file of oversized) notify('warning', t('fileTooLarge').replace('{name}', file.name))
@@ -1165,7 +1166,8 @@ function KnowledgeWorkspace(props: {
 
   const runDirectoryImport = (files: File[]): void => {
     if (selectedBaseId === null || !files.length || folder || pausedRef.current) return
-    const { accepted, unsupported, oversized } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS, true)
+    const { empty, accepted, unsupported, oversized } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS, true)
+    if (empty) notify('warning', t('emptyFilesSkipped').replace('{count}', String(empty)))
     if (oversized.length) notify('warning', t('fileTooLarge').replace('{name}', oversized.length === 1 ? oversized[0]!.name : String(oversized.length) + ' files'))
     if (unsupported) notify('info', accepted.length ? t('skippedFiles').replace('{count}', String(unsupported)) : t('noSupportedFiles'))
     if (!accepted.length) return

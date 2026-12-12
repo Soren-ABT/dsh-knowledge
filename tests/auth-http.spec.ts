@@ -1364,6 +1364,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const { root, service, engineeringBaseId: base } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')
     const existing = service.listDocuments(base).map(row => row.id)
+    const files = [{ fileName: 'first.txt', contentBase64: 'YQ==' }, { fileName: 'empty.txt', contentBase64: '' }]
+    for (const path of [`/bases/${base}/files-batch`, '/import']) {
+      const response = await call(root, 'POST', path, { cookie, body: { baseId: base, files } })
+      expect(response.status).toBe(400)
+    }
     for (const body of [{}, { content: '  ' }, { content: 5 }, { contentBase64: 'YQ==' },
       { fileName: 'doc.zip', contentBase64: 'YQ==' }, { fileName: 'doc.txt', contentBase64: '' },
       { url: '', content: 'example' }, { content: 'x', contentBase64: 'YQ==', fileName: 'doc.txt' }]) {

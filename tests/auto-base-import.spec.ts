@@ -161,6 +161,13 @@ afterEach(async () => {
 })
 
 describe('auto-base first drop', () => {
+  it('rejects an empty file before creating a default base or importing siblings', async () => {
+    const service = await mountService()
+    await expect(service.addFilesToDefault({ files: [fileItem('valid.txt', 'first'), fileItem('empty.txt', '')] }))
+      .rejects.toThrow('nonempty file')
+    expect(service.listBases()).toHaveLength(0)
+  })
+
   it('creates a base named from the file, persists it as default, and imports into it', async () => {
     const service = await mountService()
     const before = service.listBases()

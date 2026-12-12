@@ -6,6 +6,7 @@ import type { AddFilesRequest } from './types.js'
 // the whole payload before publishing any member of a batch. Avoid a
 // repeated-group regexp or a second full-size buffer for large uploads.
 function validateUploadEncoding(value: string): void {
+  if (typeof value !== 'string' || !value.length) throw new InvalidRequestError('contentBase64 must contain a nonempty file')
   const firstPad = value.indexOf('=')
   const length = firstPad < 0 ? value.length : firstPad
   const tail = length % 4
