@@ -85,6 +85,26 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { request.mockRestore(); delay.mockRestore() }
   })
 
+  it.each(['partial', 'unavailable', 'extraction'])('saves one redacted caption warning for %s failures', async mode => {
+    const input = await interrupted(0)
+    const config = { ...input.config, imageCaptionProvider: 'openai' as const, imageCaptionModel: 'test',
+      imageCaptionBaseUrl: 'http://127.0.0.1/v1?tenant=example', imageCaptionApiKey: '' }
+    const extract = vi.spyOn(await import('../src/knowledge/ocr.js'), 'extractPdfImages')
+    if (mode === 'extraction') extract.mockRejectedValue(new Error('private details'))
+    else extract.mockResolvedValue([1, 2].map(page => ({ width: 160, height: 160, data: new Uint8ClampedArray(160 * 160 * 4), page })))
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('private details', { status: 400 }))
+    if (mode === 'partial') request.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'Useful diagram' } }] }))
+    try {
+      const result = await processDocumentFile({ ...input, config })
+      const saved = await input.artifacts.load(input.baseId, input.documentId, result.processing)
+      expect(saved.text).toContain('complete local text')
+      expect(saved.text.includes('Useful diagram')).toBe(mode === 'partial')
+      expect(saved.warnings.filter(warning => warning.code === 'caption_failed')).toHaveLength(1)
+      expect(JSON.stringify(saved.warnings)).not.toContain('private details')
+      if (mode !== 'extraction') expect(String(request.mock.calls[0]?.[0])).toBe('http://127.0.0.1/v1/chat/completions?tenant=example')
+    } finally { extract.mockRestore(); request.mockRestore() }
+  })
+
   it('tracks the effective caption endpoint across fallback and explicit routing', () => {
     const route = { ...config, imageCaptionProvider: 'openai' as const, imageCaptionBaseUrl: '', embeddingBaseUrl: 'https://example.test/v1/' }
     expect(processorFingerprint(route)).toBe(processorFingerprint({ ...route, imageCaptionBaseUrl: 'https://example.test/v1' }))

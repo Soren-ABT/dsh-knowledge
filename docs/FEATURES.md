@@ -2535,7 +2535,7 @@ parentheses when different. "Base" means the field exists in
 | `mineruTier` | `flash`, `basic`, `standard`, `advanced` | `basic` | Yes | Yes | Requested parsing tier. |
 | `documentProcessingTimeoutMs` | integer 10,000 to 7,200,000 | `1800000` | Yes | Yes | Whole processing budget including queue wait. |
 | `importConcurrency` | integer 1 to 64 (runtime clamps 1 to 8) | `2` | Yes | Yes | Directory imports and reindexes use the base override when set and otherwise use the global setting. The effective worker count is 1–8. |
-| `imageCaptionProvider` | `off`, `openai`, `ollama` | `off` | Yes | Yes | PDF image captioning. |
+| `imageCaptionProvider` | `off`, `openai`, `ollama` | `off` | Yes | Yes | PDF image captioning. Failed descriptions add one `caption_failed` warning to the artifact. Parsed text and successful descriptions remain available. |
 | `imageCaptionModel` | string | `''` | Yes | Yes | Vision model id. |
 | `imageCaptionBaseUrl` | string | `''` | Yes | Yes | Caption API root. |
 | `imageCaptionApiKey` | string | `''` | Yes | Yes | Caption API key. |

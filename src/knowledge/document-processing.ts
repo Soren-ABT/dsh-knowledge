@@ -214,12 +214,16 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       try {
         const { captionPdfImages } = await import('./caption.js')
         input.signal?.throwIfAborted()
-        const caption = await captionPdfImages(bytes, {
+        const { text: caption, failures, attempted } = await captionPdfImages(bytes, {
           provider: config.imageCaptionProvider, model: config.imageCaptionModel,
           baseUrl: config.imageCaptionBaseUrl, apiKey: config.imageCaptionApiKey,
           embeddingBaseUrl: config.embeddingBaseUrl,
         }, input.signal, input.gate)
         input.signal?.throwIfAborted()
+        if (failures) {
+          output = { ...output, document: { ...output.document, warnings: [...output.document.warnings,
+            { code: 'caption_failed', message: `Image descriptions unavailable for ${failures} of ${attempted} figures.` }] } }
+        }
         if (caption.trim()) {
           const start = output.document.text.length + 2
           output = { ...output, document: { ...output.document,
@@ -228,9 +232,10 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
             warnings: [...output.document.warnings, { code: 'generated_caption', message: 'Image descriptions are model-generated, not verbatim source text.' }],
           } }
         }
-      } catch (error) {
+      } catch {
         input.signal?.throwIfAborted()
-        output = { ...output, document: { ...output.document, warnings: [...output.document.warnings, { code: 'caption_failed', message: processorErrorMessage(error) }] } }
+        output = { ...output, document: { ...output.document, warnings: [...output.document.warnings,
+          { code: 'caption_failed', message: 'Image descriptions unavailable. Check PDF extraction and caption settings.' }] } }
       }
     }
     input.signal?.throwIfAborted()
