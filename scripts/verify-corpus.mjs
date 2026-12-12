@@ -18,6 +18,12 @@ if (!directory || !baseId || (!explicitDatabase && !home) || !encoder?.trim()) {
 }
 const database = resolve(explicitDatabase || join(home, 'storages', 'knowledge-chunks.sqlite'))
 
+// Match import path identity while preserving original spellings in reports.
+function sourceKey(path) {
+  const normalized = resolve(path).split(sep).join('/')
+  return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized
+}
+
 async function walk(path, out) {
   for (const entry of await readdir(path, { withFileTypes: true })) {
     const child = join(path, entry.name)
@@ -25,7 +31,9 @@ async function walk(path, out) {
     else if (entry.isFile()) {
       const hash = createHash('sha256')
       for await (const part of createReadStream(child)) hash.update(part)
-      out.set(child, hash.digest('hex'))
+      const key = sourceKey(child)
+      if (out.has(key)) throw new Error(`Duplicate source identity: ${child}`)
+      out.set(key, { path: child, hash: hash.digest('hex') })
     }
   }
   return out
@@ -65,10 +73,11 @@ try {
     if (typeof row.path !== 'string') continue
     const rel = relative(root, row.path)
     if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) continue
-    if (!expected.has(row.path)) { unexpected.add(row.path); continue }
-    if (expected.get(row.path) !== row.hash) stale.add(row.path)
-    if (indexed.has(row.path)) duplicates.add(row.path)
-    indexed.set(row.path, row)
+    const key = sourceKey(row.path)
+    if (!expected.has(key)) { unexpected.add(row.path); continue }
+    if (expected.get(key).hash !== row.hash) stale.add(row.path)
+    if (indexed.has(key)) duplicates.add(expected.get(key).path)
+    indexed.set(key, row)
     checked.add(row.id)
   }
   // Scanning vectors by document ID avoids reparsing a large raw body for
@@ -87,12 +96,13 @@ try {
 } finally {
   db.close()
 }
-const missing = [...expected.keys()].filter(path => !indexed.has(path))
+const missing = [...expected].filter(([key]) => !indexed.has(key)).map(([, file]) => file.path)
 const noChunks = []
 const mismatched = []
 const unfinished = []
 const unembedded = []
-for (const [path, row] of indexed) {
+for (const row of indexed.values()) {
+  const path = row.path
   if (!row.total) noChunks.push(path)
   if (row.declared !== row.total) mismatched.push(path)
   if (row.incomplete || row.failed) unfinished.push(path)

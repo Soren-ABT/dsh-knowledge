@@ -50,6 +50,13 @@ it('gates only the requested source tree and base on complete, published vectors
   expect(run(1)).toMatchObject({ wrongEncoder: 1 })
   db.exec("UPDATE chunk SET embedding_model='local:expected'")
   expect(run(0)).toMatchObject({ indexedFileDocuments: 1, wrongEncoder: 0 })
+  const change = db.prepare("UPDATE document SET payload = json_set(payload, '$.sourcePath', ?) WHERE id = 'doc'")
+  change.run(source + '/./article.md')
+  expect(run(0)).toMatchObject({ indexedFileDocuments: 1, missingDocuments: 0 })
+  change.run(join(source, 'ARTICLE.md'))
+  const windows = process.platform === 'win32'
+  expect(run(windows ? 0 : 1)).toMatchObject({ missingDocuments: windows ? 0 : 1 })
+  change.run(path)
   writeFileSync(path, 'changed contents')
   expect(run(1)).toMatchObject({ staleSources: 1 })
   rmSync(path)
