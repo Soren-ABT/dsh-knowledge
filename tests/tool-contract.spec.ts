@@ -279,6 +279,43 @@ describe('model-facing knowledge tool contracts', () => {
     expect(result.hits.length).toBeGreaterThan(0)
   })
 
+  it('reports reranking for each pass while keeping the final fusion score', async () => {
+    const { ctx, knowledge, primaryBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const search = knowledge.searchAuthorized.bind(knowledge)
+    let pass = 0
+    vi.spyOn(knowledge, 'searchAuthorized').mockImplementation(async (...args) => {
+      const result = await search(...args)
+      const applied = ++pass === 1
+      return { ...result, reranked: applied, rerank: {
+        configured: true, provider: 'local', model: 'fixture', applied, status: applied ? 'applied' : 'skipped',
+        attempted: applied, candidateCount: result.hits.length,
+        ...(!applied && { error: { code: 'busy' as const, message: 'busy', retryable: true } }),
+      } }
+    })
+    const result = await knowledge.deepResearch({ query: 'needle invoice policy', mode: 'lexical', baseId: primaryBase.id })
+    expect(result).toMatchObject({ scoreKind: 'rrf', reranked: false })
+    expect(result.research.reranks?.slice(0, 2)).toEqual([
+      { round: 1, status: 'applied' }, { round: 2, status: 'skipped', errorCode: 'busy' },
+    ])
+    expect(ToolKnowledge.renderKnowledgeSearchResult(result)).toContain('Round 2 rerank skipped (busy)')
+  })
+
+  it('distinguishes unavailable retrieval from a completed search with no matches', () => {
+    const idle = { attempted: false, succeeded: false, returnedCount: 0 }
+    const failed = { ...idle, attempted: true, errorCode: 'embedding_unavailable' }
+    const completed = { ...idle, attempted: true, succeeded: true }
+    const render = (lexical = idle, vector = idle) => ToolKnowledge.renderKnowledgeSearchResult({
+      query: 'probe', mode: 'hybrid', total: 0, hits: [], reranked: false, elapsedMs: 4,
+      retrieval: { requestedMode: 'hybrid', effectiveMode: 'hybrid', lexical, vector },
+    })
+    expect(render()).toContain('search unavailable')
+    expect(render(idle, failed)).toContain('vector (embedding_unavailable)')
+    expect(render(idle, failed)).not.toContain('no matches')
+    expect(render(completed, failed)).toContain('no matches')
+    expect(render(completed, failed)).toContain('vector (embedding_unavailable)')
+  })
+
   it('clamps deep-search limits before the first round and after fusion', async () => {
     const { ctx, knowledge, primaryBase } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())

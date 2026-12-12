@@ -3,7 +3,7 @@ import { estimateContextTokens, serializeContextWindow, serializeExcerpt } from 
 import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan } from '../knowledge/processing-types.js'
 import { sourceSpanLabel } from '../knowledge/source-spans.js'
 import { ensureWellFormed, snapSliceEnd, snapSliceStart } from '../knowledge/text-safety.js'
-import type { ContextWindow, SearchHit, SearchResult } from '../knowledge/types.js'
+import type { ContextWindow, DeepResearchReport, SearchHit, SearchResult } from '../knowledge/types.js'
 import { matchesPassage, queryFocusRange, type StrictIdentifier } from './auto-retrieve-query.js'
 import type { AutoRetrieveCandidate } from './auto-retrieve-selection.js'
 
@@ -114,7 +114,7 @@ export function renderKnowledgeReadResult(value: {
  * named helper lets the benchmark and contract tests measure the exact same
  * output that the tool runtime sends to the model. */
 export function renderKnowledgeSearchResult(
-  value: SearchResult & { research?: { rounds: number; queries: readonly string[] } },
+  value: SearchResult & { research?: Pick<DeepResearchReport, 'rounds' | 'queries' | 'reranks'> },
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
   citationFor?: CitationResolver,
 ): string {
@@ -128,12 +128,23 @@ export function renderKnowledgeSearchResult(
     research.queries.map(q => q.length > 160 ? q.slice(0, snapSliceEnd(q, 160)) + '…' : q).join(' | ')
   }\n\n`
   const rerank = value.rerank
-  const warning = rerank?.status === 'degraded'
+  const rerankWarning = rerank?.status === 'degraded'
     ? `Rerank degraded (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'using retrieval order'}\n`
     : rerank?.status === 'skipped'
       ? `Rerank skipped (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'ranking without a reranker'}\n`
       : ''
-  if (value.hits.length === 0) return ensureWellFormed(`${heading}${warning}no matches for "${value.query}"`)
+  const roundWarnings = research?.reranks?.filter(row => row.status === 'degraded' || row.status === 'skipped')
+    .map(row => `Round ${row.round} rerank ${row.status} (${row.errorCode ?? 'unknown'})\n`).join('') ?? ''
+  const retrieval = value.retrieval
+  const failures = retrieval ? (['lexical', 'vector'] as const).flatMap(lane => {
+    const status = retrieval[lane]
+    return status.errorCode || (status.attempted && !status.succeeded) ? [`${lane} (${status.errorCode ?? 'failed'})`] : []
+  }) : []
+  const warning = rerankWarning + roundWarnings + (failures.length ? `Retrieval issue with ${failures.join(', ')}\n` : '')
+  if (value.hits.length === 0) {
+    const message = retrieval && !retrieval.lexical.succeeded && !retrieval.vector.succeeded ? 'search unavailable' : 'no matches'
+    return ensureWellFormed(`${heading}${warning}${message} for "${value.query}"`)
+  }
 
   const scoreKind = value.scoreKind === undefined ? '' : `, ${value.scoreKind}`
   const citationHint = citationFor === undefined ? '' : `${CITATION_GUIDANCE}\n`

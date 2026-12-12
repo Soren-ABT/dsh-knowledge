@@ -987,6 +987,14 @@ export interface SearchRequest {
   readonly filter?: SearchFilter
 }
 
+export interface DeepResearchReport {
+  queries: string[]
+  rounds: number
+  notes: string[]
+  /** One-based pass numbers. The final ranking uses rank fusion. */
+  reranks?: Array<{ round: number; status: RerankStatus['status']; errorCode?: string }>
+}
+
 /** Result of a search. */
 export interface SearchResult {
   readonly query: string

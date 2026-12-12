@@ -72,6 +72,12 @@ A passage that ranks well in several searches rises in the combined results.
 A deep search returns up to 20 passages by default, with at most four per
 document. It can still miss details. The chat model writes the answer from the evidence it sees.
 
+If a search method fails, the tool names the affected method. “Search
+unavailable” means no method completed. “No matches” means at least one
+ran. For a deep search with a reranker, `research.reranks` reports which
+rounds used it and which skipped it or fell back to retrieval order.
+The final list combines ranks across rounds.
+
 Each deep search follows a fixed sequence. It does not decide which claims
 still need proof or investigate until every question has an answer. For a
 comparison, ask the assistant to cite each side, flag gaps, and run a separate

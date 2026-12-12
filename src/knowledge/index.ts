@@ -167,6 +167,7 @@ import type {
   SearchFilter,
   SearchRequest,
   SearchResult,
+  DeepResearchReport,
   PathImportResult,
   ReindexDocumentResult,
   ReindexDocumentsResult,
@@ -9362,7 +9363,7 @@ export class KnowledgeService extends Service {
     request: SearchRequest,
     execution: SearchExecutionOptions = {},
     user?: SessionUser,
-  ): Promise<SearchResult & { research: { queries: string[]; rounds: number; notes: string[] } }> {
+  ): Promise<SearchResult & { research: DeepResearchReport }> {
     return this.searchLifetime(execution.signal, signal => this.deepResearchInner(request, { ...execution, signal }, user))
   }
 
@@ -9413,6 +9414,11 @@ export class KnowledgeService extends Service {
     const hits = mergeDeepHits(rounds.map(round => round.filter(stillVisible)), topK)
     const notes = followed.filter(stillVisible).map(hit => `Follow-up inside "${hit.documentTitle}"`)
     const retrieval = combineRetrievalStatus(first.retrieval?.requestedMode ?? first.mode, results)
+    const reranks = results.flatMap(({ rerank }, index) => rerank ? [{
+      round: index + 1, status: rerank.status, ...(rerank.error && { errorCode: rerank.error.code }),
+    }] : [])
+    if (!hits.length) notes.push(retrieval.lexical.succeeded || retrieval.vector.succeeded
+      ? 'No passages matched the deep pass.' : 'Search unavailable. No retrieval method completed.')
     return {
       query: request.query,
       mode: retrieval.effectiveMode,
@@ -9425,7 +9431,8 @@ export class KnowledgeService extends Service {
       research: {
         queries,
         rounds: rounds.length,
-        notes: hits.length === 0 ? ['No passages matched the deep pass.'] : notes,
+        notes,
+        ...(reranks.length && { reranks }),
       },
     }
   }

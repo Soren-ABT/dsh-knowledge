@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { assertSearchScope } from '../knowledge/search-scope.js'
-import type { SearchHit, SearchResult } from '../knowledge/types.js'
+import type { DeepResearchReport, SearchHit, SearchResult } from '../knowledge/types.js'
 import { CITATION_GUIDANCE, citationOf, renderKnowledgeSearchResult } from './render.js'
 import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
 
@@ -137,6 +137,15 @@ export function registerSearchTool(ctx: Context): void {
             properties: {
               queries: { type: 'array', items: { type: 'string' }, required: true },
               rounds: { type: 'number', required: true },
+              reranks: {
+                type: 'array', items: {
+                  type: 'object', additionalProperties: false, properties: {
+                    round: { type: 'number', required: true },
+                    status: { type: 'string', enum: ['applied', 'not_needed', 'skipped', 'degraded'], required: true },
+                    errorCode: { type: 'string' },
+                  },
+                },
+              },
               notes: { type: 'array', items: { type: 'string' }, required: true },
             },
           },
@@ -147,7 +156,7 @@ export function registerSearchTool(ctx: Context): void {
           },
         },
       },
-      render: (_args, value: SearchResult & { citations?: string[]; research?: { queries: string[]; rounds: number; notes: string[] } }) => {
+      render: (_args, value: SearchResult & { citations?: string[]; research?: DeepResearchReport }) => {
         const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
         const citationFor = (hit: SearchHit) => knowledge.citationFor(hit)
         return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), citationFor) }]
