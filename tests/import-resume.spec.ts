@@ -1523,6 +1523,40 @@ describe('directory import resume', () => {
     expect(reopened.service.importJobs()).toHaveLength(0)
   })
 
+  it.each(['flat', 'tree'])('retires a %s quota stop after a manual retry with automatic recovery off', async kind => {
+    const source = join(home, 'manual-' + kind)
+    for (let i = 0; i < 4; i++) await writeSourceFile(source, i + '.md', 'entry ' + i)
+    const first = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'quota', config: { resumeInterruptedOnStartup: false } })
+    const run = async (service: KnowledgeService) => {
+      if (kind === 'tree') return (await service.importFromPath(base.id, source, 'importer')).jobId
+      const { jobId } = await service.importDirectory({ baseId: base.id, path: source, importedBy: 'importer' })
+      await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+      return jobId
+    }
+    first.service.setUserControls('importer', { storageLimitBytes: 1024 })
+    const initial = await run(first.service)
+    expect(await pendingRecords()).toEqual([initial + '.json'])
+    await first.fiber.dispose()
+    const manual = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    expect(manual.service.importJobs()).toHaveLength(0)
+    manual.service.setUserControls('importer', { storageLimitBytes: 1024 })
+    const second = await run(manual.service)
+    expect(await pendingRecords()).toEqual([second + '.json'])
+    manual.service.setUserControls('importer', { storageLimitBytes: 100_000 })
+    await run(manual.service)
+    expect(await pendingRecords()).toEqual([])
+    await manual.service.renameBase(base.id, { config: { resumeInterruptedOnStartup: true } })
+    await manual.fiber.dispose()
+    await writeSourceFile(source, 'extra.md', 'after the completed manual import')
+    const reopened = await mountService()
+    await waitForBootResumePass()
+    expect(reopened.service.listDocuments(base.id)).toHaveLength(kind === 'flat' ? 4 : 5)
+    expect(reopened.service.importJobs()).toHaveLength(0)
+  })
+
   it('keeps quota-stopped files visible and lets the owner discard the saved remainder', async () => {
     const source = join(home, 'limited')
     for (let i = 0; i < 4; i++) await writeSourceFile(source, i + '.md', 'entry ' + i)

@@ -1615,7 +1615,7 @@ export class KnowledgeService extends Service {
       job.errors.push({ file: '.', error })
       this.jobs.set(jobId, job)
       if (!job.explicitCancel) {
-        await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error, true)).catch(() => {
+        await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error, 'terminal')).catch(() => {
           this.ctx.logger.warn(`knowledge: saved import ${jobId} may replay on restart`)
         })
       }
@@ -1623,9 +1623,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async markResumeFailure(jobId: string, error: unknown): Promise<void> {
+  private async markResumeFailure(jobId: string, error: unknown, reason: 'retry' | 'quota' = 'retry'): Promise<void> {
     try {
-      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error)))
+      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error), reason))
     } catch (writeError) {
       this.ctx.logger.warn(`knowledge: could not update the import resume record ${jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
     }
@@ -4192,6 +4192,9 @@ export class KnowledgeService extends Service {
     // An unmounted share may leave an empty directory at the same path.
     // Pin the root before enumeration and confirm it again at admission.
     const directoryIdentity = await sourceDirectoryIdentity(path, resume?.directoryIdentity)
+    const previous = resume ? [] : await this.supersededQuotaJobs({
+      kind: 'flat', baseId: request.baseId, path, directoryIdentity, importedBy: request.importedBy,
+    })
     const { files, limits } = await scanDirectory(path, () => this.processingGate.wait(request.baseId), this.directoryMaxFiles,
       dir => this.sourceEntries(request.baseId, dir, undefined, dir === path ? directoryIdentity : undefined))
     const jobId = resume?.jobId ?? crypto.randomUUID()
@@ -4234,7 +4237,7 @@ export class KnowledgeService extends Service {
         ...(quota !== undefined ? { quota } : {}),
       })
     })
-    const done = this.runDirectoryImport(jobId, files, { resumed: resume !== undefined }).finally(() => { this.flatCompletions.delete(jobId) })
+    const done = this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, previous }).finally(() => { this.flatCompletions.delete(jobId) })
     this.flatCompletions.set(jobId, done)
     return { jobId, total: files.length, partial: limits.length > 0, done }
   }
@@ -4492,7 +4495,7 @@ export class KnowledgeService extends Service {
    * (running files may finish, but cancellation while paused also stops
    * work parked at the processing gate).
    */
-  private async runDirectoryImport(jobId: string, files: readonly string[], options: { resumed?: boolean } = {}): Promise<void> {
+  private async runDirectoryImport(jobId: string, files: readonly string[], options: { resumed?: boolean; previous?: string[] } = {}): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     // Resolve once per job: a config change mid-import must not resize the pool
@@ -4657,8 +4660,13 @@ export class KnowledgeService extends Service {
         job.partial = true
         job.unprocessed = Math.max(0, files.length - cursor)
         job.retainResumeRecord = true
+        await this.markResumeFailure(jobId, 'Storage quota stopped this import.', 'quota')
         if (job.unprocessed && job.errors.length) job.errors[job.errors.length - 1]!.error +=
           `. ${job.unprocessed} files were not started. Free space or raise the limit, then retry the import.`
+      }
+      if (!job.cancelled && !this.shutdown.signal.aborted
+        && (job.quotaExhausted || (!job.partial && !job.errors.length && !job.retainResumeRecord))) {
+        if (!await this.retireQuotaPredecessors(options.previous ?? [], job.baseId, job.errors)) job.partial = true
       }
     } finally {
       // A graceful host stop is not a completion: the same files must be
@@ -4755,23 +4763,37 @@ export class KnowledgeService extends Service {
     return this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId, undefined, importedBy))
   }
 
-  /** Called under the base directory lock. A fresh scan covers a prior
-   * quota stop only for the same source, payer and admission policy. */
-  private async supersededTreeJobs(baseId: string, rootId: string, path: string, importedBy?: string): Promise<string[]> {
+  /** A manual retry may outlive the process that hit the quota. Only
+   * supersede that source, importer and admission policy, never unrelated
+   * interruptions or a scan of a replacement mount. */
+  private async supersededQuotaJobs(target: Pick<ResumeRecord, 'kind' | 'baseId' | 'sourceId' | 'path'
+    | 'directoryIdentity' | 'parentDirectoryId' | 'importedBy'>): Promise<string[]> {
+    if (!this.store?.raw) return []
+    const requiresAD = target.importedBy ? this.authMode === 'ad' : undefined
+    const processingAsAdmin = requiresAD ? !!this.sourceAdmin.getStore() : undefined
     const matches: string[] = []
-    if (!this.store?.raw) return matches
-    for (const [id, job] of this.jobs) {
-      if (job.baseId !== baseId || job.sourceId !== rootId || job.importedBy !== importedBy || !job.done || !job.retainResumeRecord
-        || job.unprocessed === undefined || job.explicitCancel || this.recoveringJobs.has(id)) continue
-      const saved = await this.resumeStore.owned(id)
-      if (saved?.kind === 'tree' && saved.baseId === baseId && saved.sourceId === rootId
-        && this.sameSourcePath(saved.path, path) && saved.importedBy === importedBy
-        && saved.requiresAD === (importedBy ? this.authMode === 'ad' : undefined)
-        && saved.processingAsAdmin === (this.authMode === 'ad' && importedBy ? !!this.sourceAdmin.getStore() : undefined)) {
-        matches.push(id)
-      }
+    for (const saved of await this.resumeStore.list()) {
+      if (!saved.quotaStopped || !this.resumeStore.matchesIdentity(saved) || saved.kind !== target.kind
+        || saved.baseId !== target.baseId || saved.sourceId !== target.sourceId
+        || saved.directoryIdentity !== target.directoryIdentity || saved.parentDirectoryId !== target.parentDirectoryId
+        || !this.sameSourcePath(saved.path, target.path) || saved.importedBy !== target.importedBy
+        || saved.requiresAD !== requiresAD || saved.processingAsAdmin !== processingAsAdmin) continue
+      const job = this.jobs.get(saved.jobId)
+      if (!job?.explicitCancel && job?.done !== false && !this.recoveringJobs.has(saved.jobId)) matches.push(saved.jobId)
     }
     return matches
+  }
+
+  private async retireQuotaPredecessors(previous: string[], baseId: string, errors: Array<{ file: string; error: string }>): Promise<boolean> {
+    const before = errors.length
+    for (const prior of previous) {
+      if (this.jobs.get(prior)?.done === false || this.recoveringJobs.has(prior)) continue
+      try { await this.cancelDirectoryImport(prior, baseId) }
+      catch {
+        errors.push({ file: '.', error: `Cancel the superseded job ${prior} before restarting. Its recovery record could not be removed.` })
+      }
+    }
+    return errors.length === before
   }
 
   private async importDirectoryTreeUnlocked(
@@ -4788,7 +4810,7 @@ export class KnowledgeService extends Service {
     const quota = await this.beginStorageQuota(importedBy)
     const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId, importedBy, quota, resume !== undefined)
     const previous = !resume && prepared.mode === 'synced'
-      ? await this.supersededTreeJobs(baseId, prepared.root.id, prepared.sourcePath, importedBy) : []
+      ? await this.supersededQuotaJobs({ kind: 'tree', baseId, sourceId: prepared.root.id, path: prepared.sourcePath, importedBy, parentDirectoryId }) : []
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // Persist the canonical source identity (prepareDirectoryImport resolved
     // it) before the first file is read. The record carries the tree root id
@@ -4827,7 +4849,7 @@ export class KnowledgeService extends Service {
             recursiveTree: true, ...treeJobCounts(sync), current: '', errors: [...errors],
             partial: true, retainResumeRecord: true })
         }
-        await this.markResumeFailure(jobId, new Error(diagnostic))
+        await this.markResumeFailure(jobId, new Error(diagnostic), 'quota')
       } else if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
       } else {
@@ -4840,14 +4862,8 @@ export class KnowledgeService extends Service {
       }
       // A second quota stop has its own durable continuation. A general
       // failure with no replacement must leave the earlier retry available.
-      if (!sync.failed || sync.unprocessed !== undefined) {
-        for (const prior of previous) {
-          try { await this.cancelDirectoryImport(prior, baseId) }
-          catch {
-            errors.push({ file: '.', error: `Cancel the superseded job ${prior} before restarting. Its recovery record could not be removed.` })
-            sync = { ...sync, status: 'partial' }
-          }
-        }
+      if ((!sync.failed || sync.unprocessed !== undefined) && !await this.retireQuotaPredecessors(previous, baseId, errors)) {
+        sync = { ...sync, status: 'partial' }
       }
       return {
         // `imported`/`directories` keep their pre-4.0 meaning of "items this call

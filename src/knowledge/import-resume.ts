@@ -61,6 +61,7 @@ export interface ResumeRecord {
   readonly updatedAt: number
   readonly lastAttemptAt?: number
   readonly lastError?: string
+  readonly quotaStopped?: true
   readonly store: ResumeStoreIdentity
 }
 
@@ -165,6 +166,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     (typeof record.processingAsAdmin !== 'boolean' || !record.importedBy || record.kind === 'reindex')) return undefined
   if (record.importedBy !== undefined && (typeof record.importedBy !== 'string' || record.importedBy === '')) return undefined
   if (record.lastAttemptAt !== undefined && !isFiniteNumber(record.lastAttemptAt)) return undefined
+  if (record.quotaStopped !== undefined && (record.quotaStopped !== true || record.kind === 'reindex')) return undefined
   if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
   return {
     version: 1,
@@ -183,6 +185,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     startedAt,
     updatedAt,
     ...(record.lastAttemptAt !== undefined ? { lastAttemptAt: record.lastAttemptAt } : {}),
+    ...(record.quotaStopped ? { quotaStopped: true } : {}),
     ...(record.lastError !== undefined ? { lastError: record.lastError } : {}),
     store: { home: record.store.home, chunkStorePath: record.store.chunkStorePath },
   }
@@ -352,7 +355,7 @@ export class DirectoryImportResumeStore {
     const current = await this.readOne(record.jobId)
     if (current === undefined || !this.matchesIdentity(current)) return undefined
     const now = Date.now()
-    const { lastError: _previousError, ...rest } = current
+    const { lastError: _previousError, quotaStopped: _previousStop, ...rest } = current
     const next: ResumeRecord = {
       ...rest,
       attempts: current.attempts + 1,
@@ -364,14 +367,15 @@ export class DirectoryImportResumeStore {
   }
 
   /** Remember the last failure without consuming another attempt. */
-  async markFailed(jobId: string, message: string, terminal = false): Promise<void> {
+  async markFailed(jobId: string, message: string, reason: 'retry' | 'terminal' | 'quota' = 'retry'): Promise<void> {
     const current = await this.readOne(jobId)
     if (current === undefined || !this.matchesIdentity(current)) return
     await this.writeRecord({
       ...current,
       updatedAt: Date.now(),
       lastError: message.slice(0, 2_000),
-      ...(terminal ? { attempts: MAX_RESUME_ATTEMPTS } : {}),
+      ...(reason === 'quota' ? { quotaStopped: true } : {}),
+      ...(reason === 'terminal' ? { attempts: MAX_RESUME_ATTEMPTS } : {}),
     })
   }
 

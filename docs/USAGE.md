@@ -868,7 +868,11 @@ job ID. Use `POST /knowledge/import-directory/:jobId/cancel` with that
 specific ID to discard its saved remainder. Keep the ID from the response
 when several imports target the same base. A successful manual retry of
 the same directory by the same account with the same permissions retires
-its earlier quota stop. A second quota stop replaces it with a new job ID.
+its earlier quota stop. Retry the same kind of import (flat or tree).
+This also works after restarting with automatic recovery off. A second
+quota stop replaces the earlier one with a new job ID. Older profiles may
+contain interrupted jobs without a recorded stop reason. Inspect those
+jobs individually and cancel any obsolete IDs before enabling recovery.
 
 For local OpenVINO embeddings, `scripts/setup-local-embeddings.sh` validates the model weights and tokenizer before installing them. Automatic scheduling can use a qualified NVIDIA GPU alongside the Intel GPU, NPU and CPU. Set `localEmbeddingMainGpu` to `false` to exclude the discrete GPU from embedding. The standby control can also park a running main lane.
 
