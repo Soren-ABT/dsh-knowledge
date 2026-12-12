@@ -2394,7 +2394,7 @@ parentheses when different. "Base" means the field exists in
 | Key | Type | Default | Base | Runtime | Effect |
 |---|---|---|---|---|---|
 | `rerankModel` | string | `local:Xenova/bge-reranker-base` | Yes | Yes | Empty disables reranking. `local:` selects the local cross-encoder; otherwise a remote `/rerank` API. |
-| `rerankCandidates` | integer 0 or more | `0` | Yes | Yes | Candidate cap; 0 means all candidates. Not exposed in the panel. |
+| `rerankCandidates` | integer 0 or more | `0` | Yes | Yes | Zero sends all candidates. A positive limit is raised to at least the requested `topK`. Set through the API. |
 | `rerankBaseUrl` | string | `''` | Yes | Yes | Remote rerank API root. |
 | `rerankApiKey` | string | `''` | Yes | Yes | Remote key; falls back to `KNOWLEDGE_RERANK_API_KEY`. |
 | `localRerankTimeoutMs` | integer 10,000 to 300,000 | `60000` | Yes | Yes | Local rerank budget including queue wait. |

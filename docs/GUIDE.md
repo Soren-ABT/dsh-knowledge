@@ -1065,7 +1065,7 @@ the panel.
 | `embeddingModel` | `onnx-community/Qwen3-Embedding-0.6B-ONNX` | Per-base. |
 | `embeddingApiKey` | `''` | Falls back to `KNOWLEDGE_API_KEY`; per-base. |
 | `rerankModel` | `local:Xenova/bge-reranker-base` | `''` disables; `local:` selects the local cross-encoder; per-base. |
-| `rerankCandidates` | `0` (all) | Limits the number of candidates sent to reranking when positive. |
+| `rerankCandidates` | `0` (all) | For a positive value the limit is the larger of `rerankCandidates` and the requested `topK`. |
 | `rerankBaseUrl` / `rerankApiKey` | `''` | Remote rerank endpoint; `KNOWLEDGE_RERANK_API_KEY` fallback. |
 | `localRerankTimeoutMs` | `60000` | 10–300 s; includes queue wait. |
 | `searchMode` | `auto` | `auto`/`hybrid`/`vector`/`lexical`. |
@@ -1293,7 +1293,7 @@ processes at the same files.
 | `semanticChunk` + threshold | More coherent chunks but an extra paragraph-embedding pass; falls back to regular chunking if embeddings fail. |
 | `chunkTokenLimit` | Hard cap; set within the local model's context window. |
 | `embeddingBatchSize` | Remote request size; local capped at 8 and auto-reduced on OOM. |
-| `rerankModel`/`rerankCandidates` | Reranking improves ordering but costs CPU/remote calls; cap candidates for latency. |
+| `rerankModel`/`rerankCandidates` | To reduce reranking time, set a positive candidate limit and keep `topK` at or below it, including per-request overrides. |
 | `searchMode` | `lexical` is fastest and model-free; `hybrid` needs vectors; `auto` chooses. |
 | `siblingChunks` | Adds neighbouring context to hits (0–3); higher = more tokens per hit. |
 | `topK` | More results = more context; the tool renderer still caps at 8,192 tokens. |

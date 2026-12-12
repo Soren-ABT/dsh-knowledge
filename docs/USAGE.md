@@ -452,7 +452,7 @@ The search mode is set per base in Base settings, or per request in the API:
 | `vector` | Vector only | Requires an embedding provider and stored vectors; a failed embedding does not fall back to lexical |
 | `lexical` | BM25 only | No embedding model needed |
 
-Reranking is a separate stage. A configured reranker can still run after a lexical or hybrid pass; the mode chooses the retrieval lane, not whether reranking happens. `rerankCandidates` caps how many candidates are sent to the reranker; `0` means all candidates.
+A configured reranker can reorder matches after a keyword or hybrid search. Setting `rerankCandidates` to `0` sends all candidates. With a positive setting, the limit is at least the requested `topK`. For example, if you set the limit to 2 and request 10 results, up to 10 candidates go to the reranker. To keep the work within your limit, keep `topK` at or below that limit on every request.
 
 `similarityThreshold` filters vector cosine scores and reranked scores. It does not turn BM25 into a cosine search. `topK` is capped at 50.
 
