@@ -20,6 +20,11 @@ import { KnowledgeService, ProcessingPausedError } from '../src/knowledge/index.
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import type { Config } from '../src/knowledge/config.js'
 
+vi.mock('node:child_process', async original => {
+  const module = await original<typeof import('node:child_process')>()
+  return { ...module, fork: vi.fn(module.fork) }
+})
+
 function latch() {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
@@ -232,6 +237,19 @@ describe('processing pause (service)', () => {
     await service.pauseAllProcessing()
     expect(await service.pipelineSnapshot(base.id)).toMatchObject({ reindex: { etaSeconds: null } })
     jobs.delete('rebuild')
+  })
+
+  it('does not fork a worker to remove a local model after pause', async () => {
+    const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    const service = await mountService({ localModelCacheDir: await cpuCache(model) })
+    await service.pauseAllProcessing()
+    const fork = vi.mocked((await import('node:child_process')).fork).mockClear()
+    try {
+      await service.deleteLocalModel(model)
+      await service.pauseAllProcessing()
+      expect(service.processingStatus().phase).toBe('released')
+      expect(fork).not.toHaveBeenCalled()
+    } finally { await service.resumeAllProcessing() }
   })
 
   it('keeps document counts and lexical search when a loaded local encoder changes or is removed', async () => {

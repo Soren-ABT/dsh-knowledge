@@ -206,6 +206,31 @@ describe('local embedding process lifecycle', () => {
     expect(getLocalModelStatus('test/model').runtimeState).toBe('loaded')
   })
 
+  it('releases all indexing models once at idle and does not rearm itself', async () => {
+    setLocalWorkerIdleTimeoutMs(100)
+    for (const model of ['test/model', 'test/second']) await embedTexts('local', '', model, '', ['data'])
+    const worker = processState.instances[0]!
+    await vi.advanceTimersByTimeAsync(1000)
+    const releases = worker.messages.filter(m => (m as { operation: string }).operation === 'release')
+    expect(releases).toMatchObject([{ modelId: 'test/model' }, { modelId: 'test/second' }])
+    expect(getLocalModelStatus('test/model').runtimeState).toBe('unloaded')
+    expect(getLocalModelStatus('test/second').runtimeState).toBe('unloaded')
+  })
+
+  it('releases a removed model in both workers without starting an absent one', async () => {
+    await embedQueryTexts('test/model', ['query'])
+    await embedTexts('local', '', 'test/model', '', ['data'])
+    await removeLocalModel('test/model')
+    expect(processState.instances).toHaveLength(2)
+    for (const worker of processState.instances) {
+      expect(worker.messages.at(-1)).toMatchObject({ operation: 'release', modelId: 'test/model' })
+    }
+    await disposeLocalModelWorker()
+    await removeLocalModel('test/model')
+    await disposeLocalModelWorker()
+    expect(processState.instances).toHaveLength(2)
+  })
+
   it('returns memory errors to the batch policy without retrying the same oversized request', async () => {
     processState.mode = 'oom_once'
     await expect(embedTexts('local', '', 'test/model', '', ['a', 'b'])).rejects.toThrow('failed to allocate')
