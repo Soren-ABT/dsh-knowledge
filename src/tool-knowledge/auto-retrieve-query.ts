@@ -260,20 +260,32 @@ function sharesKeywords(query: string, hitText: string): boolean {
 export function queryFocusRange(text: string, query: string): { start: number; end: number } | undefined {
   const haystack = text.toLowerCase()
   const exact = query.trim().toLowerCase()
-  if (exact.length > 0) {
-    const index = haystack.indexOf(exact)
-    if (index >= 0) return { start: index, end: index + exact.length }
+  // Prefer a complete word over a longer substring (e.g. "project" in
+  // "projector"). A misplaced window can cut off a condition mid-sentence.
+  // Preserve substring fallback for stems and scripts without word spaces.
+  let partial: { start: number; end: number } | undefined
+  const focus = (term: string) => {
+    if (!term) return
+    for (let start = haystack.indexOf(term); start >= 0; start = haystack.indexOf(term, start + 1)) {
+      const end = start + term.length
+      const left = /^[a-z0-9_]/.test(term) && /[a-z0-9_]/.test(haystack[start - 1] ?? '')
+      const right = /[a-z0-9_]$/.test(term) && /[a-z0-9_]/.test(haystack[end] ?? '')
+      if (!left && !right) return { start, end }
+      partial ??= { start, end }
+    }
   }
+  const full = focus(exact)
+  if (full) return full
   const terms = [
     ...extractStrictIdentifiers(query).map(identifier => identifier.value),
     ...topicKeywords(retrieveKeywords(query)),
     ...(query.match(/[\p{L}\p{N}_./:-]{2,}/gu) ?? []),
   ].sort((a, b) => b.length - a.length)
-  for (const term of terms) {
-    const index = haystack.indexOf(term.toLowerCase())
-    if (index >= 0) return { start: index, end: index + term.length }
+  for (const term of new Set(terms)) {
+    const found = focus(term.toLowerCase())
+    if (found) return found
   }
-  return undefined
+  return partial
 }
 
 export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) {

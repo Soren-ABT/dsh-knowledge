@@ -239,6 +239,13 @@ describe('autoRetrieveBackground', () => {
     })).toContain('1 returned match(es) of 5 total')
   })
 
+  it('keeps the condition with the subject instead of centering a partial word in an unrelated paragraph', () => {
+    const source = 'A broken projector. ' + 'unrelated material '.repeat(40) + 'Aster may open only once clearance is effective.'
+    expect(clipAroundQuery(source, 'Aster project', 35)).toContain('only once clearance is effective')
+    expect(clipAroundQuery(source, 'project', 35)).toContain('projector')
+    expect(clipAroundQuery(source + ' The project is complete.', 'project', 35)).toContain('project is complete')
+  })
+
   it('clips evidence around the query and keeps the requested token ceiling', () => {
     const source = `${'prefix '.repeat(200)}TARGET-CODE${' suffix'.repeat(200)}`
     const focused = clipAroundQuery(source, 'TARGET-CODE', 40)
