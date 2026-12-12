@@ -81,6 +81,11 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   const blocks = useMemo(() => {
     const offsets = [0]
     for (let i = part.text.indexOf('\n'); i !== -1; i = part.text.indexOf('\n', i + 1)) offsets.push(i + 1)
+    // Plain text and worksheet rows use whitespace as data. Keep it in
+    // every window, including those above and below the cited passage.
+    if (/\.(?:txt|csv|tsv|xls[xmb]?|ods|log)$/i.test(part.title)) {
+      return [{ start: 1, end: offsets.length, html: undefined, left: part.start, right: part.end }]
+    }
     return renderMarkdown(part.text, part.inFence, part).map(block => ({
       ...block, left: part.start + offsets[block.start - 1]!,
       right: part.start + (offsets[block.end] ?? part.text.length),
@@ -108,7 +113,8 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
               {part.text.slice(left - part.start, Math.max(left, focus.start) - part.start)}
               <mark className="kb-cited">{part.text.slice(Math.max(left, focus.start) - part.start, Math.min(right, focus.end) - part.start)}</mark>
               {part.text.slice(Math.min(right, focus.end) - part.start, right - part.start)}
-            </div> : <div dangerouslySetInnerHTML={{ __html: html }} />}
+            </div> : html === undefined ? <div style={{ whiteSpace: 'pre-wrap' }}>{part.text}</div>
+              : <div dangerouslySetInnerHTML={{ __html: html }} />}
           </div>
         )
       })}

@@ -13,6 +13,14 @@ describe('source markdown rendering', () => {
     expect(blocks[2]!.html).toContain('<li')
   })
 
+  it('starts midway through a numbered list and separates following bullets', () => {
+    const blocks = renderMarkdown('75. Step\n76. Next\n- Note\n81. Resume')
+    expect(blocks).toHaveLength(3)
+    expect(blocks[0]!.html).toContain('<ol start="75"')
+    expect(blocks[1]!.html).toContain('<ul')
+    expect(blocks[2]!.html).toContain('<ol start="81"')
+  })
+
   it('renders fenced code without interpreting markup', () => {
     const blocks = renderMarkdown('```ts\nconst x = 1 < 2\n```')
     expect(blocks).toHaveLength(1)

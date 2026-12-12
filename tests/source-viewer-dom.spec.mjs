@@ -270,6 +270,22 @@ describe('continuous source viewer', () => {
     } finally { finish(); close() }
   })
 
+  it.each(['xlsx', 'txt'])('retains tabs and line breaks around an adjacent %s citation', async ext => {
+    const { window, doc, close } = browser(url => {
+      const common = { total: 16, revision: 'r', title: 'Report.' + ext }
+      if (url.searchParams.has('before')) return { ...common, start: 0, end: 8, text: 'A\tB\nX\tY\n', line: 1 }
+      return { ...common, start: 8, end: 16, text: 'M\tN\nO\tP\n', line: 3, focus: { start: 10, end: 11 } }
+    })
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelector('[data-text-start="0"]')).toBeTruthy())
+      const prev = doc.querySelector('[data-text-start="0"] .kb-md-block > div')
+      expect(prev.style.whiteSpace).toBe('pre-wrap')
+      expect(prev.textContent).toBe('A\tB\nX\tY\n')
+      expect(doc.querySelector('mark').textContent).toBe('N')
+    } finally { close() }
+  })
+
   it('loads adjacent text automatically, keeps the highlight and rejects revision drift', async () => {
     const calls = []
     const { window, doc, close } = browser(url => {

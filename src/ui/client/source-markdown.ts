@@ -80,11 +80,16 @@ export function renderMarkdown(text: string, inFence = false,
       continue
     }
     if (/^(?:[-*+]|\d+\.)\s/.test(line)) {
+      const ordinal = /^(\d+)\.\s/.exec(line)?.[1]
+      const tag = ordinal ? 'ol' : 'ul'
+      const marker = ordinal ? /^\d+\.\s/ : /^[-*+]\s/
       const items: string[] = []
-      while (index < lines.length && /^(?:[-*+]|\d+\.)\s/.test(lines[index]!)) { items.push(lines[index]!.replace(/^(?:[-*+]|\d+\.)\s/, '')); index += 1 }
-      const ordered = /^\d+\.\s/.test(line)
-      const tag = ordered ? 'ol' : 'ul'
-      push(`<${tag} style="margin:8px 0 8px 22px;padding:0">${items.map(item => `<li style="margin:4px 0">${inlineMarkdown(item)}</li>`).join('')}</${tag}>`, start, index)
+      while (index < lines.length && marker.test(lines[index]!)) {
+        items.push(lines[index]!.replace(marker, ''))
+        index += 1
+      }
+      const numbering = ordinal ? ` start="${ordinal}"` : ''
+      push(`<${tag}${numbering} style="margin:8px 0 8px 22px;padding:0">${items.map(item => `<li style="margin:4px 0">${inlineMarkdown(item)}</li>`).join('')}</${tag}>`, start, index)
       continue
     }
     const paragraph: string[] = [line]
