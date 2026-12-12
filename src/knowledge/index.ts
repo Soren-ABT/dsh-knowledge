@@ -4619,18 +4619,9 @@ export class KnowledgeService extends Service {
           // With several files in flight, `current` shows the most recently
           // started one (the panel has always shown a single filename).
           job.current = file
-          // Size and mtime can survive a replacement. Verify one stable
-          // snapshot and reuse those bytes for any necessary rebuild.
-          if (options.resumed === true) {
-            const indexedId = pathIds.get(this.sourcePathKey(file))
-            if (indexedId !== undefined && this.indexing.has(indexedId)) {
-              // Startup recovery or another import already owns this document.
-              job.skipped += 1
-              failedByIndex[index] = undefined
-              flushErrors()
-              continue
-            }
-          }
+          // A concurrent rechunk can finish with old bytes. Let the
+          // tracked-file sync report a busy row as partial until a later
+          // attempt can compare its published digest to a live snapshot.
           // On resume, skip a file whose bytes are already represented. Startup
           // document recovery may have finished it while this job waited, and a
           // second parse/ingest would duplicate work (or fail on the duplicate).

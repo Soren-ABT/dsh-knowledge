@@ -1316,6 +1316,38 @@ describe('directory import resume', () => {
     expect(third.service.getDocument(third.service.listDocuments(base.id)[0]!.id).rawText).toBe('original volume')
   })
 
+  it('retains a changed tracked path while another job rechunks its saved text', async () => {
+    const source = join(home, 'busy')
+    const file = await writeSourceFile(source, 'note.md', 'previous text')
+    const { service, fiber } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'busy tracked file' })
+    await service.importFileFromPath(baseId, file)
+    const id = service.listDocuments(baseId)[0]!.id
+    await writeFile(file, 'new live text')
+    const jobId = 'busy-resume'
+    await records().remember({ kind: 'flat', path: source, baseId, jobId })
+    const internal = service as unknown as { queueResumePass(): Promise<void>; buildChunks(...args: unknown[]): Promise<unknown> }
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const build = internal.buildChunks.bind(internal)
+    const spy = vi.spyOn(internal, 'buildChunks').mockImplementationOnce(async (...args) => {
+      await blocked
+      return build(...args)
+    })
+    const pending = service.reindexDocument(id, { mode: 'rechunk' })
+    try {
+      await waitFor(() => spy.mock.calls.length === 1)
+      await internal.queueResumePass()
+      expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, skipped: 0, failed: 1 })
+      expect(await records().owned(jobId)).toBeDefined()
+    } finally { release(); await pending }
+    await fiber.dispose()
+    const second = await mountService()
+    await waitFor(() => second.service.getDocument(id).rawText === 'new live text')
+    await waitFor(async () => !await records().owned(jobId))
+  })
+
   it('resumes a flat import through a fresh service mount and removes its record', async () => {
     const source = join(home, 'flat-source')
     await writeSourceFile(source, 'a.md', '# A\n\nfirst article')
