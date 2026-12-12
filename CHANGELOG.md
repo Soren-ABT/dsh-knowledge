@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Local chat asks once per research decision, even when LFM3 repeats a tool call. The expanded research row shows the confirmation status once.
+
 - Citation filenames open the highlighted internal copy in Source. The blue original links open the highlighted PDF in Original. Saved replies can recover a quotation on either side of the link. Native PDF highlights now stop mid-line when character positions are available.
 
 - Local research omits an uncited draft and sends verified findings to chat for the final answer. Quotation checks still apply.

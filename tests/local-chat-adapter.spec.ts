@@ -99,6 +99,27 @@ describe('LFM3 chat', () => {
     }
   })
 
+  it('emits one scoped approval even when the model streams multiple research calls', async () => {
+    const tools = ['knowledge_research', 'knowledge_search'].map(name => ({ name, description: name, parameters: {} }))
+    const adapter = new LocalChatAdapter({ async request(_, __, emit) {
+      const args = JSON.stringify({ question: 'When?', baseIds: ['a'] })
+      const calls = [args, args, '{"question":"Other?","baseId":"b"}'].map((value, index) =>
+        ({ index, id: 'id-' + index, function: { name: 'knowledge_research', arguments: value } }))
+      emit({ choices: [{ delta: { tool_calls: calls } }] })
+      emit({ choices: [{ delta: { tool_calls: [3, 4].map(index => ({
+        index, id: 'id-' + index, function: { name: 'knowledge_search', arguments: JSON.stringify({ query: String(index) }) },
+      })) }, finish_reason: 'tool_calls' }] })
+    } })
+    const assembled = new BlockAssembler()
+    for await (const chunk of adapter.stream({
+      provider: 'knowledge-local', model: 'lfm3-1.7b', messages: [question] as unknown as GenerateOptions['messages'], tools,
+    })) assembled.push(chunk)
+    expect(assembled.blocks()).toMatchObject([
+      { name: 'knowledge_research', id: 'id-0', arguments: '{"question":"When?","baseIds":["a"]}' },
+      { name: 'knowledge_search', id: 'id-3' }, { name: 'knowledge_search', id: 'id-4' },
+    ])
+  })
+
   it('moves a late direct answer above evidence, preserving its links and the final Sources list', async () => {
     const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
     const draft = 'Based on the evidence:\n\n- Signed [S1].\n\n**Sources:**\n- [S1]\n\n---\n\n**Direct answer:** May 16 [S1].'

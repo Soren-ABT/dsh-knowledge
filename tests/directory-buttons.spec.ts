@@ -14,7 +14,7 @@ const translate = (key: string) => key
 const mineruPlaceholder: Component = () => ({ type: 'mineru-placeholder', props: {} })
 
 beforeAll(async () => {
-  await Promise.all(['LocalModelsSection.tsx', 'MineruDeploymentSection.tsx', 'ResearchConfirmation.tsx', 'index.tsx'].map(async file => {
+  await Promise.all(['LocalModelsSection.tsx', 'MineruDeploymentSection.tsx', 'ResearchConfirmation.tsx', 'ResearchRow.tsx', 'index.tsx'].map(async file => {
     const source = await readFile(new URL(`../src/ui/client/${file}`, import.meta.url), 'utf8')
     compiled.set(file, (await transform(source, { loader: 'tsx', jsx: 'automatic', format: 'cjs', target: 'es2022' })).code)
   }))
@@ -138,6 +138,8 @@ function renderer(file: string, props: Record<string, unknown>) {
   }
   const exported = load(file, {
     react,
+    '@deepseek-ai/dsh-client-ui-primitives': {},
+    '../../knowledge/citations.js': {},
     '../../ollama-endpoint.js': { ollamaBase },
     './api.js': { permanentRequestFailure: () => false },
     './session-events.js': { watchSession: () => () => {} },
@@ -176,6 +178,19 @@ function text(value: unknown): string {
   if (typeof value === 'object' && value !== null && 'props' in value) return text((value as Element).props.children)
   return ''
 }
+
+it('shows a single confirmation status, then a distinct live research preview', () => {
+  let activity: unknown = null
+  const { render } = renderer('ResearchRow.tsx', {
+    callId: 'call', phase: 'start', block: {}, t: translate,
+    useProjection: () => activity, useDisclosure: () => ({ expanded: true }),
+  })
+  expect(text(render()).trim()).toBe('researchConfirmation')
+  activity = { callId: 'call', status: 'running', preview: 'Reading sources' }
+  expect(text(render())).toContain('researchRunning Reading sources')
+  activity = { callId: 'call', status: 'running', preview: 'researchRunning' }
+  expect(text(render()).trim()).toBe('researchRunning')
+})
 
 function button(tree: Element, label: string, index = 0): Element {
   const found = elements(tree).filter(element => element.type === 'button' && text(element).includes(label))[index]

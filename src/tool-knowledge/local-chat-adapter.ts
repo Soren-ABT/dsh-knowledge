@@ -294,7 +294,15 @@ export class LocalChatAdapter extends LlmAdapter {
       }
       yield { type: 'block-end', index: index++, block: { type: 'text', text: answer } }
     }
+    // A local decision can propose the same investigation under multiple IDs.
+    // Emit only the first approval request, retaining its exact scope. Searches
+    // and other unmetered tools may still run in parallel.
+    let researchEmitted = false
     if (finish !== 'length') for (const call of calls.values()) {
+      if (call.name === 'knowledge_research') {
+        if (researchEmitted) continue
+        researchEmitted = true
+      }
       if (!tools?.some(tool => tool.function.name === call.name)) throw new Error('Invalid local model tool call')
       let args = call.args || '{}'
       if (call.name === 'knowledge_research' || call.name === 'knowledge_search') args = repairLocalScope(args)

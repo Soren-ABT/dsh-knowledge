@@ -95,7 +95,7 @@ export function ResearchRow({ callId, phase, block, useProjection, useDisclosure
       {expanded && <div className="kb-research-body">
         <div>{status} {elapsed}</div>
         {timeline.map((step, index) => <StepRow key={index} step={step} index={index} t={t} useDisclosure={useDisclosure} />)}
-        {running && <div>{active?.preview ?? t('researchConfirmation')}</div>}
+        {running && active?.preview && active.preview !== status && <div>{active.preview}</div>}
         {!timeline.length && run?.plan?.map((q, i) => <div key={i}>{i + 1}. {q}</div>)}
         {!timeline.length && run?.steps?.map((step, i) => <div key={i}>{step}</div>)}
         {(!run || block.isError) && block.content?.map((b, i) => b.type === 'text' && <div key={i}>{b.text}</div>)}
