@@ -620,6 +620,25 @@ describe('directory import resume', () => {
     expect(recovered.getStagedDocumentGeneration(id)).toBeUndefined()
   }, 30_000)
 
+  it.skipIf(process.platform === 'win32')('keeps literal POSIX backslashes distinct from path separators on rescan', async () => {
+    const { service } = await mountService()
+    const base = await service.createBase({ name: 'two files' })
+    const path = join(home, 'literal')
+    const nested = await writeSourceFile(join(path, 'sub'), 'name.txt', 'nested contents')
+    const scan = async () => {
+      const { jobId } = await service.importDirectory({ baseId: base.id, path })
+      await waitFor(() => !!service.importJobs().find(job => job.jobId === jobId)?.done)
+    }
+    await scan()
+    const original = service.listDocuments(base.id)[0]!.id
+    const literal = await writeSourceFile(path, 'sub\\name.txt', 'literal contents')
+    await scan()
+    expect(service.getDocument(original)).toMatchObject({ sourcePath: nested, rawText: 'nested contents' })
+    const docs = service.listDocuments(base.id).map(doc => service.getDocument(doc.id))
+    expect(docs).toHaveLength(2)
+    expect(docs).toContainEqual(expect.objectContaining({ sourcePath: literal, rawText: 'literal contents' }))
+  })
+
   it.each(['flat', 'single'])('reuses a changed %s source ID and refuses a zero-byte replacement', async kind => {
     const { service } = await mountService()
     const base = await service.createBase({ name: 'live files' })

@@ -4579,7 +4579,7 @@ export class KnowledgeService extends Service {
    * sources. `resolve` normalizes separators; Windows uses case-insensitive
    * identity even when the physical volume preserves the original case. */
   private sourcePathKey(path: string): string {
-    const normalized = resolve(path).replace(/\\/g, '/')
+    const normalized = resolve(path).split(sep).join('/')
     return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized
   }
 
@@ -4588,7 +4588,7 @@ export class KnowledgeService extends Service {
   }
 
   private relativeSourcePath(root: string, target: string): string {
-    const value = relative(root, target).replace(/\\/g, '/')
+    const value = relative(root, target).split(sep).join('/')
     return value === '' ? '.' : value
   }
 
