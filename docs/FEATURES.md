@@ -2578,9 +2578,10 @@ A cold OCR engine preempts GPU.1. The service counts concurrent OCR requests
 and reports `ocrActive`. Once the engine is resident, a single native CUDA
 worker may share the card after a fresh memory check. Batches are limited to
 eight during sharing. Other discrete worker configurations remain parked.
-A search also parks the CPU lanes for the duration of the request so the
-cross-encoder rerank gets the reserved cores; `searchActive` reports it and
-the iGPU, NPU, and discrete-GPU lanes keep working. The manual
+The local reranker temporarily reserves the CPU lanes while it runs.
+`searchActive` reports that reservation. A query without local reranking
+leaves CPU lanes available. The iGPU, NPU and discrete GPU can continue
+embedding during local reranking. The manual
 `POST /knowledge/embeddings/main-gpu` pause still works independently.
 
 The model directory must be an OpenVINO IR export (`openvino_model.xml` plus
