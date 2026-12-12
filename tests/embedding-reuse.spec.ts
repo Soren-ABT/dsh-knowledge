@@ -142,6 +142,11 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const both = await service.search({ query: 'both encoders', baseIds: [first.id, second.id], mode: 'vector' })
     expect(new Set(both.hits.map(hit => hit.docId))).toEqual(new Set([a.id, b.id]))
     expect(embedTextsMock.mock.calls.map(call => call[1]).sort()).toEqual(['https://first.invalid/v1', 'https://second.invalid/v1'])
+    expect(both.hits.map(hit => hit.score)).toEqual([1, 1])
+    const variants = await service.search({
+      query: 'both encoders', queries: ['another phrasing'], baseIds: [first.id, second.id], mode: 'vector',
+    })
+    expect(variants.hits.map(hit => hit.score)).toEqual([1, 1])
   })
 
   it.each([false, true])('rebuilds markup-only documents without embedding discarded text (semantic=%s)', async semanticChunk => {

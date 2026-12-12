@@ -107,7 +107,7 @@ export class KnowledgeSearch {
       results.push(...await Promise.all(tasks.slice(i, i + 4).map(run => run())))
       throwIfAborted(execution.signal)
     }
-    const merged = await this.finishMultiQuerySearch(config, query, executionMode, results, topK, request.threshold,
+    const merged = await this.finishMultiQuerySearch(config, query, executionMode, results, variants.length, topK, request.threshold,
       startedAt, allowRerank, execution.signal, execution.accepts, observed, execution.omitted)
     let total = 0
     for (let i = 0; i < results.length; i += variants.length) {
@@ -329,6 +329,7 @@ export class KnowledgeSearch {
     query: string,
     requestedMode: SearchMode,
     results: readonly SearchResult[],
+    variantCount: number,
     topK: number,
     requestedThreshold: number | undefined,
     startedAt: number,
@@ -342,7 +343,9 @@ export class KnowledgeSearch {
     throwIfAborted(signal)
     const orders = results.map(result => result.hits.map(hit => hit.chunkId))
     const fused = reciprocalRankFusion(orders)
-    const maxFused = results.length / (RRF_K + 1)
+    // Each chunk belongs to exactly one encoder group. Only that group's
+    // query variants can contribute to the chunk's maximum possible score.
+    const maxFused = variantCount / (RRF_K + 1)
     const byId = new Map<string, SearchHit>()
     for (const result of results) {
       for (const hit of result.hits) if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
