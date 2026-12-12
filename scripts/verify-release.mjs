@@ -29,7 +29,7 @@ export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes
   }
   if (pkg.packageManager !== 'pnpm@11.7.0') errors.push('packageManager must be pnpm@11.7.0')
 
-  if (version.includes('-beta.') && pkg.publishConfig?.tag !== 'beta') errors.push('beta releases must use the npm beta tag')
+  if (/^\d+\.\d+\.\d+-beta(?:\.|$)/.test(version) && pkg.publishConfig?.tag !== 'beta') errors.push('beta releases must use the npm beta tag')
   if (!version.includes('-') && pkg.publishConfig?.tag === 'beta') errors.push('stable releases must clear the npm beta tag')
 
   const changelogRelease = changelog.match(new RegExp(`^##[ \\t]+v?(${VERSION})(?=[ \\t—:]|$)`, 'm'))?.[1]
@@ -148,6 +148,11 @@ function selfTest() {
     readme: betaReadme, readmeEn: betaReadme, issueTemplate: `placeholder: ${version}`, tag: `v${version}`,
   }
   assert.deepEqual(validateReleaseMetadata(beta), [])
+  const bare = JSON.parse(JSON.stringify(beta).replaceAll(version, '1.2.3-beta'))
+  assert.deepEqual(validateReleaseMetadata(bare), [])
+  for (const publishConfig of [undefined, { tag: 'latest' }]) {
+    assert.match(validateReleaseMetadata({ ...bare, pkg: { ...bare.pkg, publishConfig } }).join('\n'), /npm beta tag/)
+  }
   assert.match(validateReleaseMetadata({ ...beta, readmeEn: betaReadme.replace('-beta.1.tgz', '-beta.2.tgz') }).join('\n'), /README\.en\.md install example/)
   assert.match(validateReleaseMetadata({ ...beta, readme: betaReadme.replace('@1.2.3-beta.1', '@1.2.3') }).join('\n'), /README\.md npm install example/)
   assert.match(validateReleaseMetadata({ ...beta, issueTemplate: 'placeholder: 1.2.3' }).join('\n'), /bug report template placeholder/)
