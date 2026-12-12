@@ -124,7 +124,16 @@ cancel a known server job. It does not guarantee an inference already executing
 on that server has stopped. Before uploading, the plugin records that submission may have begun. If it stops
 before saving a job ID or a completed cloud result, recovery reports
 `submission_unknown`. Check the provider for an existing job before selecting
-Reparse. Retrying manually can create a second paid job.
+**Reparse**. Retrying manually can create a second paid job.
+
+For a file path or a drive item, the plugin also records a receipt under
+`knowledge-artifacts/<baseId>/.submissions`. Its name is a hash of the
+source identity and content digest. It contains no text or filename.
+Automatic scans cannot repeat an uncertain submission of those bytes,
+even if a later import creates a new document ID. Keep these receipts with
+the rest of the artifacts during backup and restore. A failed path upload
+remains visible with its original bytes and storage charge. Check the
+provider, then explicitly reparse that file if a retry is appropriate.
 MinerU may lose job IDs on restart; explicitly reparse after a `job_lost` error.
 
 Artifacts live beside the chunk database in `knowledge-artifacts`. Live, staged,

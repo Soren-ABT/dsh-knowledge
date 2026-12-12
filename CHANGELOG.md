@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Share a fixed worker limit across nested reindex files. Stop duplicate repairs at quota and credit a deleted placeholder only once.
+- Preserve uncertain MinerU submissions across automatic scans and new path document IDs. Only explicit reparse can retry an uncertain submission of the same source.
+
 - Preserve stored-text rechunk and backfill intent across crashes, including uploads after a processor change.
 
 - Keep streamed citation links and table text intact. Stop watching a directory scan after permanent request errors.

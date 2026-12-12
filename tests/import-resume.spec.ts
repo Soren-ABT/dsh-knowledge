@@ -1184,6 +1184,52 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).not.toContain(jobId + '.json')
   })
 
+  it('holds an ambiguous MinerU receipt across a flat restart and recreated path until explicit reparse', async () => {
+    const source = join(home, 'lost-reply')
+    await writeSourceFile(source, 'scan.pdf', '%PDF-1.7')
+    const config = { documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' } as const
+    const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockRejectedValueOnce(Object.assign(new Error('lost reply'), { code: 'submission_unknown' }))
+      .mockResolvedValue('verified response')
+    try {
+      const first = await mountService(config)
+      await waitForBootResumePass()
+      const { id: baseId } = await first.service.createBase({ name: 'lost reply' })
+      const jobId = randomUUID()
+      await records().remember({ jobId, kind: 'flat', baseId, path: await realpath(source) })
+      await (first.service as unknown as { queueResumePass(): Promise<void> }).queueResumePass()
+      expect(remote).toHaveBeenCalledTimes(1)
+      const row = first.service.listDocuments(baseId)[0]!
+      expect((first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store.getDocument(row.id)).toMatchObject({ errorCode: 'parse_failed', incomplete: false })
+      await first.service.deleteDocument(row.id)
+      await first.fiber.dispose()
+      const { service } = await mountService(config)
+      await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+      const next = service.listDocuments(baseId)[0]!
+      expect(next.id).not.toBe(row.id)
+      await expect(service.reindexDocument(next.id)).rejects.toMatchObject({ code: 'submission_unknown' })
+      expect(remote).toHaveBeenCalledTimes(1)
+      await expect(service.reindexDocument(next.id, { mode: 'reparse', retrySubmission: true })).resolves.toMatchObject({ rawText: 'verified response' })
+      expect(remote).toHaveBeenCalledTimes(2)
+    } finally { remote.mockRestore() }
+  })
+
+  it('blocks a second automatic rescan of a changed PDF after a lost reply', async () => {
+    const source = join(home, 'scan-retry')
+    const path = await writeSourceFile(source, 'manual.pdf', '%PDF-1.7')
+    const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockResolvedValueOnce('first publication')
+      .mockRejectedValue(Object.assign(new Error('lost reply'), { code: 'submission_unknown' }))
+    try {
+      const { service } = await mountService({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
+      const { id: baseId } = await service.createBase({ name: 'scan retry' })
+      const tree = await service.importDirectoryTree(baseId, source)
+      await writeFile(path, '%PDF-1.7 changed')
+      for (let i = 0; i < 2; i++) expect((await service.reindexDocument(tree.sourceId)).sync?.failed).toBe(1)
+      expect(remote).toHaveBeenCalledTimes(2)
+    } finally { remote.mockRestore() }
+  })
+
   it('stops a resumed flat job on quota failure repairing an untracked duplicate', async () => {
     const source = join(home, 'same-content')
     await writeSourceFile(source, 'a.md', 'duplicate content')

@@ -40,6 +40,7 @@ export interface ProcessingJobRecord {
  * filesystem names: asset ids select bounded blobs through a manifest. */
 export class ArtifactRepository {
   private readonly memory = new Map<string, { manifest: Manifest; output: ProcessingOutput }>()
+  private readonly pendingSubmissions = new Set<string>()
   private readonly memoryJobs = new Map<string, ProcessingJobRecord>()
   private readonly jobWrites = new Map<string, Promise<void>>()
   private readonly deleting = new Map<string, number>()
@@ -209,6 +210,28 @@ export class ArtifactRepository {
     return { bytes, mimeType: asset.mimeType }
   }
 
+  /** A regenerated path placeholder may have a different document ID. Keep
+   * the submission receipt outside document GC, with no path or source text. */
+  async reserveSubmission(baseId: string, identity: string, sourceHash: string, explicit: boolean): Promise<() => Promise<void>> {
+    const dir = `${component(baseId)}/.submissions`
+    const key = `${dir}/${digest(JSON.stringify([identity, sourceHash]))}`
+    if (this.unavailable(baseId, key)) throw new Error('artifact target deleted')
+    if (this.root === undefined) {
+      if (!explicit && this.pendingSubmissions.has(key)) throw new Error('pending submission')
+      this.pendingSubmissions.add(key)
+      return async () => { this.pendingSubmissions.delete(key) }
+    }
+    // Exclusive creation is also the admission check across restarts.
+    await mkdir(this.path(dir), { recursive: true, mode: 0o700 })
+    if (this.unavailable(baseId, key)) throw new Error('artifact target deleted')
+    const file = this.path(key)
+    try { await writeFile(file, '', { flag: 'wx', mode: 0o600 }) }
+    catch (error) {
+      if (!explicit || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    return async () => { await rm(file, { force: true }) }
+  }
+
   async getJob(baseId: string, documentId: string): Promise<ProcessingJobRecord | undefined> {
     const key = this.key(baseId, documentId)
     await this.jobWrites.get(key)
@@ -308,6 +331,7 @@ export class ArtifactRepository {
     await this.removing(baseId, async () => {
       await Promise.allSettled([...this.saves].filter(([key]) => key.startsWith(prefix)).flatMap(([, pending]) => [...pending]))
       for (const [key, pending] of this.jobWrites) if (key.startsWith(prefix)) await pending.catch(() => {})
+      for (const key of this.pendingSubmissions) if (key.startsWith(prefix)) this.pendingSubmissions.delete(key)
       for (const key of this.memory.keys()) if (key.startsWith(prefix)) this.memory.delete(key)
       for (const key of this.memoryJobs.keys()) if (key.startsWith(prefix)) this.memoryJobs.delete(key)
       if (this.root !== undefined) await rm(this.path(component(baseId)), { recursive: true, force: true })

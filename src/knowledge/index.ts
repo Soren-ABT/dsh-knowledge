@@ -5499,7 +5499,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const saved = store.getDocument(id)
@@ -5614,7 +5614,7 @@ export class KnowledgeService extends Service {
       } else {
         const path = options.replacementPath
         const target = path === undefined ? document : { ...document, sourcePath: path, fileName: basename(path), mimeType: undefined }
-        rebuilt = await this.sourceTextOf(target, signal, path !== undefined || options.strictSource, options.snapshot)
+        rebuilt = await this.sourceTextOf(target, signal, path !== undefined || options.strictSource, options.snapshot, options.retrySubmission)
         if (path !== undefined) rebuilt.replacementPath = path
       }
       return await this.commitRebuiltDocument(document, rebuilt, signal, options.quota, options.mode === 'rechunk')
@@ -5829,6 +5829,8 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal
     grant?: SourceGrant
     resume?: boolean
+    sourcePath?: string
+    retrySubmission?: boolean
   }): Promise<ProcessedFile> {
     const controller = new AbortController()
     this.processingControllers.set(input.documentId, controller)
@@ -5837,11 +5839,15 @@ export class KnowledgeService extends Service {
     const budget = processingBudget(config.documentProcessingTimeoutMs ?? 1_800_000, signal, this.processingGate)
     this.processingProgress.set(input.documentId, { stage: 'queued' })
     try {
-      const { grant, ...file } = input
+      const { grant, sourcePath, ...file } = input
+      const header = extensionOf(file.fileName) === 'pdf' ? documentHeaderById(this.requireStore(), file.documentId) : undefined
+      const path = sourcePath ?? header?.sourcePath
+      const sourceIdentity = path ? 'path:' + this.sourcePathKey(path) : header?.sharePointItemId
+        ? JSON.stringify(['drive', header.sharePointDriveId, header.sharePointItemId]) : undefined
       const resume = input.resume || this.recovery.getStore()
       const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(attempt => this.beforeProviderSend(input.baseId, attempt ?? budget.signal, grant?.authorize), async () => {
         await grant?.authorize(budget.signal)
-        return processDocumentFile({ ...file, config, resume, shutdown: this.shutdown.signal, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
+        return processDocumentFile({ ...file, sourceIdentity, config, resume, shutdown: this.shutdown.signal, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
           retryFallback: parse => this.withProcessorRetry(parse, budget.signal, input.documentId),
           onProgress: progress => { this.processingProgress.set(input.documentId, progress) } })
       }), budget.signal)
@@ -5894,7 +5900,7 @@ export class KnowledgeService extends Service {
    *  (parsed through the base's configured processor: MinerU first when set),
    *  then persisted text, then reconstructed chunks are used. Returns the rebuilt
    *  text and, when the raw copy was refreshed, its new base-relative path. */
-  private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, snapshot?: PathSnapshot): Promise<RebuiltSource> {
+  private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, snapshot?: PathSnapshot, retrySubmission = false): Promise<RebuiltSource> {
     const store = this.requireStore()
     if (this.sourceActor.getStore() && (!document.sourcePath || document.sourceType !== 'file')) {
       throw new AuthError(403, 'forbidden', 'A named file is required to reprocess this source')
@@ -5932,7 +5938,7 @@ export class KnowledgeService extends Service {
               documentId: document.id,
               fileName,
               bytes: buffer,
-              signal, grant,
+              signal, grant, retrySubmission, sourcePath: document.sourcePath,
             })
             processed = extracted
             text = extracted.text
@@ -5958,7 +5964,7 @@ export class KnowledgeService extends Service {
         }
       } catch (error) {
         signal?.throwIfAborted()
-        if (strictSource || this.sourceActor.getStore()) throw error
+        if (strictSource || this.sourceActor.getStore() || processorErrorCode(error) === 'submission_unknown') throw error
         const reason = error instanceof Error ? error.message : String(error)
         sourceFailures.push(`source path: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
@@ -5977,7 +5983,7 @@ export class KnowledgeService extends Service {
           if (expectedHash && expectedHash !== hash) throw new Error('stored raw source does not match its recorded digest')
           const processed = await this.extractDocumentText({
             baseId: document.baseId, documentId: document.id, fileName: document.fileName ?? document.title,
-            ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}), bytes: raw, signal,
+            ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}), bytes: raw, signal, retrySubmission,
           })
           if (!processed.text.trim()) throw new Error('parsed document is empty')
           return { text: processed.text, processed }
@@ -5986,6 +5992,7 @@ export class KnowledgeService extends Service {
       } catch (error) {
         signal?.throwIfAborted()
         const reason = error instanceof Error ? error.message : String(error)
+        if (processorErrorCode(error) === 'submission_unknown') throw error
         sourceFailures.push(`stored raw source: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
       }
@@ -6685,7 +6692,13 @@ export class KnowledgeService extends Service {
         // The delete which interrupted this parser may already own the
         // placeholder's quota credit. Read its marker under the same lock.
         await this.withBaseWriteLock(baseId, async () => {
-          if (store.getDocument(documentId) !== undefined) await this.deleteDocumentRecursive(documentId)
+          const current = store.getDocument(documentId)
+          if (current && processorErrorCode(error) === 'submission_unknown') {
+            // Keep a visible, explicitly retryable target and its original
+            // charge. The saved receipt also protects a recreated path.
+            await store.putDocument({ ...current, incomplete: false, errorCode: 'parse_failed',
+              embeddingError: processorErrorMessage(error), updatedAt: Date.now() })
+          } else if (current) await this.deleteDocumentRecursive(documentId)
           else if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath)
         })
       }

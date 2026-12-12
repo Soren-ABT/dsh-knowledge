@@ -1434,7 +1434,7 @@ async function route(
       }
       if (segments[2] === 'reindex' && method === 'POST') {
         if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') throw new InvalidRequestError('mode must be reparse or rechunk')
-        return service.withSourceAccess(user, () => service.reindexDocument(documentId, { mode: body.mode as 'reparse' | 'rechunk' | undefined }))
+        return service.withSourceAccess(user, () => service.reindexDocument(documentId, { retrySubmission: body.mode === 'reparse', mode: body.mode as 'reparse' | 'rechunk' | undefined }))
       }
       if (segments[2] === 'sync-settings' && method === 'PUT') {
         if (typeof body.intervalMinutes !== 'number' || ![0, 5, 15, 60].includes(body.intervalMinutes)) {

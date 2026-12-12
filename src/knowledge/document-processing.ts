@@ -64,6 +64,9 @@ export interface ProcessFileInput {
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
+  readonly sourceIdentity?: string
+  /** Only the operator's explicit Reparse action may replace a lost receipt. */
+  readonly retrySubmission?: boolean
 }
 
 /** All file entry points use this function. Cloud is only contacted when the
@@ -78,7 +81,10 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const { config, bytes, artifacts, baseId, documentId } = input
   const sourceHash = hash(bytes)
   const fingerprint = processorFingerprint(config)
-  const previous = input.resume ? await artifacts.getJob(baseId, documentId) : undefined
+  const pdf = extensionOf(input.fileName) === 'pdf'
+  const remote = pdf && ['mineru', 'mineru-local'].includes(config.documentProcessorProvider ?? '')
+  const saved = input.resume || remote ? await artifacts.getJob(baseId, documentId) : undefined
+  const previous = input.resume || (!input.retrySubmission && saved?.state === 'running' && saved.progress.jobId) ? saved : undefined
   const matching = previous?.sourceHash === sourceHash && previous.fingerprint === fingerprint ? previous : undefined
   if (matching?.state === 'completed' && matching.artifact !== undefined) {
     const parsed = await artifacts.load(baseId, documentId, matching.artifact).catch(() => undefined)
@@ -87,7 +93,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       return { text: parsed.text, parsed, processing: { ...matching.artifact, reused: true } }
     }
   }
-  if (previous?.sourceHash === sourceHash && previous.errorCode === 'submission_unknown') throw Object.assign(new Error('previous submission outcome is unknown; explicitly reparse to retry'), { code: 'submission_unknown' })
+  if (!input.retrySubmission && saved?.sourceHash === sourceHash && saved.errorCode === 'submission_unknown') throw Object.assign(new Error('previous submission outcome is unknown; explicitly reparse to retry'), { code: 'submission_unknown' })
   if (matching !== undefined && (matching.startupAttempts ?? 0) >= 3) {
     await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
@@ -99,13 +105,22 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     startupAttempts: input.resume ? (matching?.startupAttempts ?? 0) + 1 : 0,
   }
   await artifacts.saveJob(job)
+  let receipt: (() => Promise<void>) | undefined
+  const settleSubmission = async (): Promise<void> => {
+    if (!receipt) return
+    await receipt()
+    receipt = undefined
+  }
   let progressWrite: Promise<void> = Promise.resolve()
   const progress = (value: ProcessingProgress): void => {
     const retainedId = value.jobId ?? job.progress.jobId
     job = { ...job, ...(retainedId ? { errorCode: undefined } : {}), progress: { ...value, ...(retainedId !== undefined ? { jobId: retainedId } : {}) }, updatedAt: Date.now() }
     // Keep the external id even after download/normalization stage events.
     const snapshot = job
-    progressWrite = progressWrite.then(() => artifacts.saveJob(snapshot))
+    progressWrite = progressWrite.then(async () => {
+      await artifacts.saveJob(snapshot)
+      if (snapshot.progress.jobId) await settleSubmission()
+    })
     void progressWrite.catch(() => {})
     input.onProgress?.(value)
   }
@@ -114,8 +129,12 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const beforeSubmit = async (): Promise<void> => {
     await progressWrite
     job = { ...job, errorCode: 'submission_unknown', updatedAt: Date.now() }
-    try { await artifacts.saveJob(job) }
-    catch { throw Object.assign(new Error('Cannot checkpoint MinerU submission'), { code: 'submission_unknown' }) }
+    try {
+      if (input.sourceIdentity) receipt = await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, input.retrySubmission === true)
+      await artifacts.saveJob(job)
+    } catch {
+      throw Object.assign(new Error('Could not confirm a unique MinerU submission. Check the processor before explicit reparse.'), { code: 'submission_unknown' })
+    }
     await input.gate?.wait(baseId, input.signal)
     input.signal?.throwIfAborted()
   }
@@ -123,7 +142,6 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   try {
     let output: ProcessingOutput | undefined
     let remoteFailure: unknown
-    const pdf = extensionOf(input.fileName) === 'pdf'
     await input.gate?.wait(baseId, input.signal)
     if (pdf && config.documentProcessorProvider === 'mineru-local') {
       try {
@@ -158,6 +176,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       }
     }
     if (output === undefined) {
+      if (remoteFailure !== undefined) await settleSubmission()
       if (remoteFailure !== undefined) warnings.push({ code: 'processor_fallback', message: `${processorErrorMessage(remoteFailure)}; used built-in local parsing` })
       progress({ stage: 'parsing' })
       try {
@@ -206,6 +225,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     const processing = await artifacts.save(baseId, documentId, output)
     input.signal?.throwIfAborted()
     await artifacts.saveJob({ ...job, state: 'completed', errorCode: undefined, artifact: processing, progress: { stage: 'completed' }, updatedAt: Date.now() })
+    await settleSubmission()
     return { text: output.document.text, parsed: output.document, processing }
   } catch (error) {
     await progressWrite.catch(() => {})
