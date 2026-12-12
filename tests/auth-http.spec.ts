@@ -1257,6 +1257,43 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
+  it('keeps new intent out of the boot inventory across an early AD sign-in', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-live-ad-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    vi.stubEnv('DSH_HOME', dir)
+    try {
+      const { root, service, engineeringBaseId: baseId } = await adFixture(dir)
+      const internal = service as unknown as {
+        newJobsDuringRecovery?: Set<string>
+        resumeStore: import('../src/knowledge/import-resume.js').DirectoryImportResumeStore
+        rememberResumeJob(input: import('../src/knowledge/import-resume.js').ResumeRecordInput): Promise<void>
+        rememberSignInWait(jobId: string, account: string, baseId: string): void
+        queueResumePass(account?: string): Promise<void>; resumeDirectoryImport(): Promise<void>
+      }
+      await service.waitForIdle()
+      await login(root, 'bob', 'bob-pw')
+      // Reproduce the interval after a deferred document is resumed by
+      // sign-in but before boot has inventoried the directory plans.
+      internal.newJobsDuringRecovery = new Set()
+      const resume = vi.spyOn(internal, 'resumeDirectoryImport').mockResolvedValue(undefined)
+      await internal.queueResumePass('bob')
+      const jobId = 'live-tree'
+      const intent = { jobId, kind: 'tree' as const, sourceId: 'tree-root', path: dir,
+        baseId, importedBy: 'bob', processingAsAdmin: true }
+      await internal.rememberResumeJob(intent)
+      vi.spyOn(internal.resumeStore, 'remember').mockRejectedValueOnce(new Error('checkpoint failed'))
+      await expect(internal.rememberResumeJob(intent)).rejects.toThrow('Could not save')
+      await internal.queueResumePass()
+      expect(resume).not.toHaveBeenCalled()
+      expect(await internal.resumeStore.owned(jobId)).toMatchObject({ attempts: 0 })
+      // Explicit account recovery is allowed for the same live job once
+      // the original workers have suspended and requested a new sign-in.
+      internal.rememberSignInWait(jobId, 'bob', baseId)
+      await internal.queueResumePass('bob')
+      expect(resume).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it.each([true, false])('counts a recovered AD revision once with sign-in before the startup scan (%s)', async early => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-reindex-ad-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

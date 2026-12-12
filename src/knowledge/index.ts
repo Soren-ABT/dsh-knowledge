@@ -1546,7 +1546,8 @@ export class KnowledgeService extends Service {
     try {
       await this.updateResume(input.jobId, () => this.resumeStore.remember(input))
     } catch (error) {
-      this.newJobsDuringRecovery?.delete(input.jobId)
+      // A failed checkpoint can leave an older record on disk. The job
+      // still belongs to this boot until the initial inventory settles.
       this.ctx.logger.warn(`knowledge: could not persist job ${input.jobId}: ${error instanceof Error ? error.message : String(error)}`)
       throw new Error('Could not save the processing job. Check free space and permissions in the profile storage.', { cause: error })
     }
@@ -1646,14 +1647,16 @@ export class KnowledgeService extends Service {
       return
     }
     try {
-      const records = (await this.resumeStore.list()).filter(record => !this.newJobsDuringRecovery?.has(record.jobId))
-      this.newJobsDuringRecovery = undefined
+      // An early sign-in can run before boot lists the journal. Keep tracking
+      // new intent until startup finishes. Only a matching, explicit sign-in
+      // wait (checked below) can readmit a job created by this process.
+      const records = (await this.resumeStore.list()).filter(record =>
+        account ? record.importedBy === account : !this.newJobsDuringRecovery?.has(record.jobId))
       if (records.length === 0) return
       this.ctx.logger.info(`knowledge: found ${records.length} interrupted directory import record(s)`)
       for (const record of records) {
         if (this.shutdown.signal.aborted) return
-        if (account && (record.importedBy !== account
-          || this.waitingForSignIn.get(record.jobId)?.account !== account)) continue
+        if (account && this.waitingForSignIn.get(record.jobId)?.account !== account) continue
         try {
           this.recoveringJobs.add(record.jobId)
           if (!await this.eligibleResume(record)) {
