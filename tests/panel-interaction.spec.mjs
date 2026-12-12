@@ -1137,8 +1137,12 @@ describe('desktop knowledge panel (#83)', () => {
     page.window.panelApi.setKnowledgeToggle = save
     const power = key => [...doc.querySelectorAll('button')].find(button => button.textContent.includes('kbInvocation ' + key))
     await vi.waitFor(() => expect(power('kbOn')).toBeTruthy())
+    const scope = [...doc.querySelectorAll('button')].find(button => button.textContent.includes('kbAll'))
+    scope.click()
+    await vi.waitFor(() => expect(doc.querySelector('[data-kb-popup] input')).toBeTruthy())
     power('kbOn').click()
     await vi.waitFor(() => expect(power('kbOff')).toBeTruthy())
+    expect(doc.querySelector('[data-kb-popup] input')).toBeNull()
     power('kbOff').click()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('kbNoVisibleSelection'))
     expect(save.mock.calls).toEqual([[{ enabled: false }], [{ enabled: true }]])

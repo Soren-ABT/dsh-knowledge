@@ -269,6 +269,20 @@ describe('issue #59 config scope UI', () => {
     expect(text(ui.render())).not.toContain('processorCheckSuccess')
   })
 
+  it.each(['mineru', 'mineru-local'])('clears masked overrides only after deliberate edits for %s', async provider => {
+    const api = makeApi()
+    const ui = renderer('RagConfigPanel', baseProps({ documentProcessorProvider: provider, imageCaptionProvider: 'openai',
+      embeddingProvider: 'openai', embeddingModel: 'configured', embeddingBaseUrl: 'https://models.invalid' }, api))
+    const reset = elements(ui.render()).filter(el => el.type === 'button' && text(el) === 'inheritApiKey')
+    expect(reset).toHaveLength(4)
+    for (const button of reset) (button.props.onClick as Function)()
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    expect(api.updateBase).toHaveBeenCalledWith('wiki', { config: {
+      embeddingApiKey: '', imageCaptionApiKey: '', rerankApiKey: '', [provider === 'mineru' ? 'mineruApiKey' : 'mineruLocalApiKey']: '',
+    } })
+  })
+
   it('probes an updated base model without resending a redacted connection', async () => {
     const api = makeApi()
     const props = baseProps({ embeddingProvider: 'openai', embeddingModel: 'first-model',

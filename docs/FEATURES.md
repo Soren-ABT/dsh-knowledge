@@ -2809,7 +2809,9 @@ parentheses when different. "Base" means the field exists in
   differ, so unrelated overrides survive.
 - Base settings send fields that differ from global config. A string field set
   back to its global value becomes `''` and is deleted from the base config.
-- The panel shows the effective values, not just the overrides.
+- The panel shows effective values and masks API keys. To remove a key
+  override, click **Use global API key** beside its field and save the base.
+  Leaving a masked field untouched preserves the current setting.
 - `rerankCandidates`, `chunkStorePath`, `hfEndpoint`, the AD keys, and the
   `authMode` and `ad*` keys are not present in the panel. Of those,
   `rerankCandidates` and `hfEndpoint` are runtime-settable through the API.

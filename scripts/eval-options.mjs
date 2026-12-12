@@ -43,6 +43,7 @@ export function readEvaluationSet(path, args) {
   for (const [index, row] of set.questions.entries()) {
     const label = `Question ${index + 1}`
     if (!nonblank(row?.query)) throw new Error(`${label} needs a nonblank query`)
+    if (row.query.length > 2000) throw new Error(`${label} query must not exceed 2000 characters`)
     if (!Array.isArray(row.expect) || !row.expect.length || !row.expect.every(nonblank)) {
       throw new Error(`${label} needs an expect array of nonblank title strings`)
     }

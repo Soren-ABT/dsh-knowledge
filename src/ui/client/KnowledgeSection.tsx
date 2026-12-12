@@ -2918,6 +2918,7 @@ function KnowledgeToggle(props: {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const scopeRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (!props.enabled) setOpen(false) }, [props.enabled])
   useEffect(() => listenForEscape(scopeRef.current, () => setOpen(false)), [open])
   useEffect(() => {
     if (!open) return
@@ -2951,7 +2952,7 @@ function KnowledgeToggle(props: {
       <button
         className="kb-row"
         disabled={props.saving}
-        onClick={() => props.onChange({ enabled: !props.enabled })}
+        onClick={() => { setOpen(false); props.onChange({ enabled: !props.enabled }) }}
         title={props.enabled ? props.t('kbOff') : props.t('kbOn')}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 600,
@@ -2976,7 +2977,7 @@ function KnowledgeToggle(props: {
           {allChecked ? props.t('kbAll') : !props.enabledBaseIds.length ? props.t('kbNoVisibleSelection') : `${props.enabledBaseIds.length} ${props.t('kbInvocation')}`} ▾
         </button>
       )}
-      {open && (
+      {props.enabled && open && (
         <div ref={scopeRef} data-kb-popup="" style={{
           position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 300, minWidth: 220, maxHeight: 280,
           overflowY: 'auto', background: C.overlay, border: `1px solid ${C.border}`, borderRadius: 10,

@@ -69,8 +69,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // redacted values and partial nested objects that cannot be written back.
   const [edits, setEdits] = useState<Partial<KnowledgeConfig>>({})
   const values = { ...initial, ...edits }
+  const maskedKeys = ['embeddingApiKey', 'rerankApiKey', 'mineruApiKey', 'mineruLocalApiKey', 'imageCaptionApiKey'] as const
+  type MaskedKey = typeof maskedKeys[number]
   const changedKeys = (Object.keys(edits) as Array<keyof KnowledgeConfig>)
-    .filter(key => values[key] !== initial[key] || (scope === 'base' && key === 'embeddingApiKey'))
+    .filter(key => values[key] !== initial[key] || (scope === 'base' && maskedKeys.some(field => key === field)))
   // `shared` is not a retrieval setting, so it lives outside the
   // KnowledgeConfig form values and is saved as a per-base flag.
   const [shared, setShared] = useState(base.config?.shared === true)
@@ -143,7 +145,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
   // Installed Ollama models, per relevant base URL: the embedding picker
   // uses the embedding base URL, the captioning picker its own.
-  const ollamaBaseFor = (base: string): string => (base.trim() === '' ? 'http://127.0.0.1:11434' : base.trim())
+  const ollamaBaseFor = (field: 'embeddingBaseUrl' | 'imageCaptionBaseUrl'): string =>
+    values[field].trim() || (scope === 'base' && globalConfig[field].trim()) || 'http://127.0.0.1:11434'
 
   // Auto-fix a stale tag-less Ollama name: `qwen2.5vl` in the config while
   // only `qwen2.5vl:7b` is installed used to stay unmatched (404 at
@@ -165,7 +168,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     setOllamaEmbeddingModels([])
     if (!canModels || values.embeddingProvider !== 'ollama') return
     let cancelled = false
-    const base = ollamaBaseFor(values.embeddingBaseUrl)
+    const base = ollamaBaseFor('embeddingBaseUrl')
     void api.listOllamaModels(base).then(({ models }) => {
       if (cancelled) return
       const names = models.map(m => m.name)
@@ -178,12 +181,12 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaEmbeddingUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, canModels, scope, base.id, values.embeddingProvider, values.embeddingModel, values.embeddingBaseUrl])
+  }, [api, canModels, scope, base.id, values.embeddingProvider, values.embeddingModel, values.embeddingBaseUrl, globalConfig.embeddingBaseUrl])
   useEffect(() => {
     setOllamaCaptionModels([])
     if (!canModels || values.imageCaptionProvider !== 'ollama') return
     let cancelled = false
-    const base = ollamaBaseFor(values.imageCaptionBaseUrl)
+    const base = ollamaBaseFor('imageCaptionBaseUrl')
     void api.listOllamaModels(base).then(({ models }) => {
       if (cancelled) return
       const names = models.map(m => m.name)
@@ -196,7 +199,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaCaptionUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, canModels, scope, base.id, values.imageCaptionProvider, values.imageCaptionModel, values.imageCaptionBaseUrl])
+  }, [api, canModels, scope, base.id, values.imageCaptionProvider, values.imageCaptionModel, values.imageCaptionBaseUrl, globalConfig.imageCaptionBaseUrl])
 
   useEffect(() => {
     if (!canManageShared) return
@@ -295,6 +298,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (processorKeys.some(key => key in p)) setProcessorGeneration(n => n + 1)
     setEdits(prev => ({ ...prev, ...p }))
   }
+
+  const inheritKey = (field: MaskedKey) => scope === 'base' && (
+    <button type="button" style={style.button} disabled={busy || edits[field] === ''}
+      onClick={() => patch({ [field]: '' })}>
+      {t(edits[field] === '' ? 'inheritPending' : 'inheritApiKey')}
+    </button>
+  )
 
   const patchNumber = (key: NumericSetting, raw: string): void => {
     if (raw.trim() === '' || !Number.isFinite(Number(raw))) return
@@ -453,6 +463,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 value={values.mineruApiKey}
                 onChange={(e) => patch({ mineruApiKey: e.target.value })}
               />
+              {inheritKey('mineruApiKey')}
               <input
                 style={style.input}
                 placeholder={t('mineruHostPlaceholder')}
@@ -471,6 +482,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               </label>
               <label style={{ display: 'block', fontSize: 13, lineHeight: 1.5 }}>{t('mineruLocalKey')}
                 <input style={{ ...style.input, marginTop: 6 }} type="password" autoComplete="new-password" value={values.mineruLocalApiKey ?? ''} onChange={e => patch({ mineruLocalApiKey: e.target.value })} />
+                {inheritKey('mineruLocalApiKey')}
               </label>
               <label style={{ display: 'block', fontSize: 13, lineHeight: 1.5 }}>{t('mineruTier')}
                 <select style={{ ...style.input, marginTop: 6 }} value={values.mineruTier ?? 'basic'} onChange={e => patch({ mineruTier: e.target.value as KnowledgeConfig['mineruTier'] })}>
@@ -566,13 +578,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   onChange={(e) => patch({ imageCaptionBaseUrl: e.target.value })}
                 />
                 {values.imageCaptionProvider === 'openai' && (
-                  <input
-                    style={style.input}
-                    type="password"
-                    placeholder="API Key"
-                    value={values.imageCaptionApiKey}
-                    onChange={(e) => patch({ imageCaptionApiKey: e.target.value })}
-                  />
+                  <>
+                    <input
+                      style={style.input}
+                      type="password"
+                      placeholder="API Key"
+                      value={values.imageCaptionApiKey}
+                      onChange={(e) => patch({ imageCaptionApiKey: e.target.value })}
+                    />
+                    {inheritKey('imageCaptionApiKey')}
+                  </>
                 )}
               </div>
             )}
@@ -731,6 +746,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   value={values.embeddingApiKey ?? ''}
                   onChange={(e) => patch({ embeddingApiKey: e.target.value })}
                 />
+                {inheritKey('embeddingApiKey')}
               </div>
             </>
           )}
@@ -783,9 +799,11 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             <label style={style.label}>{t('rerankApiKey')}</label>
             <input
               style={style.input}
+              type="password" autoComplete="new-password"
               value={values.rerankApiKey ?? ''}
               onChange={(e) => patch({ rerankApiKey: e.target.value })}
             />
+            {inheritKey('rerankApiKey')}
           </div>
           {values.rerankModel.startsWith('local:') && (
             <div style={{ marginTop: 10 }}>

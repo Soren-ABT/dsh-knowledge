@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Remote rebuilds check vector width before reusing stored embeddings. Citation links retain their document when a passage contains its own source annotation. Quote checks include Chinese multipliers.
+- Base settings follow inherited model endpoints and support clearing masked key overrides. Turning off invocation closes its menu. Both evaluation commands validate all query lengths before searching.
+
 - Re-enabling accelerated embeddings checks the configured files even when the pool is stopped. CPU readiness requires current validation. Connection checks follow URL inheritance and processor edits invalidate previous results.
 - Recall history closes on submission and outside interaction. The usage panel shows small storage totals correctly. Source lists keep their cited page after prose, and quotation checks retain numeric scales.
 

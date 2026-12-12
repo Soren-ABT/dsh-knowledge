@@ -182,6 +182,8 @@ export type KnowledgeKey =
   | 'perBaseHint'
   | 'scopeBase'
   | 'scopeGlobal'
+  | 'inheritApiKey'
+  | 'inheritPending'
   | 'scopeBaseHint'
   | 'scopeGlobalHint'
   | 'effectiveConfig'
@@ -854,6 +856,8 @@ export const zh: Record<KnowledgeKey, string> = {
   perBaseHint: '留空则使用全局设置',
   scopeBase: '当前知识库',
   scopeGlobal: '全局默认',
+  inheritApiKey: '使用全局 API 密钥',
+  inheritPending: '保存后使用全局密钥',
   scopeBaseHint: '未修改的选项沿用原配置。文本设为全局值可取消覆盖。数字和开关修改后独立保存。召回测试使用当前知识库的配置。',
   scopeGlobalHint: '全局默认用于未覆盖的知识库设置，以及不传 baseId 的对话检索。单库覆盖项优先。已有嵌入模型的非空库须通过「重建知识库」切换模型；纯关键词库启用模型后会在后台回填向量。',
   effectiveConfig: '当前生效',
@@ -1521,6 +1525,8 @@ export const en: Record<KnowledgeKey, string> = {
   perBaseHint: 'Leave empty to use global settings',
   scopeBase: 'This base',
   scopeGlobal: 'Global defaults',
+  inheritApiKey: 'Use global API key',
+  inheritPending: 'Will use global key on save',
   scopeBaseHint: 'Untouched settings keep their current behavior. Matching a text field to the global default clears its override. Edited numbers and switches stay set for this base. Recall tests use this base.',
   scopeGlobalHint: 'Global defaults apply to settings a base has not overridden and searches without baseId. Per-base overrides take precedence. Populated bases with an embedding model must switch models through Rebuild Base; enabling embeddings on lexical-only bases backfills vectors in the background.',
   effectiveConfig: 'Effective now',

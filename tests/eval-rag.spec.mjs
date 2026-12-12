@@ -60,6 +60,8 @@ it('discovers the private question set under a checkout with spaces and Unicode'
       const file = join(root, 'questions.json')
       const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))
       const valid = { query: 'must not run', expect: ['title'] }
+      await writeFile(file, JSON.stringify({ questions: [valid, { ...valid, query: 'x'.repeat(2001) }] }))
+      expect(() => run(command, '--file', file)).toThrow('Question 2 query must not exceed 2000')
       for (const expectTitles of [undefined, [], [''], ['title', '  '], [42], 'title']) {
         await writeFile(file, JSON.stringify({ questions: [valid, { query: 'second', expect: expectTitles }] }))
         expect(() => run(command, '--file', file)).toThrow('Question 2 needs an expect array')
