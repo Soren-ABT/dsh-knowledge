@@ -582,6 +582,32 @@ describe('processing pause (service)', () => {
     if (change === 'same') expect(service.listChunks(id)[0]!.id).toBe(chunk)
   })
 
+  it.each([false, true])('settles an unrelated failed scan before a full rebuild (cancel=%s)', async cancel => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'independent rebuild' })
+    const { sourceId } = await service.importDirectoryTree(base.id, await makeFiles(1))
+    const leaf = service.listDocuments(base.id).find(doc => doc.sourceType === 'file')!.id
+    const internal = service as unknown as { syncDirectoryNode(input: unknown): Promise<void> }
+    let release!: () => void
+    const earlier = new Promise<void>(resolve => { release = resolve })
+    const scan = vi.spyOn(internal, 'syncDirectoryNode').mockImplementationOnce(async () => {
+      await earlier
+      throw new Error('previous operator signed out')
+    })
+    const rebuild = vi.spyOn(service, 'reindexDocument')
+    service.startDirectoryRescan(sourceId!)
+    let jobId: string
+    try {
+      await vi.waitFor(() => expect(scan).toHaveBeenCalledOnce())
+      jobId = (await service.startReindexBase(base.id)).jobId
+      await vi.waitFor(() => expect(rebuild).toHaveBeenCalledWith(sourceId, { rebuildTree: true }))
+      if (cancel) await service.cancelReindexJob(jobId)
+    } finally { release() }
+    expect(await waitForJob(service, jobId)).toMatchObject({ cancelled: cancel, errors: 0, imported: cancel ? 0 : 1 })
+    expect(scan).toHaveBeenCalledTimes(cancel ? 1 : 2)
+    expect(rebuild.mock.calls.some(([id]) => id === leaf)).toBe(!cancel)
+  })
+
   it('stops dispatching leaves inside a running tree immediately after reindex cancellation', async () => {
     const service = await mountService({ importConcurrency: 1 })
     const base = await service.createBase({ name: 'cancel tree' })

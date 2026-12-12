@@ -5949,6 +5949,19 @@ export class KnowledgeService extends Service {
   private async runDocumentReindex(id: string, options: DocumentReindexOptions): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
+    const admin = this.sourceAdmin.getStore()
+    // A full rebuild needs its own pass, independent of the earlier scan's
+    // result and caller. Recheck admission and read the live row after it.
+    while (options.rebuildTree) {
+      const pending = this.directoryScans.get(id)
+      if (!pending) break
+      await pending.result.catch(() => undefined)
+      const current = documentHeaderById(store, id)
+      if (!current) throw new NotFoundError('directory source no longer exists')
+      await this.processingGate.nextItem(current.baseId)
+      this.assertSourceSession()
+      if (admin && !this.authService.sessionActive(admin)) throw new AuthError(401, 'unauthorized', 'Sign in again to resume the rebuild.')
+    }
     const saved = store.getDocument(id)
     if (saved === undefined) throw new Error(`document not found: ${id}`)
     if (options.repairSourceHash !== undefined && (saved.sourceHash !== options.repairSourceHash
@@ -5958,7 +5971,6 @@ export class KnowledgeService extends Service {
     let document: KnowledgeDocument = saved
     const actor = this.sourceActor.getStore()
     const account = this.interruptedAccount(document)
-    const admin = this.sourceAdmin.getStore()
     const operator = document.processingAsAdmin ? admin : actor
     if (document.processingRechunk && options.mode === undefined) {
       options = { ...options, mode: 'rechunk' }
@@ -5990,11 +6002,6 @@ export class KnowledgeService extends Service {
       // everything else is re-chunked/re-embedded. Legacy containers without
       // a source path fall back to re-indexing the existing children only.
       if (document.sourcePath !== undefined && options.mode === undefined) {
-        if (options.rebuildTree) {
-          // An already-running differential scan cannot satisfy a full rebuild.
-          const pending = this.directoryScans.get(id)
-          if (pending) await pending.result
-        }
         return this.rescanDirectory(document, undefined, options.rebuildTree, options.scheduleCurrent).result
       }
       // One bad leaf must not abort the rest of the subtree (Cherry's
