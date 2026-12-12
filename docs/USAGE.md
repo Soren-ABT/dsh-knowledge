@@ -43,8 +43,8 @@ If a stored original differs from its recorded digest, the download is
 unavailable and a base restore stops before publishing a copy. Recover the
 original bytes from a verified backup. The indexed citation text remains
 available to authorized readers. The PDF viewer checks the original signature
-first. It reserves the file’s full size against the source buffer budget while
-reading and rendering. An oversized original remains available for download.
+first. A separate viewer budget uses the same byte limit as the import buffer.
+A new PDF read reserves the full file size while reading and rendering. An oversized original remains available for download.
 An upload, reparse or interrupted import
 shares the memory budget with other active source reads across all bases.
 

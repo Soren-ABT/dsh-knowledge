@@ -10,7 +10,7 @@ This is the engineering map for the [search guide](search-guide.md) and [IT runb
 | Chunk and embed | `src/knowledge/chunk.ts`, `src/knowledge/structured-chunk.ts`, `src/knowledge/embed.ts` | Divide text into passages, preserve source spans, and reuse compatible completed embeddings. Hardware scheduling changes where work runs. It cannot mix incompatible encoders or renumber source offsets. |
 | Publish | `src/knowledge/store.ts`, `src/knowledge/chunkdb.ts` | Stage recoverable work. Publish a document and its passages, including any completed vectors, in one SQLite transaction. Preserve the old generation when a replacement fails. |
 | Retrieve | `src/knowledge/search.ts`, `src/knowledge/search-rerank.ts` | Apply the caller’s scope and permissions, retrieve candidates and optionally rerank. A search that overlaps vector publication can redo its scoring against one SQLite snapshot. |
-| Show evidence | `src/knowledge/citation-text.ts`, `src/knowledge/index.ts`, `src/ui/client/KnowledgeSection.tsx` | Resolve the cited document, chunk and revision. A continuous scroll view loads nearby text or page images. Bounded worker threads open and render PDFs away from the HTTP event loop. Highlights use verified offsets or page-local geometry. |
+| Show evidence | `src/knowledge/citation-text.ts`, `src/knowledge/index.ts`, `src/ui/client/source-viewer.tsx` | Resolve the cited document, chunk and revision. A continuous scroll view loads nearby text or page images. Bounded worker threads open and render PDFs away from the HTTP event loop. Highlights use verified offsets or page-local geometry. |
 
 ## Scheduling, durability and trust
 
@@ -25,6 +25,21 @@ A knowledge storage directory records its owning SQLite filename and persistent 
 The domain holds base definitions and profile settings. SQLite holds searchable documents, passages, vectors, and publication journals. The raw store holds copies of original bytes. The artifact store holds parsed revisions. Resume records hold the intent to continue certain jobs. Losing one of those components has different consequences from losing another. Back up the set together. The [durability notes](durability.md) explain the difference between recovering a committed generation and rebuilding from a source.
 
 An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. A delegated file import binds the captured bytes to the account, path and digest. Before processing resumes or a check ages past one minute, the plugin renews the file evidence before dispatching work. It checks the evidence again when publishing. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
+
+### How competing operations stay consistent
+
+A background repair checks the current row again when its turn arrives. A
+manual repair may have finished while the job waited. The storage transaction
+publishes the document, its passages and the charge recorded on the row. If
+only the journal acknowledgement fails, the service still settles the change
+in storage usage. Startup can finish the acknowledgement.
+
+Local scans check the identity of a bound directory before interpreting missing
+files as deletions. Graph uses the drive and item IDs. During a full listing,
+a saved continuation is consumed before the next slice can publish. A failed
+checkpoint forces a new listing with a fresh identifier. It cannot make
+unconfirmed grants from an earlier attempt visible. A local file upload cannot
+replace a row in a connected drive.
 
 ## Release checks
 

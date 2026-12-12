@@ -2455,7 +2455,8 @@ supplies independent workers.
   Alternate weights require a successful CPU comparison. See
   [local embeddings](local-embeddings.md) for installation and diagnostics.
   A free-memory reading is reused for five seconds. The default reserve is
-  2,048 MiB. A cold CUDA worker budgets 3,072 MiB per replica by default.
+  2,048 MiB. A cold CUDA worker budgets 3,584 MiB per replica at the
+  default batch of 32.
   The primary worker can reduce to eight inputs when only 2,560 MiB above
   reserve is available. Larger batches require more memory.
 - CPU workers normally take eight texts, or one when CUDA is available to
@@ -2527,7 +2528,10 @@ use it. Other local configurations use the Node ONNX path.
 
 OvisOCR3 runs in a managed Python worker. When a cold scan begins, the scheduler
 interrupts GPU.1 embedding workers and requeues their uncommitted texts.
-CPU, NPU and integrated GPU workers can still embed. The service checks
+With both Intel accelerators ready beside native CUDA, the NPU and integrated
+GPU handle bulk work during the first 90 seconds of a cold OCR start. CPU
+bulk work can resume earlier if OCR is ready, finishes or loses an Intel
+companion. See the [scheduler guide](SCHEDULER.md). The service checks
 `CUDA_VISIBLE_DEVICES` or `NVIDIA_VISIBLE_DEVICES` and probes free memory with
 `nvidia-smi`. A cold engine below `DSH_KNOWLEDGE_OCR_MIN_FREE_MIB` (default
 4,096 MiB) reports `ocr_gpu_busy`. A warm engine can reuse its allocation.

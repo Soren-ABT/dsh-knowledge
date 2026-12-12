@@ -5,7 +5,7 @@ Use **Knowledge** when you want an answer grounded in your own manuals, papers, 
 ## Your first search
 
 1. Open the Knowledge panel and sign in if prompted. Select a base you recognize. If you have permission, you can create a private base and upload your own files.
-2. Open the document list. A completed document has searchable passages. The pipeline view shows whether an import is still parsing, running OCR, or creating embeddings.
+2. Open the document list. Look for a completed document with at least one passage. A file containing only formatting marks can finish with no searchable text. The pipeline view shows whether an import is still parsing, running OCR, or creating embeddings.
 3. Open **Recall Test** and try a phrase you can see in the source. For example, in a travel handbook, search for `lost receipt`. Open a result and read the sentences around it.
 4. Now try a question with different wording, such as “How do I claim an expense when I have no proof of purchase?” Use **Auto** or **Hybrid** for this comparison. Check whether the result states a rule, qualifies it, or merely mentions a similar situation.
 5. To use the collection in chat, enable Knowledge and select the relevant bases. Ask for evidence, for example “Using the travel handbook, tell me when a missing receipt needs approval. Cite the paragraph.” Open the citation before relying on the answer.
@@ -30,6 +30,15 @@ An optional *reranker* reads a shortlist of passages alongside the question and 
 - Open neighboring passages or the original. A table heading, exception in a footnote, or date on the next page can change a result's meaning.
 - Automatic retrieval adds a small amount of evidence to a conversation. Its word search has a short time budget and may skip repeated evidence on a follow-up. The **First**, **Every**, and **Manual** policies control when it runs. An explicit search or Recall Test gives you more control.
 - Searching several phrasings or asking for a broader investigation can surface additional passages. A ranked shortlist cannot establish that a term or an exception is absent from the whole collection.
+
+### What to try when there are too many results
+
+For a travel policy, start with `receipt`, then try `lost receipt manager
+approval`. Compare the source title and revision date before using an amount
+or a deadline. A current handbook and a superseded policy can contain equally
+good word matches. If you need the exact wording, open the source and read
+the surrounding paragraph. Quotation marks in a natural-language question
+do not guarantee a literal phrase match.
 
 ## Reading citations
 
