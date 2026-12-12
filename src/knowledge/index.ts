@@ -276,6 +276,7 @@ const TERMINAL_PROCESSING_CODES = new Set([
   'configuration_missing',
   'submission_unknown',
   'result_not_saved',
+  'poll_interrupted',
   'recovery_limit_reached',
   'job_lost',
   // Remote+local both failed: a repeat would re-issue a potentially paid call.
@@ -10673,7 +10674,7 @@ function autoBaseName(fileName?: string): string {
 }
 
 function requiresProcessorRecovery(error: unknown): boolean {
-  return ['submission_unknown', 'result_not_saved', 'job_lost'].includes(processorErrorCode(error))
+  return ['submission_unknown', 'result_not_saved', 'poll_interrupted', 'job_lost'].includes(processorErrorCode(error))
 }
 
 function isTransientProcessingError(error: unknown): boolean {

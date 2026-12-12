@@ -5,7 +5,7 @@ import type { KnowledgeConfig } from './types.js'
 import type { DocumentProcessingInfo, ParsedDocument, ProcessingOutput, ProcessingProgress, ProcessingWarning } from './processing-types.js'
 import { extensionOf, parseDocumentBuffer } from './parse.js'
 import { extractPdfWithMineru } from './mineru.js'
-import { extractWithMineruLocal } from './mineru-local.js'
+import { extractWithMineruLocal, ProcessorError } from './mineru-local.js'
 import { parsedTextDocument } from './parsed-document.js'
 
 export interface ProcessedFile {
@@ -53,6 +53,7 @@ export function processorErrorMessage(error: unknown): string {
   const code = processorErrorCode(error)
   if (code === 'ocr_incomplete') return 'OCR did not process every required page; no partial text was indexed. Split the PDF or switch to MinerU, then rebuild.'
   if (['ocr_process_crash', 'ocr_timeout', 'ocr_failed'].includes(code)) return `Local OCR failed (${code}); the DSH host remains running. Check the OCR model installation or switch to MinerU, then rebuild.`
+  if (code === 'poll_interrupted') return 'MinerU accepted this job but polling or downloading was interrupted. Retry to fetch the same job.'
   if (code === 'job_lost') return 'MinerU lost the accepted job. Check the processor before explicitly reparsing.'
   if (code === 'result_not_saved') return 'MinerU returned a result that could not be saved. Check artifact storage and result size before retrying.'
   if (code === 'submission_unknown') return 'MinerU may already have accepted this job. Check the processor before explicitly reparsing.'
@@ -102,11 +103,13 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const saved = input.resume || remote ? await artifacts.getJob(baseId, documentId) : undefined
   const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
   const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
-  const accepted = remote && prior?.progress.jobId && (prior.state === 'running' || prior.errorCode === 'result_not_saved') ? prior : undefined
+  const pending = prior?.errorCode === 'result_not_saved' || prior?.errorCode === 'poll_interrupted'
+  const accepted = remote && prior?.progress.jobId &&
+    (prior.state === 'running' || pending || prior.errorCode === 'recovery_limit_reached') ? prior : undefined
   if (prior && (prior.errorCode === 'job_lost' || prior.errorCode === 'submission_unknown')) {
     throw Object.assign(new Error(processorErrorMessage({ code: prior.errorCode })), { code: prior.errorCode })
   }
-  if ((prior?.errorCode === 'result_not_saved' && !accepted)
+  if ((pending && !accepted)
     || (accepted && accepted.fingerprint !== fingerprint && accepted.submissionFingerprint !== submissionFingerprint)) {
     throw Object.assign(new Error('Check the existing MinerU job or restore its original settings before explicitly reparsing.'), { code: 'result_not_saved' })
   }
@@ -118,8 +121,8 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       return { text: parsed.text, parsed, processing: { ...matching.artifact, reused: true } }
     }
   }
-  if (matching !== undefined && (matching.startupAttempts ?? 0) >= 3) {
-    await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { stage: 'failed' }, updatedAt: Date.now() })
+  if (input.resume && matching !== undefined && (matching.startupAttempts ?? 0) >= 3) {
+    await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { ...matching.progress, stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
   }
   const resumeJobId = matching?.state !== 'completed' ? matching?.progress.jobId : undefined
@@ -183,6 +186,13 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       } catch (error) {
         input.signal?.throwIfAborted()
         if (['job_lost', 'submission_unknown'].includes(processorErrorCode(error))) throw error
+        // A failed GET says nothing about an accepted job's outcome. Keep
+        // both its ID and the source receipt until the provider settles it.
+        const terminal = error instanceof ProcessorError && ['canceled', 'processing_failed'].includes(error.code)
+        if (job.progress.jobId && !terminal) {
+          const code = 'poll_interrupted'
+          throw Object.assign(new Error(processorErrorMessage({ code }), { cause: error }), { code })
+        }
         remoteFailure = error
       }
     } else if (pdf && config.documentProcessorProvider === 'mineru') {

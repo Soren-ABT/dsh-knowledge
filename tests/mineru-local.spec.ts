@@ -30,7 +30,7 @@ async function archive(extra?: (zip: JSZip) => void) {
   return zip.generateAsync({ type: 'uint8array' })
 }
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
-async function mockService(options: { running?: boolean; invalidId?: boolean; stallPost?: boolean; version?: string } = {}) {
+async function mockService(options: { interrupted?: boolean; running?: boolean; invalidId?: boolean; stallPost?: boolean; version?: string } = {}) {
   setAddressResolver(async () => [{ address: '93.184.216.34', family: 4 }])
   const zip = await archive()
   const calls: Array<{ url: string; method: string; headers: Headers; body: unknown }> = []
@@ -46,6 +46,7 @@ async function mockService(options: { running?: boolean; invalidId?: boolean; st
     if (options.stallPost && url.endsWith('/v1/parse/jobs')) {
       return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true }))
     }
+    if (options.interrupted && method === 'GET' && (url.endsWith('/job-1') || url.endsWith('/content'))) return new Response(null, { status: 503 })
     if (method === 'DELETE') return new Response(null, { status: 204 })
     if (url.includes('/v1/parse/jobs')) return json({ job_id: options.invalidId && method === 'GET' ? 'wrong' : 'job-1',
       status: options.running ? 'running' : 'completed', files: [{ status: 'completed', output_files: { zip: { file_id: 'result-1', bytes: zip.length } } }] })
@@ -79,7 +80,8 @@ describe('self-hosted MinerU V1', () => {
   })
 
   it('preserves SQLite search citations, reuses artifacts for rechunk, and shares upload/path processing', async () => {
-    const { calls } = await mockService()
+    const outage = { running: false, interrupted: false }
+    const { calls } = await mockService(outage)
     const dir = await mkdtemp(join(tmpdir(), 'dsh-mineru-integration-'))
     vi.stubEnv('DSH_HOME', dir)
     const tables = new Map<string, Map<string, unknown>>()
@@ -125,7 +127,15 @@ describe('self-hosted MinerU V1', () => {
       await expect(service.readDocumentEvidence(doc.id, { revision: before.processing!.revision })).rejects.toThrow('revision')
       const anotherBase = await service.createBase({ name: 'path fixture' })
       const path = join(dir, 'test.pdf'); await writeFile(path, source)
+      outage.interrupted = outage.running = true
+      await expect(service.importFileFromPath(anotherBase.id, path)).rejects.toMatchObject({ code: 'poll_interrupted' })
+      const retained = service.listDocuments(anotherBase.id)[0]!
+      expect(retained.errorCode).toBe('parse_failed')
+      outage.running = false
+      await expect(service.importFileFromPath(anotherBase.id, path)).rejects.toMatchObject({ code: 'poll_interrupted' })
+      outage.interrupted = false
       await service.importFileFromPath(anotherBase.id, path)
+      expect(service.listDocuments(anotherBase.id)[0]!.id).toBe(retained.id)
       expect(posts()).toBe(3)
       expect(service.listDocuments(anotherBase.id)[0]!.processing?.provider).toBe('mineru-local')
       const pathDoc = service.listDocuments(anotherBase.id)[0]!

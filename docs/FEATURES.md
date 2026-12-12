@@ -618,6 +618,10 @@ requires a successful worker shutdown before another resume. A failed
 restart releases any workers it already opened. A wait for GPU capacity
 does not count as another startup attempt.
 
+If a self-hosted MinerU job was accepted but polling or downloading fails,
+`poll_interrupted` keeps the job ID and the original file. Retrying the same
+source checks that job again without a new submission.
+
 After MinerU returns a result, transient storage errors retry only the
 local write. If it still fails, `result_not_saved` means the result was
 received but could not be saved. Check available space and result size.

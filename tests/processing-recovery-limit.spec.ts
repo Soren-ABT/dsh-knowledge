@@ -164,12 +164,20 @@ describe('bounded automatic startup recovery (#37)', () => {
       await save(row)
       throw new Error('stopped after durable checkpoint')
     })
-    for (const startupAttempts of [1, 2]) {
+    for (const startupAttempts of [1, 2, 3]) {
       await expect(processDocumentFile({ ...input, config, resume: true })).rejects.toThrow('stopped after durable checkpoint')
       expect(await input.artifacts.getJob('base', 'document')).toMatchObject({
         state: 'running', startupAttempts, progress: { stage: 'checking', jobId: 'known-local-job' },
       })
     }
+    vi.mocked(input.artifacts.saveJob).mockRestore()
+    await expect(processDocumentFile({ ...input, config, resume: true })).rejects.toMatchObject({ code: 'recovery_limit_reached' })
+    const remote = vi.spyOn(await import('../src/knowledge/mineru-local.js'), 'extractWithMineruLocal')
+      .mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'network_error' }))
+    try {
+      await expect(processDocumentFile({ ...input, config })).rejects.toMatchObject({ code: 'poll_interrupted' })
+      expect(remote.mock.calls[0]![3]?.resumeJobId).toBe('known-local-job')
+    } finally { remote.mockRestore() }
     expect(parse).not.toHaveBeenCalled()
   })
 
