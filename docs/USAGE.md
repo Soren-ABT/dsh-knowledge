@@ -846,7 +846,7 @@ In AD mode, an SMB base must also pass a live folder probe before it appears. A 
 
 ### 4.11 Audit expectations
 
-The durable store records sign-in attempts in SQLite. Administrators with the `settings` permission can read recent attempts with `GET /knowledge/admin/auth-events`. By default it returns the latest 100 events. Each event records the user identifier, time, outcome and a diagnostic description. The in-memory test store keeps these events only until shutdown.
+The durable store records admitted sign-in attempts in SQLite on a best-effort basis. Requests rejected before authentication, including throttled requests, are outside this history. Success records use the account ID. Failure records use the attempted account name and a short outcome code, including `account_disabled` or `auth_unavailable`. Administrators with the `settings` permission can read recent attempts with `GET /knowledge/admin/auth-events`. By default it returns the latest 100 events. Each event records the user identifier, time, outcome and a diagnostic description. The in-memory test store keeps these events only until shutdown.
 
 For operational troubleshooting, the DSH logger emits `knowledge:` messages and records user-control changes. The plugin tracks search usage, token counts and latency without logging the query text. It also emits notifications when imports and reindexes finish.
 

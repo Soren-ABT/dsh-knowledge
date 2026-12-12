@@ -1886,7 +1886,7 @@ never as filesystem paths.
 | `GET /knowledge/usage` | `settings` | none | `{users[], totals}`; per-user searches, tokens, totalMs, avgMs, lastAt, storageBytes, bases, documents, chunks, disabled, optional storageLimitBytes. |
 | `GET /knowledge/usage/timeseries` | `settings` | `days` 1 to 366, default 30 | Zero-filled UTC daily buckets `{date, searches, tokens, totalMs}`. Only `search` events count. |
 | `GET /knowledge/admin/users` | `settings` | none | Array of overview rows plus `disabled` and `storageLimitBytes`. |
-| `GET /knowledge/admin/auth-events` | `settings` | `limit` (1–1,000; default 100) | Array of `{userId, kind, ok, detail, at}` sign-in attempts, newest first. |
+| `GET /knowledge/admin/auth-events` | `settings` | `limit` (1–1,000; default 100) | Array of `{userId, kind, ok, detail, at}` admitted sign-in attempts, newest first. Excludes requests declined before authentication, including throttling. |
 | `PATCH /knowledge/admin/users/:id` | `settings` | `{disabled?, storageLimitBytes?}` | `{userId, disabled, storageLimitBytes}`. 400 for invalid types or no fields. Disabling yourself or a built-in account returns 409. |
 | `GET /knowledge/groups` | `read` | none | Sorted group names. |
 | `POST /knowledge/groups` | `settings` | `{name}` | Sorted group names after creation. 409 for a duplicate and 400 for an empty name. |

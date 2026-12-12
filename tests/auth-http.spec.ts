@@ -1999,11 +1999,23 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(reindexJob.cancelled).toBe(true)
   }, 30_000)
 
-  it('records sign-in history for administrators only', async () => {
-    const { root } = await adFixture()
+  it('records each admitted sign-in outcome once for administrators only', async () => {
+    const { root, service } = await adFixture()
     const bob = await login(root, 'bob', 'bob-pw')
     const alice = await login(root, 'alice', 'alice-pw')
+    service.setUserControls('dave', { disabled: true })
+    await expect(service.login('dave', 'dave-pw')).rejects.toMatchObject({ code: 'account_disabled' })
+    const groups = vi.spyOn(service.auth.backend!, 'groups').mockRejectedValueOnce(new Error('private directory detail'))
+    try {
+      await expect(service.login('alice', 'alice-pw')).rejects.toMatchObject({ code: 'auth_unavailable' })
+    } finally { groups.mockRestore() }
     const events = await call(root, 'GET', '/admin/auth-events', { cookie: bob })
+    expect((events.body.value as Array<{ ok: boolean }>).filter(row => !row.ok)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: 'dave', detail: 'account_disabled' }),
+      expect.objectContaining({ userId: 'alice', detail: 'auth_unavailable' }),
+    ]))
+    expect((events.body.value as Array<{ ok: boolean }>).filter(row => !row.ok)).toHaveLength(2)
+    expect(JSON.stringify(events.body.value)).not.toContain('private directory detail')
     expect(events.status).toBe(200)
     const items = (events.body.value as Array<{ userId: string; ok: boolean }>)
     expect(items.some(item => item.userId === 'bob' && item.ok)).toBe(true)

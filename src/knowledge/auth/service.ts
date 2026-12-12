@@ -270,7 +270,7 @@ export class AuthService {
     // by one peer must consume the same finite budgets as serial attempts.
     this.reserveLogin(throttleUser, peer)
     this.activeLogins++
-    const pending = this.performLogin(username, password, mode, throttleUser)
+    const pending = this.performLogin(username, password, mode)
     this.pendingLogins.add(pending)
     try {
       const result = await pending
@@ -278,14 +278,22 @@ export class AuthService {
       this.failures.delete('user:' + throttleUser)
       const source = this.failures.get('peer:' + peer)
       if (source && --source.count <= 0) this.failures.delete('peer:' + peer)
+      this.recordAuth(result.user.id, true, 'login')
       return result
+    } catch (error) {
+      // Only record stable outcome codes. Directory errors can include
+      // operational details that do not belong in the sign-in history.
+      const account = mode === 'local' ? 'local-admin' : throttleUser || 'unknown'
+      const detail = error instanceof AuthError && /^[a-z_]{1,64}$/.test(error.code) ? error.code : 'auth_unavailable'
+      this.recordAuth(account, false, detail)
+      throw error
     } finally {
       this.pendingLogins.delete(pending)
       this.activeLogins--
     }
   }
 
-  private async performLogin(username: string, password: string, mode: 'local' | 'ad', throttleUser: string): Promise<LoginResult> {
+  private async performLogin(username: string, password: string, mode: 'local' | 'ad'): Promise<LoginResult> {
     let user: SessionUser
     let maxAgeSeconds: number
     if (mode === 'local') {
@@ -294,7 +302,6 @@ export class AuthService {
         throw new AuthError(409, 'password_required', 'Set the admin password before signing in')
       }
       if (!verifyPassword(String(password ?? ''), stored)) {
-        this.recordAuth(throttleUser || 'local-admin', false, 'invalid_credentials')
         throw new AuthError(401, 'invalid_credentials', 'Incorrect password')
       }
       user = this.localAdminUser()
@@ -310,7 +317,6 @@ export class AuthService {
       try {
         result = await this.ad.login(username, password)
       } catch {
-        this.recordAuth(throttleUser || 'local-admin', false, 'invalid_credentials')
         throw new AuthError(401, 'invalid_credentials', 'Domain sign-in failed')
       }
       const ticket = result.ticket
@@ -344,7 +350,6 @@ export class AuthService {
       const permissions = permissionsFor(groups, this.policy)
       if (permissions.length === 0) {
         await this.ad.dispose(ticket).catch(() => undefined)
-        this.recordAuth(throttleUser || 'local-admin', false, 'no_permissions')
         throw new AuthError(403, 'no_permissions', 'Your account is not in a Knowledge group')
       }
       // Neither the supplied login spelling nor a reassigned UPN may select
@@ -369,7 +374,6 @@ export class AuthService {
     }
     const ttlMs = maxAgeSeconds * 1_000
     const record = this.sessions.create(user, ttlMs)
-    this.recordAuth(user.id, true, 'login')
     return { token: record.token, expiresAt: record.expiresAt, user, maxAgeSeconds }
   }
 
@@ -527,7 +531,7 @@ export class AuthService {
   /** Best-effort audit trail; a storage failure must never block sign-in. */
   private recordAuth(userId: string, ok: boolean, detail: string): void {
     try {
-      this.deps.store()?.recordAuthEvent({ userId, kind: 'login', ok, detail, at: Date.now() })
+      this.deps.store()?.recordAuthEvent({ userId: userId.slice(0, 256).replace(/\p{Cc}/gu, ''), kind: 'login', ok, detail, at: Date.now() })
     } catch { /* audit is best-effort */ }
   }
 
