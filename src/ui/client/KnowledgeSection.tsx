@@ -12,6 +12,7 @@ import { checkSession, watchSession } from './session-events.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
+import { citationLabel, parseOriginalSourceUrl } from '../../knowledge/citations.js'
 import { serializeContextWindow } from '../../knowledge/context.js'
 import { watchLocalModel, KnowledgeApi, KnowledgeApiError, OperationUnconfirmed, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
@@ -2744,6 +2745,10 @@ function RecallPanel(props: {
 
 function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }): JSX.Element {
   const { hit, index, t } = props
+  const target = hit.citationPath && parseOriginalSourceUrl(hit.citationPath, window.location.origin)
+  const href = target && target.documentId === hit.docId && target.chunkId === hit.chunkId
+    && (!hit.processingRevision || target.processingRevision === hit.processingRevision)
+    ? new URL(hit.citationPath!, window.location.origin).href : undefined
   const [expanded, setExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
   // Keep the collapsed scan view and copied citation anchored to the
@@ -2756,7 +2761,7 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
     try {
       // Copy a full Markdown citation (quote + source) so the excerpt can be
       // pasted into the conversation with its traceable source line.
-      await navigator.clipboard.writeText(citationMarkdown(hit, t))
+      await navigator.clipboard.writeText(citationMarkdown(hit, t, href))
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
     } catch {
@@ -2769,7 +2774,9 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
         <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, borderRadius: 6, background: C.surface2, color: C.muted, fontSize: 12, flexShrink: 0 }}>{index + 1}</span>
         <span style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 }}>
           <IconBook size={13} color={C.muted} />
-          <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hit.documentTitle}</span>
+          <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {href ? <a href={href} target="_blank" rel="noreferrer">{hit.documentTitle}</a> : hit.documentTitle}
+          </span>
           <span style={{ fontSize: 12, color: C.muted, flexShrink: 0 }}>#{hit.index + 1}</span>
         </span>
         <span style={{ fontSize: 12, color: C.muted, width: 96, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{t('recallRelevance')} {Math.round(hit.score * 100)}%</span>
@@ -3220,12 +3227,15 @@ function DocumentDetailPanel(props: {
 }
 
 /** Markdown citation block for one search hit: quote + source line. */
-function citationMarkdown(hit: SearchHit, t: Translate): string {
+function citationMarkdown(hit: SearchHit, t: Translate, href?: string): string {
   const quote = hit.text.split('\n').map(line => `> ${line}`).join('\n')
   const source = hit.heading !== undefined && hit.heading.length > 0
     ? `${hit.documentTitle} / ${hit.heading}`
     : hit.documentTitle
-  return `${quote}\n>\n> — ${source}${t('citationSource').replace('{id}', hit.baseId)}`
+  const label = citationLabel(source).replace(/[\\<>]/g, ' ')
+  const title = href ? `[${label}](${href})` : label
+  const ids = [hit.docId, hit.chunkId, hit.processingRevision].filter(Boolean).join(' / ')
+  return `${quote}\n>\n> — ${title}${t('citationSource').replace('{id}', hit.baseId)} · ${ids}`
 }
 
 /** Rough token estimate matching the host's heuristic (CJK ≈ 1.5 chars, latin ≈ 4). */

@@ -629,7 +629,11 @@ describe('desktop knowledge panel (#83)', () => {
 
   it('binds Recall Test results to the current query and explains fallback', async () => {
     const result = {
-      query: 'first', mode: 'lexical', hits: [], elapsedMs: 10, scoreKind: 'lexical_relevance',
+      query: 'first', mode: 'lexical', hits: [{
+        docId: 'doc42', chunkId: 'c2', processingRevision: 'rev1', baseId: 'kb1', text: 'first line',
+        documentTitle: 'notes.txt', index: 1, score: 1,
+        citationPath: '/knowledge/documents/doc42/raw?inline=1&chunk=c2&processingRevision=rev1',
+      }], elapsedMs: 10, scoreKind: 'lexical_relevance',
       retrieval: { requestedMode: 'hybrid', effectiveMode: 'lexical', lexical: { succeeded: true },
         vector: { errorCode: 'embedding_unavailable' } },
     }
@@ -657,6 +661,13 @@ describe('desktop knowledge panel (#83)', () => {
     await submit('first')
     await vi.waitFor(() => expect(doc.body.textContent).toContain('modeHybrid → modeLexical'))
     expect(doc.body.textContent).toContain('embedding_unavailable')
+    const link = [...doc.links].find(anchor => anchor.textContent === 'notes.txt')
+    expect(link.href).toBe(new URL(result.hits[0].citationPath, page.window.location.origin).href)
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(page.window.navigator, 'clipboard', { value: { writeText } })
+    doc.querySelector('button[aria-label="recallCopy"]').click()
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`[notes.txt](${link.href})`))
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('doc42 / c2 / rev1'))
     await submit('x'.repeat(2001))
     await vi.waitFor(() => expect(doc.body.textContent).toContain('too long'))
     expect(doc.body.textContent).not.toContain('embedding_unavailable')

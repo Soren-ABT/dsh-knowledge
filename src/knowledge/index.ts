@@ -80,7 +80,7 @@ import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GR
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import * as authSession from './auth/session.js'
-import { MAX_CITATION_PAGE_INDEX, originalCitationFor, type OriginalSourceCitation } from './citations.js'
+import { MAX_CITATION_PAGE_INDEX, originalCitationFor, originalCitationPathFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
@@ -9081,6 +9081,11 @@ export class KnowledgeService extends Service {
   citationFor(hit: SearchHit): OriginalSourceCitation | undefined {
     if (this.store === undefined) return undefined
     return originalCitationFor(hit, documentHeaderById(this.store, hit.docId), this.citationOrigin())
+  }
+
+  citationPathFor(hit: SearchHit): string | undefined {
+    if (!this.store) return undefined
+    return originalCitationPathFor(hit, documentHeaderById(this.store, hit.docId))?.href
   }
 
   /** Read one document's source text as a `[charStart, charEnd)` slice (kb_read read mode). */

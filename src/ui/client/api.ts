@@ -412,6 +412,8 @@ export interface KnowledgeConfig {
 }
 
 export interface SearchHit {
+  citationPath?: string
+  processingRevision?: string
   chunkId: string
   docId: string
   baseId: string

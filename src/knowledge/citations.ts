@@ -233,18 +233,16 @@ function isPdf(document: CitationDocument): boolean {
  * documents with a persisted raw copy can be cited; a text/URL document has
  * no original upload to open.
  */
-export function originalCitationFor(
+export function originalCitationPathFor(
   hit: SearchHit,
   document: CitationDocument | undefined,
-  origin: string | undefined,
 ): OriginalSourceCitation | undefined {
   if (document === undefined) return undefined
   if (document.sourceType !== 'file' || document.rawFilePath === undefined) return undefined
-  if (origin === undefined) return undefined
   const revision = document.processing?.revision
   if (hit.docId !== document.id || (hit.processingRevision !== undefined && hit.processingRevision !== revision)) return undefined
   const pageIndex = isPdf(document) ? citationPageIndex(hit, revision) : undefined
-  const href = originalSourceUrl(origin, document.id, pageIndex, hit.chunkId, revision)
+  const href = originalSourcePath(document.id, pageIndex, hit.chunkId, revision)
   if (href === undefined) return undefined
   const title = document.fileName ?? document.title
   if (isPdf(document)) {
@@ -252,4 +250,16 @@ export function originalCitationFor(
     return { href, label: citationLabel(title, page), ...(page !== undefined ? { page } : {}) }
   }
   return { href, label: citationLabel(title) }
+}
+
+/** Model output needs an absolute URL. The panel uses its own listener. */
+export function originalCitationFor(
+  hit: SearchHit,
+  document: CitationDocument | undefined,
+  origin: string | undefined,
+): OriginalSourceCitation | undefined {
+  const base = origin === undefined ? undefined : sameOrigin(origin)
+  if (!base) return undefined
+  const citation = originalCitationPathFor(hit, document)
+  return citation && { ...citation, href: new URL(citation.href, base).href }
 }

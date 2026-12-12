@@ -119,6 +119,7 @@ describe('search citation -> original raw route', () => {
     const hit = result.hits[0]!
     const citation = knowledge.citationFor(hit)
     expect(citation).toBeDefined()
+    expect(new URL(knowledge.citationPathFor(hit)!, origin).href).toBe(citation!.href)
     expect(citation!.href).toBe(`${origin}/knowledge/documents/${doc.id}/raw?inline=1&chunk=${hit.chunkId}&processingRevision=${hit.processingRevision}#page=1`)
     expect(citation!.label).toBe('scan.pdf, p. 1')
 
@@ -174,6 +175,7 @@ describe('search citation -> original raw route', () => {
     const result = await knowledge.search({ query: 'citation needle', baseId: base.id, mode: 'lexical' })
     expect(result.hits.length).toBeGreaterThan(0)
     expect(knowledge.citationFor(result.hits[0]!)).toBeUndefined()
+    expect(knowledge.citationPathFor(result.hits[0]!)).toBeUndefined()
     const rendered = renderKnowledgeSearchResult(result, () => 'notes', candidate => knowledge.citationFor(candidate))
     expect(rendered).toContain('[source unavailable]')
     expect(rendered).not.toContain(`/knowledge/documents/${doc.id}/raw`)

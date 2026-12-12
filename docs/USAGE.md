@@ -464,7 +464,7 @@ Lexical retrieval remains available. Rebuild after changing an embedding
 server or replacing local weights, then check vector coverage and test known
 questions before enabling automatic retrieval.
 
-Recall Test is the panel's manual search surface. It shows matching chunks, scores, latency, and a Copy citation action.
+Recall Test is the panel's manual search surface. It shows matching chunks, scores, latency, and a Copy citation action. Click a linked file title to open its matching passage. The copy includes document and chunk IDs, the processing revision when available and the same link for stored files.
 
 The search mode is set per base in Base settings, or per request in the API:
 

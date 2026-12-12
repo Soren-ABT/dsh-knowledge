@@ -1617,7 +1617,10 @@ async function dispatchRoute(
       : service.search(body as unknown as SearchRequest, execution))
     execution.signal.throwIfAborted()
     if (Date.now() >= execution.deadlineAt) throw new DOMException('Search timed out', 'TimeoutError')
-    return result
+    return { ...result, hits: result.hits.map(hit => {
+      const citationPath = service.citationPathFor?.(hit)
+      return citationPath ? { ...hit, citationPath } : hit
+    }) }
   }
 
   return undefined
