@@ -46,6 +46,31 @@ function config(patch: Partial<Config> = {}): Config {
   } as unknown as Config
 }
 
+it('drains grouped publications when a combined encoder and group edit precedes pause', async () => {
+  const service = await mountService()
+  const base = await service.createBase({ name: 'settings' })
+  const internal = service as unknown as {
+    withGroupWrite(task: () => Promise<void>): Promise<void>
+    trackPublication(task: () => Promise<void>): Promise<void>
+  }
+  const blocked = latch()
+  const waiting = latch()
+  const first = internal.withGroupWrite(() => blocked.promise)
+  const edit = service.renameBase(base.id, { group: 'new', config: { embeddingBatchSize: 8 } })
+  const publication = internal.trackPublication(() => {
+    waiting.resolve()
+    return internal.withGroupWrite(async () => {})
+  })
+  await waiting.promise
+  const pause = service.pauseAllProcessing()
+  await Promise.resolve()
+  blocked.resolve()
+  await Promise.all([first, edit, publication, pause])
+  expect(service.processingStatus().paused).toBe(true)
+  expect(service.listBases().find(row => row.id === base.id)?.group).toBe('new')
+  await service.resumeAllProcessing()
+})
+
 it('waits for an admitted SQLite maintenance pass before reporting paused', async () => {
   const service = await mountService()
   const { promise, resolve } = latch()

@@ -2783,17 +2783,15 @@ export class KnowledgeService extends Service {
   }
 
   async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
-    return request.group === undefined ? this.renameBaseInGroup(id, request)
-      : this.withGroupWrite(() => this.renameBaseInGroup(id, request))
-  }
-
-  private async renameBaseInGroup(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
-    // Serialize encoder edits with global settings and cache relocation.
-    if (request.config && Object.keys(request.config).some(key => /^(?:embedding|localEmbedding|ovPython|ovModelDir)/.test(key))) {
-      return this.processingGate.change(() => this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request)))
-    }
-    if (request.config && ['smb', 'shared', 'sharepoint'].some(key => key in request.config!)) return this.withBaseWriteLock(id, () => this.renameBaseChecked(id, request))
-    return this.renameBaseChecked(id, request)
+    // Lock order is transition, group, base. Pause owns a transition while
+    // draining publications, including restores that need the group queue.
+    const keys = Object.keys(request.config ?? {})
+    const encoder = keys.some(key => /^(?:embedding|localEmbedding|ovPython|ovModelDir)/.test(key))
+    const exclusive = encoder || keys.some(key => ['smb', 'shared', 'sharepoint'].includes(key))
+    const save = () => this.renameBaseChecked(id, request)
+    const write = () => exclusive ? this.withBaseWriteLock(id, save) : save()
+    const edit = () => request.group === undefined ? write() : this.withGroupWrite(write)
+    return encoder ? this.processingGate.change(edit) : edit()
   }
 
   private async renameBaseChecked(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
