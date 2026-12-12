@@ -183,6 +183,7 @@ describe('citation OCR boxes', () => {
       ['Tolerance ' + sign + '5%', '5%'], [sign + '500', '500'], [sign + ' . 50', '. 50'],
       [sign + ' € 5', '€ 5'], ['€ ' + sign + ' 5', sign + ' 5'], ['500' + sign, '500'],
     ]),
+    ...['℃', '℉', '㎎', '㎏', '㎥', '㎧', 'Ω', 'μm', '°C', '㎯'].map(unit => ['5' + unit, '5']),
     ['5 m2/s', '5 m2'], ['5 m2', '5 m'], ['5 mWh', '5 mW'], ['5mWh', '5'], ['5 mg/kg', '5 mg'], ['5 mg / kg', '5 mg'],
     ['5 m²', '5 m'], ['5 m^2', '5 m'], ['5 °C', '5 °'],
     ['Power 5 MW', 'Power 5 mW'], ['Power 5 mW', 'Power 5 MW'],

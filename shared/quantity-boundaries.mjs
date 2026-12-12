@@ -62,9 +62,10 @@ function splitsQuantity(source, left, right) {
 
 /** @param {string} source @param {number} left @param {number} right @param {string} before @param {string} suffix */
 function splitsUnit(source, left, right, before, suffix) {
-  if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
   if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
+  // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
+  if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next)) return true
   if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
   // Keep indices in this bounded copy. Never move the actual source offsets.
