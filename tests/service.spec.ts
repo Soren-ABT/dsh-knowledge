@@ -1897,9 +1897,12 @@ describe('KnowledgeService', () => {
       await service.setConfig({ urlRefreshHours: 2 })
       vi.setSystemTime(Date.now() + 3 * 3600_000)
       fetchMock.mockClear()
-      const listings = vi.spyOn((service as unknown as { store: Store }).store, 'listDocuments')
+      const store = (service as unknown as { store: Store }).store
+      const listings = vi.spyOn(store, 'listDocumentHeaders')
+      const bodies = vi.spyOn(store, 'listDocuments')
       await vi.advanceTimersByTimeAsync(5 * 60_000)
-      expect(listings.mock.calls).toEqual([[]])
+      expect(listings.mock.calls).toEqual([[undefined]])
+      expect(bodies).not.toHaveBeenCalled()
       // URL resolution is real DNS I/O; fake timers advance the sweep but do
       // not await that I/O, so wait for the fetch instead of racing it.
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 5000 })
