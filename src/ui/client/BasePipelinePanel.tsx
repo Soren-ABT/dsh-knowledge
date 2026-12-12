@@ -59,7 +59,7 @@ const Line = ({ label, detail, value, color }: { label: string; detail: string; 
 )
 
 /** Live scan → import → embed → OCR pipeline bars for the selected base. */
-export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: { baseId: string; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
+export function BasePipelinePanel({ baseId, canManage = false, compact = false, onPauseChange }: { baseId: string; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
   const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
   const [failed, setFailed] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
@@ -268,7 +268,7 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
       {processingError !== null && (
         <div style={{ marginBottom: 8, fontSize: 11.5, color: '#b91c1c' }}>{processingError}</div>
       )}
-      {!snapshot.processing?.paused && lanes.size > 0 && (
+      {!compact && !snapshot.processing?.paused && lanes.size > 0 && (
         <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 11, color: '#374151', marginBottom: 8 }}>
           {Array.from(lanes, ([name, lane]) => (
             <span key={name} title={['Embedding texts completed since worker startup', ...lane.reasons].join('\n')}>
@@ -280,7 +280,7 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
           ))}
         </div>
       )}
-      {baseId !== '' && <>
+      {!compact && baseId !== '' && <>
       <Line label="Scanning folders" detail={`${snapshot.scanning.total} files${job?.done ? ' · done' : ''}`} value={scanningPct} color="#6366f1" />
       <Line label="Importing documents" detail={job === null ? 'idle' : progressDetail(job)} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (

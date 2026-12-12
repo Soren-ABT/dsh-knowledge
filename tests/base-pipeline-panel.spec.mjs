@@ -16,8 +16,8 @@ beforeAll(async () => {
         import { flushSync } from 'react-dom'
         import { BasePipelinePanel } from './src/ui/client/BasePipelinePanel'
         const root = createRoot(document.getElementById('root'))
-        window.renderPipeline = (canManage = false, baseId = "b") => {
-          flushSync(() => root.render(<BasePipelinePanel baseId={baseId} canManage={canManage} />))
+        window.renderPipeline = (canManage = false, baseId = "b", compact = false) => {
+          flushSync(() => root.render(<BasePipelinePanel baseId={baseId} compact={compact} canManage={canManage} onPauseChange={window.onPauseChange} />))
         }
         window.unmountPipeline = () => root.unmount()
       `,
@@ -39,6 +39,31 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it('keeps one pause observer while reading a document', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    const ticks = []
+    window.setInterval = cb => ticks.push(cb)
+    window.onPauseChange = vi.fn()
+    let paused = false
+    window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value: { ...snapshot(4), processing: { paused } } }) })
+    window.eval(fixture)
+    try {
+      window.renderPipeline(false)
+      await vi.waitFor(() => expect(window.onPauseChange).toHaveBeenCalledWith(false))
+      window.renderPipeline(false, 'b', true)
+      expect(window.document.body.textContent).not.toContain('Scanning folders')
+      for (paused of [true, false]) {
+        ticks[0]()
+        await vi.waitFor(() => expect(window.onPauseChange).toHaveBeenLastCalledWith(paused))
+      }
+      expect(ticks).toHaveLength(1)
+    } finally {
+      window.unmountPipeline()
+      window.close()
+    }
+  })
+
   it('shows an admin the active device counts and can resume even without a selected base', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const doc = page.window.document

@@ -2003,6 +2003,11 @@ function KnowledgeWorkspace(props: {
                 <ModelRuntimeStatus model={localModelStatus} t={t} />
               )}
 
+              <BasePipelinePanel
+                key={selectedBase.id} baseId={selectedBase.id} canManage={canManage}
+                onPauseChange={onPauseChange} compact={selectedDocId !== null && selectedDoc !== null}
+              />
+
               {selectedDocId !== null && selectedDoc !== null ? (
                 <DocumentDetailPanel
                   key={selectedDoc.id}
@@ -2031,8 +2036,6 @@ function KnowledgeWorkspace(props: {
                       )}
                     </div>
                   )}
-
-                  <BasePipelinePanel onPauseChange={onPauseChange} key={selectedBase.id} baseId={selectedBase.id} canManage={auth.canConfigure} />
 
                   {canManage && stats !== null && stats.documentCount > 0 && !stats.embedded
                     && globalConfig !== null
