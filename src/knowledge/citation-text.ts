@@ -1,5 +1,5 @@
 import { lineBreaks } from './line-breaks.mjs'
-import { nextFence, type MarkdownFence } from './markdown-fence.js'
+import { isSyntaxOnlyBlock, matchHeading, nextFence, type MarkdownFence } from './markdown-fence.js'
 import type { DocumentSourceSpan, ParsedDocument } from './processing-types.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
@@ -184,17 +184,86 @@ export function exactCitationOffset(source: string, quote: string, from = 0): nu
   return -1
 }
 
+// Bound a headed passage to its actual Markdown section. The same words
+// can appear under another heading when omitted markup interrupts a quote.
+function headingBounds(text: string, heading: string, needle: string): TextRange | undefined {
+  let fence: MarkdownFence | undefined
+  const path: string[] = []
+  let body: number | undefined
+  let found: TextRange | undefined
+  const finish = (end: number) => {
+    if (body === undefined) return true
+    const raw = text.slice(body, end).trimStart()
+    const section = folded(raw).trimEnd()
+    if (!section.includes(needle)) return true
+    if (found) return false // repeated section title and passage
+    const start = folded(text.slice(0, end - raw.length)).length
+    found = { start, end: start + section.length }
+    return true
+  }
+  for (const line of text.matchAll(/^[^\r\n]*/gm)) {
+    const start = line.index!
+    fence = nextFence(text, start, fence)
+    if (fence) continue
+    const entry = matchHeading(start ? line[0] : line[0].replace(/^\uFEFF/, ''))
+    if (!entry) continue
+    if (!finish(start)) return undefined
+    path.length = entry.level
+    path[entry.level - 1] = entry.title
+    body = path.filter(Boolean).join(' > ') === heading ? start + line[0].length : undefined
+  }
+  return finish(text.length) ? found : undefined
+}
+
+// Smart chunks can join paragraphs on either side of a thematic break.
+// Mask only omitted syntax in a working copy. Original UTF-16 offsets,
+// fenced examples and literal quotes must remain intact.
+function maskDividers(text: string): string {
+  let fence: MarkdownFence | undefined
+  let start = 0
+  const parts: string[] = []
+  for (const line of text.matchAll(/^[^\r\n]*/gm)) {
+    const at = line.index!
+    const open = fence
+    fence = nextFence(text, at, fence)
+    if (open || fence || !line[0].trim() || !isSyntaxOnlyBlock(line[0])) continue
+    parts.push(text.slice(start, at), ' '.repeat(line[0].length))
+    start = at + line[0].length
+  }
+  return start ? parts.join('') + text.slice(start) : text
+}
+
 /** Recover the cited occurrence for old and new documents, including repeated
  * paragraphs and overlapping chunks. Never materialize sibling embeddings. */
 export function locateCitationText(
   text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string,
 ): TextRange | undefined {
+  const projected = text !== chunk && chunk.includes('\n') ? maskDividers(text) : text
+  const range = locatePassage(projected, chunk, preceding, quote, heading)
+  if (range && quote?.trim() && projected !== text && folded(text.slice(range.start, range.end)) !== folded(quote).trim()) return undefined
+  return range ?? (projected !== text && isLiteralMarkup(chunk)
+    ? locatePassage(text, chunk, preceding, quote, heading) : undefined)
+}
+
+function isLiteralMarkup(chunk: string): boolean {
+  return chunk.split(/\r\n?|\n/).some(line => line.trim() && isSyntaxOnlyBlock(line))
+}
+
+function locatePassage(
+  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string,
+): TextRange | undefined {
   const needle = folded(chunk).trim()
   if (!needle) return undefined
   const source = folded(text)
-  let at = source.indexOf(needle)
+  const bounds = heading ? headingBounds(text, heading, needle) : { start: 0, end: source.length }
+  if (!bounds) return undefined
+  const find = (from: number) => {
+    const at = source.indexOf(needle, Math.max(from, bounds.start))
+    return at + needle.length <= bounds.end ? at : -1
+  }
+  let at = find(0)
   if (at < 0) return undefined
-  if (source.indexOf(needle, at + 1) >= 0) {
+  if (find(at + 1) >= 0) {
     // Starts and ends must both advance. Chunks may share a suffix/prefix,
     // but an occurrence entirely inside an earlier chunk is never the next one.
     let previousStart = -1
@@ -208,22 +277,10 @@ export function locateCitationText(
       if (previousStart < 0) return undefined
       previousEnd = previousStart + part.length
     }
-    at = nextStart(needle)
-    if (at < 0) return undefined
-    // A smart chunk belongs to the body below its heading. Use the first
-    // matching heading as a lower bound, never as proof of an occurrence.
-    if (heading && source.indexOf(needle, at + 1) >= 0) {
-      for (const line of text.matchAll(/^ {0,3}#{1,6}[ \t]+(\S.*)$/gm)) {
-        const title = line[1]!.trim()
-        if (heading !== title && !heading.endsWith(' > ' + title)) continue
-        const afterHeading = folded(text.slice(0, line.index + line[0].length)).length
-        at = source.indexOf(needle, Math.max(at, afterHeading))
-        break
-      }
-    }
+    at = find(Math.max(previousStart + 1, previousEnd - needle.length + 1))
     // Greedily matching the preceding windows proves only an earliest
     // possible offset. Repeated overlapping runs may have another valid one.
-    if (at < 0 || source.indexOf(needle, at + 1) >= 0) return undefined
+    if (at < 0 || find(at + 1) >= 0) return undefined
   }
   const exact = folded(quote ?? '').trim()
   const sub = exactCitationOffset(needle, exact)

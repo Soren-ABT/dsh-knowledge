@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { chunkText, mergeSemanticSegments, splitSemanticSegments } from '../src/knowledge/chunk.js'
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
 import { citationFormat, CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
@@ -15,6 +16,25 @@ describe('citation text offsets', () => {
     expect(index.at(seam, seam.length).line).toBe(3)
     expect(index.at(seam, 65537).line).toBe(2)
     expect(renderMarkdown('# First\r# Second').map(block => block.start)).toEqual([1, 2])
+  })
+
+  it('keeps a passage on its own side of omitted markup and headings', () => {
+    const source = '# First\nalpha\n\n---\n\nbeta\n\n# Second\nalpha beta'
+    const segments = splitSemanticSegments(source)
+    for (const chunks of [chunkText(source, 1024, 200),
+      mergeSemanticSegments(segments, segments.map(() => [1, 0]), 1024)]) {
+      expect(chunks).toHaveLength(2)
+      const first = chunks[0]!
+      expect(locateCitationText(source, first.text, () => [], undefined, first.heading))
+        .toEqual({ start: source.indexOf('alpha'), end: source.indexOf('beta') + 4 })
+      expect(locateCitationText(source, first.text, () => [], 'beta', first.heading)?.start).toBe(source.indexOf('beta'))
+      expect(locateCitationText(source, first.text, () => [], 'alpha beta', first.heading)).toBeUndefined()
+      expect(locateCitationText(source, chunks[1]!.text, () => [first.text], undefined, chunks[1]!.heading)?.start)
+        .toBe(source.lastIndexOf('alpha beta'))
+    }
+    expect(locateCitationText(source, 'alpha beta', () => [], undefined, 'First')).toBeUndefined()
+    const repeated = '# A\r\nalpha\r\n~~ ~\r\n~~~\r\n# B\r\n~~~\r\nbeta\r\n# B\r\nbeta'
+    expect(locateCitationText(repeated, 'beta', () => [], undefined, 'A')?.start).toBe(repeated.indexOf('beta'))
   })
 
   it('distinguishes literal extraction from provider or file Markdown', () => {

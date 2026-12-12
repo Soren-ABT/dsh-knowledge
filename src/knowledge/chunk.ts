@@ -5,6 +5,7 @@
  * that introduces it, so retrieval can inject it as context.
  * @module dsh-knowledge/knowledge/chunk
  */
+import { CODE_INDENT, isSyntaxOnlyBlock, matchHeading } from './markdown-fence.js'
 import type { DocumentSourceSpan } from './processing-types.js'
 import { sliceSourceSpans } from './source-spans.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
@@ -13,6 +14,8 @@ import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 export interface ChunkPiece {
   readonly text: string
   readonly heading?: string
+  /** Semantic candidates cannot merge across omitted source material. */
+  readonly breakBefore?: true
   readonly sourceSpans?: readonly DocumentSourceSpan[]
 }
 
@@ -137,7 +140,7 @@ export function mergeSemanticSegments(
     const similar = vec !== undefined && vector !== undefined
       ? cosineSimilarity(vec, vector) >= threshold
       : true
-    if (nextLength <= safeSize && similar) {
+    if (!segment.breakBefore && heading === segment.heading && nextLength <= safeSize && similar) {
       text += `\n${segment.text}`
       if (vec !== undefined && vector !== undefined) {
         const newWeight = weight + segment.text.length
@@ -247,27 +250,6 @@ function splitAtPreferredBoundary(text: string): [string, string, number, number
 
 /** Merge threshold in UTF-16 code units, matching the splitter's offsets. */
 const MIN_BLOCK_CHARS = 40
-const CODE_INDENT = /^(?: {4}| {0,3}\t)/
-
-/** Standalone markup. Leave arguments that could contain authored text intact. */
-const SYNTAX_ONLY_LINE: readonly RegExp[] = [
-  /^(?:-[ \t]*){3,}$/, /^(?:\*[ \t]*){3,}$/, /^(?:_[ \t]*){3,}$/, // Markdown thematic breaks
-  /^<hr(?:[ \t][^<>]*)?\/?>$/i,
-  /^([=\-~^"'`#*+_])\1{3,}$/,           // RST transitions / Org rules repeat one character
-  /^'{3,}$/, /^\|={3,}$/,                // AsciiDoc horizontal rule / table delimiter
-  /^\$\$$/, /^\\\[$/, /^\\\]$/,          // LaTeX display math
-  /^\\(?:begin|end)\{[a-zA-Z][a-zA-Z0-9@*-]*\}$/,
-  /^\\begin\{(?:tabular|array)\}(?:\[[tbc]\])?\{[lcr| \t]+\}$/,
-  /^\\(?:hline|toprule|midrule|bottomrule)$/, /^\\cline\{\d+-\d+\}$/,
-  /^\.\.\s+[A-Za-z0-9_-]+::$/,          // RST directive without arguments
-]
-
-function isSyntaxOnlyBlock(text: string): boolean {
-  return text.split('\n').every(line => {
-    const trimmed = line.trim()
-    return !trimmed || (!CODE_INDENT.test(line) && SYNTAX_ONLY_LINE.some(pattern => pattern.test(trimmed)))
-  })
-}
 
 /** Source offsets keep code recognizable even if a custom separator cuts a line in half. */
 function* codeRanges(text: string, includeIndented: boolean): Generator<{ start: number; end: number }, undefined> {
@@ -326,7 +308,8 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       && previous.text.length + 2 + body.length <= options.mergeSize) {
       blocks[blocks.length - 1] = { ...previous, text: `${previous.text}\n\n${body}` }
     } else {
-      blocks.push({ text: body, ...(path !== undefined ? { heading: path } : {}) })
+      const barrier = options.mergeSize === undefined && blocks.length > 0 && blocks.length === sectionStart
+      blocks.push({ text: body, ...(path !== undefined ? { heading: path } : {}), ...(barrier && { breakBefore: true }) })
     }
   }
 
@@ -337,7 +320,12 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       const raw = paragraph.join('\n')
       paragraph = []
       if (options.separator !== undefined && raw.includes(options.separator)) {
-        for (const piece of splitDelimited(raw, options.separator)) append(piece)
+        const boundary = options.separator.trim().length > 0
+        for (const piece of splitDelimited(raw, options.separator)) {
+          if (boundary) sectionStart = blocks.length
+          append(piece)
+        }
+        if (boundary) sectionStart = blocks.length
       } else if (!isSyntaxOnlyBlock(raw)) {
         append(raw.trim())
       }
@@ -376,12 +364,6 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     blocks.push({ text: text.trim() })
   }
   return blocks
-}
-
-function matchHeading(line: string): { level: number; title: string } | undefined {
-  const match = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/.exec(line)
-  if (match === null) return undefined
-  return { level: match[1].length, title: match[2].trim() }
 }
 
 /** Window one long block at the best scored break (Cherry's splitter). */
