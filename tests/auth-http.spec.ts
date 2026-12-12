@@ -1257,7 +1257,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
-  it('keeps the reindex plan until the original AD sign-in and counts the recovered revision once', async () => {
+  it.each([true, false])('counts a recovered AD revision once with sign-in before the startup scan (%s)', async early => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-reindex-ad-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const path = join(dir, 'pub.md')
@@ -1282,16 +1282,19 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       const jobId = 'paused-admin-reindex'
       await internal.resumeStore.remember({ jobId, baseId, kind: 'reindex', path: dir, importedBy: 'bob', plan: { mode: 'full', roots: [id] } })
       const parse = vi.spyOn(internal, 'extractDocumentText')
+      if (early) await login(root, 'bob', 'bob-pw')
       await internal.recoverStartupDocuments([id])
       await internal.queueResumePass()
-      await login(root, 'operator', 'operator-pw')
-      await internal.resumePass
-      expect((await internal.resumeStore.owned(jobId))?.attempts).toBe(0)
-      expect(service.reindexJobStatus(jobId)).toMatchObject({ suspended: true, done: true, unprocessed: 1 })
-      expect(service.importJobs()).toContainEqual(expect.objectContaining({ jobId, suspended: true }))
-      expect(service.processingStatus().waitingForSignIn).toEqual({ jobs: 1, documents: 1 })
-      await login(root, 'bob', 'bob-pw')
-      await internal.resumePass
+      if (!early) {
+        await login(root, 'operator', 'operator-pw')
+        await internal.resumePass
+        expect((await internal.resumeStore.owned(jobId))?.attempts).toBe(0)
+        expect(service.reindexJobStatus(jobId)).toMatchObject({ suspended: true, done: true, unprocessed: 1 })
+        expect(service.importJobs()).toContainEqual(expect.objectContaining({ jobId, suspended: true }))
+        expect(service.processingStatus().waitingForSignIn).toEqual({ jobs: 1, documents: 1 })
+        await login(root, 'bob', 'bob-pw')
+        await internal.resumePass
+      }
       expect(service.reindexJobStatus(jobId)).toMatchObject({ done: true, imported: 1, errors: [] })
       expect(internal.store.getDocument(id)?.rawText).toBe('Resumed administrative import')
       expect(parse).toHaveBeenCalledTimes(1)

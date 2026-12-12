@@ -634,6 +634,9 @@ export class KnowledgeService extends Service {
   private readonly snapshotEvidence = new WeakMap<PathSnapshot, SourceEvidence & { actor: SessionUser; baseId: string; path: string; hash: string }>()
   private readonly snapshotLifetime = new WeakMap<PathSnapshot, AbortSignal>()
   private readonly deferredDocuments = new Map<string, string>()
+  // A sign-in may arrive during the document pass, before the saved plans
+  // have even been listed. Both phases share revisions until boot settles.
+  private startupRevisions?: Map<string, string>
   private readonly waitingForSignIn = new Map<string, { account: string; status: BackgroundJob }>()
   private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
@@ -1177,6 +1180,7 @@ export class KnowledgeService extends Service {
    */
   private async recoverStartupDocuments(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return
+    this.startupRevisions ??= new Map()
     const store = this.requireStore()
     const groups = new Map<string, string[]>()
     for (const id of ids) {
@@ -1609,15 +1613,18 @@ export class KnowledgeService extends Service {
    */
   private queueResumePass(account?: string): Promise<void> {
     const run = async () => {
-      // Only a publication completed in this sign-in pass can satisfy a
-      // waiting reindex. A later edit invalidates the revision immediately.
-      const recovered = new Map<string, string>()
+      // Later sign-ins use a fresh map. A changed publication never matches.
+      const recovered = this.startupRevisions ?? new Map<string, string>()
       if (account) {
         for (const [id, owner] of [...this.deferredDocuments]) {
           if (owner === account) await this.resumeInterruptedDocument(id, recovered)
         }
       }
-      await this.resumePersistedDirectoryImports(account, recovered)
+      try {
+        await this.resumePersistedDirectoryImports(account, recovered)
+      } finally {
+        if (!account && this.startupRevisions === recovered) this.startupRevisions = undefined
+      }
     }
     this.resumePass = this.resumePass.then(run, run)
     return this.resumePass
@@ -1906,7 +1913,7 @@ export class KnowledgeService extends Service {
         if (this.shutdown.signal.aborted) return
         const id = ids[cursor++]
         if (id === undefined) return
-        await this.resumeInterruptedDocument(id)
+        await this.resumeInterruptedDocument(id, this.startupRevisions)
       }
     }
     await Promise.all(Array.from({ length: Math.min(ids.length, clampInt(concurrency, 1, 8, 1)) }, recover))
