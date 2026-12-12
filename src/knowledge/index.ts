@@ -6922,6 +6922,7 @@ export class KnowledgeService extends Service {
         this.assertSourceSession()
         this.requireLocalUpload(baseId, parentDirectoryId)
         if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
+        this.assertFileOwner(baseId, sourcePath, documentId)
         const initial = storedDocumentBytes(rawFilePath ? fileSize : undefined, 0, 0)
         const placeholder: KnowledgeDocument = { id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
           ...(mimeType !== undefined ? { mimeType } : {}),
@@ -7030,6 +7031,7 @@ export class KnowledgeService extends Service {
     }
     verifyAdoption(info.sourceHash)
     const moved = document.sourcePath !== sourcePath
+    if (moved) this.assertFileOwner(document.baseId, sourcePath, document.id)
     const unchanged = !moved && info.fileSize > 0 && matchesPublication && info.sourceHash === storedHash
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
@@ -9705,10 +9707,22 @@ export class KnowledgeService extends Service {
     return !!sourcePath && !!this.requireStore().getBase(baseId)?.config?.smb
   }
 
+  /** Admission can race a folder move while the original bytes are being
+   * parsed. Check the indexed path again under the publication lock. */
+  private assertFileOwner(baseId: string, path: string, id: string): void {
+    const owner = this.requireStore().findDocumentBySourcePath(baseId, path)
+    if (owner && owner.id !== id) {
+      throw new DirectorySourceError('source_path_conflict', 'Another document is already bound to that path')
+    }
+  }
+
   /** Both normal and recovered publication must validate a new source.
    * A failed upload placeholder has never passed a duplicate check.
    * Existing tracked files can converge when edited in place. */
   private validateRebuiltContent(previous: KnowledgeDocument, next: KnowledgeDocument): void {
+    if (next.sourceType === 'file' && next.sourcePath && next.sourcePath !== previous.sourcePath) {
+      this.assertFileOwner(next.baseId, next.sourcePath, next.id)
+    }
     if (this.pathHasOwnAccess(next.baseId, next.sourcePath)) return
     const unchecked = previous.sourceType === 'file' && !previous.sharePointItemId
       && previous.rawText === undefined && previous.contentHash === undefined && previous.chunkCount === 0

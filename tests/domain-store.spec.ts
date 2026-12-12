@@ -1884,6 +1884,33 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('keeps the original file owner when a moved tree collides with a separate import', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const a = join(dir, 'before'), b = join(dir, 'after')
+      for (const folder of [a, b]) await mkdir(folder)
+      const old = join(a, 'x.txt'), target = join(b, 'x.txt')
+      await writeFile(old, 'original in the tree')
+      await writeFile(target, 'separately managed document')
+      const base = await service.createBase({ name: 'ownership' })
+      const tree = await service.importFromPath(base.id, a)
+      await service.importFromPath(base.id, target)
+      const store = storeOf(service)
+      const owner = store.findDocumentBySourcePath(base.id, await realpath(target))!
+      const child = store.findDocumentBySourcePath(base.id, await realpath(old))!
+      await writeFile(target, 'new unique content after initial import')
+      await expect(service.setBaseSourcePath(base.id, tree.sourceId!, b)).rejects.toThrow(/unresolved/)
+      const retry = await service.reindexDocument(tree.sourceId!)
+      expect(retry.sync?.items).toContainEqual(expect.objectContaining({ action: 'failed',
+        error: expect.objectContaining({ code: 'source_path_conflict' }) }))
+      expect(store.findDocumentBySourcePath(base.id, await realpath(target))?.id).toBe(owner.id)
+      expect(store.getDocument(child.id)?.sourcePath).toBe(child.sourcePath)
+      await service.importFromPath(base.id, target)
+      expect(store.getDocument(owner.id)?.rawText).toContain('new unique content')
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('reconciles a moved tree by relative path, including nested deletions and retries', async () => {
     const dir = await tempDir()
     const service = await mount(dir)
