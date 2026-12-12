@@ -142,11 +142,14 @@ export async function extractPdfWithMineru(
     }),
     ...(signal !== undefined ? { signal } : {}),
   })
-  if (batch.code !== 0 || batch.data.batch_id === '') {
-    throw new Error(`mineru batch create failed: ${batch.msg ?? 'empty batch_id'}`)
+  if (Number.isInteger(batch?.code) && batch.code !== 0) throw new Error('MinerU rejected the batch request')
+  // A successful HTTP response without a usable acknowledgement cannot
+  // establish whether the provider created the job.
+  const uploadUrl = Array.isArray(batch?.data?.file_urls) ? batch.data.file_urls[0] : undefined
+  if (batch?.code !== 0 || typeof batch.data?.batch_id !== 'string' || !batch.data.batch_id.trim()
+    || typeof uploadUrl !== 'string' || !uploadUrl.trim()) {
+    throw Object.assign(new Error('MinerU batch acknowledgement is incomplete'), { code: 'submission_unknown' })
   }
-  const uploadUrl = batch.data.file_urls[0]
-  if (!uploadUrl) throw new Error('mineru batch create returned no upload URL')
   const safeUploadUrl = await safeProcessorUrl(uploadUrl, 'upload URL', hostPrivate)
 
   // 2. PUT the file bytes to the signed URL.

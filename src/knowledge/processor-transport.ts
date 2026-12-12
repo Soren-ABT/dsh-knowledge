@@ -155,7 +155,7 @@ export class ProcessorTransport {
       try { return await readProcessorBytes(response, options.maxBytes ?? 2 * 1024 * 1024, this.signal) }
       catch (error) {
         checkProcessingAbort(this.signal)
-        if (error instanceof ProcessorError) throw error
+        if (error instanceof ProcessorError && !options.ambiguousSubmission) throw error
         throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'network_error', 'The MinerU response body could not be read completely.')
       }
     }
@@ -164,10 +164,8 @@ export class ProcessorTransport {
 
   async json(path: string, options: ProcessorRequest = {}): Promise<Record<string, unknown>> {
     const bytes = await this.bytes(this.endpoint(path), options)
-    let result: unknown
-    try { result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
-    catch { throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'invalid_response', 'MinerU returned invalid JSON.') }
-    return object(result)
+    try { return object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))) }
+    catch { throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'invalid_response', 'MinerU returned an invalid JSON object.') }
   }
 }
 

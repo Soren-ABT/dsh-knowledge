@@ -209,6 +209,17 @@ describe('self-hosted MinerU V1', () => {
     finally { budget.dispose() }
   })
 
+  it.each(['null', '[]', '{"long":"0123456789"}'])('keeps the submission barrier on an unusable POST reply %s', async body => {
+    const fetcher = vi.fn(async () => new Response(body))
+    vi.stubGlobal('fetch', fetcher)
+    const budget = processingBudget(1000)
+    try {
+      await expect(new ProcessorTransport('http://mineru.test', '', budget.signal).json('/v1/parse/jobs',
+        { method: 'POST', ambiguousSubmission: true, maxBytes: 10 })).rejects.toMatchObject({ code: 'submission_unknown' })
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally { budget.dispose() }
+  })
+
   it('does not retry an ambiguously submitted job', async () => {
     const fetcher = vi.fn(async () => { throw new Error('connection reset') })
     vi.stubGlobal('fetch', fetcher)

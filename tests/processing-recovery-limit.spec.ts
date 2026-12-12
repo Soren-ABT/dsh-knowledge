@@ -41,6 +41,19 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { post.mockRestore() }
   })
 
+  it.each(['null', '[]', '{}', '{"code":0,"data":{"batch_id":"id"}}'])('does not replay an unusable cloud acknowledgement %s', async body => {
+    const input = await interrupted(0)
+    const config = { ...input.config, documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', mineruApiHost: 'http://127.0.0.1' } as KnowledgeConfig
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(body))
+    try {
+      for (const resume of [false, true]) {
+        await expect(processDocumentFile({ ...input, config, resume })).rejects.toMatchObject({ code: 'submission_unknown' })
+      }
+      expect(post).toHaveBeenCalledOnce()
+      expect(parse).not.toHaveBeenCalled()
+    } finally { post.mockRestore() }
+  })
+
   it('tracks the effective caption endpoint across fallback and explicit routing', () => {
     const route = { ...config, imageCaptionProvider: 'openai' as const, imageCaptionBaseUrl: '', embeddingBaseUrl: 'https://example.test/v1/' }
     expect(processorFingerprint(route)).toBe(processorFingerprint({ ...route, imageCaptionBaseUrl: 'https://example.test/v1' }))
