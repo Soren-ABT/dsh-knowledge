@@ -7,6 +7,7 @@
  */
 
 import Schema from '@deepseek-ai/schemastery'
+import { limitSetting } from '../setting-limits.js'
 import { clampInt } from './bounds.js'
 import type { ConfigOverrides } from './domain.js'
 import type { AuthMode, BaseConfig, EmbeddingProvider, KnowledgeConfig, SearchMode } from './types.js'
@@ -262,13 +263,13 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
   const rerankApiKey = overrides.rerankApiKey
     ?? process.env.KNOWLEDGE_RERANK_API_KEY
     ?? config.rerankApiKey
-  const chunkSize = clampInt(overrides.chunkSize ?? config.chunkSize, 64, 100_000, 1024)
-  const chunkOverlap = clampInt(overrides.chunkOverlap ?? config.chunkOverlap, 0, chunkSize - 1, 0)
-  const topK = clampInt(overrides.topK ?? config.topK, 1, 50, 6)
-  const embeddingBatchSize = clampInt(overrides.embeddingBatchSize ?? config.embeddingBatchSize, 1, 512, 32)
-  const importConcurrency = clampInt(overrides.importConcurrency ?? config.importConcurrency, 1, 8, 2)
-  const rrfVectorWeight = clampNumber(overrides.rrfVectorWeight ?? config.rrfVectorWeight, 0.1, 5, 1)
-  const siblingChunks = clampInt(overrides.siblingChunks ?? config.siblingChunks, 0, 3, 1)
+  const chunkSize = limitSetting('chunkSize', overrides.chunkSize ?? config.chunkSize, 1024)
+  const chunkOverlap = limitSetting('chunkOverlap', overrides.chunkOverlap ?? config.chunkOverlap, 0, chunkSize)
+  const topK = limitSetting('topK', overrides.topK ?? config.topK, 6)
+  const embeddingBatchSize = limitSetting('embeddingBatchSize', overrides.embeddingBatchSize ?? config.embeddingBatchSize, 32)
+  const importConcurrency = limitSetting('importConcurrency', overrides.importConcurrency ?? config.importConcurrency, 2)
+  const rrfVectorWeight = limitSetting('rrfVectorWeight', overrides.rrfVectorWeight ?? config.rrfVectorWeight, 1)
+  const siblingChunks = limitSetting('siblingChunks', overrides.siblingChunks ?? config.siblingChunks, 1)
   const localEmbeddingCpuInstances = overrides.localEmbeddingCpuInstances ?? config.localEmbeddingCpuInstances
   return {
     embeddingProvider: overrides.embeddingProvider ?? config.embeddingProvider,
@@ -288,15 +289,15 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     localEmbeddingMainGpuMinFreeMiB: clampInt(overrides.localEmbeddingMainGpuMinFreeMiB ?? config.localEmbeddingMainGpuMinFreeMiB ?? 2048, 0, 65_536, 2048),
     ovModelDir: overrides.ovModelDir ?? config.ovModelDir ?? '',
     ovPython: overrides.ovPython ?? config.ovPython ?? '',
-    localRerankTimeoutMs: clampInt(overrides.localRerankTimeoutMs ?? config.localRerankTimeoutMs, 10_000, 300_000, 60_000),
+    localRerankTimeoutMs: limitSetting('localRerankTimeoutMs', overrides.localRerankTimeoutMs ?? config.localRerankTimeoutMs, 60_000),
     smartChunk: overrides.smartChunk ?? config.smartChunk,
     chunkSeparator: overrides.chunkSeparator ?? config.chunkSeparator,
     chunkSize,
     chunkOverlap,
     topK,
     searchMode: overrides.searchMode ?? config.searchMode,
-    similarityThreshold: clampNumber(overrides.similarityThreshold ?? config.similarityThreshold, 0, 1, 0),
-    mmrDiversity: clampNumber(overrides.mmrDiversity ?? config.mmrDiversity, 0, 1, 0),
+    similarityThreshold: limitSetting('similarityThreshold', overrides.similarityThreshold ?? config.similarityThreshold, 0),
+    mmrDiversity: limitSetting('mmrDiversity', overrides.mmrDiversity ?? config.mmrDiversity, 0),
     rrfVectorWeight,
     embeddingBatchSize,
     siblingChunks,
@@ -308,14 +309,14 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     mineruLocalUrl: overrides.mineruLocalUrl ?? config.mineruLocalUrl ?? 'http://127.0.0.1:8000',
     mineruLocalApiKey: overrides.mineruLocalApiKey ?? config.mineruLocalApiKey ?? '',
     mineruTier: overrides.mineruTier ?? config.mineruTier ?? 'basic',
-    documentProcessingTimeoutMs: clampInt(overrides.documentProcessingTimeoutMs ?? config.documentProcessingTimeoutMs ?? 1_800_000, 10_000, 7_200_000, 1_800_000),
+    documentProcessingTimeoutMs: limitSetting('documentProcessingTimeoutMs', overrides.documentProcessingTimeoutMs ?? config.documentProcessingTimeoutMs ?? 1_800_000, 1_800_000),
     structuredChunking: overrides.structuredChunking ?? config.structuredChunking ?? true,
     semanticChunk: overrides.semanticChunk ?? config.semanticChunk,
-    semanticChunkThreshold: clampNumber(overrides.semanticChunkThreshold ?? config.semanticChunkThreshold, 0, 1, 0.75),
-    chunkTokenLimit: clampInt(overrides.chunkTokenLimit ?? config.chunkTokenLimit, 0, 1_000_000, 0),
+    semanticChunkThreshold: limitSetting('semanticChunkThreshold', overrides.semanticChunkThreshold ?? config.semanticChunkThreshold, 0.75),
+    chunkTokenLimit: limitSetting('chunkTokenLimit', overrides.chunkTokenLimit ?? config.chunkTokenLimit, 0),
     conflictStrategy: overrides.conflictStrategy ?? config.conflictStrategy,
     importConcurrency,
-    urlRefreshHours: clampInt(overrides.urlRefreshHours ?? config.urlRefreshHours, 0, 24 * 365, 0),
+    urlRefreshHours: limitSetting('urlRefreshHours', overrides.urlRefreshHours ?? config.urlRefreshHours, 0),
     imageCaptionProvider: overrides.imageCaptionProvider ?? config.imageCaptionProvider,
     imageCaptionModel: overrides.imageCaptionModel ?? config.imageCaptionModel,
     imageCaptionBaseUrl: overrides.imageCaptionBaseUrl ?? config.imageCaptionBaseUrl,
@@ -329,7 +330,7 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     autoRetrieveCitation: overrides.autoRetrieveCitation ?? config.autoRetrieveCitation ?? true,
     injectUsagePrompt: overrides.injectUsagePrompt ?? config.injectUsagePrompt ?? true,
     collapseWorking: overrides.collapseWorking ?? config.collapseWorking ?? false,
-    autoRetrieveWeight: clampInt(overrides.autoRetrieveWeight ?? config.autoRetrieveWeight, 0, 5, 3),
+    autoRetrieveWeight: limitSetting('autoRetrieveWeight', overrides.autoRetrieveWeight ?? config.autoRetrieveWeight, 3),
     localWorkerIdleTimeoutMs: clampInt(overrides.localWorkerIdleTimeoutMs ?? config.localWorkerIdleTimeoutMs, 0, 24 * 3600 * 1000, 60000),
     localModelCacheDir: overrides.localModelCacheDir ?? config.localModelCacheDir,
     ocrInstallDir: overrides.ocrInstallDir ?? config.ocrInstallDir ?? '',
@@ -349,9 +350,9 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
 export function resolveConfigFor(config: Config, overrides: ConfigOverrides, baseConfig?: BaseConfig): KnowledgeConfig {
   const resolved = resolveConfig(config, overrides)
   if (baseConfig === undefined) return resolved
-  const chunkSize = clampInt(baseConfig.chunkSize ?? resolved.chunkSize, 64, 100_000, 800)
-  const chunkOverlap = clampInt(baseConfig.chunkOverlap ?? resolved.chunkOverlap, 0, chunkSize - 1, 0)
-  const topK = clampInt(baseConfig.topK ?? resolved.topK, 1, 50, 6)
+  const chunkSize = limitSetting('chunkSize', baseConfig.chunkSize ?? resolved.chunkSize, 800)
+  const chunkOverlap = limitSetting('chunkOverlap', baseConfig.chunkOverlap ?? resolved.chunkOverlap, 0, chunkSize)
+  const topK = limitSetting('topK', baseConfig.topK ?? resolved.topK, 6)
   return {
     ...resolved,
     embeddingProvider: baseConfig.embeddingProvider ?? resolved.embeddingProvider,
@@ -373,32 +374,32 @@ export function resolveConfigFor(config: Config, overrides: ConfigOverrides, bas
     localEmbeddingMainGpuMinFreeMiB: clampInt(baseConfig.localEmbeddingMainGpuMinFreeMiB ?? resolved.localEmbeddingMainGpuMinFreeMiB ?? 2048, 0, 65_536, 2048),
     ovModelDir: baseConfig.ovModelDir ?? resolved.ovModelDir ?? '',
     ovPython: baseConfig.ovPython ?? resolved.ovPython ?? '',
-    localRerankTimeoutMs: clampInt(baseConfig.localRerankTimeoutMs ?? resolved.localRerankTimeoutMs, 10_000, 300_000, 60_000),
+    localRerankTimeoutMs: limitSetting('localRerankTimeoutMs', baseConfig.localRerankTimeoutMs ?? resolved.localRerankTimeoutMs, 60_000),
     smartChunk: baseConfig.smartChunk ?? resolved.smartChunk,
     chunkSeparator: baseConfig.chunkSeparator ?? resolved.chunkSeparator,
     chunkSize,
     chunkOverlap,
     topK,
     searchMode: baseConfig.searchMode ?? resolved.searchMode,
-    similarityThreshold: clampNumber(baseConfig.similarityThreshold ?? resolved.similarityThreshold, 0, 1, 0),
-    mmrDiversity: clampNumber(baseConfig.mmrDiversity ?? resolved.mmrDiversity, 0, 1, 0),
-    rrfVectorWeight: clampNumber(baseConfig.rrfVectorWeight ?? resolved.rrfVectorWeight, 0.1, 5, 1),
-    embeddingBatchSize: clampInt(baseConfig.embeddingBatchSize ?? resolved.embeddingBatchSize, 1, 512, 32),
-    siblingChunks: clampInt(baseConfig.siblingChunks ?? resolved.siblingChunks, 0, 3, 1),
+    similarityThreshold: limitSetting('similarityThreshold', baseConfig.similarityThreshold ?? resolved.similarityThreshold, 0),
+    mmrDiversity: limitSetting('mmrDiversity', baseConfig.mmrDiversity ?? resolved.mmrDiversity, 0),
+    rrfVectorWeight: limitSetting('rrfVectorWeight', baseConfig.rrfVectorWeight ?? resolved.rrfVectorWeight, 1),
+    embeddingBatchSize: limitSetting('embeddingBatchSize', baseConfig.embeddingBatchSize ?? resolved.embeddingBatchSize, 32),
+    siblingChunks: limitSetting('siblingChunks', baseConfig.siblingChunks ?? resolved.siblingChunks, 1),
     documentProcessorProvider: baseConfig.documentProcessorProvider ?? resolved.documentProcessorProvider,
     mineruApiKey: baseConfig.mineruApiKey ?? resolved.mineruApiKey,
     mineruApiHost: baseConfig.mineruApiHost ?? resolved.mineruApiHost,
     mineruLocalUrl: baseConfig.mineruLocalUrl ?? resolved.mineruLocalUrl,
     mineruLocalApiKey: baseConfig.mineruLocalApiKey ?? resolved.mineruLocalApiKey,
     mineruTier: baseConfig.mineruTier ?? resolved.mineruTier,
-    documentProcessingTimeoutMs: clampInt(baseConfig.documentProcessingTimeoutMs ?? resolved.documentProcessingTimeoutMs ?? 1_800_000, 10_000, 7_200_000, 1_800_000),
+    documentProcessingTimeoutMs: limitSetting('documentProcessingTimeoutMs', baseConfig.documentProcessingTimeoutMs ?? resolved.documentProcessingTimeoutMs ?? 1_800_000, 1_800_000),
     structuredChunking: baseConfig.structuredChunking ?? resolved.structuredChunking,
     semanticChunk: baseConfig.semanticChunk ?? resolved.semanticChunk,
-    semanticChunkThreshold: clampNumber(baseConfig.semanticChunkThreshold ?? resolved.semanticChunkThreshold, 0, 1, 0.75),
-    chunkTokenLimit: clampInt(baseConfig.chunkTokenLimit ?? resolved.chunkTokenLimit, 0, 1_000_000, 0),
+    semanticChunkThreshold: limitSetting('semanticChunkThreshold', baseConfig.semanticChunkThreshold ?? resolved.semanticChunkThreshold, 0.75),
+    chunkTokenLimit: limitSetting('chunkTokenLimit', baseConfig.chunkTokenLimit ?? resolved.chunkTokenLimit, 0),
     conflictStrategy: baseConfig.conflictStrategy ?? resolved.conflictStrategy,
-    importConcurrency: clampInt(baseConfig.importConcurrency ?? resolved.importConcurrency, 1, 8, 2),
-    urlRefreshHours: clampInt(baseConfig.urlRefreshHours ?? resolved.urlRefreshHours, 0, 24 * 365, 0),
+    importConcurrency: limitSetting('importConcurrency', baseConfig.importConcurrency ?? resolved.importConcurrency, 2),
+    urlRefreshHours: limitSetting('urlRefreshHours', baseConfig.urlRefreshHours ?? resolved.urlRefreshHours, 0),
     imageCaptionProvider: baseConfig.imageCaptionProvider ?? resolved.imageCaptionProvider,
     imageCaptionModel: baseConfig.imageCaptionModel ?? resolved.imageCaptionModel,
     imageCaptionBaseUrl: baseConfig.imageCaptionBaseUrl ?? resolved.imageCaptionBaseUrl,
@@ -412,11 +413,6 @@ export function resolveConfigFor(config: Config, overrides: ConfigOverrides, bas
     autoRetrieveCitation: resolved.autoRetrieveCitation,
     injectUsagePrompt: baseConfig.injectUsagePrompt ?? resolved.injectUsagePrompt,
     collapseWorking: resolved.collapseWorking,
-    autoRetrieveWeight: clampInt(baseConfig.autoRetrieveWeight ?? resolved.autoRetrieveWeight, 0, 5, 3),
+    autoRetrieveWeight: limitSetting('autoRetrieveWeight', baseConfig.autoRetrieveWeight ?? resolved.autoRetrieveWeight, 3),
   }
-}
-
-function clampNumber(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback
-  return Math.min(max, Math.max(min, value))
 }

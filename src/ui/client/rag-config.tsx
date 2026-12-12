@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react'
+import { limitSetting, settingLimits, overlapLimits, type NumericSetting } from '../../setting-limits.js'
 import { KnowledgeApi } from './api.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
 import { accentSoft, C, style } from './theme.js'
@@ -51,12 +52,11 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [scope, setScope] = useState<'base' | 'global'>('base')
   const baseInitial = useMemo<KnowledgeConfig>(() => {
     const settings = { ...globalConfig, ...base.config }
-    const integer = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.trunc(value)))
-    const chunkSize = integer(settings.chunkSize, 64, 100_000)
+    const chunkSize = limitSetting('chunkSize', settings.chunkSize, globalConfig.chunkSize)
     return { ...settings, chunkSize,
-      chunkOverlap: integer(settings.chunkOverlap, 0, chunkSize - 1),
-      chunkTokenLimit: integer(settings.chunkTokenLimit, 0, 1_000_000),
-      urlRefreshHours: integer(settings.urlRefreshHours, 0, 8760),
+      chunkOverlap: limitSetting('chunkOverlap', settings.chunkOverlap, 0, chunkSize),
+      chunkTokenLimit: limitSetting('chunkTokenLimit', settings.chunkTokenLimit, 0),
+      urlRefreshHours: limitSetting('urlRefreshHours', settings.urlRefreshHours, 0),
     }
   }, [globalConfig, base.config])
 
@@ -284,43 +284,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
   const patch = (p: Partial<KnowledgeConfig>): void => setEdits(prev => ({ ...prev, ...p }))
 
-  // Number inputs. Two traps, both of which used to reach the durable schema and
-  // come back as an opaque validation error on save:
-  //  - an emptied field is `Number('') === 0`, which is FINITE, so the old guard
-  //    accepted it — and 0 fails `int().gt(0)` for chunkSize/topK/…;
-  //  - a hand-typed value outside the field's range (topK 0, weight 9, a
-  //    fractional chunk size) was stored as typed.
-  // Blank now means "no change" (the controlled input snaps back) and a value
-  // outside the documented range is clamped to it rather than saved.
-  const NUMBER_RANGES: Partial<Record<keyof KnowledgeConfig, { min: number; max?: number; int?: boolean }>> = {
-    chunkSize: { min: 64, max: 100_000, int: true },
-    chunkOverlap: { min: 0, max: values.chunkSize - 1, int: true },
-    topK: { min: 1, max: 50, int: true },
-    embeddingBatchSize: { min: 1, max: 512, int: true },
-    siblingChunks: { min: 0, max: 3, int: true },
-    chunkTokenLimit: { min: 0, max: 1_000_000, int: true },
-    importConcurrency: { min: 1, max: 8, int: true },
-    urlRefreshHours: { min: 0, max: 8760, int: true },
-    autoRetrieveWeight: { min: 0, max: 5, int: true },
-    similarityThreshold: { min: 0, max: 1 },
-    mmrDiversity: { min: 0, max: 1 },
-    rrfVectorWeight: { min: 0.1, max: 5 },
-    semanticChunkThreshold: { min: 0, max: 1 },
-    localRerankTimeoutMs: { min: 10_000, max: 300_000, int: true },
-    documentProcessingTimeoutMs: { min: 10_000, max: 7_200_000, int: true },
-    localWorkerIdleTimeoutMs: { min: 0, int: true },
-  }
-
-  const patchNumber = (key: keyof KnowledgeConfig, raw: string): void => {
-    if (raw.trim() === '') return
-    let n = Number(raw)
-    if (!Number.isFinite(n)) return
-    const range = NUMBER_RANGES[key]
-    if (range !== undefined) {
-      if (range.int === true) n = Math.trunc(n)
-      if (n < range.min) n = range.min
-      if (range.max !== undefined && n > range.max) n = range.max
-    }
+  const patchNumber = (key: NumericSetting, raw: string): void => {
+    if (raw.trim() === '' || !Number.isFinite(Number(raw))) return
+    const n = limitSetting(key, Number(raw), 0, values.chunkSize)
     if (key === 'chunkSize' && values.chunkOverlap >= n) patch({ chunkSize: n, chunkOverlap: n - 1 })
     else patch({ [key]: n } as Partial<KnowledgeConfig>)
   }
@@ -495,14 +461,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             </div>
           )}
           <FieldRow label={t('processingTimeout')}>
-            <input type="number" style={style.input} min={10000} max={7200000} step={1000} value={values.documentProcessingTimeoutMs ?? 1_800_000} onChange={e => patchNumber('documentProcessingTimeoutMs', e.target.value)} />
+            <input type="number" style={style.input} {...settingLimits.documentProcessingTimeoutMs} step={1000} value={values.documentProcessingTimeoutMs ?? 1_800_000} onChange={e => patchNumber('documentProcessingTimeoutMs', e.target.value)} />
           </FieldRow>
           <FieldRow label={t('importConcurrency')} hint={t('importConcurrencyHint')}>
             <input
               type="number"
               style={{ ...style.input, width: 100 }}
-              min={1}
-              max={8}
+              {...settingLimits.importConcurrency}
               step={1}
               aria-label={t('importConcurrency')}
               value={values.importConcurrency ?? 2}
@@ -744,7 +709,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   id={`embedding-batch-${base.id}`}
                   style={{ ...style.input, width: 100 }}
-                  type="number" min={1} max={512} step={1}
+                  type="number" {...settingLimits.embeddingBatchSize} step={1}
                   value={values.embeddingBatchSize}
                   onChange={e => patchNumber('embeddingBatchSize', e.target.value)}
                 />
@@ -796,8 +761,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               <input
                 style={style.input}
                 type="number"
-                min={10_000}
-                max={300_000}
+                {...settingLimits.localRerankTimeoutMs}
                 step={5_000}
                 value={values.localRerankTimeoutMs}
                 onChange={(e) => patchNumber('localRerankTimeoutMs', e.target.value)}
@@ -824,8 +788,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           <Section title={t('topK')} hint={t('topKHint')}>
             <Slider
               value={values.topK}
-              min={1}
-              max={50}
+              {...settingLimits.topK}
               step={1}
               onChange={(v) => patch({ topK: v })}
               minLabel="1"
@@ -837,8 +800,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             <Section title={t('threshold')} hint={t('thresholdHint')}>
               <Slider
                 value={values.similarityThreshold}
-                min={0}
-                max={1}
+                {...settingLimits.similarityThreshold}
                 step={0.01}
                 onChange={(v) => patch({ similarityThreshold: v })}
                 minLabel="0.00"
@@ -852,8 +814,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           <Section title={t('siblingChunks')} hint={t('siblingChunksHint')}>
             <Slider
               value={values.siblingChunks}
-              min={0}
-              max={3}
+              {...settingLimits.siblingChunks}
               step={1}
               onChange={(v) => patch({ siblingChunks: v })}
               minLabel="0"
@@ -903,8 +864,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   <input
                     style={{ ...style.input, width: 100 }}
                     type="number"
-                    min={0}
-                    max={1}
+                    {...settingLimits.semanticChunkThreshold}
                     step={0.05}
                     value={values.semanticChunkThreshold}
                     onChange={(e) => patchNumber('semanticChunkThreshold', e.target.value)}
@@ -915,8 +875,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
-                  min={0}
-                  max={1_000_000}
+                  {...settingLimits.chunkTokenLimit}
                   value={values.chunkTokenLimit}
                   onChange={(e) => patchNumber('chunkTokenLimit', e.target.value)}
                 />
@@ -936,8 +895,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
-                  min={0}
-                  max={8760}
+                  {...settingLimits.urlRefreshHours}
                   value={values.urlRefreshHours}
                   onChange={(e) => patchNumber('urlRefreshHours', e.target.value)}
                 />
@@ -990,8 +948,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
-                  min={0}
-                  max={5}
+                  {...settingLimits.autoRetrieveWeight}
                   value={values.autoRetrieveWeight}
                   onChange={(e) => patchNumber('autoRetrieveWeight', e.target.value)}
                 />
@@ -1025,7 +982,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
-                  min={64} max={100_000}
+                  {...settingLimits.chunkSize}
                   value={values.chunkSize}
                   onChange={(e) => patchNumber('chunkSize', e.target.value)}
                 />
@@ -1034,7 +991,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
-                  min={0} max={values.chunkSize - 1}
+                  {...overlapLimits(values.chunkSize)}
                   value={values.chunkOverlap}
                   onChange={(e) => patchNumber('chunkOverlap', e.target.value)}
                 />
@@ -1044,8 +1001,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   step="0.1"
-                  min="0.1"
-                  max="5"
+                  {...settingLimits.rrfVectorWeight}
                   value={values.rrfVectorWeight}
                   onChange={(e) => patchNumber('rrfVectorWeight', e.target.value)}
                 />

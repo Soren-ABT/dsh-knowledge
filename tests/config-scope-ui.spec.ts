@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
 import { accentSoft, C, style } from '../src/ui/client/theme.js'
 
@@ -39,6 +40,7 @@ function renderer(exportName: string, props: Record<string, unknown>) {
   const modules: Record<string, unknown> = {
     react,
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '../../setting-limits.js': limits,
     './api.js': { KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
