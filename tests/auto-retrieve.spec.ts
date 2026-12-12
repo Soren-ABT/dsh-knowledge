@@ -461,6 +461,21 @@ describe('autoRetrieveBackground', () => {
     expect((agent.injected[0] as { content: Array<{ text: string }> }).content[0].text).toContain('12345678')
   })
 
+  it.each([
+    ['12345678', '订单号12345678有效', 1],
+    ['订单号12345678', '订单号87654321', 0],
+    ['12345678', '订单号 912345678 不相同', 0],
+    ['12345678', 'SKU12345678', 0],
+  ] as const)('matches %s against passage %s independently of labels', async (query, text, expected) => {
+    const agent = stubAgent()
+    const knowledge = stubKnowledge({
+      baseNames: ['12345678'],
+      search: async () => ({ query, mode: 'lexical', total: 1, reranked: false, elapsedMs: 1, hits: [hit(text, .9)] }),
+    })
+    await autoRetrieveBackground(knowledge, agent as never, query)
+    expect(agent.injected).toHaveLength(expected)
+  })
+
   it('rejects identifier substring collisions and ignores short random digits', async () => {
     const agent = stubAgent()
     let searches = 0

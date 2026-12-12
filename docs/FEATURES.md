@@ -1202,7 +1202,10 @@ Retrieval:
 - Automatic retrieval remembers up to 50 delivered passage IDs per agent.
   It excludes these before selecting the 12 candidates. Text cut entirely
   from the message remains eligible on a later turn.
-- Hits must share a query keyword and contain every strict identifier.
+- A passage, title or heading must share a query keyword. Every strict identifier
+  must appear in the visible passage itself. A matching base name, filename or
+  citation link cannot supply a missing identifier. A compound base name used
+  to scope a separate question is treated as a collection name.
 - Automatic reranking requires at least two candidates, active processing,
   time remaining and a remote model. A named base uses its effective settings.
   Cross-base retrieval uses the global model when set. Otherwise every

@@ -15,7 +15,9 @@ export interface StrictIdentifier {
 
 const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|然后|继续|呢)|第\s*[一二三四五六七八九十百千万\d]+\s*步|\b(?:that|this|it|those|these|above|previous|next|continue|then)\b/i
 const IDENTIFIER_TOKEN_CHAR = /[\p{L}\p{N}_.:/-]/u
-const IDENTIFIER_WORD_CHAR = /[\p{L}\p{N}_]/u
+// Han and kana often touch a code without whitespace. Keep letters in
+// alphabetic words and all adjacent digits inside the same identifier.
+const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}))[\p{L}\p{N}_]/u
 
 /** Current-turn-first query planning. A second history-enhanced variant is
  * created only for short/deictic turns; KnowledgeService performs RRF over the
@@ -251,7 +253,22 @@ function boundQueryChars(text: string, maxChars: number): string {
 }
 
 /** True when at least one query keyword appears in the hit text. */
-export function sharesKeywords(query: string, hitText: string): boolean {
+// A named collection can look like a compound code (for example base0).
+// Exclude it only as a scope qualifier on a separate substantive request.
+export function passageIdentifiers(query: string, identifiers: readonly StrictIdentifier[], baseName?: string) {
+  const name = baseName?.trim().toLowerCase()
+  if (!name || !topicKeywords(retrieveKeywords(query.toLowerCase().replace(name, ' '))).length) return identifiers
+  return identifiers.filter(id => id.kind !== 'compound' || id.value.toLowerCase() !== name)
+}
+
+export function matchesPassage(query: string, evidence: string, hit: { documentTitle: string; heading?: string },
+  identifiers: readonly StrictIdentifier[]): boolean {
+  if (!evidence || !identifiers.every(id => containsStrictIdentifier(evidence, id))) return false
+  // Titles and headings can establish the subject of prose, never an ID.
+  return sharesKeywords(query, evidence) || (!identifiers.length && sharesKeywords(query, [hit.documentTitle, hit.heading].join(' ')))
+}
+
+function sharesKeywords(query: string, hitText: string): boolean {
   const keywords = retrieveKeywords(query)
   if (keywords.length === 0) return true
   const lowerHit = hitText.toLowerCase()

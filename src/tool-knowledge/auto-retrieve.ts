@@ -4,8 +4,8 @@ import type { KnowledgeService } from '../knowledge/index.js'
 import { estimateContextTokens, serializeContextWindow } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import {
-  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, containsStrictIdentifier, findNamedBase,
-  planAutoRetrieveQueries, retrievalIntent, sharesKeywords,
+  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, matchesPassage, findNamedBase,
+  planAutoRetrieveQueries, retrievalIntent, passageIdentifiers,
 } from './auto-retrieve-query.js'
 import { selectAutoRetrieveEvidence } from './auto-retrieve-selection.js'
 import { clipAroundQuery, fitHeadTailToTokens, renderAutoRetrieveBackground, renderAutoRetrieveHit } from './render.js'
@@ -224,7 +224,8 @@ export async function buildAutoRetrieveMessage(
     const prevKeywords = history.keywords
     const intent = retrievalIntent(text, queryPlan)
     if (!intent) return undefined
-    const { topicSignal, identifiers } = intent
+    const { topicSignal } = intent
+    const identifiers = passageIdentifiers(currentQuery, intent.identifiers, namedBase?.name)
     // A short deictic query inherits the prior topic only for same-topic
     // throttling; self-contained current messages never carry old topics.
     const sameTopic = prevKeywords.length > 0 && topicSignal.some(keyword => prevKeywords.includes(keyword))
@@ -312,10 +313,9 @@ export async function buildAutoRetrieveMessage(
         // evidence. Preserve the BM25 order among exact matches.
         score: exactFallback && hit.text.includes(exactFallback) ? (1 + hit.score) / 2
           : searchResult.scoreKind === 'rrf' ? hit.lexicalScore ?? 0 : hit.score,
-        evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)).text,
+        evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)).evidence,
       }))
-      .filter(candidate => sharesKeywords(relevanceQuery, candidate.evidence))
-      .filter(candidate => identifiers.every(identifier => containsStrictIdentifier(candidate.evidence, identifier)))
+      .filter(candidate => matchesPassage(relevanceQuery, candidate.evidence, candidate.hit, identifiers))
       .sort((a, b) => b.score - a.score)
 
     // Use a remote model only when authorized for all participating bases.

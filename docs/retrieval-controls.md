@@ -33,10 +33,10 @@ mode it reminds the model to call `knowledge_search` for internal evidence.
 
 ## Adaptive passage count
 
-Automatic retrieval no longer injects a fixed three passages. It inspects the
-score distribution: one clear winner with a distant second injects only that
-passage; a tight cluster injects up to six (average ~3–4). Same-topic
-follow-ups still inject at most one new delta.
+Automatic retrieval compares the scores. A clear winner can supply a single
+passage. Several close scores can bring in up to six. For five minutes after a
+result, each follow-up on the same topic can add at most one new passage.
+After that window or on a new topic, the usual score-based limits apply.
 
 ## Omitting irrelevant results (optional second step)
 

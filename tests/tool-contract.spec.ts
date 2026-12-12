@@ -692,6 +692,23 @@ describe('model-facing knowledge tool contracts', () => {
     expect(rendered).toContain('anchorChunkId=')
   })
 
+  it('keeps explicit search evidence on the linked page when a long neighbor fills the budget', () => {
+    const part = (index: number, text: string) => ({ index, text, chunkId: 'p' + index, textStart: 0, textEnd: text.length,
+      truncatedStart: false, truncatedEnd: false })
+    const anchor = part(2, 'Refund policy on page two permits returns.')
+    const rendered = ToolKnowledge.renderKnowledgeSearchResult({
+      query: 'Refund policy', mode: 'lexical', total: 1, reranked: false, elapsedMs: 1,
+      hits: [{ ...anchor, baseId: 'base', docId: 'doc', documentTitle: 'Policy', score: .9, contextWindow: {
+        anchorChunkId: anchor.chunkId, anchorIndex: anchor.index, anchor, after: [],
+        before: [part(1, 'Refund policy on page one ' + 'more '.repeat(9000))],
+        estimatedTokens: 12000, hasMoreBefore: false, hasMoreAfter: false,
+      } }],
+    })
+    expect(rendered).toContain('page two permits returns')
+    expect(rendered).not.toContain('page one')
+    expect(rendered).toContain('chunkId=p2')
+  })
+
   it.each([false, true])('keeps explicit-search rendering inside its global token budget (deep=%s)', deep => {
     const longHits = Array.from({ length: 50 }, (_, index) => ({
       chunkId: `chunk-${index}`,

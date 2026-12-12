@@ -4,7 +4,7 @@ import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan } fro
 import { sourceSpanLabel } from '../knowledge/source-spans.js'
 import { ensureWellFormed, snapSliceEnd, snapSliceStart } from '../knowledge/text-safety.js'
 import type { ContextWindow, SearchHit, SearchResult } from '../knowledge/types.js'
-import { containsStrictIdentifier, queryFocusRange, type StrictIdentifier } from './auto-retrieve-query.js'
+import { matchesPassage, queryFocusRange, type StrictIdentifier } from './auto-retrieve-query.js'
 import type { AutoRetrieveCandidate } from './auto-retrieve-selection.js'
 
 /** Hard ceiling for the complete model-visible native search rendering. */
@@ -153,10 +153,7 @@ export function renderKnowledgeSearchResult(
     const fixedLineTokens = estimateContextTokens(`${separator}${label}${citationText}`)
     const evidenceBudget = SEARCH_RENDER_MAX_TOKENS - usedTokens - fixedLineTokens
     if (evidenceBudget <= 0) break
-    const canonical = evidenceText(hit)
-    const excerpt = estimateContextTokens(canonical) <= evidenceBudget
-      ? canonical
-      : clipAroundQuery(canonical, value.query, evidenceBudget)
+    const excerpt = clipHit(hit, value.query, evidenceBudget).text
     if (excerpt.length === 0) break
     const addition = `${separator}${label}${excerpt}${citationText}`
     const cost = estimateContextTokens(addition)
@@ -185,7 +182,7 @@ function evidenceText(hit: SearchHit): string {
 export function renderAutoRetrieveHit(
   hit: SearchHit, baseName: string, query: string, maxTokens = AUTO_RETRIEVE_HIT_MAX_TOKENS,
   citation?: OriginalSourceCitation,
-): { text: string; chunkIds: string[] } {
+): { text: string; evidence: string; chunkIds: string[] } {
   const budget = Math.max(1, Math.trunc(maxTokens))
   const rawLabel = sourceLabel(hit, baseName)
   const labelBudget = Math.min(Math.max(8, Math.floor(budget * 0.45)), budget)
@@ -195,30 +192,44 @@ export function renderAutoRetrieveHit(
   // Keep space for actual reference material even with a long original URL.
   const citationText = estimateContextTokens(link) + 32 <= remaining ? link : ''
   const evidenceBudget = remaining - estimateContextTokens(citationText)
+  const excerpt = clipHit(hit, query, evidenceBudget)
+  return excerpt.text ? { ...excerpt, text: `${label} ${excerpt.text}${citationText}` } : excerpt
+}
+
+/** Keep the link target visible, and separate actual passages from headings
+ * and labels so metadata cannot satisfy the query on its own. */
+function clipHit(hit: SearchHit, query: string, evidenceBudget: number) {
   const source = evidenceText(hit)
   const excerpt = clipRange(source, query, evidenceBudget)
   const chunkIds: string[] = []
+  const passages: string[] = []
+  const include = (id: string, start: number, end: number) => {
+    const visible = source.slice(Math.max(start, excerpt.start), Math.min(end, excerpt.end)).trim()
+    if (visible) {
+      passages.push(visible)
+      chunkIds.push(id)
+    }
+  }
   const window = hit.contextWindow
   if (window) {
     let offset = 0
     for (const part of [...window.before, window.anchor, ...window.after]) {
       const end = offset + serializeExcerpt(part, part === window.anchor).length
       const start = end - part.text.length
-      if (source.slice(Math.max(start, excerpt.start), Math.min(end, excerpt.end)).trim()) chunkIds.push(part.chunkId)
+      include(part.chunkId, start, end)
       offset = end + 2 // canonical blank line between excerpts
     }
-  } else if (source.slice(Math.max(source.length - hit.text.length, excerpt.start), excerpt.end).trim()) {
-    chunkIds.push(hit.chunkId)
-  }
+  } else include(hit.chunkId, source.length - hit.text.length, source.length)
   // The label and link identify the anchor. A neighbour or long heading
   // can consume the entire crop, especially with repeated keywords.
   if (!chunkIds.includes(hit.chunkId)) {
     const anchor = window?.anchor.text ?? hit.text
     const fallback = clipRange(anchor, query, evidenceBudget)
-    if (!anchor.slice(fallback.start, fallback.end).trim()) return { text: '', chunkIds: [] }
-    return { text: `${label} ${fallback.text}${citationText}`, chunkIds: [hit.chunkId] }
+    const passage = anchor.slice(fallback.start, fallback.end).trim()
+    if (!passage) return { text: '', evidence: '', chunkIds: [] }
+    return { text: fallback.text, evidence: passage, chunkIds: [hit.chunkId] }
   }
-  return { text: `${label} ${excerpt.text}${citationText}`, chunkIds }
+  return { text: excerpt.text, evidence: passages.join('\n'), chunkIds }
 }
 
 /** Record only the evidence still visible after applying the complete message budget. */
@@ -245,13 +256,13 @@ export function renderAutoRetrieveBackground(
       AUTO_RETRIEVE_TOTAL_MAX_TOKENS - usedTokens - separatorTokens,
     )
     if (available <= 0) break
-    const { text: line, chunkIds: visible } = renderAutoRetrieveHit(
+    const { text: line, evidence, chunkIds: visible } = renderAutoRetrieveHit(
       candidate.hit, nameOf(candidate.hit.baseId), query, available, citationFor?.(candidate.hit),
     )
     if (line.length === 0 || estimateContextTokens(line) > available) continue
     // Global-budget trimming can change the final visible excerpt. Recheck
     // exact identifiers against what the model will really receive.
-    if (!identifiers.every(identifier => containsStrictIdentifier(line, identifier))) continue
+    if (!matchesPassage(query, evidence, candidate.hit, identifiers)) continue
     lines.push(line)
     delivered.push(candidate.hit)
     chunkIds.push(...visible)
