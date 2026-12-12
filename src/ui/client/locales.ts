@@ -396,7 +396,7 @@ export type KnowledgeKey =
   | 'recallIncomplete'
   | 'recallTopScore'
   | 'recallRelevance'
-  | 'recallCopy'
+  | 'recallCopy' | 'recallCopyManually'
   | 'recallExpand'
   | 'recallCollapse'
   | 'recallHistoryClear'
@@ -985,6 +985,7 @@ export const zh: Record<KnowledgeKey, string> = {
   recallTopScore: '最高',
   recallRelevance: '相关度',
   recallCopy: '复制引用',
+  recallCopyManually: '无法访问剪贴板。请选择并复制下方的引用。',
   recallExpand: '展开片段',
   recallCollapse: '收起片段',
   recallHistoryClear: '清空',
@@ -1579,6 +1580,7 @@ export const en: Record<KnowledgeKey, string> = {
   recallTopScore: 'Top',
   recallRelevance: 'Relevance',
   recallCopy: 'Copy citation',
+  recallCopyManually: 'Clipboard unavailable. Select and copy the citation below.',
   recallExpand: 'Expand',
   recallCollapse: 'Collapse',
   recallHistoryClear: 'Clear',

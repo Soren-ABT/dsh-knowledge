@@ -2752,7 +2752,12 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
     && (!hit.processingRevision || target.processingRevision === hit.processingRevision)
     ? new URL(hit.citationPath!, window.location.origin).href : undefined
   const [expanded, setExpanded] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle')
+  useEffect(() => {
+    if (copyState !== 'copied') return
+    const timer = window.setTimeout(() => setCopyState('idle'), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copyState])
   // Keep the collapsed scan view and copied citation anchored to the
   // canonical hit. Only the explicit detail view expands into the exact
   // before → anchor → after evidence sequence used by the service.
@@ -2760,14 +2765,12 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
     ? serializeContextWindow(hit.contextWindow)
     : hit.text
   const copy = async (): Promise<void> => {
+    setCopyState('copying')
     try {
-      // Copy a full Markdown citation (quote + source) so the excerpt can be
-      // pasted into the conversation with its traceable source line.
       await navigator.clipboard.writeText(citationMarkdown(hit, t, href))
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
+      setCopyState('copied')
     } catch {
-      // clipboard unavailable — ignore
+      setCopyState('manual')
     }
   }
   return (
@@ -2782,8 +2785,8 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
           <span style={{ fontSize: 12, color: C.muted, flexShrink: 0 }}>#{hit.index + 1}</span>
         </span>
         <span style={{ fontSize: 12, color: C.muted, width: 96, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{t('recallRelevance')} {Math.round(hit.score * 100)}%</span>
-        <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t('recallCopy')} onClick={() => void copy()}>
-          {copied ? <IconCheck size={12} color={C.success} /> : '⧉'}
+        <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t('recallCopy')} disabled={copyState === 'copying'} onClick={() => void copy()}>
+          {copyState === 'copied' ? <IconCheck size={12} color={C.success} /> : '⧉'}
         </button>
         <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t(expanded ? 'recallCollapse' : 'recallExpand')} onClick={() => setExpanded(v => !v)}>
           {expanded ? '▴' : '▾'}
@@ -2794,6 +2797,14 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
           margin: 0, fontSize: 13, color: C.muted, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
           ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
         }}>{displayText}</p>
+        {copyState === 'manual' && (
+          <label style={{ display: 'block', fontSize: 13, marginTop: 8 }}>
+            <span role="alert">{t('recallCopyManually')}</span>
+            <textarea readOnly rows={4} value={citationMarkdown(hit, t, href)}
+              onFocus={event => event.currentTarget.select()}
+              style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 4 }} />
+          </label>
+        )}
         <SourceReferences documentId={hit.docId} spans={hit.sourceSpans} t={t} />
       </div>
     </div>
