@@ -885,7 +885,9 @@ custom title. Returns `changed=false` when the bytes/content are unchanged.
 (`reparse` or `rechunk`). Omit `mode` on a path-bound directory to discover
 added, changed and deleted files. The `sync` report includes counts and
 per-item errors. An explicit mode walks only the saved children and returns
-no `sync` report. Use `reparse` after a parser upgrade or `rechunk` to rebuild
+no `sync` report. For files, `reparse` requires a successful parse of the live path or, for an
+upload, the retained original. If that fails, the prior evidence remains
+available. Use `reparse` after a parser upgrade or `rechunk` to rebuild
 from stored text.
 
 **`knowledge_reindex_base`** — `baseId`. Re-chunks/re-embeds every document

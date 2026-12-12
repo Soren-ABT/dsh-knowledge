@@ -2112,9 +2112,12 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
   before using **Reparse** in the panel. If embedding fails on a first
   publication, `lexicalOnlyAfterFailure: true` means that only keyword search
   is available for the resulting passages.
-- A normal file reindex with no mode or with `reparse` can incur parser
-  charges. It reparses from the live `sourcePath` when set, otherwise from
-  the raw copy, then from persisted text, a matching parsed artifact or a reconstruction verified against the published text digest.
+- Both default file reindexing and explicit `reparse` can incur parser
+  charges. Explicit `reparse` requires the live file when a path is set,
+  otherwise the saved original. A failed parse leaves published evidence
+  in place and reports an error. Default reindexing can fall back to a
+  stored copy, persisted text, a matching parsed artifact or a reconstruction
+  verified against the published text digest.
 
 ### 8.4 AD restrictions
 

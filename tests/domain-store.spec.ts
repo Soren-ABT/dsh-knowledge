@@ -1100,6 +1100,30 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it.each(['path', 'upload'])('reports a failed explicit %s reparse and preserves the published evidence', async kind => {
+    const dir = await tempDir()
+    const service = await mount(dir, fakeDomain())
+    try {
+      const { id: baseId } = await service.createBase({ name: 'strict reparse' })
+      const path = join(dir, 'evidence.txt')
+      const content = 'The previous evidence'
+      await writeFile(path, content)
+      if (kind === 'path') await service.importFileFromPath(baseId, path)
+      else await service.addFileDocument({ baseId, fileName: 'evidence.txt', contentBase64: Buffer.from(content).toString('base64') })
+      await service.waitForIdle()
+      const id = service.listDocuments(baseId)[0]!.id
+      const old = storeOf(service).getDocument(id)!
+      if (kind === 'path') await writeFile(path, 'changed evidence')
+      const parser = vi.spyOn(service as unknown as { extractDocumentText(): Promise<unknown> }, 'extractDocumentText')
+        .mockRejectedValueOnce(new Error('unreadable source'))
+      await expect(service.reindexDocument(id, { mode: 'reparse' })).rejects.toThrow('unreadable source')
+      expect(parser).toHaveBeenCalledTimes(1)
+      expect(storeOf(service).getDocument(id)).toEqual(old)
+      expect(service.listChunks(id)[0]?.text).toContain(content)
+      await expect(service.reindexDocument(id, { mode: 'rechunk' })).resolves.toMatchObject({ rawText: content })
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('charges new files to the original directory operator after restore and restart', async () => {
     const dir = await tempDir(), domain = fakeDomain()
     let service = await mount(dir, domain)

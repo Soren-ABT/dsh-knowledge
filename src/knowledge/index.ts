@@ -5747,7 +5747,11 @@ export class KnowledgeService extends Service {
       } else {
         const path = options.replacementPath
         const target = path === undefined ? document : { ...document, sourcePath: path, fileName: basename(path), mimeType: undefined }
-        rebuilt = await this.sourceTextOf(target, signal, path !== undefined || options.strictSource, options.snapshot, options.retrySubmission)
+        // Explicit Reparse must read the named file (or uploaded bytes).
+        // Only a general recovery/reindex may reuse previous evidence.
+        const strict = path !== undefined || options.strictSource === true
+          || (target.sourceType === 'file' && options.mode === 'reparse')
+        rebuilt = await this.sourceTextOf(target, signal, strict, options.snapshot, options.retrySubmission)
         if (path !== undefined) rebuilt.replacementPath = path
       }
       return await this.commitRebuiltDocument(document, rebuilt, signal, options.quota, options.mode === 'rechunk')
@@ -6125,11 +6129,12 @@ export class KnowledgeService extends Service {
       } catch (error) {
         signal?.throwIfAborted()
         const reason = error instanceof Error ? error.message : String(error)
-        if (processorErrorCode(error) === 'submission_unknown') throw error
+        if (strictSource || processorErrorCode(error) === 'submission_unknown') throw error
         sourceFailures.push(`stored raw source: ${reason}`)
         this.ctx.logger.warn(`knowledge: re-parsing raw source failed, falling back to stored text: ${reason}`)
       }
     }
+    if (strictSource) throw new Error('Original file unavailable. Restore it or use Rechunk to rebuild from saved text.')
     const text = await this.rebuildText(document, true)
     if (text.trim().length === 0) {
       const detail = sourceFailures.length > 0
