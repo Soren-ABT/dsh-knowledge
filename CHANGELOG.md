@@ -1,5 +1,11 @@
 ## Unreleased
 
+- Retain only visible Active Directory selections. Preserve exact group names and restore membership after interrupted changes.
+- Resume cleanup when a locked document becomes available. Keep storage totals and scheduled work consistent after failed deletion.
+- Settle fast uploads, reflect background repairs in the document list and let readers see their quota notices.
+- Check embedding dimensions with the selected base’s saved connection. Keep late Ollama replies from replacing a newer model choice.
+- Preserve escaped table cells and Windows heading lines in the citation viewer.
+
 - Keep pause status current during document previews and reuse recovered files during a pending reindex.
 - Check the original result after a lost source or model move response. Show partial folder moves and reload the saved source.
 
