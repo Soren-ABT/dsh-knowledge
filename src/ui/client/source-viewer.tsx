@@ -22,6 +22,7 @@ const ORIGINAL_TAB_ID = 'dsh-knowledge-original'
 
 export const SOURCE_CSS = `@keyframes kb-cite-pulse{0%,45%{background:#f5cb5588}100%{background:#f5cb5528}}
 .kb-cited{animation:kb-cite-pulse 1.8s ease-out;background:#f5cb5528;border-left:3px solid #ce9b13}
+mark.kb-cited{color:inherit;color:light-dark(MarkText,#fff)}
 .kb-source-line{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 ui-monospace,monospace;padding:1px 8px}
 .kb-source-line-number{display:inline-block;min-width:3.5em;opacity:.55;user-select:none}
 @media (prefers-reduced-motion:reduce){.kb-cited{animation:none;background:#f5cb5544}}
