@@ -5,8 +5,9 @@ through Microsoft Graph. Files are downloaded and ingested through the same
 parser → OCR → chunk → embedding pipeline as panel uploads; deletion in the
 drive removes the local document on the next delta sync.
 
-Upload changes in the connected drive, then run a sync. Direct file uploads
-to a Graph base are rejected to protect the drive identity and permissions.
+Make changes in the connected drive, then run a sync. Direct file uploads,
+pasted text and URL imports require a local base. A drive-backed base needs
+the item identity and permissions supplied by Graph.
 
 A current file confirmed as zero bytes is skipped. If it replaced an indexed
 file, the old publication is withdrawn. A short or failed download remains
@@ -84,7 +85,8 @@ HTTP surface:
   A changed page prefix is replayed. Failed items keep the last committed
   cursor for a retry after the remaining pages have been checked.
 - Downloads are bounded (50 MiB per file) and each sync is bounded (100 pages /
-  2,000 delta items). Reaching either ceiling returns `status: "partial"` and
+  2,000 delta items). A cursor reset within a sync uses the remaining budget.
+  If more data remains at either limit, the sync returns `status: "partial"` and
   `truncated: true` without committing the cursor.
 - Files are matched case-insensitively by extension against the knowledge
   parser set: `txt, md, markdown, mdx, csv, html, htm, json, log, pdf, docx,

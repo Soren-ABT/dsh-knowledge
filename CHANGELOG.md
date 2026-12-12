@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Stop a same-name file on disk from overwriting an independent upload. Report a conflict when the originals differ.
+- Keep manual text and URLs out of drive-backed bases and share Graph limits across restarts of the same scan.
+- Reject an explicit citation page outside the document before attempting a quote match.
+
 - Keep citations centered when a hidden pane opens. Preserve cached pages during quote matching and discard retired passages during search.
 - Park provider retries, legacy embedding requests and Graph permission pages during pause. Checkpoint MinerU submissions before upload. Report uncertain outcomes for manual review.
 - Protect running scans during OCR setup and serialize installation and removal. Verify browser bundles before announcing a successful install.
