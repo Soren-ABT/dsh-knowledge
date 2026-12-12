@@ -591,9 +591,13 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
       const folder = graphFacet(item.folder)
       const deleted = graphFacet(item.deleted)
-      if (folder && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
+      const handleFolder = () => {
+        if (incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
+        clearItem(item.id)
+      }
+      if (folder && (incremental || !deleted)) { handleFolder(); continue }
       // Stop serving the previous revision as soon as the pass observes a changed item.
-      if (!folder || deleted) await host.restrict?.(source.driveId, item.id)
+      await host.restrict?.(source.driveId, item.id)
       let itemPath = relPath ?? item.name ?? item.id
       const withdraw = async (reason?: string) => {
         try {
@@ -616,15 +620,18 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         if (!await withdraw() && incremental && !knownFile) throw new GraphDeltaExpired('An untracked deletion may contain indexed descendants')
         continue
       }
-      if (folder) continue
       try {
         // An event with no facet is not evidence that the old copy is
         // unchanged or absent. Resolve it just like a file. If the live item
         // cannot confirm its type, failItem holds both cursor and sweep.
         // A delta page may be old. Bind the download and permission pages
         // to the current drive item, never to the event's stale name or path.
-        const itemUrl = `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(item.id)}?$select=id,name,eTag,file,size,parentReference`
+        const itemUrl = `/drives/${encodeURIComponent(source.driveId)}/items/${encodeURIComponent(item.id)}?$select=id,name,eTag,file,folder,size,parentReference`
         const current = await client.get<GraphDriveItem>(itemUrl, signal)
+        if (current.id === item.id && graphFacet(current.folder)) {
+          handleFolder()
+          continue
+        }
         if (current.id !== item.id || !current.file || !graphFacet(current.file) || !current.name
           || typeof current.eTag !== 'string' || !current.eTag.trim()) {
           throw new Error('SharePoint item is unavailable or has no verifiable version')
@@ -694,6 +701,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         counts[result.action]++
         report.push({ path: itemPath, action: result.action, documentId: result.documentId })
       } catch (error) {
+        if (error instanceof GraphDeltaExpired) throw error
         if (error instanceof GraphFileTooLarge) { await withdraw(error.message); continue }
         await host.restrict?.(source.driveId, item.id)
         failItem(item, itemPath, error)

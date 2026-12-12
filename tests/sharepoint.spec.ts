@@ -983,6 +983,20 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.ingest).toHaveBeenCalledOnce()
   })
 
+  it('handles a move identified as a folder only by the current-item lookup', async () => {
+    const item = { id: 'F', name: 'Moved' }
+    const client = { validateCursor, get: vi.fn(async (path: string) => path.includes('/items/F')
+      ? { ...item, folder: {} } : { value: [item], deltaLink: 'https://graph.test/v1.0/next' }) } as unknown as GraphClient
+    const host = { ingest: vi.fn() } as unknown as SharePointSyncHost
+    const run = (full: boolean) => syncSharePoint({ baseId: 'b', client, host, source: {
+      target: 'drive', driveId: 'd', ...(full ? { reconciliation: 'full' } : { deltaToken: 'before' }),
+    } })
+    await expect(run(false)).rejects.toThrow(/descendants/)
+    expect(client.get).toHaveBeenCalledWith(expect.stringContaining('file,folder'), undefined)
+    expect(await run(true)).toMatchObject({ failed: 0, deltaCommitted: true })
+    expect(host.ingest).not.toHaveBeenCalled()
+  })
+
   it('requests a fresh enumeration after a folder-only incremental event', async () => {
     const client = { validateCursor, get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)
