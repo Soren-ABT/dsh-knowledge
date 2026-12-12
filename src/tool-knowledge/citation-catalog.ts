@@ -70,11 +70,12 @@ export class CitationCatalog {
         }
       }
       if (bodyStart && offset > bodyEnd && target.pageIndex !== undefined) {
-        const span = /\[chunk \d+; span=(\d+)-(\d+)\] $/.exec(content.slice(Math.max(0, offset - 70), offset))
+        const span = /\[chunk \d+; span=(\d+)-(\d+)(?:; offset=(\d+))?\] $/.exec(content.slice(Math.max(0, offset - 70), offset))
         if (span) {
           const start = bodyStart + Number(span[1]), end = bodyStart + Number(span[2])
           if (start < end && end <= bodyEnd) {
             this.sources[index]!.passage = content.slice(start, end)
+            this.sources[index]!.offset = Number(span[3] ?? 0)
             this.sources[index]!.visible = undefined
           }
         }

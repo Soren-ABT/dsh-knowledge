@@ -1,3 +1,4 @@
+import type { ReadReference } from '../knowledge/read-references.js'
 import { originalCitationFor, type CitationDocument } from '../knowledge/citations.js'
 import type { KnowledgeService } from '../knowledge/index.js'
 import type { KnowledgeChunk, ContextChunkExcerpt } from '../knowledge/types.js'
@@ -54,7 +55,7 @@ function assertToolRange(name: string, value: number | undefined, min: number, m
 const citationsSchema = { type: 'array', items: { type: 'string' } } as const
 
 /** Bind links to the exact revision returned by the tool, before any later reindex. */
-function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt)[], content?: string) {
+function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt | ReadReference)[]) {
   const origin = knowledge.citationOrigin()
   if (!origin || (!doc.rawFilePath && !doc.externalOriginal)) return {}
   const citations: string[] = []
@@ -64,11 +65,9 @@ function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunk
       sourceSpans: chunk.sourceSpans, processingRevision: 'chunkId' in chunk ? doc.processing?.revision : chunk.processingRevision,
     }, doc, origin)
     if (!source) continue
-    // A whole-document read used to put every link at the end with no
-    // mapping between page boundaries and the returned passage text.
-    const start = content && source.page !== undefined ? content.indexOf(chunk.text) : -1
-    const span = content && start >= 0 && content.indexOf(chunk.text, start + 1) < 0
-      ? `; span=${start}-${start + chunk.text.length}` : ''
+    const range = 'readRange' in chunk ? chunk.readRange : undefined
+    const span = range && source.page !== undefined
+      ? '; span=' + range.start + '-' + range.end + (range.offset ? '; offset=' + range.offset : '') : ''
     citations.push(`[chunk ${chunk.index}${span}] [${source.label}](${source.href})`)
   }
   return citations.length ? { citations } : {}
@@ -393,16 +392,10 @@ export function registerDocumentTools(ctx: Context): void {
         return { documentId: result.id, title: result.title, ...(result.approximate && { approximate: true }), totalMatches: result.totalMatches, truncated: result.truncated, matches: result.matches }
       }
       const guard = knowledge.documentReadGuard(args.documentId)
-      const result = await knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
+      const result = await knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd, !!knowledge.citationOrigin())
       if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
-      // A character slice does not necessarily start on a chunk boundary.
-      // Never guess a page or highlight a passage outside the returned text.
-      const chunks = (doc.rawFilePath || doc.externalOriginal) && result.content.trim()
-        ? knowledge.listChunks(doc.id, 50, 0, undefined, false).filter(chunk =>
-          chunk.text.trim() && (result.content.includes(chunk.text) || chunk.text.includes(result.content)))
-        : []
       return {
-        ...readCitations(knowledge, doc, chunks, result.content),
+        ...readCitations(knowledge, doc, result.references ?? []),
         ...(result.approximate && { approximate: true }),
         documentId: result.id,
         title: result.title,

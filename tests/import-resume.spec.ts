@@ -184,7 +184,7 @@ describe('directory import resume', () => {
     }
   })
 
-  it.each(['parsing', 'embedding', 'retry'] as const)('recovers tracked files interrupted during %s without retaining originals', async phase => {
+  it.each(['parsing', 'embedding', 'retry', 'missing'] as const)('recovers tracked files interrupted during %s without retaining originals', async phase => {
     const { service } = await mountService({ externalOriginals: true })
     await waitForBootResumePass()
     const base = await service.createBase({ name: 'tracked' })
@@ -204,6 +204,7 @@ describe('directory import resume', () => {
       expect(await raw.size(staging)).toBeNull()
       await internal.store.putDocument({ ...doc, processing: { ...doc.processing!, optionsFingerprint: 'outdated' } })
     } else expect(doc.rawFilePath).toBe(staging)
+    if (phase === 'missing') await raw.delete(staging)
     if (phase === 'retry') {
       await internal.store.putDocument({ ...doc, incomplete: false, errorCode: 'parse_failed' })
       await service.reindexDocument(doc.id, { mode: 'reparse' })
@@ -213,6 +214,10 @@ describe('directory import resume', () => {
     expect(recovered.rawFilePath).toBeUndefined()
     expect(recovered.externalOriginal).toBe(true)
     expect(await raw.size(staging)).toBeNull()
+    if (phase === 'missing') {
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(await raw.size(await write.mock.results[1]!.value)).toBeNull()
+    }
     expect((await service.getRawFile(doc.id))?.fileName).toBe('report.md')
   })
 

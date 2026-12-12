@@ -1,3 +1,4 @@
+import { DocumentChangedError } from './service-errors.js'
 import { Capacity } from './shared-work.js'
 import { constants, type Dirent } from 'node:fs'
 import { open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -129,13 +130,15 @@ export async function sourceDirectory(path: string, expected?: string): Promise<
 const configuredMiB = Number(process.env.DSH_KNOWLEDGE_SOURCE_BUFFER_MIB ?? 512)
 export const sourceBufferBudget = new Capacity((Number.isSafeInteger(configuredMiB) && configuredMiB >= 1 && configuredMiB <= 4096 ? configuredMiB : 512) * 1024 * 1024)
 const sourceHandles = new Capacity(64)
+const viewerHandles = new Capacity(12)
+type SnapshotBudget = Capacity | { reserved: number }
 const BLOCK = 512 * 1024
 const EMPTY = Buffer.alloc(0)
 
 /** Pin the open file, hash sequential blocks, and verify the same identity
  * before publishing. An import keeps its byte reservation through parsing. */
-async function capture(path: string, signal: AbortSignal | undefined, budget: Capacity, keep: boolean) {
-  const closeSlot = await sourceHandles.acquire(1, signal)
+async function capture(path: string, signal: AbortSignal | undefined, budget: SnapshotBudget, keep: boolean) {
+  const closeSlot = await ('reserved' in budget ? viewerHandles : sourceHandles).acquire(1, signal)
   let handle: FileHandle | undefined
   let release: (() => void) | undefined
   try {
@@ -143,8 +146,14 @@ async function capture(path: string, signal: AbortSignal | undefined, budget: Ca
     handle = await openSource(path, false)
     const before = await verifySource(handle, path, false)
     const cost = Math.max(1, keep ? before.size : Math.min(BLOCK, before.size))
-    if (cost > budget.limit) throw new Error('Source exceeds the path import memory budget. Split the file or increase DSH_KNOWLEDGE_SOURCE_BUFFER_MIB.')
-    release = await budget.acquire(cost, signal)
+    if ('reserved' in budget) {
+      // The viewer already holds the exact published size until the last
+      // consumer closes. Refuse changes before allocating the buffer.
+      if (before.size !== budget.reserved) throw new DocumentChangedError(true)
+    } else {
+      if (cost > budget.limit) throw new Error('Source exceeds the path import memory budget. Split the file or increase DSH_KNOWLEDGE_SOURCE_BUFFER_MIB.')
+      release = await budget.acquire(cost, signal)
+    }
     signal?.throwIfAborted()
     const bytes = Buffer.allocUnsafe(keep ? before.size : Math.min(BLOCK, before.size))
     const digest = createHash('sha256')
@@ -166,14 +175,14 @@ async function capture(path: string, signal: AbortSignal | undefined, budget: Ca
     const result = { bytes, sourceHash: digest.digest('hex'), fileSize: before.size, fileMtime: Math.floor(before.mtimeMs),
       release() {
         result.bytes = EMPTY
-        giveBack()
+        giveBack?.()
       } }
     release = undefined
     return result
   } finally { release?.(); try { await handle?.close() } finally { closeSlot() } }
 }
 
-export function readPathSnapshot(path: string, signal?: AbortSignal, budget = sourceBufferBudget) {
+export function readPathSnapshot(path: string, signal?: AbortSignal, budget: SnapshotBudget = sourceBufferBudget) {
   return capture(path, signal, budget, true)
 }
 

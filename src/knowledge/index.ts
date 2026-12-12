@@ -87,6 +87,7 @@ import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
+import { readReferences, type ReadReference } from './read-references.js'
 import { CitationLineIndex, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { CitationOcrRuntime, matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
@@ -2240,6 +2241,7 @@ export class KnowledgeService extends Service {
       }
       controller.signal.throwIfAborted()
       const revision = await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
+      if (restoredRaw && candidate.externalOriginal) await store.raw?.delete(restoredRaw).catch(() => {})
       restoredRaw = undefined
       recovered?.set(id, revision)
     } catch (error) {
@@ -6640,13 +6642,19 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: re-reading source path failed, falling back to stored copy: ${reason}`)
       } finally { (owned ?? snapshot)?.release() }
     }
-    if (strictSource && document.externalOriginal && document.sharePointDriveId && document.sharePointItemId) {
+    if (document.externalOriginal && document.sharePointDriveId && document.sharePointItemId) {
       const active = signal ?? this.shutdown.signal
-      const processed = await this.withTrackedSource(document, active, bytes =>
-        this.extractDocumentText({ baseId: document.baseId, documentId: document.id,
-          fileName: document.fileName ?? document.title, mimeType: document.mimeType, bytes, signal: active, retrySubmission }))
-      if (!processed.text.trim()) throw new Error('parsed document is empty')
-      return { text: processed.text, processed }
+      try {
+        const processed = await this.withTrackedSource(document, active, bytes =>
+          this.extractDocumentText({ baseId: document.baseId, documentId: document.id,
+            fileName: document.fileName ?? document.title, mimeType: document.mimeType, bytes, signal: active, retrySubmission }))
+        if (!processed.text.trim()) throw new Error('parsed document is empty')
+        return { text: processed.text, processed }
+      } catch (error) {
+        active.throwIfAborted()
+        if (strictSource || requiresProcessorRecovery(error)) throw error
+        sourceFailures.push('SharePoint original could not be verified or parsed')
+      }
     }
     if (document.rawFilePath !== undefined && store.raw) {
       snapshot?.release()
@@ -9311,7 +9319,10 @@ export class KnowledgeService extends Service {
           if (drive?.driveId !== doc.sharePointDriveId) return undefined
           bytes = await new GraphClient(this.graphConfig()).downloadItem(doc.sharePointDriveId, doc.sharePointItemId, active, doc.fileSize)
         } else if (doc.sourcePath && !doc.sharePointItemId && !doc.sharePointDriveId) {
-          const snapshot = await readPathSnapshot(doc.sourcePath, active)
+          // Both viewer entry points pass a size only after reserving
+          // that many bytes. A direct read still uses ordinary admission.
+          const snapshot = await readPathSnapshot(doc.sourcePath, active,
+            expectedSize === doc.fileSize ? { reserved: expectedSize } : sourceBufferBudget)
           try {
             if (snapshot.sourceHash !== doc.sourceHash) throw new DocumentChangedError(true)
             bytes = snapshot.bytes
@@ -9383,7 +9394,8 @@ export class KnowledgeService extends Service {
   }
 
   /** Read one document's source text as a `[charStart, charEnd)` slice (kb_read read mode). */
-  async readDocumentText(id: string, charStart?: number, charEnd?: number): Promise<{
+  async readDocumentText(id: string, charStart?: number, charEnd?: number, includeReferences = false): Promise<{
+    references?: ReadReference[]
     approximate?: true
     id: string
     baseId: string
@@ -9408,7 +9420,14 @@ export class KnowledgeService extends Service {
     const naturalEnd = clampInt(charEnd ?? total, start, total, total)
     const rawEnd = Math.max(start, Math.min(naturalEnd, start + CONCEPT_READ_MAX_CHARS))
     const end = Math.max(start, snapSliceEnd(text, rawEnd))
+    let references: ReadReference[] | undefined
+    if (includeReferences && (doc.rawFilePath || doc.externalOriginal) && end > start && !approximate) {
+      const parsed = doc.processing && await this.artifacts.load(doc.baseId, id, doc.processing).catch(() => undefined)
+      if (!samePublication(doc, documentHeaderById(store, id))) throw new ConflictError('The document changed during this read')
+      references = readReferences(store, doc, text, start, end, parsed)
+    }
     return {
+      ...(references && { references }),
       id: doc.id,
       baseId: doc.baseId,
       title: doc.title,

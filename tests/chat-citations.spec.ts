@@ -124,6 +124,9 @@ describe('shared chat citations', () => {
     expect(streamed).toContain('Notice.pdf, p. 2')
     expect(streamed).toContain('excerpt=0-' + last.length + '#page=2')
     expect(streamed).not.toContain('#page=1')
+    const clipped = content.replace('] [Notice.pdf, p. 2]', '; offset=37] [Notice.pdf, p. 2]')
+    const partial = await run([question, ...read(1, 'knowledge_read_document', clipped)], '"' + last + '" [K1]')
+    expect(partial.streamed).toContain('excerpt=37-' + (37 + last.length) + '#page=2')
   })
 
   it.each(['**Notice.pdf [K1]**', '[K1] **', '**[K1]**', 'Notice.pdf [K1]'])(

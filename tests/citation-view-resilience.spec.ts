@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -122,14 +122,14 @@ function makeTextPdf(text: string): Buffer {
   return Buffer.concat(chunks)
 }
 
-async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: string }> {
+async function serviceFixture(externalOriginals = false): Promise<{ knowledge: KnowledgeService; docId: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'kb-citation-resilience-'))
   dirs.push(dir)
   vi.stubEnv('DSH_HOME', dir)
   const ctx = new Context()
   ctx.provide('webServer', { routes: [], register: () => () => {}, getOrigin: () => 'http://127.0.0.1:3097' })
   ctx.provide('storageDomain', { open: async () => fakeDomain() })
-  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, externalOriginals, chunkStorePath: join(dir, 'chunks.sqlite') })
   fibers.push(fiber)
   const knowledge = ctx.get('knowledge') as KnowledgeService
   const alpha = 'ALPHAUNIQUE alpha apple apricot arrangement accompanies another analysis about annual audits and accounting accuracy across all regional offices. '
@@ -137,6 +137,13 @@ async function serviceFixture(): Promise<{ knowledge: KnowledgeService; docId: s
   const text = alpha.repeat(2) + beta.repeat(3)
   const bytes = makeTextPdf(text)
   const base = await knowledge.createBase({ name: 'resilience' })
+  if (externalOriginals) {
+    const path = join(dir, 'tracked.pdf')
+    await writeFile(path, bytes)
+    await knowledge.importFileFromPath(base.id, path)
+    await knowledge.waitForIdle()
+    return { knowledge, docId: knowledge.listDocuments(base.id)[0]!.id }
+  }
   const doc = await knowledge.addFileDocument({
     baseId: base.id,
     fileName: 'text.pdf',
@@ -191,8 +198,9 @@ describe('citation view resilience', () => {
     expect(caches.citationPageTexts.size).toBe(0)
   })
 
-  it('opens a published PDF while a paused parser owns the background byte budget', async () => {
-    const { knowledge, docId } = await serviceFixture()
+  it.each([false, true])('opens a published PDF while a paused parser owns the background byte budget (tracked %s)', async tracked => {
+    const { knowledge, docId } = await serviceFixture(tracked)
+    expect(!!knowledge.getDocument(docId).externalOriginal).toBe(tracked)
     const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')
     await knowledge.pauseAllProcessing()
     const release = await sourceBufferBudget.acquire(sourceBufferBudget.limit)
@@ -200,6 +208,8 @@ describe('citation view resilience', () => {
       const view = await knowledge.getCitationView(docId, undefined, 0, '', AbortSignal.timeout(3000))
       expect(['pdf', 'scan']).toContain(view.kind)
       expect(view.pageCount).toBeGreaterThan(0)
+      const file = await knowledge.openRawDownload(docId, AbortSignal.timeout(3000))
+      try { expect(file?.fileName).toBe(tracked ? 'tracked.pdf' : 'text.pdf') } finally { await file?.release() }
     } finally { release(); await knowledge.resumeAllProcessing() }
   })
 
