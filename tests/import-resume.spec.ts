@@ -350,6 +350,30 @@ describe('directory import resume', () => {
     }
   })
 
+  it('retains a partial resumed tree and reports its failed child until a later retry succeeds', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'resumed tree' })
+    const path = join(home, 'tree')
+    await writeSourceFile(join(path, 'child'), 'one.md', 'embedded text')
+    const { sourceId } = await first.service.importDirectoryTree(base.id, path)
+    const jobId = 'partial-recovery'
+    await records().remember({ jobId, baseId: base.id, kind: 'tree', path, sourceId })
+    const internal = first.service as unknown as { queueResumePass(): Promise<void>; sourceEntries(base: string, path: string): Promise<unknown> }
+    const read = internal.sourceEntries.bind(internal)
+    vi.spyOn(internal, 'sourceEntries').mockImplementation((id, dir) =>
+      dir === join(path, 'child') ? Promise.reject(new Error('source offline')) : read(id, dir))
+    await internal.queueResumePass()
+    expect(first.service.directoryImportStatus(jobId)).toMatchObject({ done: true, partial: true,
+      errors: [expect.objectContaining({ file: 'child' })] })
+    expect(await records().list()).toMatchObject([{ jobId, attempts: 1 }])
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitFor(() => second.service.directoryImportStatus(jobId)?.done === true)
+    expect(await records().list()).toEqual([])
+    expect(second.service.directoryImportStatus(jobId)?.errors).toEqual([])
+  })
+
   it('publishes a staged shrinking replacement after restart while the account remains over its new ceiling', async () => {
     const first = await mountService()
     await waitForBootResumePass()

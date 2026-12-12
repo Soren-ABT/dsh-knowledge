@@ -1696,14 +1696,21 @@ export class KnowledgeService extends Service {
       done: false, cancelled: false, current: '', total: 1, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
-      await this.processingGate.withJob(treeJob, () => this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
+      const result = await this.processingGate.withJob(treeJob, () => this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
         record.baseId,
         canonical,
         record.parentDirectoryId,
         { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
         record.importedBy,
       )))
-      treeJob.imported = 1
+      treeJob.total = result.sync.items.length
+      treeJob.imported = result.sync.created + result.sync.updated
+      treeJob.skipped = result.sync.unchanged + result.sync.deleted
+      treeJob.errors = [...result.errors]
+      if (result.sync.failed && !treeJob.explicitCancel) {
+        treeJob.partial = true
+        treeJob.retainResumeRecord = true
+      }
     } catch (error) {
       if (treeJob.explicitCancel) return
       treeJob.retainResumeRecord = true
@@ -4238,7 +4245,9 @@ export class KnowledgeService extends Service {
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
-      await this.forgetResumeJob(jobId)
+      if (resume && sync.failed > 0) {
+        await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
+      } else await this.forgetResumeJob(jobId)
       return {
         // `imported`/`directories` keep their pre-4.0 meaning of "items this call
         // wrote", i.e. created PLUS updated. Counting only `created` made a
