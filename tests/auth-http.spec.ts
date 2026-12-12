@@ -1299,6 +1299,18 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.listDocuments(base).map(row => row.id)).toEqual(existing)
   })
 
+  it('returns the complete account controls after each one-field edit', async () => {
+    const { root, service } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const update = async (body: unknown) => (await call(root, 'PATCH', '/admin/users/alice', { cookie, body })).body.value
+    expect(await update({ storageLimitBytes: 1234 })).toEqual({ userId: 'alice', disabled: false, storageLimitBytes: 1234 })
+    expect(await update({ disabled: true })).toEqual({ userId: 'alice', disabled: true, storageLimitBytes: 1234 })
+    const row = (await service.usageOverview()).users.find(user => user.userId === 'alice')
+    expect(row?.disabled).toBe(true)
+    expect(row?.storageLimitBytes).toBe(1234)
+    expect(await update({ storageLimitBytes: null })).toEqual({ userId: 'alice', disabled: true, storageLimitBytes: null })
+  })
+
   it('reports invalid group and account changes as client errors', async () => {
     const { root } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')

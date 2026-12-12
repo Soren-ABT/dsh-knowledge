@@ -9334,7 +9334,7 @@ export class KnowledgeService extends Service {
 
   /** Storage estimates and search usage by account, without document contents. */
   async usageOverview(): Promise<{
-    users: Array<{ userId: string; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
+    users: Array<{ userId: string; disabled: boolean; storageLimitBytes?: number; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
     totals: { users: number; searches: number; tokens: number; totalMs: number; storageBytes: number; bases: number; documents: number; chunks: number }
   }> {
     const store = this.requireStore()
@@ -9438,7 +9438,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Admin action: disable an account or pin a storage ceiling for it. */
-  setUserControls(userId: string, controls: { disabled?: boolean; storageLimitBytes?: number | null }, actor?: SessionUser): void {
+  setUserControls(userId: string, controls: { disabled?: boolean; storageLimitBytes?: number | null }, actor?: SessionUser) {
     const id = String(userId ?? '').trim()
     if (id === '') throw new InvalidRequestError('a user id is required')
     const disabled = controls.disabled
@@ -9467,6 +9467,8 @@ export class KnowledgeService extends Service {
     })
     if (disabled === true) this.authService.revokeUser(id)
     this.ctx.logger.info(`knowledge: user controls changed for ${id} by ${actor?.id ?? 'system'} disabled=${String(disabled ?? 'unchanged')} limit=${limit === undefined ? 'unchanged' : limit === null ? 'none' : limit}`)
+    const current = this.requireStore().managedUser(id)
+    return { userId: id, disabled: current?.disabled ?? false, storageLimitBytes: current?.storageLimitBytes ?? null }
   }
 
   /** Storage ceiling for one user, if an admin pinned one. */

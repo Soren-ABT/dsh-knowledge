@@ -847,8 +847,7 @@ async function dispatchRoute(
       if (controls.disabled === undefined && controls.storageLimitBytes === undefined) {
         throw new InvalidRequestError('pass disabled and/or storageLimitBytes')
       }
-      service.setUserControls(target, controls, user)
-      return { userId: target, disabled: controls.disabled, storageLimitBytes: controls.storageLimitBytes }
+      return service.setUserControls(target, controls, user)
     }
     return undefined
   }

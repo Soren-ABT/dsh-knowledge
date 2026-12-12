@@ -148,8 +148,10 @@ The path is shared by files, directories, URLs, and SharePoint items:
 4. `chunkText` (or `chunkParsedDocument` for structured MinerU results, or
    semantic merging) produces chunk pieces. Each piece gets `context` = title,
    or title plus heading path.
-5. Vectors are reused by `(sha256(searchText), provider:model)` when present,
-   otherwise embedded in batches. Each finished batch is staged into the
+5. Vector reuse requires the same `sha256(searchText)` and encoder identity.
+   Remote encoders include the normalized endpoint hash. Moving the same
+   model name to another server prevents reuse. Local encoders include their
+   artifact fingerprint. Missing vectors are embedded in batches. Each finished batch is staged into the
    generation tables, invisible to retrieval.
 6. `commitDocumentGeneration` publishes chunks and the document row in one
    SQLite transaction, then acknowledges the journal.
@@ -1897,7 +1899,7 @@ never as filesystem paths.
 | `GET /knowledge/usage/timeseries` | `settings` | `days` 1 to 366, default 30 | Zero-filled UTC daily buckets `{date, searches, tokens, totalMs}`. Only `search` events count. |
 | `GET /knowledge/admin/users` | `settings` | none | Array of overview rows plus `disabled` and `storageLimitBytes`. |
 | `GET /knowledge/admin/auth-events` | `settings` | `limit` (1–1,000; default 100) | Array of `{userId, kind, ok, detail, at}` admitted sign-in attempts, newest first. Excludes requests declined before authentication, including throttling. |
-| `PATCH /knowledge/admin/users/:id` | `settings` | `{disabled?, storageLimitBytes?}` | `{userId, disabled, storageLimitBytes}`. 400 for invalid types or no fields. Disabling yourself or a built-in account returns 409. |
+| `PATCH /knowledge/admin/users/:id` | `settings` | `{disabled?, storageLimitBytes?}` | `{userId, disabled, storageLimitBytes}` with both resulting settings. An unlimited account has a `null` ceiling. 400 for invalid types or no fields. Disabling yourself or a built-in account returns 409. |
 | `GET /knowledge/groups` | `read` | none | Sorted group names. |
 | `POST /knowledge/groups` | `settings` | `{name}` | Sorted group names after creation. 409 for a duplicate and 400 for an empty name. |
 | `PATCH /knowledge/groups` | `settings` | `{from, to}` | Sorted group names after rename; bases in the old group are updated. 400 for an empty name, 404 for a missing source and 409 for a duplicate target. |
