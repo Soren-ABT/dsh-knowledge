@@ -18,7 +18,7 @@ import { OcrCapacityError, type OcrPage } from '../src/knowledge/citation-ocr.js
 import type { Store } from '../src/knowledge/store.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
-const pdfState = vi.hoisted(() => ({ failCount: false, fail: false, pages: 1, footer: false, lines: undefined as undefined | string[] }))
+const pdfState = vi.hoisted(() => ({ holdNext: undefined as Promise<void> | undefined, failCount: false, fail: false, pages: 1, footer: false, lines: undefined as undefined | string[] }))
 const ocrState = vi.hoisted(() => ({ page: undefined as OcrPage | undefined, error: undefined as OcrCapacityError | undefined, calls: [] as string[], hold: undefined as undefined | { start(signal: AbortSignal): void; wait: Promise<void> } }))
 
 vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
@@ -30,6 +30,7 @@ vi.mock('../src/knowledge/citation-pdf.js', async importOriginal => {
       return pdfState.lines?.length ?? pdfState.pages
     },
     readPdfPagesText: async (_bytes: Uint8Array, pages: readonly number[]) => {
+      if (pages.some(page => page > 0)) await pdfState.holdNext
       if (pdfState.fail) throw new Error('internal mupdf batch failure')
       if (pdfState.lines) return pages.map(i => ({ width: 100, height: 100, pageCount: pdfState.lines!.length,
         text: pdfState.lines![i]!, lines: [{ text: pdfState.lines![i]!, x: 1, y: 20, w: 92, h: 2 }] }))
@@ -214,6 +215,26 @@ describe('citation view resilience', () => {
         expect(view).toMatchObject({ kind: 'no-match', page: 0, boxes: [] })
       }
     } finally { pdfState.lines = undefined }
+  })
+
+  it('queues a third unpaged citation while two scans are reading the next page', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const quote = 'was paid on June 18'
+    pdfState.lines = ['unrelated words', quote]
+    let release!: () => void
+    pdfState.holdNext = new Promise<void>(resolve => { release = resolve })
+    const capacity = (knowledge as unknown as { citationScans: { waiting: unknown[] } }).citationScans
+    const scans = Array.from({ length: 3 }, () => knowledge.getCitationView(docId, undefined, undefined, quote))
+    try {
+      await vi.waitFor(() => expect(capacity.waiting).toHaveLength(1))
+      release()
+      for (const view of await Promise.all(scans)) expect(view).toMatchObject({ kind: 'pdf', page: 1 })
+    } finally {
+      release()
+      await Promise.allSettled(scans)
+      pdfState.holdNext = undefined
+      pdfState.lines = undefined
+    }
   })
 
   it('requires a unique quote across pages unless an explicit page is supplied', async () => {

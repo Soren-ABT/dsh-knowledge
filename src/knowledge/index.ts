@@ -627,7 +627,7 @@ export class KnowledgeService extends Service {
   // the same scanned page must not inherit each other's boxes.
   private readonly citationOcr = new Map<string, { at: number; page: OcrPage }>()
   private readonly citationOcrPending = new SharedResources<OcrPage | undefined>()
-  private activeCitationScans = 0
+  private readonly citationScans = new Capacity(2, 8, () => new PdfViewBusyError())
   private readonly downloadSlots = new Capacity(4, 24, () => new AuthError(503, 'busy', 'All original downloads are busy. Retry shortly.'))
   private readonly downloadBytes = new Capacity(128 * 1024 * 1024)
   private readonly rawReadSlots = new Capacity(2, 32)
@@ -8489,12 +8489,10 @@ export class KnowledgeService extends Service {
         return show(page, first, [], 'The cited passage belongs to a different page.')
       }
       if (wanted && (chunkText || pageIndex === undefined) && spanPage === undefined && first.pageCount > 1) {
+        const release = await this.citationScans.acquire(1, signal)
         let found
-        if (this.activeCitationScans < 2) {
-          this.activeCitationScans++
-          try { found = await legacyCitationPage(first, page, wanted, chunkText ?? wanted, explicit, loadMany, signal) }
-          finally { this.activeCitationScans-- }
-        }
+        try { found = await legacyCitationPage(first, page, wanted, chunkText ?? wanted, explicit, loadMany, signal) }
+        finally { release() }
         return found && (pageIndex === undefined || found.page === pageIndex)
           ? show(found.page, found.text, found.boxes)
           : show(page, first, [], 'The passage could not be verified uniquely across the document.')
