@@ -1361,6 +1361,14 @@ Restore procedure:
 5. Run a small search and open one citation.
 6. If chunks are missing but raw files are present, reindex the affected documents.
 
+Unfinished directory imports and reindex jobs resume only if both the
+absolute `DSH_HOME` and the absolute chunk database path match the original.
+A successful search in a relocated copy verifies committed data only. Check
+the startup log for `leaving import resume record`. After relocation, verify
+the source bindings and permissions, then start a new rescan or reindex for
+each unfinished job. For a partially imported flat folder, run the original
+import again against the restored base. Do not edit the saved identity.
+
 A path import or directory source stores an absolute `sourcePath`. Restoring to a different host path requires rebinding that source path; otherwise the stored raw copy is still searchable, but a rescan will fail.
 
 When the viewer says **Saved passages**, the original text and a matching parsed copy could not be recovered. You can read and scroll the passages. Positions and line numbers then describe that view. Restore the original or its verified parsed artifact before rebuilding such a document.

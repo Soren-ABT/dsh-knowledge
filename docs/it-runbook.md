@@ -10,6 +10,11 @@ Use a private service account. Restrict access to the whole profile, backup loca
 
 If startup reports a missing base or mismatched database, stop that profile and restore the catalog, database, ownership records, jobs and originals from the same snapshot. A partial catalog can have valid entries and still omit an entire library. Keep the original filename and verify document counts and a known citation in an isolated profile before reopening access. Never delete an ownership record to bypass a mismatch.
 
+Saved directory imports and reindex jobs require the original absolute
+`DSH_HOME` and chunk database path. A relocated restore leaves those jobs
+pending in the original profile. Check the startup log and [restart work
+after relocation](USAGE.md#76-backup-and-restore) after verifying bindings.
+
 ## Install into a separate profile
 
 Source builds need the matching host SDK and Zod installation in a sibling
