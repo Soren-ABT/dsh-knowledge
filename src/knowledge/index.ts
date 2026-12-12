@@ -3349,7 +3349,7 @@ export class KnowledgeService extends Service {
       }
     }, guard => guard?.() ?? true)
     if ('replacement' in lockResult && lockResult.replacement) {
-      return this.replaceUpload(lockResult.replacement, request, sourceBytes, sourceHash, mimeType, quota, actor)
+      return this.replaceUpload(lockResult.replacement, request, sourceBytes.byteLength, sourceHash, mimeType, quota, actor)
     }
     // keep-strategy skip: the duplicate already exists — report it instead of
     // creating a row (the caller surfaces it as "skipped", not as a failure).
@@ -3461,7 +3461,7 @@ export class KnowledgeService extends Service {
 
   /** Replacement IDs remain distinct. Neither a bad upload nor a rejected
    * charge can destroy the previously published document. */
-  private async replaceUpload(previous: KnowledgeDocument, request: AddFileDocumentRequest, bytes: Uint8Array,
+  private async replaceUpload(previous: KnowledgeDocument, request: AddFileDocumentRequest, length: number,
     sourceHash: string, mimeType?: string, quota?: ImportQuota, actor?: SessionUser): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const baseId = previous.baseId
@@ -3473,8 +3473,12 @@ export class KnowledgeService extends Service {
     this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let rawFilePath: string | undefined
     try {
-      rawFilePath = await store.raw?.write(baseId, id, safeRawExtension(request.fileName), bytes)
-      const file = await this.extractDocumentText({ baseId, documentId: id, bytes, fileName: request.fileName, mimeType, signal })
+      // Do not retain a decoded buffer while waiting for admission or
+      // embeddings. A replacement has no placeholder to read back from yet.
+      const file = await this.withStoredSource(baseId, undefined, request.contentBase64, signal, async bytes => {
+        rawFilePath = await store.raw?.write(baseId, id, safeRawExtension(request.fileName), bytes)
+        return this.extractDocumentText({ baseId, documentId: id, bytes, fileName: request.fileName, mimeType, signal })
+      }, sourceHash)
       if (!file.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(baseId)
       const { chunks, embeddingError } = await this.buildChunks(baseId, id, title, file.text, config,
@@ -3510,7 +3514,7 @@ export class KnowledgeService extends Service {
         this.requireLocalUpload(baseId, request.parentDirectoryId)
         if (!samePublication(old, store.getDocument(previous.id)) || this.indexing.has(old.id)) throw new ConflictError('the replacement target changed')
         this.assertUniqueContent(baseId, contentHash, old.id)
-        const actual = storedDocumentBytes(rawFilePath ? bytes.byteLength : undefined, file.text.length, chunks.length)
+        const actual = storedDocumentBytes(rawFilePath ? length : undefined, file.text.length, chunks.length)
         const paid = credits.find(credit => credit.userId === quota?.userId)?.bytes ?? 0
         const delta = Math.max(0, actual - paid)
         const now = Date.now()

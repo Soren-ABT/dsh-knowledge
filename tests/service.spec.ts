@@ -790,6 +790,23 @@ describe('KnowledgeService', () => {
     await service.waitForIdle()
   })
 
+  it('applies the source budget before parsing replacements and preserves the original on refusal', async () => {
+    const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')
+    const service = await mountService()
+    const base = await service.createBase({ name: 'conflict' })
+    const upload = (text: string) => service.addFileDocument({
+      baseId: base.id, fileName: 'notes.txt', conflict: 'replace', contentBase64: Buffer.from(text).toString('base64'),
+    })
+    const old = await upload('original notes')
+    await vi.waitFor(() => expect(service.getDocument(old.id).chunkCount).toBeGreaterThan(0))
+    const reserve = vi.spyOn(sourceBufferBudget, 'acquire').mockRejectedValueOnce(new Error('budget exceeded'))
+    try {
+      await expect(upload('larger replacement')).rejects.toThrow('budget exceeded')
+      expect(reserve).toHaveBeenCalledWith(18, expect.any(AbortSignal))
+      expect(service.getDocument(old.id).rawText).toContain('original notes')
+    } finally { reserve.mockRestore() }
+  })
+
   it('replaces a same-name file entry when conflict is replace', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'conflict' })
