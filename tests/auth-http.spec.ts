@@ -628,11 +628,19 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const running = new Promise<void>(done => { entered = done }), gate = new Promise<void>(done => { finish = done })
     const parse = internals.extractDocumentText.bind(service)
     vi.spyOn(internals, 'extractDocumentText').mockImplementationOnce(async input => { entered(); await gate; return parse(input) })
-    const pending = service.addFileDocument({ ...req('Updated private memo'), conflict: 'replace' }, undefined, user)
+    const pending = service.addFileDocument({ ...req('Updated private memo'), title: 'Unpublished title', conflict: 'replace' }, undefined, user)
     const rejected = expect(pending).rejects.toMatchObject({ status: 403 })
     await running
-    try { await service.renameBase(base.id, { config: { shared: true } }) } finally { finish() }
+    const pipeline = () => call(root, 'GET', '/pipeline?baseId=' + base.id, { cookie })
+    let during
+    try {
+      during = await pipeline()
+      await service.renameBase(base.id, { config: { shared: true } })
+    } finally { finish() }
     await rejected
+    expect(during.body.value.active).toEqual([{ documentId: original.id, title: original.title, stage: 'parsing' }])
+    expect(JSON.stringify(during.body)).not.toContain('Unpublished title')
+    expect((await pipeline()).body.value.active).toEqual([])
     expect(internals.store.listDocuments(base.id).map(doc => [doc.id, doc.rawText])).toEqual([[original.id, 'Original approved memo']])
   })
 

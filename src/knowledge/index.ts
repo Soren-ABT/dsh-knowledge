@@ -599,7 +599,7 @@ export class KnowledgeService extends Service {
    * import starts. Never adopt a live job as a crashed one on this boot. */
   private newJobsDuringRecovery: Set<string> | undefined = new Set()
   private readonly rebuildingBases = new Set<KnowledgeBase>()
-  private readonly replacing = new Set<string>()
+  private readonly replacing = new Map<string, string>()
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: IndexingPhase; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
@@ -3998,7 +3998,7 @@ export class KnowledgeService extends Service {
     const session = actor && this.authMode !== 'none' ? this.authService.sessionSignal(actor) : undefined
     const signal = AbortSignal.any([this.shutdown.signal, controller.signal, ...(session ? [session] : [])])
     if (this.replacing.has(previous.id)) throw new ConflictError('Another replacement of this document is in progress')
-    this.replacing.add(previous.id)
+    this.replacing.set(previous.id, id)
     this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let rawFilePath: string | undefined
     try {
@@ -4354,6 +4354,13 @@ export class KnowledgeService extends Service {
     }
     for (const [id, stage] of this.processingProgress) {
       if (progress.get(id)?.stage !== 'embedding') progress.set(id, stage)
+    }
+    // A replacement has a private staging ID until publication. Attribute
+    // its work to the existing row, subject to the same visibility and
+    // title checks as any other task. Preserve the original writer's status.
+    for (const [target, staged] of this.replacing) {
+      const stage = progress.get(staged)
+      if (stage && !progress.has(target)) progress.set(target, stage)
     }
     const byId = new Map(docs.map(doc => [doc.id, doc]))
     if (totals !== undefined) {
