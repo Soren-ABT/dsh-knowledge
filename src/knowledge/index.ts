@@ -491,6 +491,7 @@ export interface SetupStep {
   /** Optional steps are reported but never keep `ready` false. */
   readonly optional?: boolean
   readonly unregistered?: boolean
+  readonly manualRepair?: boolean
 }
 
 function setupModels(config: KnowledgeConfig, accelerator?: EmbeddingRuntime) {
@@ -8319,7 +8320,7 @@ export class KnowledgeService extends Service {
     if (accelerator) {
       const status = this.acceleratorStatus(accelerator)
       steps.push({ id: 'embedding', label: 'Embedding model', state: status.status === 'ready' ? 'ready' : 'error',
-        progress: status.progress, detail: status.message })
+        progress: status.progress, detail: status.message, ...(status.status === 'error' && { manualRepair: true }) })
     }
     for (const { id, label, modelId, kind } of wanted) {
       const model = models.find(entry => entry.id === modelId && entry.kind === kind)

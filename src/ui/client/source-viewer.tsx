@@ -947,7 +947,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
       }
       let starting: AbortController | undefined
       let feedback = ''
-      const renderSetup = (value: { canStart?: boolean; ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean; unregistered?: boolean }> }): void => {
+      const renderSetup = (value: { canStart?: boolean; ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean; unregistered?: boolean; manualRepair?: boolean; detail?: string }> }): void => {
         if (disposed) return
         const required = value.steps.filter(step => step.optional !== true)
         if (value.ready || required.length === 0) {
@@ -969,11 +969,14 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           banner.append(document.createTextNode(
             `${step.state === 'ready' ? '✓' : step.state === 'downloading' ? `${step.progress}%` : step.state === 'error' ? '!' : '…'} ${step.label}`,
           ))
+          if (step.manualRepair && step.detail) {
+            banner.append(document.createElement('br'), document.createTextNode(step.detail))
+          }
         }
         if (value.canStart && required.some(step => step.unregistered)) {
           banner.append(document.createElement('br'), t('viewerChooseModel'))
         }
-        if (!value.canStart || required.every(step => step.unregistered || step.state === 'ready')) {
+        if (!value.canStart || required.every(step => step.unregistered || step.manualRepair || step.state === 'ready' || step.state === 'downloading')) {
           feedback = ''
           return
         }
@@ -996,6 +999,12 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
             if (response.status === 403) feedback = t('viewerSettings')
             else if (response.status === 409) feedback = t('viewerPaused')
             else if (!response.ok) feedback = t('viewerSetupFailed')
+            else {
+              const body = await response.json() as { ok?: boolean; value?: { ready: boolean; started: string[] } }
+              if (owner.signal.aborted) return
+              if (!body.ok || !body.value || (!body.value.ready && !body.value.started.length)) feedback = t('viewerSetupFailed')
+              await pollSetup()
+            }
           } catch {
             if (!owner.signal.aborted) feedback = t('viewerSetupFailed')
           } finally {

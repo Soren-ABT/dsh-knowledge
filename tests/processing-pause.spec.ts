@@ -1276,6 +1276,9 @@ describe('processing pause (service)', () => {
     expect(owner.runtimeFor({ ...config, localEmbeddingDevice: 'cpu' })).toBeUndefined()
     await writeFile(join(dir, 'openvino_model.bin'), 'b')
     expect(binding.unchanged()).toBe(false)
+    expect((await service.setupStatus()).steps[0]).toMatchObject({
+      state: 'error', manualRepair: true, detail: expect.stringContaining('Accelerator files changed'),
+    })
     expect(await service.getLocalModelStatus()).toMatchObject({ status: 'error' })
     await service.pauseAllProcessing()
     expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'paused' })

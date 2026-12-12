@@ -324,6 +324,29 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('explains manual accelerator repair and only offers setup for other pending work', async () => {
+    const { window, doc, close } = browser(() => {})
+    let tick
+    window.setInterval = work => { tick = work; return 1 }
+    const steps = [
+      { label: 'Embedding', state: 'error', manualRepair: true, detail: 'Accelerator files changed. Reopen the runtime.' },
+      { label: 'OCR', state: 'ready' },
+    ]
+    const banner = () => doc.querySelector('.kb-setup-banner')
+    window.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, value: { ready: false, canStart: true, steps } }) }))
+    try {
+      window.setup()
+      await vi.waitFor(() => expect(banner()?.textContent).toContain('Accelerator files changed'))
+      expect(banner().querySelector('button')).toBeNull()
+      steps[1].state = 'pending'
+      tick()
+      await vi.waitFor(() => expect(banner().querySelector('button')).toBeTruthy())
+      window.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, value: { ready: false, started: [] } }) })
+      banner().querySelector('button').click()
+      await vi.waitFor(() => expect(banner().textContent).toContain('Could not start setup'))
+    } finally { close() }
+  })
+
   it('starts onboarding after sign-in, retries temporary failures and clears pending renders on logout', async () => {
     const { window, doc, close } = browser(() => {})
     let tick
