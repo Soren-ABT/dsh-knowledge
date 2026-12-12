@@ -124,6 +124,7 @@ describe('citation OCR boxes', () => {
 
   it.each([
     ['Value 10^{-2}', '-2'], ['Value 10^{-2}', 'Value 10^{-2'], ['10 ^ { + 2 }', '+ 2'],
+    ['Limit ≤ . 50', '. 50'], ['Limit > , 25', ', 25'],
     ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
     ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],

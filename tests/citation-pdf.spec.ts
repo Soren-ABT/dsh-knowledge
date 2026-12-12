@@ -84,6 +84,7 @@ describe('citation PDF matching', () => {
     ['Balance 1’500.00', '500.00'], ["1'500", '500'], ['1 ʼ 500', '1'], ['١٬٥٠٠٫٠١', '٥٠٠٫٠١'], ['١٬٥٠٠٫٠١', '١٬٥٠٠'],
     ['Value 10²', 'Value 102'], ['Value 10₂', 'Value 102'], ['Scale 12 × 3', 'Scale 12 ÷ 3'],
     ['Value 10^{-2}', '-2'], ['Value 10^{-2}', 'Value 10^{-2'], ['10 ^ { + 2 }', '+ 2'],
+    ['Limit ≤ . 50', '. 50'], ['Limit > , 25', ', 25'],
     ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
     ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
