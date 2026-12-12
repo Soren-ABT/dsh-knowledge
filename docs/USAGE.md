@@ -528,7 +528,9 @@ The reader starts at the cited occurrence even beyond the normal document
 preview limit. More text loads automatically near either edge. Every PDF
 image and text window is tied to one revision. If the source changes, choose
 **Reload citation** to fetch fresh coordinates. A page that failed to load
-never displays a highlight on its own.
+never displays a highlight on its own. If the PDF viewer cannot render the
+first requested page, you can read the extracted text and select **Retry
+original** to reopen the PDF in the same tab.
 
 ### 3.4 The document viewer
 

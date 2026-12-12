@@ -48,13 +48,34 @@ function browser(api) {
 }
 
 describe('continuous source viewer', () => {
-  it.each(['0', '2x', '-1', '10000000'])('flags invalid original page %s without loading another page', async page => {
+  it.each(['0', '2x', '-1', '100002', '10000000'])('flags invalid original page %s without loading another page', async page => {
     const load = vi.fn()
     const { window, doc, close } = browser(load)
     try {
       window.show(true, '/knowledge/documents/doc/raw#page=' + page)
       await vi.waitFor(() => expect(doc.body.textContent).toContain('Invalid page number'))
       expect(load).not.toHaveBeenCalled()
+    } finally { close() }
+  })
+
+  it('ignores an oversized hint and retries a failed original alongside extracted text', async () => {
+    let attempts = 0
+    const { window, doc, close } = browser(url => {
+      if (url.pathname.endsWith('/text-window')) {
+        return { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'r' }
+      }
+      expect(url.searchParams.has('hint')).toBe(false)
+      expect(url.searchParams.has('page')).toBe(false)
+      if (!attempts++) return { kind: 'unsupported', page: 0, pageCount: 0, boxes: [], retryable: true, reason: 'Worker busy' }
+      return { kind: 'pdf', page: 0, pageCount: 1, revision: 'r', width: 500, height: 690, imageUrl: 'page-image', boxes: [] }
+    })
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1#page=100002')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('evidence'))
+      expect(doc.body.textContent).toContain('Worker busy')
+      doc.querySelector('[role=alert] button').click()
+      await vi.waitFor(() => expect(doc.querySelector('.kb-original-page img')).not.toBeNull())
+      expect(doc.body.textContent).not.toContain('Worker busy')
     } finally { close() }
   })
 

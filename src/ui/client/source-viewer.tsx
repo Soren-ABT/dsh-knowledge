@@ -1,3 +1,4 @@
+import { citationFragmentIndex } from '../../knowledge/citations.js'
 import { checkSession, watchSession } from './session-events.js'
 /**
  * Right-sidebar source viewer: a citation click opens the cited document,
@@ -50,9 +51,8 @@ function parseTarget(href: string): CitationTarget | undefined {
     const chunkId = url.searchParams.get('chunk') ?? undefined
     const quote = url.searchParams.get('quote')?.trim() || undefined
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
-    const pageParam = /^#page=([1-9][0-9]{0,6})$/.exec(url.hash)?.[1]
-    const invalidPage = url.hash.startsWith('#page=') && !pageParam && !chunkId && !quote && !quoteHint
-    const page = pageParam === undefined ? undefined : Number(pageParam) - 1
+    const page = citationFragmentIndex(url.hash)
+    const invalidPage = url.hash.startsWith('#page=') && page === undefined && !chunkId && !quote && !quoteHint
     return { docId: match[1]!, quoteHint, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
@@ -295,6 +295,7 @@ interface CitationViewResponse {
   height: number
   boxes: Array<{ x: number; y: number; w: number; h: number }>
   reason?: string
+  retryable?: boolean
   imageUrl?: string
   revision?: string
 }
@@ -383,7 +384,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (target?.invalidPage && !chunkId) { setError('Invalid page number. Use a positive whole number.'); return }
     const request = new AbortController()
     const query = new URLSearchParams()
-    if (requestedPage !== undefined) query.set(chunkId || target?.quote ? 'hint' : 'page', String(requestedPage))
+    if (requestedPage !== undefined) query.set(chunkId || target?.quote || target?.quoteHint ? 'hint' : 'page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.quote !== undefined) query.set('quote', target.quote)
     else if (target?.quoteHint) query.set('quoteHint', target.quoteHint)
@@ -493,6 +494,10 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
     return (
       <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        {view.retryable && <div className="kb-original-bar" role="alert">
+          <span>{view.reason}</span>
+          <button type="button" onClick={retry}>Retry original</button>
+        </div>}
         {showText && <div className="kb-original-bar"><button type="button" onClick={() => {
           pendingScrollPage.current = view.page
           setShowText(false)

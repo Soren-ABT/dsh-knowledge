@@ -1859,7 +1859,9 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
 
 For `citation-view`, `hint` is a zero-based starting page (0–100,000).
-An explicit `page` or a recorded page takes precedence. Both citation routes
+Invalid hints are ignored. An invalid explicit `page` returns an error.
+An explicit `page` or a recorded page takes precedence. If rendering fails,
+the response can include `retryable: true` and a reason for the text fallback. Both citation routes
 accept `quoteHint`, clipped to 1,000 UTF-16 units. It can narrow the highlight
 only when it matches the cited passage. An explicit `quote` always takes precedence.
 

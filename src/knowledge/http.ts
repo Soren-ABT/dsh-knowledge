@@ -22,7 +22,7 @@ import { DeploymentError } from './mineru-deployment-plan.js'
 import { OcrInstallError } from './ocr3-release.js'
 import { OcrCapacityError } from './citation-ocr.js'
 import { requireLocalManagement } from './mineru-management-security.js'
-import { isValidDocumentId } from './citations.js'
+import { isValidDocumentId, MAX_CITATION_PAGE_INDEX } from './citations.js'
 import { isBlockedUrlHost } from './url-document.js'
 import { ollamaBase } from '../ollama-endpoint.js'
 import { normalizeHostname, withValidatedHost } from './net.js'
@@ -1474,12 +1474,12 @@ async function route(
         if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) {
           throw new InvalidRequestError('invalid chunkId')
         }
-        const page = strictIntQuery(query, 'page', 0, 100_000)
+        const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX)
         const quote = exactCitationQuery(query)
-        return service.getCitationView(documentId, chunkId, page, quote, disconnect, strictIntQuery(query, 'hint', 0, 100_000), query.get('quoteHint')?.slice(0, 1_000))
+        return service.getCitationView(documentId, chunkId, page, quote, disconnect, citationHint(query.get('hint')), query.get('quoteHint')?.slice(0, 1_000))
       }
       if (segments[2] === 'page-image' && method === 'GET') {
-        const page = strictIntQuery(query, 'page', 0, 100_000) ?? 0
+        const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX) ?? 0
         const image = await service.getDocumentPageImage(documentId, page, query.get('revision') ?? undefined, disconnect)
         if (image === undefined) throw new SourceUnavailableError()
         return {
@@ -1771,6 +1771,12 @@ function readIntQuery(query: URLSearchParams, key: string): number | undefined {
   if (raw === null || raw === '') return undefined
   const value = Number(raw)
   return Number.isFinite(value) ? Math.trunc(value) : undefined
+}
+
+function citationHint(raw: string | null): number | undefined {
+  if (raw === null || !/^[0-9]{1,6}$/.test(raw)) return undefined
+  const page = Number(raw)
+  return page <= MAX_CITATION_PAGE_INDEX ? page : undefined
 }
 
 function exactCitationQuery(query: URLSearchParams): string | undefined {

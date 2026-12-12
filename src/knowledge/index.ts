@@ -8245,6 +8245,7 @@ export class KnowledgeService extends Service {
     imageUrl?: string
     revision?: string
     source?: 'text' | 'ocr'
+    retryable?: boolean
   }> {
     const document = documentHeaderById(this.requireStore(), documentId)
     if (document === undefined) throw new Error(`document not found: ${documentId}`)
@@ -8316,7 +8317,7 @@ export class KnowledgeService extends Service {
       const requested = validPageIndex(initialPage, raw.pageCount) ? initialPage : 0
       const first = (await loadMany([requested]))[0]
       if (first === undefined) {
-        return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
+        return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], retryable: true, reason: 'The PDF page could not be rendered.' }
       }
       if (!validPageIndex(requested, first.pageCount)) throw new NotFoundError('The requested page is outside this PDF.')
       const page = requested

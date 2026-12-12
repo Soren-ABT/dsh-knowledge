@@ -110,6 +110,7 @@ describe('original-source citation paths', () => {
       `${path}?inline=1&download=1`,
       `${path}/extra?inline=1`,
       `${path}?inline=1#page=0`,
+      `${path}?inline=1#page=100002`,
       `${path}?inline=1#page=x`,
       `${path}?inline=1#page=2&zoom=1`,
       `${path}?inline=1#section`,

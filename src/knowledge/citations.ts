@@ -43,6 +43,16 @@ const DOCUMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/
 /** Path of the original-bytes route, with an optional one-based page fragment. */
 export const ORIGINAL_SOURCE_ROUTE = '/knowledge/documents'
 
+export const MAX_CITATION_PAGE_INDEX = 100_000
+
+/** Browser fragments are one-based. The viewer API uses zero-based indices. */
+export function citationFragmentIndex(hash: string): number | undefined {
+  const match = /^#page=([1-9][0-9]{0,5})$/.exec(hash)
+  if (!match) return undefined
+  const page = Number(match[1]) - 1
+  return page <= MAX_CITATION_PAGE_INDEX ? page : undefined
+}
+
 /** True when `value` is safe to use as a document id in a URL or store lookup. */
 export function isValidDocumentId(value: string): boolean {
   return DOCUMENT_ID_PATTERN.test(value)
@@ -66,7 +76,7 @@ export function citationLabel(title: string, page?: number): string {
  */
 export function originalSourcePath(documentId: string, pageIndex?: number, chunkId?: string): string | undefined {
   if (!isValidDocumentId(documentId)) return undefined
-  const page = pageIndex !== undefined && Number.isSafeInteger(pageIndex) && pageIndex >= 0
+  const page = pageIndex !== undefined && Number.isSafeInteger(pageIndex) && pageIndex >= 0 && pageIndex <= MAX_CITATION_PAGE_INDEX
     ? `#page=${String(pageIndex + 1)}`
     : ''
   const chunk = chunkId !== undefined && /^[A-Za-z0-9_-]{1,160}$/.test(chunkId)
@@ -167,11 +177,11 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
 
   const chunkId = chunkParam ?? undefined
   if (url.hash === '') return { documentId, ...(chunkId !== undefined ? { chunkId } : {}) }
-  const match = /^#page=([1-9][0-9]{0,6})$/.exec(url.hash)
-  if (match === null) return undefined
-  const page = Number(match[1])
-  if (!Number.isSafeInteger(page) || page < 1) return undefined
-  return { documentId, ...(chunkId !== undefined ? { chunkId } : {}), pageIndex: page - 1 }
+  const pageIndex = citationFragmentIndex(url.hash)
+  if (pageIndex === undefined) {
+    return chunkId && url.hash.startsWith('#page=') ? { documentId, chunkId } : undefined
+  }
+  return { documentId, ...(chunkId !== undefined ? { chunkId } : {}), pageIndex }
 }
 
 /** Every source span the model can see for a hit, in reading order. */
@@ -194,7 +204,7 @@ export function citationPageIndex(hit: SearchHit, currentRevision: string | unde
   if (hit.processingRevision !== undefined && hit.processingRevision !== currentRevision) return undefined
   for (const span of visibleSpans(hit)) {
     if (span.revision !== currentRevision) continue
-    if (span.pageIndex !== undefined && Number.isSafeInteger(span.pageIndex) && span.pageIndex >= 0) return span.pageIndex
+    if (span.pageIndex !== undefined && Number.isSafeInteger(span.pageIndex) && span.pageIndex >= 0 && span.pageIndex <= MAX_CITATION_PAGE_INDEX) return span.pageIndex
   }
   return undefined
 }

@@ -330,6 +330,11 @@ describe('raw file MIME (issue #85)', () => {
     expect(view.status).toBe(200)
     const payload = await view.json() as { value: { kind: string; boxes: unknown[]; imageUrl?: string } }
     expect(payload.value.kind).toBe('pdf')
+    const citation = `http://127.0.0.1:${address.port}/knowledge/documents/${id}/citation-view?chunkId=${chunks[0]!.id}`
+    for (const invalid of ['100001', '-1', 'bad']) {
+      expect((await fetch(citation + '&hint=' + invalid)).status).toBe(200)
+      expect((await fetch(citation + '&page=' + invalid)).status).toBe(400)
+    }
     expect(payload.value.boxes.length).toBeGreaterThan(0)
     expect(payload.value.imageUrl).toMatch(/page-image\?page=0&revision=[0-9a-f]{64}$/)
     const image = await fetch(`http://127.0.0.1:${address.port}${payload.value.imageUrl}`)
