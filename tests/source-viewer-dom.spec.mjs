@@ -20,7 +20,7 @@ beforeAll(async () => {
         }
         const cleanups = []
         window.setup = () => installKnowledgeSource({ inject: (_, install) => install({
-          sidebarRightTabs: { register: () => () => {} }, sidebarRight: { openTab: (_, options) => { window.openedHref = options.params.href } },
+          sidebarRightTabs: { register: () => () => {} }, sidebarRight: { openTab: (_, options) => { window.openedHref = options.params.href; window.openedChunk = options.params.chunkId } },
           slots: { inject: () => {} }, effect: work => cleanups.push(work()),
         }) })
         window.cleanup = () => { cleanups.forEach(stop => stop()); root.unmount() }
@@ -127,6 +127,23 @@ describe('continuous source viewer', () => {
         link.click()
         expect(new URL(window.openedHref).searchParams.get(field)).toBe('Shipping takes five days.')
       }
+    } finally { close() }
+  })
+
+  it.each(['inline=1&quote=two%20words', 'quote=two+words&inline=1'])('pairs an equivalent supplied original %s', async query => {
+    const { window, doc, close } = browser(() => ({ ready: true }))
+    try {
+      const row = doc.createElement('p')
+      const href = '/knowledge/documents/doc/raw?' + query
+      row.innerHTML = '<a href="/knowledge/documents/doc/raw?inline=1&chunk=c1&quote=two%20words">chunk</a>'
+        + '<a href="' + href + '">original</a>'
+      doc.body.append(row)
+      const original = row.lastElementChild
+      window.setup()
+      expect(row.children).toHaveLength(2)
+      original.click()
+      expect(window.openedChunk).toBe('c1')
+      expect(original.getAttribute('href')).toBe(href)
     } finally { close() }
   })
 

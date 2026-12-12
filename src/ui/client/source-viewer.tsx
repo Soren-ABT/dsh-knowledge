@@ -759,21 +759,27 @@ export function installKnowledgeSource(ctx: Context): void {
           if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute('data-knowledge-source-external') || !parseTarget(anchor.href)?.chunkId) continue
           const url = new URL(anchor.href)
           url.searchParams.delete('chunk')
+          url.searchParams.sort()
           const plain = url.href
           applyCitationHint(url, anchor)
+          url.searchParams.sort()
           const expected = url.href
           active.add(anchor)
           const previous = originals.get(anchor)
           if (previous && (anchor.nextElementSibling !== previous.link || previous.link.href !== previous.href)) release(anchor)
           const owned = originals.get(anchor)
           const next = owned && owned.supplied === undefined ? owned.link.nextElementSibling : anchor.nextElementSibling
-          const supplied = next instanceof HTMLAnchorElement && (next.href === plain || next.href === expected ||
+          // Updating searchParams canonicalizes escapes (including %20 to +).
+          // Compare both sides in that form and keep the supplied href intact.
+          const candidate = next instanceof HTMLAnchorElement && parseTarget(next.href) ? new URL(next.href) : undefined
+          candidate?.searchParams.sort()
+          const supplied = next instanceof HTMLAnchorElement && (candidate?.href === plain || candidate?.href === expected ||
             (next === owned?.link && owned.supplied !== undefined && owned.plain === plain))
           if (supplied) {
             if (owned && owned.link !== next) release(anchor)
             const original = owned?.link === next ? owned.supplied : next.getAttribute('href')!
-            if (next.href !== expected) next.href = expected
-            originals.set(anchor, { link: next, supplied: original, plain, href: expected })
+            if (candidate?.href !== expected) next.href = expected
+            originals.set(anchor, { link: next, supplied: original, plain, href: next.href })
             continue
           }
           if (owned?.supplied !== undefined) release(anchor)
