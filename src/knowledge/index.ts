@@ -2551,11 +2551,27 @@ export class KnowledgeService extends Service {
     await this.setInvocationSettings({ enabledBaseIds: ids })
   }
 
-  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: readonly string[] }): Promise<void> {
-    if (patch.enabled === undefined && patch.enabledBaseIds === undefined) return
-    await this.requireStore().setInvocationSettings({
-      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-      ...(patch.enabledBaseIds !== undefined ? { enabledBaseIds: [...new Set(patch.enabledBaseIds)] } : {}),
+  async setInvocationSettings(patch: {
+    enabled?: boolean; enabledBaseIds?: readonly string[]; selection?: { baseId: string; selected: boolean }
+  }): Promise<void> {
+    // Read the full list under the same lock as replacements. In AD only
+    // the visible subset of the selection reaches the panel.
+    await this.withBaseWriteLock('\u0000invocation', async () => {
+      const store = this.requireStore()
+      if (patch.selection) {
+        const { baseId, selected } = patch.selection
+        const ids = new Set(store.getEnabledBaseIds())
+        if (!ids.size) throw new ConflictError('The scope changed to all bases. Refresh the list and try again.')
+        if (selected) ids.add(baseId)
+        else ids.delete(baseId)
+        // An empty list means all. Preserve the final ID and turn the switch off.
+        return store.setInvocationSettings(ids.size ? { enabledBaseIds: [...ids] } : { enabled: false })
+      }
+      if (patch.enabled === undefined && patch.enabledBaseIds === undefined) return
+      await store.setInvocationSettings({
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        ...(patch.enabledBaseIds !== undefined ? { enabledBaseIds: [...new Set(patch.enabledBaseIds)] } : {}),
+      })
     })
   }
 

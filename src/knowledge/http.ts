@@ -727,7 +727,14 @@ async function dispatchRoute(
     if (method === 'PUT') {
       if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new InvalidRequestError('enabled must be a boolean')
       const enabledBaseIds = optionalStringList(body.enabledBaseIds, 'enabledBaseIds')
-      await service.setInvocationSettings({ enabled: body.enabled, enabledBaseIds })
+      if (body.selected !== undefined || body.baseId !== undefined) {
+        const { baseId, selected } = body
+        if (typeof baseId !== 'string' || !baseId || typeof selected !== 'boolean' || enabledBaseIds || body.enabled !== undefined) {
+          throw new InvalidRequestError('Provide baseId and selected together without replacement settings')
+        }
+        if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
+        await service.setInvocationSettings({ selection: { baseId, selected } })
+      } else await service.setInvocationSettings({ enabled: body.enabled, enabledBaseIds })
       return visibleSettings()
     }
     return undefined

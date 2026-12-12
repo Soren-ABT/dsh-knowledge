@@ -1893,7 +1893,7 @@ never as filesystem paths.
 | `GET /knowledge/setup-status` | `read` | none | `{ready, canStart, steps[]}`. Only users with settings permission see the setup action (`canStart`). Each step has `id`, `label`, `state` (`ready`, `downloading`, `error`, `pending`), `progress`, `detail` and optional `optional`. Detailed diagnostic text requires model or settings permission. |
 | `POST /knowledge/setup-ensure` | `settings` | none | `{started: string[], ready: boolean}`. Starts required local model downloads and the managed OCR install. An active accelerator binding skips the duplicate ONNX embedding download. Other long downloads continue in the background. |
 | `GET /knowledge/knowledge-toggle` | `read` | none | `{enabled, enabledBaseIds, hasSelection}`. In AD the IDs are filtered to visible bases. A saved selection can have no visible IDs. |
-| `PUT /knowledge/knowledge-toggle` | `settings` | `{enabled?, enabledBaseIds?}` | Same shape; ids are deduplicated. |
+| `PUT /knowledge/knowledge-toggle` | `settings` | `{enabled?, enabledBaseIds?}` or `{baseId, selected}` | Same response as GET. Use the second form for individual changes to a pinned list. It preserves hidden bases and disables invocation when the last pin is unchecked. Sending `enabledBaseIds` replaces the whole list. An empty list selects all bases. |
 | `GET /knowledge/stats` | `read`; AD non-settings get 403 | none | Global `BaseStats`. |
 | `GET /knowledge/usage` | `settings` | none | `{users[], totals}`; per-user searches, tokens, totalMs, avgMs, lastAt, storageBytes, bases, documents, chunks, disabled, optional storageLimitBytes. |
 | `GET /knowledge/usage/timeseries` | `settings` | `days` 1 to 366, default 30 | Zero-filled UTC daily buckets `{date, searches, tokens, totalMs}`. Only `search` events count. |
@@ -2390,6 +2390,8 @@ Selection semantics:
 - `hasSelection: false` means all eligible bases. In AD an empty visible list
   with `hasSelection: true` means no selected base is available to this caller.
 - Switching invocation off or on preserves the saved selection.
+- Editing an individual pin keeps any hidden pins. Unchecking the last visible
+  pin leaves invocation on if the saved list still contains other pins.
 - Unchecking one base while all are active selects the remaining visible bases.
 - Unchecking the last selected base disables invocation and preserves that ID.
   To explicitly select all eligible bases, send `enabledBaseIds: []`.

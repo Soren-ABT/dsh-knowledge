@@ -639,6 +639,8 @@ export function watchLocalModel(
   return () => { controller.abort(); clearTimeout(timer) }
 }
 
+export type InvocationPatch = { enabled?: boolean; enabledBaseIds?: string[] } | { baseId: string; selected: boolean }
+
 export class KnowledgeApi {
   private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`/knowledge${path}`, {
@@ -971,7 +973,7 @@ export class KnowledgeApi {
     return this.call('GET', '/knowledge-toggle')
   }
 
-  setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<{ enabled: boolean; enabledBaseIds: string[]; hasSelection: boolean }> {
+  setKnowledgeToggle(patch: InvocationPatch): Promise<{ enabled: boolean; enabledBaseIds: string[]; hasSelection: boolean }> {
     return this.call('PUT', '/knowledge-toggle', patch)
   }
 

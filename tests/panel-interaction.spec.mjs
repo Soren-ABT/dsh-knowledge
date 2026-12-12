@@ -791,6 +791,21 @@ describe('desktop knowledge panel (#83)', () => {
     expect(doc.body.textContent).not.toContain('kbAll ▾')
   })
 
+  it('edits only one visible pin when the saved selection also contains a hidden base', async () => {
+    const save = vi.fn(async patch => ({ hasSelection: true, enabledBaseIds: patch.selected === false ? [] : ['b'], enabled: true }))
+    page.window.panelApi.setKnowledgeToggle = save
+    const button = text => [...doc.querySelectorAll('button')].find(b => b.textContent.includes(text))
+    await vi.waitFor(() => expect(button('kbInvocation kbOn')).toBeTruthy())
+    button('kbInvocation kbOn').click()
+    await vi.waitFor(() => expect(button('1 kbInvocation')).toBeTruthy())
+    button('1 kbInvocation').click()
+    const base = () => [...doc.querySelectorAll('[data-kb-popup] label')].find(label => label.textContent === 'Handbook')
+    await vi.waitFor(() => expect(base()).toBeTruthy())
+    base().querySelector('input').click()
+    await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith({ baseId: 'b', selected: false }))
+    await vi.waitFor(() => expect(button('kbNoVisibleSelection')).toBeTruthy())
+  })
+
   it('turns invocation off instead of expanding to all bases when the last base is unchecked', async () => {
     const save = vi.fn(async patch => patch)
     page.window.panelApi.setKnowledgeToggle = save

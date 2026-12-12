@@ -32,6 +32,7 @@ import type {
   DocumentSummary,
   KnowledgeConfig,
   KnowledgeConfigView,
+  InvocationPatch,
   LocalModelStatus,
   SearchHit,
   SearchResult,
@@ -485,7 +486,7 @@ function KnowledgeWorkspace(props: {
 
   useEffect(() => { void run(refreshBases) }, [run, refreshBases])
 
-  const updateToggle = useCallback(async (patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> => {
+  const updateToggle = useCallback(async (patch: InvocationPatch): Promise<void> => {
     const next = await api.setKnowledgeToggle(patch)
     setToggle(next)
     notify('success', t('save'))
@@ -2882,7 +2883,7 @@ function KnowledgeToggle(props: {
   hasSelection: boolean
   bases: BaseSummary[]
   t: Translate
-  onChange: (patch: { enabled?: boolean; enabledBaseIds?: string[] }) => void
+  onChange: (patch: InvocationPatch) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -2901,14 +2902,12 @@ function KnowledgeToggle(props: {
   // the explicit All action may clear the saved IDs.
   const allChecked = !props.hasSelection && props.enabledBaseIds.length === 0
   const toggleBase = (id: string): void => {
-    let ids: string[]
-    if (allChecked) {
-      ids = props.bases.map(b => b.id).filter(x => x !== id)
-    } else if (props.enabledBaseIds.includes(id)) {
-      ids = props.enabledBaseIds.filter(x => x !== id)
-    } else {
-      ids = [...props.enabledBaseIds, id]
+    if (!allChecked) {
+      props.onChange({ baseId: id, selected: !props.enabledBaseIds.includes(id) })
+      setOpen(false)
+      return
     }
+    const ids = props.bases.map(b => b.id).filter(x => x !== id)
     // An empty scope means all bases. Deselecting the last one must disable
     // invocation, otherwise a narrower scope silently expands to the library.
     props.onChange(ids.length ? { enabledBaseIds: ids } : { enabled: false, enabledBaseIds: [id] })

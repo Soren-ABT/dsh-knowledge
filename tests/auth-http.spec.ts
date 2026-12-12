@@ -1335,6 +1335,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       expect(response.body).toMatchObject({ value: { enabled, hasSelection: true, enabledBaseIds: [] } })
       expect(service.resolveInvocationScope().enabled).toEqual([])
     }
+    for (const selected of [true, false]) {
+      const result = await call(root, 'PUT', '/knowledge-toggle', { cookie, body: { baseId: engineeringBaseId, selected } })
+      expect(result.body).toMatchObject({ value: { enabled: true, hasSelection: true, enabledBaseIds: selected ? [engineeringBaseId] : [] } })
+      expect(service.getEnabledBaseIds()).toEqual(selected ? ['deleted-base', engineeringBaseId] : ['deleted-base'])
+    }
     await call(root, 'PUT', '/knowledge-toggle', { cookie, body: { enabledBaseIds: [] } })
     expect(service.resolveInvocationScope().enabled.some(base => base.id === engineeringBaseId)).toBe(true)
   })
