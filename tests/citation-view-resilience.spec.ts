@@ -177,6 +177,19 @@ describe('citation view resilience', () => {
     } finally { pdfState.pages = prior }
   })
 
+  it('evicts warm citation buffers when the entire base is removed', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const baseId = knowledge.getDocument(docId).baseId
+    await knowledge.getCitationView(docId, undefined, 0)
+    await knowledge.getCitationText(docId, {})
+    const caches = knowledge as unknown as { citationTextSources: Map<string, unknown>; citationPageTexts: Map<string, unknown> }
+    expect(caches.citationTextSources.has(docId)).toBe(true)
+    expect(caches.citationPageTexts.size).toBeGreaterThan(0)
+    await knowledge.deleteBase(baseId)
+    expect(caches.citationTextSources.size).toBe(0)
+    expect(caches.citationPageTexts.size).toBe(0)
+  })
+
   it('opens a published PDF while a paused parser owns the background byte budget', async () => {
     const { knowledge, docId } = await serviceFixture()
     const { sourceBufferBudget } = await import('../src/knowledge/source-files.js')

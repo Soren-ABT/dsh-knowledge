@@ -2892,6 +2892,7 @@ export class KnowledgeService extends Service {
       cleanupFailure = { error }
     }
     for (const doc of documents) {
+      this.evictCitationCaches(doc.id)
       this.directorySyncScheduler.remove(doc.id)
       this.deferredDocuments.delete(doc.id)
     }
@@ -5577,6 +5578,7 @@ export class KnowledgeService extends Service {
   private async removePublishedDocument(doc: KnowledgeDocument, credits: readonly PendingQuotaCredit[]): Promise<void> {
     const store = this.requireStore()
     await store.deleteDocument(doc.id)
+    this.evictCitationCaches(doc.id)
     this.deferredDocuments.delete(doc.id)
     this.directorySyncScheduler.remove(doc.id)
     await this.applyQuotaCredits(credits)
@@ -10166,6 +10168,7 @@ export class KnowledgeService extends Service {
       if (!(error instanceof DocumentGenerationCommitError)) throw error
       this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
     })
+    this.evictCitationCaches(document.id)
     if (!document.embeddingError) this.indexingFailures.delete(document.id)
     await this.reconcileExemptStorage(document)
   }
