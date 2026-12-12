@@ -26,7 +26,7 @@ it('discovers the private question set under a checkout with spaces and Unicode'
       export const request = async () => []
       export const search = async (query, baseId, topK) => {
         console.log('sent', topK)
-        return { hits: [{ documentTitle: query }] }
+        return { mode: 'lexical', hits: [{ documentTitle: query }] }
       }
     `)
     await writeFile(join(root, 'eval', 'eval-questions.json'), JSON.stringify({
@@ -34,6 +34,11 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     }))
     const run = (...args) => execFileSync(process.execPath, args, { cwd: scripts, stdio: 'pipe', encoding: 'utf8' })
     expect(run(cli)).toContain('1/1 questions')
+    expect(run(cli, '--mode', 'auto')).toContain('mode=lexical')
+    expect(run(cli, '--mode', 'lexical')).toContain('mode=lexical')
+    expect(() => run(cli, '--mode', 'vector')).toThrow('Requested vector retrieval but got lexical')
+    expect(() => run(cli, '--mode', 'hybrid')).toThrow('Requested hybrid retrieval but got lexical')
+    expect(() => run(cli, '--mode', '')).toThrow('mode must be')
     for (const command of [cli, join(scripts, 'eval-rag.mjs')]) {
       const file = join(root, 'questions.json')
       const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))

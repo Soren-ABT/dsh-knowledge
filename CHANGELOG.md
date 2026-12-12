@@ -16,6 +16,7 @@
 
 ### Reading and search
 
+- Show the actual search mode for each evaluation question and stop forced comparisons on fallback.
 - Score evaluation sentences inside individual passages. Keep decimal points, signs and units intact when checking evidence.
 - Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.
 - Keep unchanged Graph files out of recent-content searches after permission refreshes. Permission checks still invalidate older viewer requests.

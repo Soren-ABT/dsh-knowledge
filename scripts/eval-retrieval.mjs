@@ -22,7 +22,7 @@
  * `expect` entries are matched against hit document titles by substring.
  */
 import { readFileSync, existsSync } from 'node:fs'
-import { evaluationArgs, evaluationTopK } from './eval-options.mjs'
+import { evaluatedMode, evaluationArgs, evaluationTopK } from './eval-options.mjs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -58,6 +58,7 @@ let mrrSum = 0
 
 for (const question of set.questions) {
   const result = await search(question.query, forceBase ?? question.baseId, defaultTopK, forceMode)
+  const mode = evaluatedMode(result, forceMode)
   const titles = result.hits.map(hit => hit.documentTitle)
   const expected = question.expect ?? []
   const found = expected.filter(exp => titles.some(title => title.includes(exp)))
@@ -74,13 +75,13 @@ for (const question of set.questions) {
   recallNumerator += found.length
   recallDenominator += expected.length
   mrrSum += mrr
-  rows.push({ query: question.query, hit, recall, mrr, expected, found, topTitles: titles.slice(0, 3) })
+  rows.push({ query: question.query, mode, hit, recall, mrr, expected, found, topTitles: titles.slice(0, 3) })
 }
 
 console.log('── per question ────────────────────────────────────────────')
 for (const row of rows) {
   const mark = row.hit ? '✓' : '✗'
-  console.log(`${mark} "${row.query}"  recall=${row.recall.toFixed(2)} mrr=${row.mrr.toFixed(2)}`)
+  console.log(`${mark} "${row.query}"  mode=${row.mode} recall=${row.recall.toFixed(2)} mrr=${row.mrr.toFixed(2)}`)
   console.log(`    expect: ${row.expected.join(' | ') || '(none)'}`)
   if (row.found.length > 0) console.log(`    found:  ${row.found.join(' | ')}`)
   else console.log(`    top:    ${row.topTitles.join(' | ') || '(no hits)'}`)
@@ -92,7 +93,7 @@ if (n === 0) {
   process.exit(1)
 }
 console.log('── summary ────────────────────────────────────────────────')
-console.log(`questions: ${n}${forceMode ? `  mode: ${forceMode}` : ''}${forceBase ? `  base: ${forceBase.slice(0, 8)}` : ''}`)
+console.log(`questions: ${n}${forceMode ? `  requested mode: ${forceMode}` : ''}${forceBase ? `  base: ${forceBase.slice(0, 8)}` : ''}`)
 console.log(`Hit@${defaultTopK}   : ${(hitSum / n).toFixed(3)} (${hitSum}/${n} questions surfaced an expected doc)`)
 console.log(`Recall@${defaultTopK}: ${recallDenominator > 0 ? (recallNumerator / recallDenominator).toFixed(3) : 'n/a'}`)
 console.log(`MRR@${defaultTopK}   : ${(mrrSum / n).toFixed(3)}`)

@@ -2,7 +2,23 @@ import { parseArgs } from 'node:util'
 
 export function evaluationArgs(allowMode = false) {
   const field = { type: 'string' }
-  return parseArgs({ options: { file: field, base: field, topK: field, ...(allowMode && { mode: field }) } }).values
+  const args = parseArgs({ options: { file: field, base: field, topK: field, ...(allowMode && { mode: field }) } }).values
+  if (args.mode !== undefined && !['auto', 'hybrid', 'lexical', 'vector'].includes(args.mode)) {
+    throw new Error('mode must be auto, hybrid, lexical or vector')
+  }
+  return args
+}
+
+export function evaluatedMode(result, requested) {
+  const status = result.retrieval
+  // Empty searches can echo a mode even when neither lane ran.
+  const actual = status && !status.lexical?.succeeded && !status.vector?.succeeded
+    ? 'none'
+    : status?.effectiveMode ?? result.mode ?? 'unknown'
+  if (requested && requested !== 'auto' && requested !== actual) {
+    throw new Error(`Requested ${requested} retrieval but got ${actual}. No comparison scores produced.`)
+  }
+  return actual
 }
 
 export function evaluationTopK(args, set) {

@@ -33,7 +33,7 @@
  * }
  */
 import { readFileSync, existsSync } from 'node:fs'
-import { evaluationArgs, evaluationTopK } from './eval-options.mjs'
+import { evaluatedMode, evaluationArgs, evaluationTopK } from './eval-options.mjs'
 import { resolve } from 'node:path'
 import { isCliEntry } from './cli-entry.mjs'
 
@@ -68,6 +68,7 @@ async function main() {
       : undefined
     rows.push({
       query: question.query.slice(0, 40),
+      mode: evaluatedMode(result),
       hitAtK,
       firstRank,
       contextRecall: recall,
@@ -93,7 +94,7 @@ async function main() {
   for (const row of rows) {
     console.log(
       `  ${row.hitAtK ? '✓' : '✗'} ${row.query}`
-      + `  rank=${row.firstRank || '—'}`
+      + `  mode=${row.mode} rank=${row.firstRank || '—'}`
       + (row.contextRecall !== undefined ? `  contextRecall=${row.contextRecall.toFixed(2)}` : ''),
     )
   }

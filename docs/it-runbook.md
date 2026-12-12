@@ -285,7 +285,11 @@ or `scripts/eval-rag.example.json` outside the package, and supply expected
 document titles. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
 or `node scripts/eval-rag.mjs --file /path/to/rag.json`. Use `--base` to select
 one library. Both accept `--topK` from 1 to 50. It overrides the numeric
-`topK` in the file, which defaults to 5. Both measure retrieval. The second also checks each reference
+`topK` in the file, which defaults to 5. Both report the actual search mode
+for each question. To compare modes, run the retrieval script with
+`--mode lexical`, `--mode vector` or `--mode hybrid`. It stops without
+comparison scores if a search falls back or neither lane runs. Use `--mode auto`
+to allow the service to choose. The RAG script also checks each reference
 sentence against each passage and its neighboring text. A line wrap counts
 as a space. A blank line starts a separate passage. Case, signs and decimals
 matter. A reference must end at a sentence or clause boundary. A paraphrase may receive no credit. Neither script evaluates a generated answer.
