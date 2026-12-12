@@ -659,9 +659,11 @@ same chunk term and estimate chunks from characters, because `chunkSize` is a
 token budget: each chunk holds about `3.5 * chunkSize` characters, and the
 incoming source is charged as raw bytes plus extracted text (the byte count is
 the character proxy). The estimate also adds the 512-byte document row. A path
-pre-scan charges only new or changed files (matching `sourcePath` +
-`fileSize`/`fileMtime` means unchanged), adds 512 bytes per new directory
-container, and sums a chunk ceiling per file. It is still only a fast reject.
+pre-scan estimates storage for new or changed files and adds 512 bytes per
+new folder plus a chunk allowance for each file. It can skip an already
+indexed path with matching size and modification time for this estimate.
+Import still checks the source digest. Even an edit that preserves both
+metadata fields can trigger reindexing and a quota check.
 
 Actual quota enforcement runs before each document commit: the job's running
 total starts from `usageOverview(importedBy)` and is increased by the document's
@@ -1130,7 +1132,7 @@ making it available to readers.
 - The client does not implement Graph throttling or backoff. A 429 fails the run; the previous cursor is retained.
 - Sharing links, sensitivity labels, conditional-access policies, site-level permission inheritance edge cases, and tenant-level restrictions are not evaluated.
 - Only item role assignments from `/permissions` are used.
-- The delta cursor is stored as `?token=`. A drive that accepts only a `$deltatoken` link form would need the cursor form adjusted.
+- The plugin saves the complete, validated Graph delta link, including `$deltatoken` or other opaque cursor forms. Older token-only records use `?token=` until the next successful sync. If a later page fails, the receipt retains completed changes and reports the error. Retry the sync to finish the remaining work.
 - Certificate-based app authentication is not implemented.
 
 ## 7. Operations
@@ -1343,7 +1345,7 @@ Use the HTTP envelope to tell an application error from a transport error. Every
 | `model_not_downloaded` or local model load error | Model files absent or runtime failed | Local Models status and message | Download the model; if files are present, restart or check the runtime |
 | `embedding dimension mismatch` | Base vectors were built with a different model | Base stats and embedding model | Rebuild the base with the current model |
 | `Import was interrupted by a shutdown` | `resumeInterruptedOnStartup` was off or recovery was skipped | Startup log | Reindex the document, or enable resume and restart |
-| `Index incomplete` | Non-directory documents have zero chunk rows | Pipeline panel and import state | Wait for the import to finish; then Rebuild missing chunks |
+| `Index incomplete` | The plugin found documents eligible for automatic repair | Pipeline panel and import state | Wait for the import to finish; then Rebuild missing chunks |
 | Setup banner stays on | A required step is not ready | `GET /knowledge/setup-status` | Download the model, install OCR, or fix the step that reports `error` |
 | SharePoint sync `truncated: true` | 100-page or 2,000-item ceiling | Sync result | Run Sync again; the cursor was not committed |
 | SharePoint 401 or `SharePoint sign-in failed` | Wrong tenant, client id, secret, or missing admin consent | App registration and secret | Correct the credentials and consent, then sync |

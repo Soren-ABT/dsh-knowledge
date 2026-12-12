@@ -1,5 +1,11 @@
 ## Unreleased
 
+- Keep citations centered when a hidden pane opens. Preserve cached pages during quote matching and discard retired passages during search.
+- Park provider retries, legacy embedding requests and Graph permission pages during pause. Checkpoint MinerU submissions before upload. Report uncertain outcomes for manual review.
+- Protect running scans during OCR setup and serialize installation and removal. Verify browser bundles before announcing a successful install.
+- Preserve distinct files with identical text through restore, reconcile owner storage, and report committed work after a failed sync.
+- Publish text-only results consistently after embedding failure. Recheck cached query dimensions and show when CPU workers are reserved for queries.
+
 - Stop recovery when one base has lost its document inventory. Reconcile quota balances for drive revisions, retained uploads and folders.
 - Apply parser limits to queued work, preserve CPU priority during reranks and announce reindex results after saving the final checkpoint.
 - Restore setup progress after sign-in. Clear resolved embedding failures on rename. Open unique quote-only citations in long documents.

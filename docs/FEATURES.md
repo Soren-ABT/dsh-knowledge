@@ -394,7 +394,7 @@ Interrupted import resume (`import-resume.ts`):
 - A relative path, an existing path that is not a directory, or a malformed
   record is rejected. A missing or unreadable path is treated as transient:
   the record is kept and the error is logged for the next boot.
-- Flat resume keeps the size+mtime fast path, skips files already owned by
+- Flat resume verifies the source digest, skips files already owned by
   `indexing`, and skips a file whose source hash belongs to a COMPLETE document.
   If the same-hash row is incomplete or carries an embedding/parse error, resume
   reindexes it from the persisted raw source in place; a repair failure is
@@ -634,8 +634,13 @@ Managed install:
   `unsupported_platform`.
 - Creates a staging directory, a private venv with uv, installs the pinned
   worker and inference requirements, verifies the model, runs the pipeline
-  setup check, writes a `runtime.json` receipt, and renames the staging
-  release into `releases/<worker sha256>/`.
+  setup check, moves the staging release into `releases/<worker sha256>/`
+  and publishes the `runtime.json` receipt last.
+- Install and removal serialize through an exclusive SQLite transaction in
+  a sibling `.<directory>.ocr3-lock.sqlite` file. Leave the file in place.
+  Closing the connection releases the lock, including after process exit.
+  Active scans block runtime changes. A rejected duplicate install leaves
+  the current worker running.
 - Readiness requires the receipt to match the pin, the interpreter and model
   paths to stay inside the managed tree, the expected files to exist, and the
   recorded size/mtime identities to still match.
@@ -1333,8 +1338,9 @@ layer reports `scan` and shows the page image plus a note to use the Markdown
 view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
 text keeps 60 entries/32 MB and images 24 entries/64 MB, both expire after ten
-minutes, and deleting or reindexing a document evicts its entries. Raw PDF
-bytes are read for a render but not retained. A citation with a saved page checks that page.
+minutes, and deleting or reindexing a document evicts its entries. Concurrent renders share PDF bytes. The recent-file cache holds up to
+two PDFs totaling at most 32 MiB. The next cache access drops entries idle
+for 20 seconds. A citation with a saved page checks that page.
 For older chunks and quote-only links without a specified page, the viewer
 checks for a unique location across the document. A hint alone cannot settle
 a tie. Each check allows up to 200 pages and four seconds, in batches of
@@ -2285,15 +2291,16 @@ parentheses when different. "Base" means the field exists in
 | `embeddingBaseUrl` | string | `''` | Yes | Yes | API root for OpenAI-compatible or Ollama embeddings. |
 | `embeddingModel` | string | `onnx-community/Qwen3-Embedding-0.6B-ONNX` | Yes | Yes | Model id. Local models come from the registry. |
 | `embeddingApiKey` | string | `''` | Yes | Yes | API key. Resolution order is runtime override, `KNOWLEDGE_API_KEY`, deployment config. |
-| `embeddingBatchSize` | integer 1 to 512 | `32` | Yes | Yes | Remote batch size. Local is capped at 8. |
-| `localEmbeddingDevice` | `auto`, `npu`, `igpu`, `cpu` | `auto` | Yes | Yes | Selects local OpenVINO routing. `auto` runs the multi-lane pool (iGPU + NPU + CPU workers); an explicit value restricts the pool or uses the single-device worker. Routing is fixed at startup; a per-base value is stored but does not change it. |
+| `embeddingBatchSize` | integer 1 to 512 | `32` | Yes | Yes | Remote request size. A pooled local dispatch accepts up to 128 passages, with separate limits per worker. Single-worker local batches are capped at eight. |
+| `localEmbeddingDevice` | `auto`, `npu`, `igpu`, `cpu` | `auto` | Yes | Yes | Automatic routing shares work among qualified workers, including the main GPU when enabled. Explicit choices restrict routing. A base can use the shared pool only when its effective settings match the global pool and its model is supported. Other local configurations use the CPU runtime. |
 | `localEmbeddingLanes` | string | `auto` | Yes | Yes | Multi-lane layout for `auto`: comma-separated `igpu,npu,cpu`, with `cpu:N` overriding the CPU worker count. Empty disables the pool. |
-| `localEmbeddingCpuInstances` | integer 1 to 16 | auto | Yes | Yes | CPU OpenVINO worker processes used by the pool. Unset derives the count from cores minus the reserve. |
+| `localEmbeddingCpuInstances` | integer 1 to 8 | auto | Yes | Yes | CPU OpenVINO worker processes used by the pool. Unset derives the count from cores minus the reserve. |
 | `localEmbeddingCpuThreads` | integer 2 to 64 | `4` | Yes | Yes | Inference threads per CPU worker. Total CPU threads never exceed cores minus the reserve. |
 | `localEmbeddingCpuReserve` | integer 0 to 64 | `4` | Yes | Yes | Cores the CPU lanes leave free for the system and interactive work. |
 | `localEmbeddingMainGpu` | boolean | `true` | Yes | Yes | Adds the discrete `GPU.1` worker as another lane. `auto` only; explicit `igpu`/`npu`/`cpu` modes never select it. |
-| `ovModelDir` | string | `''` | Yes | Yes | Directory containing `openvino_model.xml` for the OpenVINO workers. Empty auto-detects `<DSH_HOME>/storages/knowledge-igpu/model`. Used by the global startup decision. |
-| `ovPython` | string | `''` | Yes | Yes | Python for the OpenVINO workers; empty discovers the managed venv. Used by the global startup decision. |
+| `ovModelDir` | string | `''` | Yes | Yes | Directory containing `openvino_model.xml` for the OpenVINO workers. Empty auto-detects `<DSH_HOME>/storages/knowledge-igpu/model`. Set this globally for the shared pool. |
+| `ovPython` | string | `''` | No | No | Choose the trusted Python interpreter in the host profile. An empty value uses managed discovery. |
+| `localEmbeddingMainGpuMinFreeMiB` | integer 0 to 65,536 | `2048` | Yes | Yes | Sets the free GPU memory reserve for main-lane admission. |
 
 **Rerank**
 
@@ -2399,10 +2406,11 @@ parentheses when different. "Base" means the field exists in
 - Persists the merged override patch.
 - Reapplies the OCR root, HF endpoint, model cache directory, and both worker
   idle timeouts live.
-- Does not rebuild the iGPU worker. A change to `localEmbeddingDevice`,
-  `ovModelDir`, or `ovPython` takes effect on the next service start.
-- Does not resize a running import or reindex pool; those capture concurrency
-  at job start.
+- Checks changes to global worker settings and model locations against
+  existing vector identities. Wait for indexing to finish before changing
+  them. Accepted routing changes apply on save or on resume if paused.
+- Adjusts the shared parser limit on save. Active files can finish.
+  Individual import and reindex jobs keep their original worker counts.
 
 `renameBase` with a base config patch:
 
@@ -2611,7 +2619,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Managed OCR platform | The installer is Linux x86-64 only. Legacy discovery expects `venv/bin/python`, so it is Unix-shaped. |
 | Tool source path | Trusted local use can include tracked paths. AD tool output omits them. |
 | Notifications | Background import and reindex jobs notify the initiator, including after restart. Jobs without an initiator use the base owner, then `public`. Trusted local sessions use `public`. AD users only read their own notices. |
-| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with 413 `storage_quota_exceeded` and cleanup of the staged raw/chunks/row on exceed (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing a charged file updates the same account for its new size. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | Fast pre-checks reject an oversized `files-batch` or path import under the per-user quota lock; path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with HTTP 413 `storage_quota_exceeded` on synchronous rejection or a job failure and notification for an accepted background upload. Rejected generations are cleaned up (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing a charged file updates the same account for its new size. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | OCR page limits | The adapter verifies that all required pages are present and complete. Each worker response is capped at 64 MiB and each request has a 15-minute deadline. The page numbers in the published text refer to the original PDF. |
 | `getDocument` payload | With no `rawTextLimit`, the full `rawText` is returned; the 5M cap applies only when a limit is passed. |
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
