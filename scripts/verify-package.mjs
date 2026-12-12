@@ -150,6 +150,14 @@ async function main() {
     // Validate every relative dependency against the packed inventory.
     const { default: ts } = await import('typescript')
     for (const path of files) {
+      if (path.endsWith('.md')) {
+        const markdown = (await readFile(path, 'utf8')).replace(/`[^`\n]*`/g, '')
+        for (const [, target] of markdown.matchAll(/\[[^\]]+\]\(([^) ]+)\)/g)) {
+          if (/^(?:[a-z]+:|#)/i.test(target)) continue
+          const relative = posix.join(posix.dirname(path), target.split(/[?#]/)[0])
+          if (!files.has(relative)) errors.push(`${path} links to missing packed file ${relative}`)
+        }
+      }
       if (path.startsWith('lib/types/') && path.endsWith('.d.ts')) {
         const { importedFiles } = ts.preProcessFile(await readFile(path, 'utf8'))
         for (const { fileName } of importedFiles) {
