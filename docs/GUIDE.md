@@ -744,9 +744,9 @@ the AD tool limitations described in §8.6 and the review.
 | `knowledge_delete_base` | Destructive | Delete a base and all its content. |
 | `knowledge_omit_results` | Feedback | Mark retrieved chunks irrelevant for future retrieval for this agent. |
 
-The README's "15 tools" table omits `knowledge_omit_results`; the actual count
-is 16. The tool descriptions are registered at plugin activation; the base list
-embedded in `knowledge_search` is a snapshot (see review).
+Both READMEs list all 16 tools, including `knowledge_omit_results`.
+Use `knowledge_list_bases` to check which bases are enabled and visible
+at the time of the request.
 
 ### 5.3 `knowledge_search`
 
@@ -754,6 +754,7 @@ Parameters:
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `depth` | `light` or `deep` | no | Light runs one search by default. Deep tries several phrasings and can follow up inside two promising documents. It defaults to 20 results, with up to four passages per document. |
 | `query` | string | one of query/userMessage | Model-written search string, max 2,000 chars. |
 | `userMessage` | string | one of query/userMessage | The user's latest message verbatim; used as the vector query. |
 | `keywords` | string[] | no | Extra terms/phrases added as query variants. |
@@ -796,8 +797,9 @@ Behaviour and limitations:
 - Omitting `baseId`/`baseIds` searches the **saved enabled scope**, which is all
   visible bases when the saved selection is empty.
 - `baseIds: []` returns no hits; a `baseId` not in the enabled scope throws.
-- Search is hybrid when vectors exist; otherwise lexical. A failed vector lane
-  degrades to lexical with `retrieval.vector.errorCode`.
+- In `auto` and `hybrid` modes, lexical results can still appear if vector
+  search fails. Check `retrieval.vector.errorCode` for the reason. Explicit
+  `vector` mode runs only vector search and can return no hits.
 - The query string is capped at 2,000 characters; extra variants are capped at
   three, combined with `keywords`.
 - In AD mode, model tools apply service visibility to each invocation.
@@ -810,6 +812,11 @@ Output: `query`, `mode`, `scoreKind`, `retrieval` lanes, `total`, `reranked`,
 optional `rerank`, `elapsedMs`, `hits[]` (chunkId, docId, baseId, title,
 heading, index, text, sourceSpans, contextWindow, siblingContext, scores), and
 `citations[]` (Markdown quote + source line + links).
+
+A deep pass also returns `research.queries` (initial phrasings), `research.rounds`
+(number of searches) and `research.notes` (follow-up details or a no-match
+message). This is a bounded search of the selected bases. Inspect the cited
+passages before drawing conclusions.
 
 ### 5.4 Browse and stats tools
 
@@ -1943,8 +1950,9 @@ ls -l storages/knowledge-chunks.sqlite*
 
 ### 11.1 HTTP surface (summary)
 
-All routes are under `/knowledge` and return `{ ok, value }` or
-`{ ok:false, error:{code,message} }`. Authentication is required except for
+Routes under `/knowledge` generally return `{ ok, value }` or
+`{ ok:false, error:{code,message} }`. Successful requests for originals,
+artifacts and page images return bytes. Authentication is required except for
 `/auth/status`, `/auth/login`, `/auth/logout`, and `/auth/password` bootstrap.
 `authMode: none` authenticates every request as the local admin after the
 loopback peer/`Host` guard (and requires the panel header on mutations).
@@ -1978,7 +1986,11 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/documents/:id/evidence` | GET | read | structured evidence. |
 | `/documents/:id/artifacts/:assetId` | GET | read | inline asset. |
 | `/documents/:id/raw` | GET | read | original bytes; `inline=1`. |
-| `/documents/:id/reindex`, `/refresh`, `/rescan`, `/sync-settings`, `/cancel` | POST/PUT/GET | settings/sync | maintenance. |
+| `/documents/:id/page-image` | GET | read | PNG image of a page. |
+| `/documents/:id/rescan` | GET | read | Directory scan status. |
+| `/documents/:id/rescan` | POST | sync | Start a directory scan. |
+| `/documents/:id/sync-settings` | PUT | settings | Change the schedule. |
+| `/documents/:id/reindex`, `/documents/:id/refresh`, `/documents/:id/cancel` | POST | settings | Document maintenance. |
 | `/documents` | DELETE/POST reindex | settings | bulk delete/reindex. |
 | `/search` | POST | read | search. |
 | `/local-models*`, `/local-ocr*`, `/local-ollama*`, `/processors*` | mixed | models | Managed MinerU and cache directory operations require `settings`. |

@@ -161,8 +161,8 @@ export function registerSearchTool(ctx: Context): void {
         throw new Error('updatedAfter must be less than or equal to updatedBefore')
       }
       if (args.baseId !== undefined && args.baseIds !== undefined) throw new Error('use either baseId or baseIds')
-      const scope = knowledge.resolveInvocationScope(args.baseIds).baseIds
-      if (args.baseId !== undefined && scope !== undefined && !scope.includes(args.baseId)) {
+      const { enabled, baseIds: scope } = knowledge.resolveInvocationScope(args.baseIds)
+      if (args.baseId !== undefined && !enabled.some(base => base.id === args.baseId)) {
         throw new Error(`knowledge base "${args.baseId}" is not enabled`)
       }
       const filter: Record<string, unknown> = {}
@@ -179,25 +179,19 @@ export function registerSearchTool(ctx: Context): void {
       ].filter((variant): variant is string => typeof variant === 'string' && variant.trim() !== '')
       const omitted = knowledge.omittedFor(exec.agent?.id)
       const deep = args.depth === 'deep'
+      const request = {
+        query,
+        ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
+        ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
+        ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
+        ...(args.topK !== undefined ? { topK: args.topK } : {}),
+        ...(args.mode !== undefined ? { mode: args.mode } : {}),
+        ...(Object.keys(filter).length > 0 ? { filter } : {}),
+      }
+      const execution = { signal: exec.signal, omitted }
       const value = deep
-        ? await knowledge.deepResearch({
-            query,
-            ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
-            ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
-            ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
-            ...(args.topK !== undefined ? { topK: args.topK } : {}),
-            ...(args.mode !== undefined ? { mode: args.mode } : {}),
-            ...(Object.keys(filter).length > 0 ? { filter } : {}),
-          }, { signal: exec.signal, omitted })
-        : await knowledge.search({
-            query,
-            ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
-            ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
-            ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
-            ...(args.topK !== undefined ? { topK: args.topK } : {}),
-            ...(args.mode !== undefined ? { mode: args.mode } : {}),
-            ...(Object.keys(filter).length > 0 ? { filter } : {}),
-          }, { signal: exec.signal, omitted })
+        ? await knowledge.deepResearch(request, execution)
+        : await knowledge.search(request, execution)
       // Traceable citations: render quote blocks + source line, one per top hit —
       // the model can quote them verbatim so answers stay grounded.
       const visible = value.hits.filter(hit => !omitted.has(hit.chunkId))

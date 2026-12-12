@@ -596,6 +596,18 @@ describe('model-facing knowledge tool contracts', () => {
     expect(value.hits.every(hit => hit.baseId === harness.primaryBase.id)).toBe(true)
   })
 
+  it('rejects stale single-base searches with either saved scope and depth', async () => {
+    const { ctx, knowledge, primaryBase } = harness
+    const stale = await knowledge.createBase({ name: 'temporary' })
+    await knowledge.deleteBase(stale.id)
+    for (const saved of [[], [primaryBase.id]]) {
+      await knowledge.setEnabledBaseIds(saved)
+      for (const depth of ['light', 'deep']) {
+        expectToolError(await execute(ctx, 'knowledge_search', { query: 'needle', depth, baseId: stale.id }), /not enabled/i)
+      }
+    }
+  })
+
   it('intersects a requested base list with the saved invocation scope', async () => {
     const { ctx, knowledge, primaryBase, foreignBase } = harness
     const search = async (baseIds: string[]) => valueOf<{ hits: { baseId: string }[] }>(
