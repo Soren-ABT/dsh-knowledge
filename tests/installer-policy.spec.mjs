@@ -24,7 +24,16 @@ describe.skipIf(process.platform === 'win32')('profile installer', () => {
     home = mkdtempSync(join(tmpdir(), 'kb-install-policy-'))
     mkdirSync(join(home, 'profiles', 'web'), { recursive: true })
     workspace = join(home, 'profiles', 'web', 'pnpm-workspace.yaml')
-    writeFileSync(join(home, 'dsh'), '#!/bin/sh\nprintf ok > "$DSH_HOME/invoked"\nfile="$DSH_HOME/profiles/$3/package.json"\n[ -f "$file" ] || echo "{}" > "$file"\n', { mode: 0o700 })
+    writeFileSync(join(home, 'dsh'), `#!/bin/sh
+set -eu
+printf ok > "$DSH_HOME/invoked"
+profile="$DSH_HOME/profiles/$3"
+root="$profile/node_modules/dsh-knowledge"
+mkdir -p "$root"
+[ -f "$profile/package.json" ] || echo '{"dependencies":{"dsh-knowledge":"file:plugin.tgz"}}' > "$profile/package.json"
+echo '{"name":"dsh-knowledge","exports":{"./knowledge":"./index.js"}}' > "$root/package.json"
+touch "$root/index.js"
+`, { mode: 0o700 })
     writeFileSync(join(home, 'plugin.tgz'), '')
   })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
@@ -76,6 +85,22 @@ describe.skipIf(process.platform === 'win32')('profile installer', () => {
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain('regular profile manifest')
     expect(result.stdout).not.toContain('start it with')
+  })
+  it.each(['no dependency', 'wrong package', 'missing entry'])('rejects a no-op CLI with %s before enabling bundles', failure => {
+    writeFileSync(join(home, 'dsh'), '#!/bin/sh\nexit 0\n')
+    const profile = join(home, 'profiles', 'web')
+    const root = join(profile, 'node_modules', 'dsh-knowledge')
+    mkdirSync(root, { recursive: true })
+    const original = failure === 'no dependency' ? '{}' : '{"dependencies":{"dsh-knowledge":"file:plugin.tgz"}}'
+    writeFileSync(join(profile, 'package.json'), original)
+    writeFileSync(join(root, 'package.json'), JSON.stringify({
+      name: failure === 'wrong package' ? 'unrelated' : 'dsh-knowledge', exports: { './knowledge': './index.js' },
+    }))
+    if (failure !== 'missing entry') writeFileSync(join(root, 'index.js'), '')
+    const result = install()
+    expect(result.status).not.toBe(0)
+    expect(result.stdout).not.toContain('start it with')
+    expect(readFileSync(join(profile, 'package.json'), 'utf8')).toBe(original)
   })
   it('creates a fresh profile with only reviewed build decisions', () => {
     expect(install('new-profile').status).toBe(0)

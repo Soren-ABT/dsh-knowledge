@@ -87,6 +87,19 @@ const fs = require('node:fs')
 const file = process.argv[2]
 if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new Error('Expected a regular profile manifest')
 const pkg = JSON.parse(fs.readFileSync(file, 'utf8'))
+// A successful CLI exit alone cannot confirm which package was added.
+const name = 'dsh-knowledge'
+if (typeof pkg.dependencies?.[name] !== 'string' || !pkg.dependencies[name].trim()) {
+  throw new Error('Missing dsh-knowledge dependency in profile')
+}
+const path = require('node:path')
+const root = fs.realpathSync(path.join(path.dirname(file), 'node_modules', name))
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+if (manifest.name !== name) throw new Error('Installed package is not dsh-knowledge')
+const entry = require('node:module').createRequire(path.resolve(file)).resolve(name + '/knowledge')
+if (!fs.realpathSync(entry).startsWith(root + path.sep) || !fs.statSync(entry).isFile()) {
+  throw new Error('Invalid dsh-knowledge/knowledge entry')
+}
 pkg.dsh = pkg.dsh || {}
 pkg.dsh.profile = pkg.dsh.profile || {}
 if (pkg.dsh.profile.bundles !== undefined && !Array.isArray(pkg.dsh.profile.bundles)) throw new Error('Invalid profile bundles')
