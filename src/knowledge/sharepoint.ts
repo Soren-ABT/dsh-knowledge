@@ -552,12 +552,12 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       }
       await options.checkpoint?.()
       enumeration.items += 1
-      const relPath = sharePointRelPath(item)
+      let relPath = sharePointRelPath(item)
       const incremental = !!(source.deltaLink || source.deltaToken) && !source.reconciliation
       if (item.folder !== undefined && incremental) throw new GraphDeltaExpired('A folder changed; its descendants need fresh paths and grants')
       // Stop serving the previous revision as soon as the pass observes a changed item.
       if (item.id && (item.file || item.deleted)) await host.restrict?.(source.driveId, item.id)
-      const itemPath = relPath ?? item.name ?? item.id
+      let itemPath = relPath ?? item.name ?? item.id
       const withdraw = async (reason?: string) => {
         try {
           const existing = await host.findDocument(baseId, source.driveId, item.id, relPath ?? '')
@@ -589,6 +589,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           || typeof current.eTag !== 'string' || !current.eTag.trim()) {
           throw new Error('SharePoint item is unavailable or has no verifiable version')
         }
+        relPath = sharePointRelPath(current) ?? current.name
+        itemPath = relPath
         // Only the authoritative current size can establish an empty file.
         // Missing metadata or an unexpectedly short download is retryable.
         if (current.size === 0) {
@@ -637,7 +639,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           result = await host.ingest({
             baseId, driveId: source.driveId,
             ...(source.siteId !== undefined ? { siteId: source.siteId } : {}),
-            itemId: item.id, relPath: sharePointRelPath(current) ?? current.name,
+            itemId: item.id, relPath,
             reconciliation: source.reconciliation, name: current.name, refreshGrant, grantEpoch,
             ...(current.file.mimeType !== undefined ? { mimeType: current.file.mimeType } : {}),
             get bytes() { if (!body) throw new Error('SharePoint download was released'); return body },

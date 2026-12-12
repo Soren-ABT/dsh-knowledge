@@ -497,7 +497,9 @@ describe('SharePoint Graph ingestion', () => {
     expect(await service.canAccessDocument(toUser('u-alice'), original.id)).toBe(true)
     await service.renameDocument(original.id, 'Custom policy title')
     stage = 2
-    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 0, deltaCommitted: true })
+    const receipt = await service.syncSharePointBase(id)
+    expect(receipt).toMatchObject({ deleted: 0, deltaCommitted: true })
+    expect(receipt.items.map(item => item.path)).toEqual(['Policies/policy.md', 'Policies/policy.md'])
     expect(service.getDocument(original.id).title).toBe('Custom policy title')
     currentNames.set('item1', 'renamed.bin')
     stage = 3
