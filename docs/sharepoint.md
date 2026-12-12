@@ -203,4 +203,26 @@ allowed and denied reader before making a restricted drive available.
 
 ### When a saved delta cursor expires
 
-A 410 response on a delta page starts a fresh drive enumeration. The plugin withholds access to managed drive documents while it rebuilds the snapshot. The new cursor is saved after all pages and permissions have been verified and formerly indexed items absent from the drive have been removed. An incremental folder change or an untracked deletion triggers the same refresh because the event may omit changed descendants. When a folder event follows files in a full scan, the plugin rechecks their current paths, versions (eTags), reported sizes and permissions before publishing. This check can span several sync runs and does not download the files again. A mismatch requires a fresh scan. If a change omits the item type, the plugin checks the current drive item. An unresolved type leaves the sync partial and prevents both cursor advancement and removal of unseen documents. Unsupported and oversized files are excluded. A previous searchable copy must be removed before those items can advance the cursor. Sync is read-only on the drive. Microsoft describes full enumeration after cursor expiration in its [drive delta documentation](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0).
+A 410 response on a delta page starts a fresh drive enumeration. The plugin
+withholds access to managed drive documents while it rebuilds the snapshot.
+It saves the new cursor after verifying all pages and permissions and
+removing formerly indexed items that are absent from the drive.
+
+An incremental folder change also triggers a full scan because Graph can
+omit changes to descendants. The same applies to an untracked deletion
+when the item might have been a folder. If the event identifies a file or
+the plugin already knows it was a file, it removes any local copy and
+continues the current scan.
+
+When a folder event follows files in a full scan, the plugin rechecks their
+paths, versions (eTags), reported sizes and permissions before publishing.
+This check can span several sync runs without downloading the files again.
+A mismatch requires a fresh scan.
+
+For a change to a live item with no type, the plugin checks the current drive
+item. An unresolved type leaves the sync partial and prevents both cursor
+advancement and removal of unseen documents. Unsupported and oversized
+files are excluded. A previous searchable copy must be removed before those
+items can advance the cursor. Sync is read-only on the drive.
+
+Microsoft describes full enumeration after cursor expiration in its [drive delta documentation](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0).
