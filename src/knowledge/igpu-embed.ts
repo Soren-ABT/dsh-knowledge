@@ -222,7 +222,7 @@ export class IgpuEmbedder {
   }
 
   status(): { modelDir: string; device: string | undefined; lastDevice: string | undefined } {
-    return { modelDir: this.options.modelDir, device: this.options.device, lastDevice: this.lastDevice }
+    return { modelDir: this.options.modelDir, device: this.options.device, lastDevice: this.generation === undefined ? undefined : this.lastDevice }
   }
 
   /**

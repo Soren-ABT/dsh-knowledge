@@ -109,6 +109,15 @@ describe('IgpuEmbedder child generations', () => {
       const vectors = await embedder.embed(['fast'])
       expect(vectors).toHaveLength(1)
       expect(vectors[0]).toHaveLength(1024)
+      expect(embedder.status().lastDevice).toBe('CPU')
+      embedder.interrupt('park after a successful request')
+      expect(embedder.status().lastDevice).toBeUndefined()
+      await embedder.embed(['new worker'])
+      expect(embedder.status().lastDevice).toBe('CPU')
+      const { child } = embedder as unknown as { child: ChildProcess }
+      child.kill()
+      await vi.waitFor(() => expect(embedder.generation).toBeUndefined())
+      expect(embedder.status().lastDevice).toBeUndefined()
     } finally {
       await embedder.dispose()
     }
