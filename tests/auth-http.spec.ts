@@ -1499,7 +1499,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   }, 15_000)
 
   it('applies prefilter ACLs before ranking and still hides denied documents', async () => {
-    const { service, root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
+    const { root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
     const search = await call(root, 'POST', '/search', { cookie: alice, body: { query: 'needle', baseId: engineeringBaseId, topK: 10 } })
     expect(search.status).toBe(200)
@@ -1618,7 +1618,6 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   it('redacts the embedding model directory from readers and validates model ids', async () => {
     const { root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
-    const bob = await login(root, 'bob', 'bob-pw')
     const reader = await call(root, 'GET', '/embeddings/status', { cookie: alice })
     expect(reader.status).toBe(200)
     expect((reader.body.value as { modelDir?: string }).modelDir).toBeUndefined()

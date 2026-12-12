@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { ChunkDatabase, hashEmbeddingText, searchTextOf } from '../src/knowledge/chunkdb.js'
-import { DocumentGenerationCommitError, openStore, type StorageDomainFacility, type Store } from '../src/knowledge/store.js'
+import { openStore, type StorageDomainFacility, type Store } from '../src/knowledge/store.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument } from '../src/knowledge/types.js'
 

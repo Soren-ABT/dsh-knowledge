@@ -4,13 +4,10 @@
  * @module dsh-knowledge/knowledge/ocr
  */
 
-import { nativeState } from './native-scope.js'
 import { deflateSync } from 'node:zlib'
-import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { httpFetch } from './net.js'
 import { localModelCacheDir } from './embed.js'
 import { isOvisAvailable, ovisOcrPdfPages } from './ovis.js'
 import { createPageToken, pageMarker } from './page-markers.js'
@@ -27,34 +24,11 @@ const MAX_TOTAL_RASTER_BYTES = 512 * 1024 * 1024
 /** Conservative RGBA budget checked before allocating a mupdf pixmap. */
 export const MAX_PAGE_RASTER_BYTES = 64 * 1024 * 1024
 const MAX_RASTER_DIMENSION = 8192
-/** Overall wall-clock budget for one PDF's OCR pass. Per-page timeouts alone
- *  multiply: 5 minutes × 100 pages is most of a working day for one wedged
- *  import, and the base's ingest queue is occupied for all of it. Reaching the
- *  budget fails the import rather than publishing only the recognized prefix. */
-const MAX_OCR_TOTAL_MS = 15 * 60_000
-
 export interface OcrModelStatus {
   status: 'idle' | 'downloading' | 'ready' | 'error'
   /** 0–100 aggregate download progress across languages. */
   progress: number
   message: string
-}
-
-/**
- * PaddleOCR engine (Cherry's local OCR) — PP-OCRv5 mobile: full Chinese
- * dictionary (18383 entries incl. 15k+ CJK). PP-OCRv6's ONNX repos ship a
- * symbol-only dict (no CJK), so v5 mobile is the practical Chinese-capable
- * choice; det 4.8MB + rec 16.5MB + dict ≈ 21MB total.
- *
- * Files are fetched from a Hugging Face endpoint so users outside China can
- * point the download at huggingface.co via the shared `hfEndpoint` setting
- * (default mirror: hf-mirror.com, the China-friendly HF mirror).
- */
-interface OcrModelFile {
-  /** Repo-relative path on the Hugging Face endpoint, e.g. `/owner/repo/resolve/main/file`. */
-  repoPath: string
-  fileName: string
-  minBytes: number
 }
 
 export const DEFAULT_OCR_MIRROR = 'https://hf-mirror.com'
@@ -65,30 +39,8 @@ export function buildOcrUrl(mirror: string | undefined, repoPath: string): strin
   return `${base}${repoPath}`
 }
 
-const PPOCR_FILES: readonly OcrModelFile[] = [
-  {
-    repoPath: '/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx',
-    fileName: 'ppocrv5_det.onnx',
-    minBytes: 1_000_000,
-  },
-  {
-    repoPath: '/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx',
-    fileName: 'ppocrv5_rec.onnx',
-    minBytes: 1_000_000,
-  },
-  {
-    repoPath: '/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml',
-    fileName: 'ppocrv5_dict.txt',
-    minBytes: 10_000,
-  },
-]
-
 function ocrCacheDir(): string {
   return join(localModelCacheDir(), 'ocr')
-}
-
-function ppocrPath(fileName: string): string {
-  return join(ocrCacheDir(), fileName)
 }
 
 /** Parse a PaddleOCR inference.yml `character_dict` block (list of `- 'x'` / `- x` lines). */
@@ -118,24 +70,13 @@ export function parseCharacterDict(yml: string): string[] {
 // ── status / download management (settings panel) ────────────────────────────
 
 export function getOcrModelStatus(): OcrModelStatus {
-  const ownerState = nativeState(OcrDownloads)
-  // The managed OvisOCR3 pipeline is discovered on disk, not downloaded by
-  // this module: `ocrStatus` is only written by the retired PaddleOCR
-  // downloader, so returning it verbatim reported "idle" forever even when a
-  // working Ovis install was present (and made /local-ocr and the onboarding
-  // banner disagree with the parser's actual OCR readiness gate).
   if (isOcrReady()) return { status: 'ready', progress: 100, message: 'OvisOCR3 detected' }
-  return ownerState.ocrStatus
+  return { status: 'idle', progress: 0, message: '' }
 }
 
 /** Check whether the OvisOCR3 pipeline is available. */
 export function isOcrReady(): boolean {
   return isOvisAvailable()
-}
-
-function setOcrStatus(status: OcrModelStatus): void {
-  const ownerState = nativeState(OcrDownloads)
-  ownerState.ocrStatus = status
 }
 
 /** Retired endpoint. Use the managed OvisOCR3 installer. Throws `ocr_managed`. */
@@ -146,34 +87,6 @@ export async function downloadOcrModels(): Promise<OcrModelStatus> {
 /** Retired endpoint. Remove OCR from the managed install. Throws `ocr_managed`. */
 export async function removeOcrModels(): Promise<void> {
   throw ocrError('ocr_managed', 'OCR is the managed OvisOCR3 pipeline; remove it from its own install')
-}
-
-/**
- * Download one engine file atomically (tmp + rename, Cherry's fetchToFile
- * posture). The dictionary entry (inference.yml) is parsed into its text file.
- */
-async function downloadModelFile(file: OcrModelFile, url: string, onProgress: (fraction: number) => void): Promise<void> {
-  const response = await httpFetch(url, { timeoutMs: 240000 })
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (bytes.length < file.minBytes) {
-    throw new Error(`${url} too small (${bytes.length} bytes) — mirror error page?`)
-  }
-  const dest = ppocrPath(file.fileName)
-  if (file.fileName.endsWith('.txt')) {
-    // Dictionary: the downloaded bytes are the recognition model's
-    // inference.yml — parse the character_dict block out of it.
-    const chars = parseCharacterDict(new TextDecoder('utf-8').decode(bytes))
-    if (chars.length < 1000 || !chars.some(ch => /[\u4e00-\u9fff]/.test(ch))) {
-      throw new Error(`character_dict in inference.yml looks incomplete (${chars.length} entries, no CJK)`)
-    }
-    // Leading blank line = CTC blank token (Cherry's dictionary format).
-    await writeFile(`${dest}.tmp`, `\n${chars.join('\n')}\n`)
-  } else {
-    await writeFile(`${dest}.tmp`, Buffer.from(bytes))
-  }
-  await rename(`${dest}.tmp`, dest)
-  onProgress(1)
 }
 
 // ── recognition pipeline ─────────────────────────────────────────────────────
@@ -648,7 +561,7 @@ export function postprocessOcrText(text: string): string {
   return text.replace(/([\u4e00-\u9fff\u3400-\u4dbf])[ \t\u3000\u00a0]+(?=[\u4e00-\u9fff\u3400-\u4dbf])/g, '$1')
 }
 
-/** List engine files currently on disk (settings panel detail). */
+/** Legacy PaddleOCR cache inventory for older clients. Ovis reports readiness separately. */
 export async function listOcrLanguages(): Promise<Array<{ lang: string; ready: boolean }>> {
   let files: string[] = []
   try {
@@ -657,10 +570,6 @@ export async function listOcrLanguages(): Promise<Array<{ lang: string; ready: b
     // no cache yet
   }
   const onDisk = new Set(files)
-  return PPOCR_FILES.map(file => ({ lang: file.fileName, ready: onDisk.has(file.fileName) }))
-}
-
-class OcrDownloads {
-  ocrStatus: OcrModelStatus = { status: 'idle', progress: 0, message: '' }
-  ocrDownloadInFlight: Promise<OcrModelStatus> | null = null
+  return ['ppocrv5_det.onnx', 'ppocrv5_rec.onnx', 'ppocrv5_dict.txt']
+    .map(lang => ({ lang, ready: onDisk.has(lang) }))
 }

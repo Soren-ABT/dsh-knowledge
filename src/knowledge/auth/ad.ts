@@ -218,6 +218,7 @@ export class MockAdBackend implements AdBackend {
   }
 
   async checkAccess(ticket: string, probes: readonly Probe[], signal?: AbortSignal): Promise<boolean[]> {
+    signal?.throwIfAborted()
     const user = this.userFor(ticket)
     if (!user) return probes.map(() => false)
     return probes.map(probe => {
@@ -252,7 +253,6 @@ export function globMatch(pattern: string, path: string): boolean {
 function run(command: string, args: string[], input: string, ticket: string, timeout: number, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const started = Date.now()
     const child = spawn(command, args, {
       env: { ...process.env, KRB5CCNAME: `FILE:${ticket}` },
       stdio: ['pipe', 'pipe', 'ignore'],

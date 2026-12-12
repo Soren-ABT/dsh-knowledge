@@ -27,8 +27,6 @@ async function tempDir(): Promise<string> {
   return dir
 }
 
-const silentLogger = { warn: () => undefined, error: () => undefined }
-
 function config(patch: Partial<Config>): Config {
   return { authMode: 'none', ...patch } as unknown as Config
 }

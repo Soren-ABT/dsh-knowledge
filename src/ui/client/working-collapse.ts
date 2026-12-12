@@ -1,10 +1,9 @@
 /**
  * Conversation-side "Collapse working details".
  *
- * When the global `collapseWorking` knowledge setting is on (the default), each
- * turn's metadata rows — context injections, reasoning, tool calls and the
- * process/progress lines — are hidden and replaced by one small, inert
- * `Working` row. The observer only ever touches rows that DSH itself marks as
+ * With `collapseWorking` enabled, the first visible metadata row becomes
+ * an inert `Working` label. Other metadata rows in the conversation hide.
+ * The observer only ever touches rows that DSH itself marks as
  * conversation metadata; answer content is never hidden. An unknown DOM simply
  * produces no matches, so the feature degrades to doing nothing.
  *
@@ -36,7 +35,6 @@ import {
 
 const STYLE_ID = 'dsh-knowledge-working-styles'
 const ROW_ATTR = 'data-kb-working-row'
-const GROUP_ATTR = 'data-kb-working-group'
 const HIDDEN_ATTR = 'data-kb-working-hidden'
 const START_ATTR = 'data-kb-working-start'
 
@@ -124,11 +122,6 @@ interface ContextMenusLike {
   register(contribution: ContextMenuContribution): () => void
 }
 
-interface Candidate {
-  readonly element: HTMLElement
-  readonly group: string
-}
-
 /** Whether an element is a metadata row this pass should consider. */
 function isElement(node: unknown): node is HTMLElement {
   return typeof HTMLElement !== 'undefined' && node instanceof HTMLElement
@@ -150,28 +143,6 @@ function turnKeyOf(element: Element): string | undefined {
   return value === null || value === undefined || value === '' ? undefined : value
 }
 
-/**
- * The turn a running-status row follows. The status is a sibling of the turn
- * rows, so walk previous siblings to find the most recent turn marker.
- */
-function precedingTurnKey(element: Element): string | undefined {
-  const flow = element.closest('[data-chat-flow]')
-  let previous = element.previousElementSibling
-  while (previous !== null) {
-    const own = previous.getAttribute('data-chat-turn')
-    if (own !== null && own !== '') return own
-    const nested = [...previous.querySelectorAll('[data-chat-turn]')]
-      .filter(node => node.closest('[data-chat-flow]') === flow)
-    const last = nested[nested.length - 1]
-    if (last !== undefined) {
-      const value = last.getAttribute('data-chat-turn')
-      return value === null || value === '' ? undefined : value
-    }
-    previous = previous.previousElementSibling
-  }
-  return undefined
-}
-
 /** Whether the browser currently paints the row (and none of its ancestors hide it). */
 function isVisible(element: Element): boolean {
   if (!isElement(element)) return false
@@ -187,41 +158,7 @@ function containsOther(rows: readonly HTMLElement[], outer: HTMLElement): boolea
   return rows.some(other => other !== outer && outer.contains(other))
 }
 
-/** The direct child of the flow that contains a (possibly nested) row. */
-function flowChildOf(flow: Element, element: Element): Element | undefined {
-  let node: Element | null = element
-  while (node !== null && node.parentElement !== null && node.parentElement !== flow) {
-    node = node.parentElement
-  }
-  return node?.parentElement === flow ? node : undefined
-}
-
-/**
- * The element that actually owns the turn rows. The slot renderer wraps
- * `conversation.chat.flow` in a `display:contents` `[data-slot]` anchor, so
- * appending to the `[data-chat-flow]` column would place every `Working` row
- * after the whole transcript. Fall back to the column when no anchor exists.
- */
-function rowsContainerOf(flow: Element): Element {
-  for (const child of [...flow.children]) {
-    if (child.getAttribute('data-slot') === 'conversation.chat.flow') return child
-  }
-  return flow
-}
-
-/** Whether `row` sits directly before `anchor`, ignoring other `Working` rows. */
-function precedesAnchorThroughRows(row: HTMLElement, anchor: Element): boolean {
-  let next = row.nextElementSibling
-  while (next !== null && next.hasAttribute(ROW_ATTR)) next = next.nextElementSibling
-  return next === anchor
-}
-
-/**
- * Collect metadata rows for one flow and assign each a turn group. A running
- * status joins the latest preceding turn so a live turn still gets exactly one
- * `Working` row.
- */
-function collectCandidates(flow: Element): Candidate[] {
+function collectCandidates(flow: Element): HTMLElement[] {
   const rows = new Set<HTMLElement>()
   // A subagent/tool-card conversation can nest its own flow inside this one;
   // its rows belong to that inner flow, never to the outer turn group.
@@ -248,17 +185,11 @@ function collectCandidates(flow: Element): Candidate[] {
   }
   const all = [...rows]
   const topLevel = all.filter(element => !containsOther(all, element))
-  const candidates: Candidate[] = []
-  for (const element of topLevel) {
-    const group = element.matches('[data-chat-running]')
-      ? precedingTurnKey(element) ?? '__running__'
-      : turnKeyOf(element)
+  return topLevel.filter(element => {
+    if (!element.matches('[data-chat-running]') && turnKeyOf(element) === undefined) return false
     const text = (element.textContent ?? '').trim().toLowerCase()
-    if (text.startsWith('completed in ') || text.startsWith('已完成，用时')) continue
-    if (group === undefined) continue
-    candidates.push({ element, group })
-  }
-  return candidates
+    return !text.startsWith('completed in ') && !text.startsWith('已完成，用时')
+  })
 }
 
 /**
@@ -272,9 +203,7 @@ function collectCandidates(flow: Element): Candidate[] {
 export function installWorkingCollapse(ctx: Context, translate?: Translate): void {
   const markedHidden = new Set<HTMLElement>()
   const markedStart = new Set<HTMLElement>()
-  const flowIds = new WeakMap<Element, string>()
   const threadMemory = new Map<string, boolean>()
-  let nextFlowId = 1
   let globalEnabled = true
   let pageShowWorking = false
   let disposed = false
@@ -323,32 +252,14 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
     schedule()
   }
 
-  const flowIdOf = (flow: Element): string => {
-    let id = flowIds.get(flow)
-    if (id === undefined) {
-      id = String(nextFlowId)
-      nextFlowId += 1
-      flowIds.set(flow, id)
-    }
-    return id
-  }
-
-  const createWorkingRow = (group: string): HTMLDivElement => {
-    const row = document.createElement('div')
-    row.setAttribute(ROW_ATTR, '')
-    row.setAttribute(GROUP_ATTR, group)
-    row.textContent = 'Working'
-    return row
-  }
-
-  /** Remove every row this module created, or stale rows from a replaced flow. */
-  const removeRows = (live: ReadonlySet<HTMLElement>): void => {
+  /** Remove stale labels inserted by earlier plugin versions. */
+  const removeRows = (): void => {
     for (const row of document.querySelectorAll(`[${ROW_ATTR}]`)) {
-      if (isElement(row) && !live.has(row)) row.remove()
+      if (isElement(row)) row.remove()
     }
   }
 
-  /** Recompute the hidden set and one `Working` row per collapsed turn. */
+  /** Recompute the hidden set and one `Working` label for the conversation. */
   const reconcile = (): void => {
     if (disposed) return
     const desiredHidden = new Set<HTMLElement>()
@@ -360,7 +271,7 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
       const sessionId = sessionIdOf(flow)
       const enabled = shouldCollapseWorking(globalEnabled, readThreadShow(sessionId))
       if (!enabled) continue
-      for (const candidate of collectCandidates(flow)) rows.push(candidate.element)
+      for (const row of collectCandidates(flow)) rows.push(row)
     }
     const firstVisible = rows.find(isVisible)
     if (firstVisible !== undefined) {
@@ -379,7 +290,7 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
         }
       }
     }
-    removeRows(new Set())
+    removeRows()
     for (const element of markedHidden) {
       if (!desiredHidden.has(element) || !element.isConnected) element.removeAttribute(HIDDEN_ATTR)
     }
@@ -479,7 +390,7 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
       document.removeEventListener('visibilitychange', onVisibility)
       for (const element of markedHidden) element.removeAttribute(HIDDEN_ATTR)
       markedHidden.clear()
-      removeRows(new Set())
+      removeRows()
       if (style !== undefined && document.getElementById(STYLE_ID) === style) style.remove()
       style = undefined
     }

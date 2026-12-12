@@ -236,23 +236,6 @@ function cosineFloat32(a: Float32Array, b: Float32Array, normA: number, normB = 
   return Number.isFinite(cosine) ? Math.max(0, Math.min(1, cosine)) : 0
 }
 
-/** Rebuild a ChunkRow from a chunk for the vector cache. */
-function toChunkRow(chunk: KnowledgeChunk): ChunkRow {
-  return {
-    chunk_id: chunk.id,
-    doc_id: chunk.docId,
-    base_id: chunk.baseId,
-    idx: chunk.index,
-    text: chunk.text,
-    heading: chunk.heading ?? null,
-    context: chunk.context ?? null,
-    embedding: chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-    embedding_model: chunk.embeddingModel ?? null,
-    source_spans: chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null,
-    processing_revision: chunk.processingRevision ?? null,
-  }
-}
-
 /**
  * Stable hash of the exact text fed to the embedding model — the dedup key for
  * vector reuse (Cherry's `embedding_text_hash` / decision A4). Two chunks with

@@ -1,12 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mock = vi.hoisted(() => ({
   pages: 3, width: 612, height: 792, brokenPage: -1, allocationFailures: 0, pngFailure: false,
   matrix: vi.fn((x: number, y: number) => [x, y]),
-  pixmapDestroyed: vi.fn(), pageDestroyed: vi.fn(), documentDestroyed: vi.fn(), recognize: vi.fn(),
+  pixmapDestroyed: vi.fn(), pageDestroyed: vi.fn(), documentDestroyed: vi.fn(),
 }))
 vi.mock('mupdf', () => ({
   Document: { openDocument: () => ({
@@ -27,23 +24,11 @@ vi.mock('mupdf', () => ({
   }) },
   Matrix: { scale: mock.matrix }, ColorSpace: { DeviceRGB: 'rgb' },
 }))
-vi.mock('../src/knowledge/ocr-process-client.js', () => ({
-  OcrProcessClient: class { recognize = mock.recognize; async dispose() {} },
-}))
-
-import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
-import { MAX_PAGE_RASTER_BYTES, ocrPdfText, ocrRenderScale, renderPdfPages } from '../src/knowledge/ocr.js'
-const dirs: string[] = []
+import { MAX_PAGE_RASTER_BYTES, ocrRenderScale, renderPdfPages } from '../src/knowledge/ocr.js'
 beforeEach(() => {
   vi.clearAllMocks()
   Object.assign(mock, { pages: 3, width: 612, height: 792, brokenPage: -1, allocationFailures: 0, pngFailure: false })
-  mock.recognize.mockReset().mockResolvedValue('recognized page')
 })
-afterEach(async () => {
-  setLocalModelCacheDir(undefined)
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
-})
-
 describe('complete and bounded OCR rasters (#37)', () => {
   it('keeps ordinary pages at 216dpi and large pixel-sized scans at 1x', () => {
     expect(ocrRenderScale(612, 792)).toBe(3)

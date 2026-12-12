@@ -10,7 +10,6 @@ import { pipeline } from 'node:stream/promises'
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import type { ImportQuota, KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'

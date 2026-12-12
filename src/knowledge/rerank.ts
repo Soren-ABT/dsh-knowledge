@@ -7,7 +7,7 @@
  * @module dsh-knowledge/knowledge/rerank
  */
 
-import { httpFetchPinnedNoRedirect, errorBodyText } from './net.js'
+import { httpFetchPinnedNoRedirect } from './net.js'
 import { rerankInLocalProcess, LocalRerankError } from './local-rerank.js'
 import { assertLocalRerankerReady, localRerankActionFor } from './localModels.js'
 import { getHfEndpoint, localModelCacheDir } from './embed.js'

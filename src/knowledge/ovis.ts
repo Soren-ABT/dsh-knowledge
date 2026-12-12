@@ -113,7 +113,7 @@ class OvisWorker {
   private warm = false
   private readonly rpcDirectory?: string
 
-  constructor(private readonly install: OvisInstall, workerEnv: NodeJS.ProcessEnv, readonly device: CudaDevice) {
+  constructor(install: OvisInstall, workerEnv: NodeJS.ProcessEnv, readonly device: CudaDevice) {
     // vLLM appends a UUID to its IPC root. A long TMPDIR can exceed
     // the Linux Unix-domain socket limit before the model even loads.
     const env: NodeJS.ProcessEnv = { ...workerEnv, PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' }
