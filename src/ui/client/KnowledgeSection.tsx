@@ -587,7 +587,7 @@ function KnowledgeWorkspace(props: {
     setChunks([])
     setRawText(null)
     setRawTextTruncated(false)
-    // PDFs preview through an embedded viewer (raw?inline=1), so their parsed
+    // PDFs preview through an embedded viewer using a local blob, so their parsed
     // text does not need to be shipped to the panel (rawTextLimit 0 = skip).
     const known = documents.find(doc => doc.id === id)
     const pdfPreview = known?.sourceType === 'file' && (known.fileName ?? '').toLowerCase().endsWith('.pdf')
@@ -3021,8 +3021,9 @@ function DocumentDetailPanel(props: {
   // iframe at the raw route) sidesteps Content-Disposition entirely — a
   // stale host would otherwise make the iframe download instead of display.
   const isPdfPreview = doc.sourceType === 'file' && (doc.fileName ?? '').toLowerCase().endsWith('.pdf')
+  const originalPdf = `/knowledge/documents/${encodeURIComponent(doc.id)}/raw`
   const [pdfUrl, setPdfUrl] = useState<string | null>(null)
-  const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null)
+  const [pdfPreviewError, setPdfPreviewError] = useState<{ message: string; oversized?: boolean } | null>(null)
   useEffect(() => {
     if (!isPdfPreview || mode !== 'preview') return
     let disposed = false
@@ -3031,13 +3032,13 @@ function DocumentDetailPanel(props: {
     setPdfPreviewError(null)
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 30_000)
-    void fetch(`/knowledge/documents/${doc.id}/raw`, { signal: controller.signal })
+    void fetch(originalPdf, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         let blob = await readPreviewBlob(response, PDF_PREVIEW_MAX_BYTES)
         if (disposed) return
         if (!blob) {
-          setPdfPreviewError(t('pdfTooLarge'))
+          setPdfPreviewError({ message: t('pdfTooLarge'), oversized: true })
           return
         }
         if (blob.type.split(';', 1)[0]?.trim().toLowerCase() !== 'application/pdf') {
@@ -3052,7 +3053,7 @@ function DocumentDetailPanel(props: {
         setPdfUrl(objectUrl)
       })
       .catch((error: unknown) => {
-        if (!disposed) setPdfPreviewError(error instanceof Error ? error.message : String(error))
+        if (!disposed) setPdfPreviewError({ message: error instanceof Error ? error.message : String(error) })
       })
       .finally(() => clearTimeout(timeout))
     return () => {
@@ -3061,7 +3062,7 @@ function DocumentDetailPanel(props: {
       controller.abort()
       if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
     }
-  }, [doc.id, isPdfPreview, mode, t])
+  }, [originalPdf, isPdfPreview, mode, t])
   const tabStyle = (active: boolean): CSSProperties => ({
     border: 'none',
     background: active ? accentSoftText() : 'transparent',
@@ -3097,7 +3098,8 @@ function DocumentDetailPanel(props: {
             pdfPreviewError !== null ? (
               <div style={style.empty}>
                 <div style={{ fontSize: 13, fontWeight: 600, color: C.danger, marginBottom: 6 }}>{t('pdfPreviewFailed')}</div>
-                <div style={{ fontSize: 12, color: C.muted, wordBreak: 'break-all' }}>{pdfPreviewError}</div>
+                <div style={{ fontSize: 12, color: C.muted, wordBreak: 'break-all' }}>{pdfPreviewError.message}</div>
+                {pdfPreviewError.oversized && <a href={originalPdf} download data-knowledge-source-external style={{ color: C.accent }}>{t('pdfDownload')}</a>}
               </div>
             ) : pdfUrl === null ? (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 320 }}>

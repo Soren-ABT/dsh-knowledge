@@ -361,6 +361,25 @@ describe('bound directory rescan (#84)', () => {
     expect(legacyCalls).toBe(0)
   })
 
+  it('offers a direct download when the original exceeds the panel preview limit', async () => {
+    const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 1 }
+    const pdf = { id: 'large', title: 'Manual', fileName: 'manual.pdf', sourceType: 'file', baseId: 'b',
+      status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [pdf], stats: async () => totals, getIndexingStatus: async () => [],
+      getDocument: async () => pdf, listChunks: async () => [],
+    })
+    page.window.fetch = vi.fn(async () => new Response(null, { headers: { 'content-length': String(100 * 1024 * 1024 + 1) } }))
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('[aria-label="Manual"]')).toBeTruthy())
+    doc.querySelector('[aria-label="Manual"]').closest('.kb-row').click()
+    await vi.waitFor(() => expect(doc.querySelector('a[download]')).toBeTruthy())
+    const link = doc.querySelector('a[download]')
+    expect(link.getAttribute('href')).toBe('/knowledge/documents/large/raw')
+    expect(link.hasAttribute('data-knowledge-source-external')).toBe(true)
+    expect(doc.querySelector('iframe')).toBeNull()
+  })
+
   it.each(['delete', 'reindex', 'mixed'])('limits bulk %s to shown siblings and previews every selected root', async action => {
     const totals = { documentCount: 4, storedDocCount: 2, charCount: 48, tokenCount: 12, chunkCount: 2 }
     const common = { baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, ...totals }

@@ -110,7 +110,7 @@ export type KnowledgeKey =
   | 'bulkReindexRequiresSync'
   | 'bulkReindexNone'
   | 'dragToUpload'
-  | 'pdfTooLarge'
+  | 'pdfTooLarge' | 'pdfDownload'
   | 'pdfPreviewFailed'
   | 'ocrTitle'
   | 'ocrDesc'
@@ -694,7 +694,8 @@ export const zh: Record<KnowledgeKey, string> = {
   bulkReindexSkipped: '跳过处理中 {count}',
   bulkReindexNone: '所选文档都还在处理中，稍后再试',
   dragToUpload: '松开上传文件',
-  pdfTooLarge: '文件超过 100MB，无法内嵌预览，请右键下载查看',
+  pdfTooLarge: '文件超过 100 MiB，无法内嵌预览。',
+  pdfDownload: '下载原始 PDF',
   pdfPreviewFailed: 'PDF 预览加载失败',
   ocrTitle: 'OvisOCR3 扫描件识别',
   ocrDesc: '已调优的 OvisOCR3 管道会把扫描版 PDF 转成带页码的 Markdown。可由本插件下载固定版本并校验哈希；已存在的 legacy 安装会被自动识别，且不会被改写。',
@@ -1283,7 +1284,8 @@ export const en: Record<KnowledgeKey, string> = {
   bulkReindexSkipped: 'skipped {count} in progress',
   bulkReindexNone: 'All selected documents are still processing — try again later',
   dragToUpload: 'Drop to upload',
-  pdfTooLarge: 'File exceeds 100MB — cannot preview inline; download it to view',
+  pdfTooLarge: 'This PDF exceeds the 100 MiB preview limit.',
+  pdfDownload: 'Download original PDF',
   pdfPreviewFailed: 'Failed to load PDF preview',
   ocrTitle: 'OvisOCR3 OCR',
   ocrDesc: 'The tuned OvisOCR3 pipeline converts scanned PDFs to page-anchored Markdown. This plugin can install a pinned, hash-verified release; an existing legacy install is detected and never modified.',

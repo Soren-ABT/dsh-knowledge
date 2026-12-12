@@ -2291,7 +2291,8 @@ The detail panel has up to three tabs:
 | Evidence | Structured blocks, page indices, normalized regions, asset links, and continuation controls. Shown only when `processing` exists. |
 
 A PDF preview requests `rawTextLimit: 0`, so it does not download the parsed
-text. The PDF viewer loads the raw route with `inline=1`. Files over 100 MiB
+text. The panel fetches `/raw` and opens a temporary blob URL in the browser’s
+PDF viewer. Files over 100 MiB
 are reported as too large for the embedded viewer and are offered as a
 download instead.
 
