@@ -1,5 +1,10 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['5 W/[m²·K] ± 1 W/[m²·K]', '5 W/[m²·K]'],
+  ['5 W/[m²·K] ± 1 W/[m²·K]', '1 W/[m²·K]'],
+  ['5 W / [ m² · K ] ± 1', '5 W / [ m² · K ]'],
+  ['5 W/(m²·K) to 8 W/(m²·K)', '5 W/(m²·K)'],
+  ['5 W/[m²·K]–8 W/[m²·K]', '8 W/[m²·K]'],
   ['Coefficient 5 W/(m²·K)', 'Coefficient 5 W'], ['5 W/(m²·K)', '5 W/(m²'],
   ['5 W / ( m² · K )', '5 W /'], ['5 W/[m²·K]', '5 W'], ['5 (N·m)/s', '5 (N·m)'],
   ['5 m²/s', '5 m²'], ['5 m^2 / s', '5 m^2'], ['5 m ^ 2 / s', '5 m ^ 2'],

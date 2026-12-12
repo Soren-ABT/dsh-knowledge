@@ -55,6 +55,19 @@ function boundaryText(value: string): string {
   return boundarySigns(value.normalize('NFKC'))
 }
 
+// A compound unit may span several OCR words. Match the whole expression
+// around a proposed boundary, including powers in the numerator or denominator.
+// Whitespace between ordinary words still separates units from nearby prose.
+const unitFactor = /[°\p{L}][°\p{L}\p{M}]*(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
+const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
+const unitChain = (factor: string) => factor + '(?:' + unitOperator + factor + ')*'
+const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])`
+const compoundUnit = unitChain('(?:' + unitFactor + '|' + groupedUnit + ')')
+const unitExpression = new RegExp(/\p{N}\s*/u.source + compoundUnit, 'gu')
+// At a range or tolerance sign, the entire preceding measure belongs to
+// the same quantity, including grouped denominators and symbolic suffixes.
+const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:${compoundUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'u')
+
 // Look for a numeric operator first. A compound unit can occupy many OCR
 // boxes, so a quote may stop well before the sign (5 mg/kg/day ± 1 mg/kg/day).
 // Keep the scan bounded and preserve original offsets for the viewer.
@@ -70,22 +83,11 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
   const operators = /(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼-]|\.{2,3}|to) ?[+±-]? ?\p{Sc}? ?(?=[.,]? ?\p{N})/giu
   for (const sign of value.matchAll(operators)) {
     if (sign.index! + sign[0].length < prefix.length) continue
-    // Fold only spacing around unit products, divisions and powers. Keep
-    // the start offset in the unfolded prefix for the boundary test.
-    const amount = value.slice(0, sign.index).trimEnd().match(/\p{N}(?: ?[\p{L}%‰‱٪°′″\p{Sc}][\p{L}\p{M}\p{Sc}°%‰‱٪′″⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]*(?: ?(?:\*\*|[/⁄∕·⋅×*^]) ?[\p{L}\p{M}\p{N}°⁻⁺+(){}-]+)*)?$/u)
+    const amount = value.slice(0, sign.index).trimEnd().match(quantityEnd)
     if (amount && amount.index! < prefix.length) return true
   }
   return false
 }
-
-// A compound unit may span several OCR words. Match the whole expression
-// around a proposed boundary, including powers in the numerator or denominator.
-// Whitespace between ordinary words still separates units from nearby prose.
-const unitFactor = /[°\p{L}][°\p{L}\p{M}]*(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
-const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
-const unitChain = (factor: string) => factor + '(?:' + unitOperator + factor + ')*'
-const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])`
-const unitExpression = new RegExp(/\p{N}\s*/u.source + unitChain('(?:' + unitFactor + '|' + groupedUnit + ')'), 'gu')
 
 function splitsUnit(source: string, left: number, right: number, before: string, suffix: string): boolean {
   if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
