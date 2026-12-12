@@ -269,6 +269,23 @@ describe('autoRetrieveBackground', () => {
     expect(JSON.stringify(agent.injected[1])).toContain('五千元')
   })
 
+  it('keeps the cited anchor visible when the preceding page fills the crop', async () => {
+    const agent = stubAgent()
+    const first = withWindow(hit('anchor', .9, 'Policy', undefined, 'b0', 'p2'),
+      ['Refund policy on page one ' + 'more '.repeat(200)], 'Refund policy on page two permits returns.', [])
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [first] }),
+    })
+    const citationFor = vi.fn(() => ({ label: 'Policy', href: '/policy?chunk=p2#page=2' }))
+    Object.assign(knowledge, { citationFor })
+    await autoRetrieveBackground(knowledge, agent as never, 'What is the refund policy?')
+    const rendered = JSON.stringify(agent.injected)
+    expect(rendered).toContain('page two permits returns')
+    expect(rendered).toContain('?chunk=p2#page=2')
+    expect(rendered).not.toContain('page one')
+    expect(citationFor).toHaveBeenCalledWith(expect.not.objectContaining({ contextWindow: expect.anything() }))
+  })
+
   it('prioritizes a passage when the source link would exhaust the budget', async () => {
     const agent = stubAgent()
     const knowledge = stubKnowledge({

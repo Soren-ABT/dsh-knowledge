@@ -200,11 +200,12 @@ export function renderAutoRetrieveHit(
   } else if (source.slice(Math.max(source.length - hit.text.length, excerpt.start), excerpt.end).trim()) {
     chunkIds.push(hit.chunkId)
   }
-  // A long heading or source span can occupy the whole clipped region.
-  if (!chunkIds.length) {
+  // The label and link identify the anchor. A neighbour or long heading
+  // can consume the entire crop, especially with repeated keywords.
+  if (!chunkIds.includes(hit.chunkId)) {
     const anchor = window?.anchor.text ?? hit.text
     const fallback = clipRange(anchor, query, evidenceBudget)
-    if (!anchor.slice(fallback.start, fallback.end).trim()) return { text: '', chunkIds }
+    if (!anchor.slice(fallback.start, fallback.end).trim()) return { text: '', chunkIds: [] }
     return { text: `${label} ${fallback.text}${citationText}`, chunkIds: [hit.chunkId] }
   }
   return { text: `${label} ${excerpt.text}${citationText}`, chunkIds }

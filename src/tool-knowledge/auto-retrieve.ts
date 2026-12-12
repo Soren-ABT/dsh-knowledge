@@ -294,7 +294,13 @@ export async function buildAutoRetrieveMessage(
     const nameOf = (id: string): string => basesById.get(id)?.name ?? id
     // Optional so lightweight service stubs and non-web hosts keep working;
     // the real service always resolves original-file links when raw bytes exist.
-    const citationOfHit = (hit: SearchHit): OriginalSourceCitation | undefined => knowledge.citationFor?.(hit)
+    const citationOfHit = (hit: SearchHit): OriginalSourceCitation | undefined => {
+      // Only the anchor is guaranteed to survive the final token budget.
+      const { contextWindow, ...anchor } = hit
+      return knowledge.citationFor?.(contextWindow ? {
+        ...anchor, sourceSpans: [...(hit.sourceSpans ?? []), ...(contextWindow.anchor.sourceSpans ?? [])],
+      } : hit)
+    }
     const scored = searchResult.hits
       .filter(hit => basesById.has(hit.baseId) && accepts(hit.docId))
       .map(hit => pruneInjectedEvidence(hit, injected))
