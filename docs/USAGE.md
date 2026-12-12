@@ -13,6 +13,16 @@ application token before the next Graph request. If sign-in fails, ask the
 administrator to check the connection and application settings, then retry
 the sync.
 
+## Selecting files and folders
+
+**Select all** selects the rows currently displayed in the open folder.
+Choose **Load more** before selecting if you need more rows. Opening another
+folder clears the selection. To reindex manually added notes or uploads in
+a disk-backed folder, open it and select those rows. Rescanning the folder
+itself checks files on disk. Deleting a folder removes its descendants,
+including manual notes. Check the combined file, folder, passage and
+snapshot counts before confirming a recursive deletion.
+
 ## When a folder goes offline
 
 A changed mount can look like an empty folder. If a scan stops, reconnect

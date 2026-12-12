@@ -38,7 +38,7 @@ KB_ARCHIVE_SHA256=$(node scripts/verify-package.mjs --output "$KB_ARCHIVE")
 export KB_ARCHIVE_SHA256
 printf '%s  %s\n' "$KB_ARCHIVE_SHA256" "$KB_ARCHIVE"
 sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "$KB_ARCHIVE"
-dsh "$KB_PROFILE" --port "${KB_PORT:?set a free staging port}" --no-open
+dsh --profile "$KB_PROFILE" --port "${KB_PORT:?set a free staging port}" --no-open
 ```
 
 4. Open the Harness URL from the staging host log. Open **Knowledge**, check setup status, import a harmless known document, and open one citation. Select a sample with a page image as well if OCR is required. Verify vector searches separately from word searches.

@@ -232,6 +232,61 @@ describe('bound directory rescan (#84)', () => {
     expect(legacyCalls).toBe(0)
   })
 
+  it.each(['delete', 'reindex', 'mixed'])('limits bulk %s to shown siblings and previews every selected root', async action => {
+    const totals = { documentCount: 4, storedDocCount: 2, charCount: 48, tokenCount: 12, chunkCount: 2 }
+    const common = { baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
+    const docs = [
+      { ...common, id: 'f', title: 'Manuals', sourceType: 'directory', sourcePath: '/manuals' },
+      { ...common, id: 'a', title: 'Note', sourceType: 'text', parentDirectoryId: 'f' },
+      { ...common, id: 'b', title: 'Other', sourceType: 'file', parentDirectoryId: 'f' },
+      { ...common, id: 'c', title: 'Large', sourceType: 'file' },
+    ]
+    const remove = vi.fn(async ids => ({ deleted: ids.length }))
+    const rebuild = vi.fn(async ids => ({ reindexed: ids.length, items: [] }))
+    const impact = vi.fn(async id => id === 'f'
+      ? { requiresRecursive: true, directories: 1, files: 2, chunks: 3, rawSnapshots: 1 }
+      : { requiresRecursive: false, directories: 0, files: 1, chunks: 100, rawSnapshots: 1 })
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => docs, stats: async () => totals, getIndexingStatus: async () => [],
+      getDeleteImpact: impact, deleteDocuments: remove, reindexDocuments: rebuild,
+    })
+    const click = async find => {
+      await vi.waitFor(() => expect(find()?.disabled).toBe(false))
+      find().click()
+    }
+    const button = text => [...doc.querySelectorAll('button')].filter(el => el.textContent === text).at(-1)
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('[aria-label="Manuals"]')).toBeTruthy())
+    if (action !== 'mixed') {
+      doc.querySelector('[aria-label="Manuals"]').closest('.kb-row').click()
+      await vi.waitFor(() => expect(doc.querySelector('[aria-label="Note"]')).toBeTruthy())
+    }
+    doc.querySelector('[aria-label="selectAll"]').click()
+    if (action === 'reindex') {
+      await click(() => button('bulkReindex'))
+      await vi.waitFor(() => expect(rebuild).toHaveBeenCalledWith(['a', 'b']))
+      return
+    }
+    if (action === 'delete') {
+      const other = doc.querySelector('[aria-label="Other"]')
+      await vi.waitFor(() => expect(other.getAttribute('aria-checked')).toBe('true'))
+      other.click()
+      await vi.waitFor(() => expect(other.getAttribute('aria-checked')).toBe('false'))
+    }
+    await click(() => button('bulkDelete'))
+    await click(() => [...doc.querySelectorAll('button')].filter(el => el.textContent === 'bulkDelete')[1])
+    if (action === 'mixed') {
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('cascadeImpactChunks: 103'))
+      expect(doc.body.textContent).toContain('cascadeImpactFiles: 3')
+      expect(doc.body.textContent).toContain('cascadeImpactSnapshots: 2')
+      await click(() => button('cascadeDeleteConfirm (2)'))
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(['f', 'c'], true))
+    } else {
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(['a'], false))
+      expect(impact.mock.calls.map(([id]) => id)).toEqual(['a'])
+    }
+  })
+
   it('sends a selected directory once and keeps ordinary files on the batch path', async () => {
     const totals = {documentCount: 3, storedDocCount: 2, charCount: 48, tokenCount: 12, chunkCount: 2}
     const common = {baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, ...totals}

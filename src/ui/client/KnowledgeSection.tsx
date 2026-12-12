@@ -156,8 +156,8 @@ type DialogState =
   | { kind: 'confirmDeleteBase'; base: BaseSummary }
   | { kind: 'confirmDeleteDoc'; doc: DocumentSummary }
   | { kind: 'confirmCascadeDelete'; doc: DocumentSummary; impact: DeleteImpact }
-  | { kind: 'confirmBulkDelete'; count: number }
-  | { kind: 'confirmCascadeBulkDelete'; count: number; impacts: DeleteImpact[] }
+  | { kind: 'confirmBulkDelete'; ids: string[] }
+  | { kind: 'confirmCascadeBulkDelete'; ids: string[]; impacts: DeleteImpact[] }
   | { kind: 'renameDoc'; doc: DocumentSummary }
   | { kind: 'createGroup'; forBaseId?: string }
   | { kind: 'renameGroup'; group: string }
@@ -1270,22 +1270,6 @@ function KnowledgeWorkspace(props: {
     return [rootId, ...ids]
   }, [documents])
 
-  // The host folds a delete selection to its outermost roots before writing, so
-  // the impact preview has to fold it the same way or a directory would be
-  // counted twice — once as itself and once as its parent's descendant.
-  const outermostSelectedIds = useCallback((ids: readonly string[]): string[] => {
-    const selected = new Set(ids)
-    const byId = new Map(documents.map(doc => [doc.id, doc]))
-    return ids.filter(id => {
-      let parentId = byId.get(id)?.parentDirectoryId
-      while (parentId !== undefined) {
-        if (selected.has(parentId)) return false
-        parentId = byId.get(parentId)?.parentDirectoryId
-      }
-      return true
-    })
-  }, [documents])
-
   // Impact lines for the cascading-delete confirmation, summed over the roots
   // the host reported so the dialog names the exact scope being destroyed.
   const cascadeImpactDetails = useCallback((impacts: readonly DeleteImpact[]): string[] => {
@@ -1352,8 +1336,13 @@ function KnowledgeWorkspace(props: {
 
   // ── bulk selection ────────────────────────────────────────────────────────
 
-  const checkedDocs = documents.filter(doc => checkedDocIds.has(doc.id))
-  const allChecked = documents.length > 0 && checkedDocs.length === documents.length
+  // The checkbox and both actions share the rows on screen. A folder is
+  // one explicit selection. Its descendants are counted by the server.
+  const visibleDocuments = documents.filter(doc => (doc.parentDirectoryId ?? null) === currentDirectoryId)
+  const renderedDocuments = visibleDocuments.slice(0, docLimit)
+  const hasMoreDocuments = visibleDocuments.length > docLimit
+  const checkedDocs = renderedDocuments.filter(doc => checkedDocIds.has(doc.id))
+  const allChecked = renderedDocuments.length > 0 && checkedDocs.length === renderedDocuments.length
   const someChecked = checkedDocs.length > 0 && !allChecked
 
   const toggleDoc = useCallback((id: string, next: boolean): void => {
@@ -1366,8 +1355,8 @@ function KnowledgeWorkspace(props: {
   }, [])
 
   const toggleAll = useCallback((): void => {
-    setCheckedDocIds(allChecked ? new Set() : new Set(documents.map(doc => doc.id)))
-  }, [allChecked, documents])
+    setCheckedDocIds(allChecked ? new Set() : new Set(renderedDocuments.map(doc => doc.id)))
+  }, [allChecked, renderedDocuments])
 
   const bulkReindex = useCallback(async (): Promise<void> => {
     // Skip rows still processing up front (Cherry's bulk gate: only
@@ -1378,11 +1367,9 @@ function KnowledgeWorkspace(props: {
       notify('warning', t('bulkReindexNone'))
       return
     }
-    const rootIds = new Set(outermostSelectedIds(reindexable.map(doc => doc.id)))
-    const roots = reindexable.filter(doc => rootIds.has(doc.id))
-    const bound = roots.filter(doc => doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true))
+    const bound = reindexable.filter(doc => doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true))
     const queuedIds = new Set(bound.map(doc => doc.id))
-    const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
+    const ordinary = reindexable.filter(doc => !queuedIds.has(doc.id))
     const optimisticIds = ordinary.flatMap(doc => collectSubtreeIds(doc.id))
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     setPollKick(kick => kick + 1)
@@ -1415,19 +1402,14 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
+  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, requestDirectoryRescan])
 
-  const bulkDelete = useCallback(async (recursive = false): Promise<void> => {
+  const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
     await run(async () => {
-      const ids = checkedDocs.map(doc => doc.id)
       if (!recursive) {
-        // Fold to the outermost roots first: the host deletes exactly that set,
-        // so the preview must report the same scope instead of double-counting
-        // a directory together with its own descendants.
-        const impacts = (await Promise.all(outermostSelectedIds(ids).map(async id => api.getDeleteImpact(id))))
-          .filter(impact => impact.requiresRecursive)
-        if (impacts.length > 0) {
-          setDialog({ kind: 'confirmCascadeBulkDelete', count: ids.length, impacts })
+        const impacts = await Promise.all(ids.map(id => api.getDeleteImpact(id)))
+        if (impacts.some(impact => impact.requiresRecursive)) {
+          setDialog({ kind: 'confirmCascadeBulkDelete', ids, impacts })
           return
         }
       }
@@ -1437,7 +1419,7 @@ function KnowledgeWorkspace(props: {
       setDialog(null)
       await reloadDocuments()
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, outermostSelectedIds])
+  }, [api, run, reloadDocuments, notify, t])
 
   const restoreBase = useCallback(async (name: string, config?: RestoreEmbeddingConfig): Promise<void> => {
     if (selectedBaseId === null) return
@@ -1580,9 +1562,6 @@ function KnowledgeWorkspace(props: {
   }, [api, selectedBaseLocalModel])
 
   const selectedDoc = documents.find(doc => doc.id === selectedDocId) ?? null
-  const visibleDocuments = documents.filter(doc => (doc.parentDirectoryId ?? null) === currentDirectoryId)
-  const renderedDocuments = visibleDocuments.slice(0, docLimit)
-  const hasMoreDocuments = visibleDocuments.length > docLimit
   // Folders show "importing" while any descendant file is still parsing/embedding.
   const parentOf = new Map<string, string | null>()
   for (const doc of documents) parentOf.set(doc.id, doc.parentDirectoryId ?? null)
@@ -2082,7 +2061,7 @@ function KnowledgeWorkspace(props: {
                           <button
                             className="kb-danger-primary" style={style.primaryDanger}
                             disabled={busy}
-                            onClick={() => setDialog({ kind: 'confirmBulkDelete', count: checkedDocs.length })}
+                            onClick={() => setDialog({ kind: 'confirmBulkDelete', ids: checkedDocs.map(doc => doc.id) })}
                           >
                             <IconTrash size={13} />{t('bulkDelete')}
                           </button>
@@ -2504,19 +2483,19 @@ function KnowledgeWorkspace(props: {
           title={t('confirmCascadeBulkDeleteTitle')}
           message={t('confirmCascadeBulkDelete')}
           details={cascadeImpactDetails(dialog.impacts)}
-          confirmLabel={`${t('cascadeDeleteConfirm')} (${dialog.count})`}
+          confirmLabel={`${t('cascadeDeleteConfirm')} (${dialog.ids.length})`}
           busy={busy}
-          onConfirm={() => void bulkDelete(true)}
+          onConfirm={() => void bulkDelete(dialog.ids, true)}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === 'confirmBulkDelete' && (
         <ConfirmDialog
           title={t('delete')}
-          message={t('confirmBulkDelete').replace('{count}', String(dialog.count))}
+          message={t('confirmBulkDelete').replace('{count}', String(dialog.ids.length))}
           confirmLabel={t('bulkDelete')}
           busy={busy}
-          onConfirm={() => { setDialog(null); void bulkDelete() }}
+          onConfirm={() => { setDialog(null); void bulkDelete(dialog.ids) }}
           onClose={() => setDialog(null)}
         />
       )}
