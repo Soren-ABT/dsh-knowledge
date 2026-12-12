@@ -39,6 +39,29 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it('shows indeterminate folder recovery until the scan has counted files and folders', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    const ticks = []
+    window.setInterval = cb => ticks.push(cb)
+    const value = { ...snapshot(0), scanning: { total: 0, done: false, unit: 'items' },
+      import: { errors: [], total: 0, doneCount: 0, done: false, failed: 0, skipped: 0 } }
+    window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value }) })
+    window.eval(fixture)
+    try {
+      window.renderPipeline()
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Recovering folder import'))
+      expect(doc.querySelectorAll('progress:not([value])')).toHaveLength(2)
+      expect(doc.body.textContent).not.toContain('0/0 (0 left)')
+      Object.assign(value.scanning, { total: 35, done: true })
+      Object.assign(value.import, { total: 35, doneCount: 35, done: true })
+      ticks.forEach(tick => tick())
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('35 items · done'))
+      expect(doc.querySelectorAll('progress')).toHaveLength(0)
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('waits for worker release and retries a failed stop without resuming', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page

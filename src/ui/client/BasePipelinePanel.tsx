@@ -38,7 +38,7 @@ interface JobSnapshot {
 
 interface PipelineSnapshot {
   processing?: ProcessingSnapshot
-  scanning: { total: number; done: boolean }
+  scanning: { total: number; done: boolean; unit?: 'files' | 'items' | 'documents' }
   import: JobSnapshot | null
   reindex: JobSnapshot | null
   embedding: { documents: number; chunks: number; vectors: number; embedded: boolean; dimensions?: number; chunkless: number; repairable: number; canRepair?: boolean }
@@ -51,12 +51,12 @@ const bar = (value: number, color: string): JSX.Element => (
   </div>
 )
 
-const Line = ({ label, detail, value, color }: { label: string; detail: string; value: number; color: string }): JSX.Element => (
+const Line = ({ label, detail, value, color }: { label: string; detail: string; value: number | null; color: string }): JSX.Element => (
   <div style={{ marginBottom: 8 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#4b5563', marginBottom: 3 }}>
       <span>{label}</span><span>{detail}</span>
     </div>
-    {bar(value, color)}
+    {value === null ? <progress aria-label={label} style={{ width: '100%', height: 7 }} /> : bar(value, color)}
   </div>
 )
 
@@ -167,8 +167,14 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
     lanes.set(name, group)
   }
   const job = snapshot.import
-  const scanningPct = job !== null ? 100 : (snapshot.scanning.total > 0 ? 100 : 0)
-  const importPct = job === null ? (snapshot.scanning.total > 0 ? 100 : 0) : job.total === 0 ? 0 : job.doneCount / job.total * 100
+  const { scanning } = snapshot
+  const recovering = scanning.unit === 'items' && job !== null && !job.done
+  const discovering = recovering && !snapshot.processing?.paused && !job.cancelled
+  const scanningPct = discovering ? null : scanning.done ? 100 : 0
+  const importPct = discovering ? null : job === null ? scanningPct : job.total === 0 ? 0 : job.doneCount / job.total * 100
+  const recoveryDetail = job?.cancelled ? 'cancelled' : snapshot.processing?.paused ? 'paused' : 'Recovering folder import'
+  const scanDetail = recovering ? (discovering ? 'Discovering files and folders' : recoveryDetail)
+    : `${scanning.total} ${scanning.unit ?? 'files'}${job?.done && scanning.done ? ' · done' : ''}`
   const queueSuffix = (position: number | null): string => position !== null && position > 1 ? ` · queue #${position}` : ''
   const formatEta = (seconds: number | null): string => {
     if (snapshot.processing?.paused || seconds === null || !Number.isFinite(seconds) || seconds <= 0) return ''
@@ -326,8 +332,8 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
         </div>
       )}
       {!compact && base.value && !base.failed && <>
-      <Line label="Scanning folders" detail={`${snapshot.scanning.total} files${job?.done ? ' · done' : ''}`} value={scanningPct} color="#6366f1" />
-      <Line label="Importing documents" detail={job === null ? 'idle' : progressDetail(job)} value={importPct} color="#2563eb" />
+      <Line label="Scanning folders" detail={scanDetail} value={scanningPct} color="#6366f1" />
+      <Line label="Importing documents" detail={job === null ? 'idle' : recovering ? recoveryDetail : progressDetail(job)} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
         <Line
           label="Rebuilding index"

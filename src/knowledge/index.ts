@@ -384,6 +384,8 @@ function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
 }
 
 interface BackgroundJob {
+  /** A recursive restart discovers files and directories while processing them. */
+  readonly treeRecovery?: boolean
   readonly baseId: string
   readonly sourceId?: string
   /** Human label for the unit of work (file name or document title). */
@@ -1839,8 +1841,8 @@ export class KnowledgeService extends Service {
       }
       return
     }
-    const treeJob: BackgroundJob = { baseId: record.baseId, sourceId: record.sourceId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
-      done: false, cancelled: false, current: '', total: 1, errors: [], skipped: 0, imported: 0 }
+    const treeJob: BackgroundJob = { treeRecovery: true, baseId: record.baseId, sourceId: record.sourceId, importedBy: record.importedBy, kind: 'directory', startedAt: record.startedAt, attemptStartedAt: Date.now(),
+      done: false, cancelled: false, current: '', total: 0, errors: [], skipped: 0, imported: 0 }
     this.jobs.set(record.jobId, treeJob)
     try {
       const result = await this.processingGate.withJob(treeJob, () => this.withDirectorySyncLock(record.baseId, () => this.importDirectoryTreeUnlocked(
@@ -4191,7 +4193,11 @@ export class KnowledgeService extends Service {
     return {
       baseId,
       processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused, phase: this.processingPhase },
-      scanning: { total: job?.total ?? documentCount, done: job !== undefined || documentCount > 0 },
+      scanning: {
+        total: job?.total ?? documentCount,
+        unit: job ? (job.treeRecovery ? 'items' : 'files') : 'documents',
+        done: job ? !job.suspended && !job.partial && (!job.treeRecovery || (job.done && !job.cancelled)) : documentCount > 0,
+      },
       import: job && importEntry ? jobSummary(job, importEntry[0]) : null,
       reindex: reindexJob && reindexEntry ? jobSummary(reindexJob, reindexEntry[0]) : null,
       embedding: {

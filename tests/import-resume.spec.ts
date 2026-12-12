@@ -615,9 +615,21 @@ describe('directory import resume', () => {
     await records().remember({ jobId, baseId: base.id, kind: 'tree', path, sourceId })
     const internal = first.service as unknown as { queueResumePass(): Promise<void>; sourceEntries(base: string, path: string): Promise<unknown> }
     const read = internal.sourceEntries.bind(internal)
-    vi.spyOn(internal, 'sourceEntries').mockImplementation((id, dir) =>
-      dir === join(path, 'child') ? Promise.reject(new Error('source offline')) : read(id, dir))
-    await internal.queueResumePass()
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    vi.spyOn(internal, 'sourceEntries').mockImplementation(async (id, dir) => {
+      if (dir !== join(path, 'child')) return read(id, dir)
+      await hold
+      throw new Error('source offline')
+    })
+    const recovery = internal.queueResumePass()
+    try {
+      await waitFor(() => first.service.directoryImportStatus(jobId)?.done === false)
+      expect(await first.service.pipelineSnapshot(base.id)).toMatchObject({
+        scanning: { done: false, total: 0, unit: 'items' }, import: { total: 0, done: false },
+      })
+    } finally { release(); await recovery }
+    expect(await first.service.pipelineSnapshot(base.id)).toMatchObject({ scanning: { done: false, unit: 'items' } })
     expect(first.service.directoryImportStatus(jobId)).toMatchObject({ done: true, partial: true,
       errors: [expect.objectContaining({ file: 'child' })] })
     expect(await records().list()).toMatchObject([{ jobId, attempts: 1 }])
