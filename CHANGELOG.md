@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Local LFM3 can use up to 8,192 output tokens per research step and retry a truncated decision once.
+- Verified research links carry the quoted range into the original PDF viewer. Page line breaks no longer invalidate a matching quote.
+
 - Chat now asks for the direct answer first, followed by supporting evidence. Pre-search acknowledgements default to off. Explicit settings still apply.
 
 - LFM3 links claims and lists the cited passages under Sources. Saved lists can reuse matching links from the same answer. The research timer follows the Harness text size.

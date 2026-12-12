@@ -2239,6 +2239,14 @@ can run at once per tool registration. The model can request up to two
 extra searches alongside a follow-up and can read up to two passages either
 side of a source per action. The last decision is reserved for synthesis.
 
+The local LFM3 shortcut passes the original question and library scope on
+a follow-up. Local research decisions allow up to 8,192 output tokens.
+If a decision reaches the limit, the tool discards the incomplete result
+and can use one remaining decision to retry with thinking off. This keeps
+the existing time limit and leaves the final chat response settings intact.
+Verified quotation links carry offsets in the cited revision so a PDF
+can highlight the same passage from an inline citation or the Sources list.
+
 The structured result lists a plan, actions, up to eight findings and
 remaining gaps. Each finding has a claim, a source handle such as `S1`,
 a verbatim quote, a citation and the base, document and chunk IDs.
