@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -6,7 +7,7 @@ import {
   terminateProcessTree,
   verifyUninstallOutcome,
 } from '../scripts/smoke-packed-lifecycle.mjs'
-import { waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
+import { availableSmokePort, waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
 
 class FakeChild extends EventEmitter {
   pid = 4321
@@ -20,6 +21,17 @@ const removedManifest = {
 }
 
 describe('packed smoke process lifecycle', () => {
+  it('refuses an already-ready server before launching a second host on the same port', async () => {
+    const other = createServer((_req, res) => res.end('{"ok":true,"value":[]}'))
+    await new Promise((resolve, reject) => other.once('error', reject).listen(0, '127.0.0.1', resolve))
+    const port = other.address().port
+    try {
+      await expect(availableSmokePort(port)).rejects.toMatchObject({ code: 'EADDRINUSE' })
+      expect(await availableSmokePort()).not.toBe(port)
+    } finally { await new Promise(resolve => other.close(resolve)) }
+    expect(await availableSmokePort(port)).toBe(port)
+  })
+
   it('observes a signal exit without waiting again or targeting a stale PID', async () => {
     const child = new FakeChild()
     child.signalCode = 'SIGTERM'

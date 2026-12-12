@@ -2,6 +2,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,6 +36,20 @@ function run(executable, args, options = {}) {
     throw new Error(`${executable} ${args.join(' ')} failed (${result.status ?? result.signal ?? 'unknown'})\n${detail}`)
   }
   return result.stdout ?? ''
+}
+
+// Ask the OS for a per-run loopback port immediately before launch. An
+// explicit override must be unused too. Verify release after the child exits.
+export async function availableSmokePort(requested = 0) {
+  if (!Number.isInteger(requested) || requested < 0 || requested > 65535) throw new Error('Invalid smoke port')
+  const probe = createServer(socket => socket.destroy())
+  return new Promise((resolvePort, reject) => {
+    probe.once('error', reject)
+    probe.listen({ host: '127.0.0.1', port: requested, exclusive: true }, () => {
+      const { port } = probe.address()
+      probe.close(error => error ? reject(error) : resolvePort(port))
+    })
+  })
 }
 
 export async function waitForKnowledge(port, child, logs, options = {}) {
@@ -98,7 +113,6 @@ async function main() {
   const packDir = join(root, 'pack')
   const home = join(root, 'home')
   const profiles = join(home, 'profiles')
-  const port = Number(process.env.DSH_SMOKE_PORT ?? 31879)
   await mkdir(packDir, { recursive: true })
   await mkdir(profiles, { recursive: true })
   const env = {
@@ -147,6 +161,7 @@ async function main() {
     const installedGuides = join(profiles, 'web', 'node_modules', packed.name, 'scripts', 'check-guides.mjs')
     run(process.execPath, [installedGuides], { env, stdio: 'inherit' })
 
+    const port = await availableSmokePort(Number(process.env.DSH_SMOKE_PORT ?? 0))
     child = spawn(dsh, [...dshPrefix, '--profile', 'web', '--no-open', '--port', String(port)], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -158,8 +173,9 @@ async function main() {
     child.stderr?.on('data', chunk => { output += chunk.toString() })
     child.once('error', error => { output += `\nspawn error: ${error.message}` })
     await waitForKnowledge(port, child, () => output)
-    console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
     await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
+    await availableSmokePort(port)
+    console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
     const uninstall = await runSupervised(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'remove', 'dsh-knowledge'], {
       env,
       stdio: 'inherit',
