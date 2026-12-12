@@ -855,7 +855,7 @@ function KnowledgeWorkspace(props: {
    *  has nothing to create, so presenting only the created count told the user
    *  "0 documents" for a sync that confirmed every file — and a sync with per-file
    *  failures presented the successes as an overall success. */
-  const notifySync = useCallback((label: string, sync: DirectorySyncResult | DirectorySyncRun): void => {
+  const notifySync = useCallback((label: string, sync: DirectorySyncResult | DirectorySyncRun, diagnostic?: string): void => {
     const parts: string[] = []
     if (sync.created > 0) parts.push(`${t('syncCreated')} ${sync.created}`)
     if (sync.updated > 0) parts.push(`${t('syncUpdated')} ${sync.updated}`)
@@ -863,13 +863,14 @@ function KnowledgeWorkspace(props: {
     if (sync.unchanged > 0) parts.push(`${t('syncUnchanged')} ${sync.unchanged}`)
     if (sync.failed > 0) parts.push(`${t('syncFailed')} ${sync.failed}`)
     const summary = parts.join(' · ')
-    if (sync.failed > 0 || sync.status === 'failed') {
+    if (sync.failed > 0 || sync.status === 'failed' || sync.status === 'partial' || diagnostic) {
       let reason: string | undefined
       if ('items' in sync) {
         const first = sync.items.find(item => item.action === 'failed' && item.error !== undefined)
         if (first?.error) reason = `${first.relativePath}: ${first.error.message}`
       } else reason = sync.error
-      notify(sync.status === 'failed' ? 'error' : 'warning', `${label} · ${summary}${reason ? ` — ${reason}` : ''}`)
+      const message = [reason, diagnostic].filter(Boolean).join(' · ')
+      notify(sync.status === 'failed' ? 'error' : 'warning', `${label} · ${summary}${message ? ` — ${message}` : ''}`)
       return
     }
     if (sync.created + sync.updated + sync.deleted === 0) {
@@ -918,7 +919,7 @@ function KnowledgeWorkspace(props: {
         const result = await api.importFromPath(selectedBaseId, trimmed)
         setDialog(null)
         if (result.sync !== undefined) {
-          notifySync(t('tabPath'), result.sync)
+          notifySync(t('tabPath'), result.sync, result.errors.find(item => item.file === '.')?.error)
         } else if (result.errors.length > 0) {
           notify('warning', t('pathImportPartial')
             .replace('{count}', String(result.imported))

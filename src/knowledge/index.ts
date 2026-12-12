@@ -374,6 +374,7 @@ interface BackgroundJob {
   readonly quota?: ImportQuota
   /** A bounded scan omitted at least one supported file or subtree. */
   partial?: boolean
+  suspended?: boolean
   unprocessed?: number
   /** The job hit its actual-storage ceiling: stop claiming new files instead
    *  of parsing every remaining file just to reject it. */
@@ -4005,7 +4006,7 @@ export class KnowledgeService extends Service {
       return {
         imported: entry.imported, skipped: entry.skipped, failed, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
-        partial: entry.partial ?? false, unprocessed: entry.unprocessed ?? 0,
+        partial: entry.partial ?? false, suspended: entry.suspended ?? false, unprocessed: entry.unprocessed ?? 0,
         startedAt: entry.startedAt, queuePosition: queuePosition(id),
         etaSeconds: !this.processingGate.paused && doneCount && !entry.done && !entry.cancelled
           ? Math.round((entry.total - doneCount) * elapsed / doneCount) : null,
@@ -4270,7 +4271,7 @@ export class KnowledgeService extends Service {
               else job.imported += 1
               failedByIndex[index] = undefined
             } catch (error) {
-              if (job.cancelled) {
+              if (job.cancelled || this.expiredSourceActor()) {
                 failedByIndex[index] = undefined
                 flushErrors()
                 return
@@ -4298,7 +4299,11 @@ export class KnowledgeService extends Service {
       await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => this.processingGate.withJob(job, worker)))
       const expired = this.expiredSourceActor()
       if (expired && !job.cancelled) {
+        flushErrors()
         job.retainResumeRecord = true
+        job.partial = true
+        job.suspended = true
+        job.unprocessed = Math.max(0, files.length - cursor)
         job.errors.push({ file: '.', error: 'Import suspended until the original account signs in again.' })
         return
       }
@@ -8663,6 +8668,12 @@ export class KnowledgeService extends Service {
       const userId = this.authMode === 'none' ? 'public' : job.importedBy || base?.config?.ownerId || 'public'
       const rebuilding = job.kind === 'reindex'
       const label = rebuilding ? 'Reindex' : 'Import'
+      if (job.suspended && !job.cancelled) {
+        const remaining = Math.max(0, job.total - job.imported - job.skipped - failedItems(job))
+        this.notify(userId, 'import', `Import suspended · ${base?.name ?? job.baseId}`,
+          `${remaining} pending. Sign in again as the original importer to resume.`, job.baseId)
+        return
+      }
       const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}` : `${label} finished`
       this.notify(userId, rebuilding ? 'reindex' : 'import', `${status} · ${base?.name ?? job.baseId}`,
         `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${failedItems(job)} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}`,

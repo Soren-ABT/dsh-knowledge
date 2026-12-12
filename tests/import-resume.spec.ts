@@ -745,6 +745,7 @@ describe('directory import resume', () => {
       smb: { server: 'server.example', share: 'data', prefix: 'Engineering', localRoot: source, verifyFiles: true },
     } })
     const { user, token } = await service.login('anna', 'user-pw')
+    const notify = vi.spyOn(service, 'notify')
     const internal = service as unknown as { importSnapshot(baseId: string, path: string): Promise<unknown> }
     const snapshot = internal.importSnapshot.bind(service)
     vi.spyOn(internal, 'importSnapshot').mockImplementationOnce(async (id, path) => {
@@ -756,6 +757,9 @@ describe('directory import resume', () => {
     } else {
       const { jobId } = await service.withSourceAccess(user, () => service.importDirectory({ baseId: base.id, path: source, importedBy: user.id }))
       await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+      expect(service.directoryImportStatus(jobId)).toMatchObject({ partial: true, suspended: true, unprocessed: 1 })
+      expect(notify).toHaveBeenCalledWith(user.id, 'import', 'Import suspended · share', expect.stringContaining('2 pending'), base.id)
+      expect(notify.mock.calls.some(call => call[2].includes('Import finished'))).toBe(false)
     }
     expect((await records().list()).map(record => record.importedBy)).toEqual([user.id])
     await service.login('ben', 'user-pw')
@@ -764,6 +768,7 @@ describe('directory import resume', () => {
     await service.login('anna', 'user-pw')
     await waitFor(async () => (await records().list()).length === 0)
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
+    if (kind === 'flat') await waitFor(() => notify.mock.calls.some(call => call[2] === 'Import finished · share'))
   })
 
   it('retains a resumed flat job after a transient failure on a never-imported file', async () => {
