@@ -937,7 +937,12 @@ export class MultiLaneEmbedder {
   }
 
   private async stopWorkers(): Promise<void> {
-    const results = await Promise.allSettled(this.lanes.map(lane => lane.worker.dispose()))
+    // An interrupted temporary reference still owns a child until exit is
+    // confirmed. Join its existing shutdown, or retry a previous failed stop.
+    const results = await Promise.allSettled([
+      this.temporaryReference ?? this.releaseCalibrationWorker(),
+      ...this.lanes.map(lane => lane.worker.dispose()),
+    ])
     for (const result of results) if (result.status === 'rejected') throw result.reason
     await Promise.allSettled([this.ready, ...this.lanes.map(lane => lane.loop)])
     this.lanes.length = 0
@@ -1187,17 +1192,27 @@ export class MultiLaneEmbedder {
     return this.temporaryReference ??= this.loadTemporaryReference().finally(() => { this.temporaryReference = undefined })
   }
 
+  private async releaseCalibrationWorker(): Promise<void> {
+    const worker = this.calibrationWorker
+    if (!worker) return
+    await worker.dispose()
+    this.calibrationWorker = undefined
+  }
+
   private async loadTemporaryReference(): Promise<void> {
+    if (this.calibrationWorker) await this.releaseCalibrationWorker()
+    if (this.disposed || this.interruptedStartup) return
     const worker = this.calibrationWorker = this.createWorker(cpuDescriptor(1), this.options.modelDir, false, false)
+    let reference: number[] | undefined
     try {
       const [vector] = await worker.embed([CALIBRATION_TEXT])
-      if (worker.status().lastDevice === 'CPU' && validVector(vector)) this.cpuReference = vector
+      if (worker.status().lastDevice === 'CPU' && validVector(vector)) reference = vector
     } catch (error) {
       this.options.logger?.warn?.(`knowledge: temporary CPU calibration failed: ${errorMessage(error)}`)
     } finally {
-      await worker.dispose()
-      this.calibrationWorker = undefined
+      await this.releaseCalibrationWorker()
     }
+    if (!this.disposed && !this.interruptedStartup) this.cpuReference = reference
   }
 
   private requiresReference(lane: Lane): boolean {

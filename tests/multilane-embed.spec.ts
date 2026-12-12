@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
 import { cudaRuntime, MultiLaneEmbedder, parseAllowedCpus, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
 
 const workerPath = fileURLToPath(new URL('./fixtures/fake-embed-worker.mjs', import.meta.url))
@@ -332,6 +333,26 @@ describe('MultiLaneEmbedder', () => {
     await expect(pool.embed(['text-1'])).rejects.toThrow('disposed')
     await pool.dispose()
     expect(stop).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains the CUDA-only CPU reference until a retry confirms shutdown', async () => {
+    const { pool, pids } = await poolFor('main', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      freeMainGpuMemory: async () => 16000,
+    })
+    const dispose = IgpuEmbedder.prototype.dispose
+    let stops = 0
+    const stop = vi.spyOn(IgpuEmbedder.prototype, 'dispose').mockImplementation(async function (this: IgpuEmbedder) {
+      if (this.status().device === 'cpu' && ++stops <= 2) throw new Error('reference still stopping')
+      await dispose.call(this)
+    })
+    try {
+      await expect(pool.embed(['text-1'])).rejects.toThrow('reference still stopping')
+      await expect(pool.dispose()).rejects.toThrow('reference still stopping')
+      await pool.dispose()
+      expect(stops).toBe(3)
+      for (const pid of readFileSync(pids, 'utf8').trim().split('\n').map(Number)) expect(isAlive(pid)).toBe(false)
+    } finally { stop.mockRestore() }
   })
 
   it('kills every lane child on dispose and rejects later work', async () => {
