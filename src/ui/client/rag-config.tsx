@@ -99,7 +99,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   /** Cherry's dimension probe is running (save button shows a pending state). */
   const [probing, setProbing] = useState(false)
   const [processorChecking, setProcessorChecking] = useState(false)
-  const [processorCheckResult, setProcessorCheckResult] = useState<string | null>(null)
+  const [processorGeneration, setProcessorGeneration] = useState(0)
+  const [processorCheckResult, setProcessorCheckResult] = useState<{ key: string; message: string } | null>(null)
   const [processorCheckError, setProcessorCheckError] = useState(false)
   // Admin usage dashboard. Loaded only for managers (the host route requires
   // `settings`), so ordinary readers never call the admin endpoint.
@@ -255,6 +256,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const switchScope = (next: 'base' | 'global'): void => {
     if (next === scope) return
     setScope(next)
+    setProcessorGeneration(n => n + 1)
     setEdits({})
     setShared(base.config?.shared === true)
     setSaveError(null)
@@ -262,18 +264,19 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
   const dirty = changedKeys.length > 0
     || (scope === 'base' && canManageShared && shared !== (base.config?.shared === true))
-  const processorDirty = (['documentProcessorProvider', 'mineruLocalUrl', 'mineruLocalApiKey', 'mineruTier'] as const)
-    .some(key => values[key] !== initial[key])
+  const processorKeys = ['documentProcessorProvider', 'mineruLocalUrl', 'mineruLocalApiKey', 'mineruTier'] as const
+  const processorDirty = processorKeys.some(key => values[key] !== initial[key])
+  const processorKey = JSON.stringify([base.id, scope, processorGeneration, initial.documentProcessorProvider, initial.mineruLocalUrl, initial.mineruTier])
   const checkProcessor = async (): Promise<void> => {
     setProcessorChecking(true)
     setProcessorCheckResult(null)
     try {
       const result = await api.checkProcessor(base.id)
       setProcessorCheckError(false)
-      setProcessorCheckResult(`${t('processorCheckSuccess')} · MinerU ${result.version} · ${result.tiers.join(', ')}`)
+      setProcessorCheckResult({ key: processorKey, message: `${t('processorCheckSuccess')} · MinerU ${result.version} · ${result.tiers.join(', ')}` })
     } catch (error) {
       setProcessorCheckError(true)
-      setProcessorCheckResult(error instanceof Error ? error.message : String(error))
+      setProcessorCheckResult({ key: processorKey, message: error instanceof Error ? error.message : String(error) })
     } finally {
       setProcessorChecking(false)
     }
@@ -288,7 +291,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const hadModel = initial.embeddingProvider !== 'none' && (initial.embeddingModel ?? '').trim() !== ''
   const needsRebuild = embeddingChanged && hadModel && (base.documentCount ?? 0) > 0
 
-  const patch = (p: Partial<KnowledgeConfig>): void => setEdits(prev => ({ ...prev, ...p }))
+  const patch = (p: Partial<KnowledgeConfig>): void => {
+    if (processorKeys.some(key => key in p)) setProcessorGeneration(n => n + 1)
+    setEdits(prev => ({ ...prev, ...p }))
+  }
 
   const patchNumber = (key: NumericSetting, raw: string): void => {
     if (raw.trim() === '' || !Number.isFinite(Number(raw))) return
@@ -315,7 +321,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setSaveError(t('imageCaptionHint') + ' · ' + t('selectModelPlaceholder'))
       return
     }
-    if (canModels && embeddingChanged && values.embeddingProvider !== 'none') {
+    const endpointChanged = changedKeys.includes('embeddingBaseUrl')
+    if (values.embeddingProvider === 'openai' && (embeddingChanged || endpointChanged) &&
+        !(values.embeddingBaseUrl.trim() || (scope === 'base' && globalConfig.embeddingBaseUrl.trim()))) {
+      setSaveError(t('dimensionProbeFailed') + ' · ' + t('embeddingBaseUrl'))
+      return
+    }
+    if (canModels && (embeddingChanged || endpointChanged) && values.embeddingProvider !== 'none') {
       setProbing(true)
       try {
         const dimensions = await api.probeEmbeddingDimensions({
@@ -471,7 +483,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <>
                   <button type="button" style={style.button} disabled={!canModels || busy || processorChecking || processorDirty} onClick={() => void checkProcessor()}>{t(processorChecking ? 'processorChecking' : 'processorCheck')}</button>
                   <div style={{ fontSize: 13, color: C.muted }}>{t('processorCheckSaved')}</div>
-                  {!processorDirty && processorCheckResult !== null && <div role="status" style={{ fontSize: 12, color: processorCheckError ? C.danger : C.success }}>{processorCheckResult}</div>}
+                  {!processorDirty && processorCheckResult?.key === processorKey && <div role="status" style={{ fontSize: 12, color: processorCheckError ? C.danger : C.success }}>{processorCheckResult.message}</div>}
                 </>
               )}
             </div>
@@ -1184,7 +1196,7 @@ function formatStorageGb(bytes: number): string {
   const gb = Math.max(0, bytes) / (1024 ** 3)
   if (gb >= 100) return gb.toFixed(0)
   if (gb >= 1) return gb.toFixed(2)
-  if (gb >= 0.01) return gb.toFixed(3)
+  if (gb >= 0.001) return gb.toFixed(3)
   return gb === 0 ? '0' : '<0.001'
 }
 

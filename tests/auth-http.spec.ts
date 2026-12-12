@@ -344,7 +344,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     await service.probeEmbeddingDimensions({ baseId, model: 'next' })
     await service.probeEmbeddingDimensions({ baseId, baseUrl: configured })
     await service.probeEmbeddingDimensions({ baseId, apiKey: '' })
-    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit', 'Bearer fixture-base', undefined, undefined])
+    await service.probeEmbeddingDimensions({ baseId, baseUrl: '' })
+    await expect(service.probeEmbeddingDimensions({ baseUrl: '' })).rejects.toThrow(/base URL/)
+    await expect(service.setConfig({ embeddingBaseUrl: ' ' })).rejects.toThrow(/base URL/)
+    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit', 'Bearer fixture-base', undefined, undefined, undefined])
   })
 
   it('attributes research to the signed-in submitter and restricts the ledger to settings administrators', async () => {

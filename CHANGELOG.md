@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Re-enabling accelerated embeddings checks the configured files even when the pool is stopped. CPU readiness requires current validation. Connection checks follow URL inheritance and processor edits invalidate previous results.
+- Recall history closes on submission and outside interaction. The usage panel shows small storage totals correctly. Source lists keep their cited page after prose, and quotation checks retain numeric scales.
+
 - Automatic retrieval recognizes Korean and Japanese kana. A new split-server chat lifetime resets First mode. Citations preserve link-only answers and external editions, and reject truncated measurements.
 - The model picker includes verified accelerator installations. Settings operators can enter model IDs without discovery permission. Changing a provider requires an explicit model choice.
 

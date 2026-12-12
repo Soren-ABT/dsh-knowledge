@@ -2669,6 +2669,26 @@ function RecallPanel(props: {
   const [historyOpen, setHistoryOpen] = useState(false)
   const hasHistory = props.history.length > 0
   const historyRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!hasHistory) setHistoryOpen(false)
+    const bar = barRef.current
+    if (!historyOpen || !bar) return
+    const dismiss = (event: Event) => {
+      if (!bar.contains(event.target as Node)) setHistoryOpen(false)
+    }
+    const doc = bar.ownerDocument
+    doc.addEventListener('pointerdown', dismiss, true)
+    doc.addEventListener('focusin', dismiss, true)
+    return () => {
+      doc.removeEventListener('pointerdown', dismiss, true)
+      doc.removeEventListener('focusin', dismiss, true)
+    }
+  }, [hasHistory, historyOpen])
+  const submit = () => {
+    setHistoryOpen(false)
+    props.onSearch(props.searchQuery)
+  }
   useEffect(() => listenForEscape(historyRef.current, () => setHistoryOpen(false)), [hasHistory, historyOpen])
   const canSearch = props.searchQuery.trim().length > 0 && !props.busy
   const { result } = props
@@ -2680,7 +2700,7 @@ function RecallPanel(props: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, flex: 1 }}>
       {/* search bar */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', position: 'relative' }}>
+      <div ref={barRef} style={{ display: 'flex', gap: 8, alignItems: 'center', position: 'relative' }}>
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 6, border: `1px solid ${C.border}`, borderRadius: 8, padding: '6px 10px', background: C.surface }}>
           <IconSearch size={14} color={C.muted} />
           <input
@@ -2689,7 +2709,7 @@ function RecallPanel(props: {
             value={props.searchQuery}
             onChange={(e) => props.onQueryChange(e.target.value)}
             onFocus={() => setHistoryOpen(hasHistory)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && canSearch) props.onSearch(props.searchQuery) }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && canSearch) submit() }}
           />
           {hasHistory && (
             <button
@@ -2699,13 +2719,13 @@ function RecallPanel(props: {
             >🕘</button>
           )}
         </div>
-        <button className="kb-primary" style={style.primary} disabled={!canSearch} onClick={() => props.onSearch(props.searchQuery)}>⚡{t('searchButton')}</button>
+        <button className="kb-primary" style={style.primary} disabled={!canSearch} onClick={submit}>⚡{t('searchButton')}</button>
 
         {hasHistory && historyOpen && (
           <div ref={historyRef} data-kb-popup="" style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 40, maxHeight: 220, overflowY: 'auto', background: C.overlay, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: '0 10px 32px rgba(0,0,0,0.18)', padding: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '2px 8px' }}>
               <span style={{ fontSize: 11, color: C.muted }}>{t('recallHistory')}</span>
-              <button style={{ border: 'none', background: 'transparent', color: C.danger, cursor: 'pointer', fontSize: 11 }} onClick={props.onClearHistory}>{t('recallHistoryClear')}</button>
+              <button style={{ border: 'none', background: 'transparent', color: C.danger, cursor: 'pointer', fontSize: 11 }} onClick={() => { setHistoryOpen(false); props.onClearHistory() }}>{t('recallHistoryClear')}</button>
             </div>
             {props.history.map(entry => (
               <div key={entry.id} className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderRadius: 7, cursor: 'pointer' }} onClick={() => { props.onReplay(entry.query); setHistoryOpen(false) }}>

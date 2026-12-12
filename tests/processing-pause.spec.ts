@@ -395,6 +395,7 @@ describe('processing pause (service)', () => {
   it('keeps document counts and lexical search when a loaded local encoder changes or is removed', async () => {
     const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX', cache = await cpuCache(model)
     const service = await mountService({ embeddingProvider: 'local', embeddingModel: model, localModelCacheDir: cache })
+    expect((await service.getLocalModelStatus(model)).status).not.toBe('ready')
     const base = await service.createBase({ name: 'counts' })
     const user = { id: 'reader', name: 'reader', permissions: [], groups: [], kind: 'local' as const }
     const local = service as unknown as { prepareCpu(config: unknown, install: boolean): Promise<unknown>; embedTextsOnce(): Promise<number[][]> }
@@ -1272,6 +1273,12 @@ describe('processing pause (service)', () => {
     await expect(service.setConfig({ localEmbeddingMainGpu: false, localEmbeddingLanes: 'gpu.1' })).rejects.toThrow('main GPU')
     expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'pool', mainGpuAllowed: false })
     expect(service.setEmbeddingMainGpuAllowed(true)).toEqual({ supported: false, allowed: false })
+    const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    await service.setConfig({ embeddingProvider: 'none' })
+    expect(owner.runtimeFor(config)).toBeUndefined()
+    expect(await service.getLocalModelStatus(model)).toMatchObject({ model, status: 'ready', runtimeState: 'unloaded' })
+    expect(owner.runtimeFor(config)).toBeUndefined()
+    await service.setConfig({ embeddingProvider: 'local', embeddingModel: config.embeddingModel })
     const binding = owner.runtimeFor(config)!
     expect((await service.setupStatus()).steps[0]).toMatchObject({ id: 'embedding', state: 'ready' })
     expect(await service.getLocalModelStatus()).toMatchObject({ status: 'ready', runtimeState: 'unloaded' })

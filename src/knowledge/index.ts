@@ -58,6 +58,7 @@ import {
   expandHomePath,
   getLocalModelStatus,
   hasActiveLocalModelDownload,
+  getLocalEmbeddingReadiness,
   isLocalModelDownloaded,
   localModelCacheDir,
   markLocalModelError,
@@ -2591,6 +2592,10 @@ export class KnowledgeService extends Service {
     }
     const previous = this.getConfig()
     const proposed = resolveConfig(this.baseConfig, next)
+    if (proposed.embeddingProvider === 'openai' && !proposed.embeddingBaseUrl.trim() &&
+        (overrides.embeddingBaseUrl !== undefined || overrides.embeddingProvider !== undefined)) {
+      throw new InvalidRequestError('An embedding base URL is required')
+    }
     const changing = runtimeSettings(previous) !== runtimeSettings(proposed)
     const checking = changing || previous.localModelCacheDir !== proposed.localModelCacheDir
     if (proposed.ovPython && proposed.ovPython !== this.baseConfig.ovPython) throw new Error('Configure ovPython in the host profile')
@@ -8344,17 +8349,31 @@ export class KnowledgeService extends Service {
     const config = baseId ? this.getConfigFor(baseId) : this.getConfig()
     const id = modelId?.trim() || (config.embeddingProvider === 'local' && config.embeddingModel.trim()) || DEFAULT_LOCAL_MODEL
     // The picker can ask about a candidate before saving the provider switch.
-    const accelerator = id === DEFAULT_LOCAL_MODEL && this.acceleratorFor({ ...config, embeddingProvider: 'local', embeddingModel: id })
-    if (accelerator) return this.acceleratorStatus(accelerator)
+    if (id === DEFAULT_LOCAL_MODEL) {
+      const candidate = { ...config, embeddingProvider: 'local' as const, embeddingModel: id }
+      const accelerator = this.acceleratorFor(candidate)
+      if (accelerator) return this.acceleratorStatus(accelerator)
+      // Only the global form can create a new pool. Inventory the files
+      // without binding workers or changing the live encoder.
+      if (!baseId && modelId && runtimeSettings(candidate) !== runtimeSettings(config)) {
+        try {
+          const prepared = await this.prepareAcceleration(candidate)
+          if (prepared?.identity.unchanged()) return {
+            model: id, status: 'ready', progress: 100, runtimeState: 'unloaded', message: 'Accelerator model files verified',
+          }
+        } catch {
+          return { model: id, status: 'error', progress: 0, message: 'Check accelerator configuration and model files.' }
+        }
+      }
+    }
     const live = getLocalModelStatus(id)
-    if (live.status !== 'idle') return live
-    // The in-memory map only tracks downloads/loads since this process
-    // started; a model whose weights are already on disk is ready even
-    // before its first lazy load (the embed worker loads it on demand).
-    if (await isLocalModelDownloaded(id)) {
+    if (live.status === 'downloading' || live.status === 'error') return live
+    // Share the CPU inventory's validation rule. A cached ONNX file or
+    // a previous in-memory load alone doesn't establish current readiness.
+    if (await isLocalModelDownloaded(id) && await getLocalEmbeddingReadiness(id)) {
       return { ...live, model: id, status: 'ready', progress: 100 }
     }
-    return live
+    return { model: id, status: 'idle', progress: 0, runtimeState: 'unloaded', message: '' }
   }
 
   /**
@@ -8380,7 +8399,11 @@ export class KnowledgeService extends Service {
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions
     }
     this.assertProcessingActive()
-    const endpoint = options.baseUrl ?? config.embeddingBaseUrl
+    // Empty base overrides inherit global settings. Omitting the field
+    // keeps the saved endpoint, including any redacted URL components.
+    const endpoint = options.baseId && options.baseUrl?.trim() === ''
+      ? this.getConfig().embeddingBaseUrl : options.baseUrl ?? config.embeddingBaseUrl
+    if (provider === 'openai' && !endpoint.trim()) throw new InvalidRequestError('An embedding base URL is required')
     // Only the exact configured provider and endpoint own this credential.
     // A public probe target may be controlled by a models-only account.
     const credential = options.apiKey ?? (provider === config.embeddingProvider && endpoint === config.embeddingBaseUrl

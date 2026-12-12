@@ -254,6 +254,21 @@ describe('issue #59 config scope UI', () => {
     expect(effectiveText()).toContain('modeLexical')
   })
 
+  it('invalidates a processor result when editing the saved endpoint', async () => {
+    const props = baseProps({ documentProcessorProvider: 'mineru-local', mineruLocalUrl: 'http://old.invalid' })
+    const ui = renderer('RagConfigPanel', props)
+    const check = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'processorCheck')!
+    ;(check.props.onClick as () => void)()
+    await vi.waitFor(() => expect(text(ui.render())).toContain('processorCheckSuccess'))
+    const endpoint = elements(ui.render()).find(el => el.type === 'input' && el.props.value === 'http://old.invalid')!
+    ;(endpoint.props.onChange as Function)({ target: { value: 'http://new.invalid' } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    await vi.waitFor(() => expect(props.onSaved).toHaveBeenCalled())
+    props.base.config.mineruLocalUrl = 'http://new.invalid'
+    expect(text(ui.render())).not.toContain('processorCheckSuccess')
+  })
+
   it('probes an updated base model without resending a redacted connection', async () => {
     const api = makeApi()
     const props = baseProps({ embeddingProvider: 'openai', embeddingModel: 'first-model',
@@ -309,7 +324,7 @@ describe('issue #59 config scope UI', () => {
   it('shows a rejected global model save without reporting success', async () => {
     const api = makeApi()
     api.setConfig.mockRejectedValueOnce(new Error('已有知识库需要重建'))
-    const props = baseProps({}, api, { embeddingProvider: 'openai', embeddingModel: 'old-model' })
+    const props = baseProps({}, api, { embeddingProvider: 'openai', embeddingModel: 'old-model', embeddingBaseUrl: 'https://models.invalid/v1' })
     const ui = renderer('RagConfigPanel', props)
     const globalTab = elements(ui.render()).find(element => element.type === 'button' && text(element) === 'scopeGlobal')!
     ;(globalTab.props.onClick as () => void)()

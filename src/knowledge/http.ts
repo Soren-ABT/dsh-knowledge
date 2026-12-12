@@ -933,7 +933,7 @@ async function dispatchRoute(
     return withModelEndpoint(body.baseUrl, user, baseUrl => service.probeEmbeddingDimensions({
       ...(typeof baseId === 'string' ? { baseId } : {}),
       ...(typeof body.provider === 'string' ? { provider: body.provider as EmbeddingProvider } : {}),
-      ...(baseUrl ? { baseUrl } : {}),
+      ...(typeof body.baseUrl === 'string' ? { baseUrl } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
       redirect: 'manual',
