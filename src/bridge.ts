@@ -125,7 +125,7 @@ export class IndexClient implements ResearchBridge {
               if (!request.aborted) peer.send({ kind: 'decision', attempt: packet.attempt, ...value })
             }
             void decide(packet.state, request).then(action => reply({ action }), error =>
-              reply({ truncated: error instanceof ResearchOutputLimit })).catch(() => active?.abort())
+              reply(error instanceof ResearchOutputLimit ? { truncated: true } : { failed: true })).catch(() => active?.abort())
           } else throw new Error('Research stopped on the indexing server.')
         }
       } finally { active?.abort() }

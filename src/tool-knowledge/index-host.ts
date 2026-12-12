@@ -90,6 +90,7 @@ function harnessDecisions(connection: Channel): Decide {
         if (next.kind !== 'decision') throw new Error('Unexpected research response.')
         if (next.attempt !== attempt) continue
         if (next.truncated) throw new ResearchOutputLimit()
+        if (next.failed) throw new Error('Harness model unavailable.')
         return next.action
       }
     } finally { signal.removeEventListener('abort', pause) }

@@ -123,10 +123,11 @@ export async function runResearch(service: KnowledgeService, input: {
   const plan: string[] = []
   const sources = new Map<string, Source>()
   const seen = new Set<string>()
-  const passage = (source: Source, excerpt = source.excerpt) => {
+  const passage = (source: Source, verifiedQuote?: string) => {
+    const excerpt = verifiedQuote ?? source.excerpt
     const { hit } = source
     const path = service.citationPathFor(hit)
-    const range = path && excerpt !== source.excerpt ? locateCitationText(hit.text, hit.text, () => [], excerpt) : undefined
+    const range = path && verifiedQuote ? locateCitationText(hit.text, hit.text, () => [], excerpt) : undefined
     const href = path && range ? withExcerpt(path, range) : path
     return { title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), text: excerpt, ...(href && { href }) }
   }
@@ -156,7 +157,11 @@ export async function runResearch(service: KnowledgeService, input: {
     // pages, with a smaller budget for the long tail of follow-up hits.
     const crop = clipRange(hit.text, focus, expand ? 1200 : sources.size < 12 ? 650 : 320)
     const ranges = existing?.ranges ?? []
-    if (!expand && ranges.some(r => r.start <= crop.start && crop.end <= r.end)) return
+    if (existing && !expand && ranges.some(r => r.start <= crop.start && crop.end <= r.end)) {
+      // The timeline describes this query even if it added no evidence.
+      existing.excerpt = crop.text
+      return
+    }
     // Retain earlier evidence under its original handle. Join adjacent
     // ranges only, so a gap never becomes a quotable sentence.
     const merged: Source['ranges'] = []

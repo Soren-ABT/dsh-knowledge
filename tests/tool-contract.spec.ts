@@ -232,6 +232,13 @@ describe('model-facing knowledge tool contracts', () => {
         expect(progress.mock.calls.some(([, row]) => row?.kind === 'verify' && row.placement === placement)).toBe(true)
         client.end(name)
       }
+      await knowledge.setConfig({ researchPlacement: 'harness' })
+      await client.watch('failed', 'call', undefined, vi.fn())
+      const failed = vi.fn(async () => { throw new Error('Provider offline') })
+      const result = await client.execute({ question: 'Invoice policy?' }, 'failed', signal, async () => true, failed, vi.fn())
+      expect(failed).toHaveBeenCalledTimes(1)
+      expect(result.gaps).toEqual(['The selected model could not complete the research step.'])
+      client.end('failed')
       expect(routes).toEqual(['remote', 'remote'])
       expect((await knowledge.usageOverview()).research.completed).toBe(2)
     } finally {
@@ -529,6 +536,21 @@ describe('model-facing knowledge tool contracts', () => {
     expect(await multi(turn, signal)).toBeUndefined()
   })
 
+  it('links the entire short verified quote even when it equals the search excerpt', async () => {
+    const { knowledge, primaryBase } = harness
+    const quote = 'needle invoice policy'
+    const path = vi.spyOn(knowledge, 'citationPathFor').mockReturnValue('/knowledge/documents/test/raw?chunk=part&processingRevision=rev')
+    onTestFinished(() => path.mockRestore())
+    const links: Array<string | undefined> = []
+    const report = await runResearch(knowledge, { question: 'needle', baseIds: [primaryBase.id], signal,
+      progress: (_, step) => { if (step?.kind === 'verify') links.push(step.passages[0]?.href) } }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['Find policy'] } }
+      return { name: 'finish_research', args: { findings: [{ source: 'S1', claim: 'Policy', quote }], gaps: [] } }
+    })
+    expect(report.status).toEqual('complete')
+    expect(links).toEqual([expect.stringContaining('excerpt=0-' + quote.length)])
+  })
+
   it('expands a long passage and retains both ends after a second search on the same chunk', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'archive', config: { smartChunk: false, chunkSize: 8000, chunkSeparator: '||' } })
@@ -538,16 +560,20 @@ describe('model-facing knowledge tool contracts', () => {
     await knowledge.addTextDocument({ baseId: base.id, title: 'Report', content: first + ' Filing procedures.'.repeat(330) + ' ' + last })
     await knowledge.waitForIdle()
     const turns: ResearchTurn[] = []
-    const report = await runResearch(knowledge, { question: 'Handover?', baseIds: [base.id], signal, maxSteps: 4 }, async turn => {
+    const logs: Array<{ kind: string; passages: Array<{ text: string }> }> = []
+    const report = await runResearch(knowledge, { question: 'Handover?', baseIds: [base.id], signal, maxSteps: 5,
+      progress: (_, step) => { if (step) logs.push(step) } }, async turn => {
       turns.push(turn)
       if (turns.length === 1) return { name: 'search_library', args: { query: 'Handover', plan: ['Check dependencies'] } }
       if (turns.length === 2) return { name: 'read_source', args: { source: 'S1', focus: 'Handover' } }
       if (turns.length === 3) return { name: 'search_library', args: { query: 'Certification' } }
+      if (turns.length === 4) return { name: 'search_library', args: { query: 'approval' } }
       return { name: 'finish_research', args: { findings: [first, last].map(quote => ({ source: 'S1', claim: quote, quote })), gaps: [] } }
     })
     expect(turns[2]!.evidence[0]!.text.length).toBeGreaterThan(turns[1]!.evidence[0]!.text.length)
     expect(turns[2]!.evidence[0]!.text).not.toContain(last)
     expect(turns[3]!.evidence.at(-1)?.text).toContain(last)
+    expect(logs.filter(row => row.kind === 'search').at(-1)?.passages[0]?.text).toContain(first)
     expect(report.findings.map(row => row.quote)).toEqual([first, last])
   })
 
