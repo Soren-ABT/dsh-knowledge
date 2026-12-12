@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
 import { serializeContextWindow } from '../../knowledge/context.js'
-import { KnowledgeApi } from './api.js'
+import { KnowledgeApi, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import { BasePipelinePanel } from './BasePipelinePanel.js'
@@ -906,11 +906,17 @@ function KnowledgeWorkspace(props: {
     try {
       snapshot = await api.startDirectoryRescan(doc.id, runId)
     } catch (startError) {
+      if (permanentRequestFailure(startError)) {
+        if (selectedBaseRef.current === doc.baseId) void run(() => reloadDocuments())
+        throw startError
+      }
       // A lost acknowledgement can arrive after the host accepted the scan.
       // Reconcile through GET; repeating POST could enqueue a second pass.
       try { snapshot = await api.getDirectoryRescan(doc.id) }
-      catch {
-        if (selectedBaseRef.current === doc.baseId) watchScan(scan)
+      catch (error) {
+        if (selectedBaseRef.current !== doc.baseId) return
+        if (permanentRequestFailure(error)) finishScan(scan, {})
+        else watchScan(scan)
         return
       }
       if (!snapshot.active && snapshot.last?.runId !== runId) throw startError
@@ -918,7 +924,7 @@ function KnowledgeWorkspace(props: {
     if (selectedBaseRef.current !== doc.baseId) return
     if (snapshot.active) watchScan(snapshot.active)
     else finishScan(scan, snapshot)
-  }, [api, watchScan, finishScan])
+  }, [api, watchScan, finishScan, run, reloadDocuments])
 
   const addPath = useCallback((path: string): void => {
     if (selectedBaseId === null) return

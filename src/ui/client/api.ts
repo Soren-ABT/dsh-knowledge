@@ -632,6 +632,11 @@ export class KnowledgeApiError extends Error {
   }
 }
 
+export function permanentRequestFailure(error: unknown): boolean {
+  return error instanceof KnowledgeApiError && error.status >= 400 && error.status < 500
+    && ![408, 425, 429].includes(error.status)
+}
+
 export class KnowledgeApi {
   private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
     const response = await fetch(`/knowledge${path}`, {

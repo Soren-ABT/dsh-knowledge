@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { permanentRequestFailure } from './api.js'
 import type { BaseSourceInfo, DirectorySyncRun, DirectoryScanProgress, DirectoryScanSnapshot, KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
 import { C, style } from './theme.js'
@@ -65,8 +66,12 @@ export function DirectoryScanStatus({ initial, api, t, onFinish }: {
         }
         setProgress(snapshot.active)
         setReconnecting(false)
-      } catch {
+      } catch (error) {
         if (disposed) return
+        if (permanentRequestFailure(error)) {
+          onFinish(initial, {})
+          return
+        }
         setReconnecting(true)
         delay = 2000
       }

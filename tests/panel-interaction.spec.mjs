@@ -26,6 +26,8 @@ beforeAll(async () => {
           listLocalModels: async () => [],
           getKnowledgeToggle: async () => ({enabled: true, enabledBaseIds: []}),
         }
+        import { KnowledgeApiError } from './src/ui/client/api'
+        window.apiError = status => new KnowledgeApiError('Source gone', status)
         window.panelApi = api
         const root = createRoot(document.getElementById('root'))
         flushSync(() => root.render(<>
@@ -77,6 +79,38 @@ describe('bound directory rescan (#84)', () => {
     }
     // Manual sync never delegates the power to schedule service-account scans.
     expect(doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBeNull()
+  })
+
+  it.each(['start', 'reconcile', 'poll'])('stops tracking a deleted directory on a permanent %s error', async phase => {
+    const source = { sourceId: 'root', kind: 'directory', text: 'Manuals', sourcePath: '/manuals' }
+    const totals = {documentCount: 1, charCount: 42, chunkCount: 1}
+    const base = {id: 'b', name: 'Handbook', sourceInfo: [source], ...totals}
+    let deleted = false
+    const status = vi.fn(async () => { deleted = true; throw page.window.apiError(404) })
+    Object.assign(page.window.panelApi, {
+      listBases: async () => [base], listDocuments: async () => deleted ? [] : [{
+        id: source.sourceId, baseId: base.id, title: source.text, sourceType: 'directory', sourcePath: source.sourcePath,
+        status: 'completed', createdAt: 1, updatedAt: 1, ...totals,
+      }],
+      stats: async () => totals, getIndexingStatus: async () => [],
+      startDirectoryRescan: async (sourceId, runId) => {
+        if (phase === 'poll') return { active: { sourceId, runId, title: source.text, processed: 0 } }
+        if (phase === 'start') { deleted = true; throw page.window.apiError(404) }
+        throw new Error('offline')
+      },
+      getDirectoryRescan: status,
+    })
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    const scan = () => Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
+    await vi.waitFor(() => expect(scan()?.disabled).toBe(false))
+    scan().click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain(phase === 'start' ? 'Source gone' : 'directoryScanUnconfirmed'))
+    expect(doc.body.textContent).not.toContain('directoryScanReconnecting')
+    expect(status).toHaveBeenCalledTimes(phase === 'start' ? 0 : 1)
   })
 
   it('reconnects after a lost acknowledgement and reattaches after the panel is closed', async () => {
