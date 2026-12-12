@@ -205,6 +205,33 @@ describe('processing pause (service)', () => {
     } finally { jobs.clear() }
   })
 
+  it('drains an admitted browser folder write before reporting a released pause', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'upload' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const original = store.putDocument.bind(store)
+    const queued = latch(), release = latch()
+    vi.spyOn(store, 'putDocument').mockImplementationOnce(async (...args) => {
+      queued.resolve()
+      await release.promise
+      return original(...args)
+    })
+    const creating = service.createDirectory(base.id, 'folder')
+    await queued.promise
+    const pause = service.pauseAllProcessing()
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'draining' })
+      expect(service.listDocuments(base.id)).toEqual([])
+    } finally {
+      release.resolve()
+      await Promise.all([creating, pause])
+    }
+    expect(service.processingStatus().phase).toBe('released')
+    expect(service.listDocuments(base.id)).toMatchObject([{ title: 'folder' }])
+    await service.resumeAllProcessing()
+  })
+
   it('rejects folder upload containers while paused without mutating the base', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'paused' })

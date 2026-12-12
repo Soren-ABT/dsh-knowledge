@@ -4851,7 +4851,6 @@ export class KnowledgeService extends Service {
     }
     const create = async () => {
       if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
-      if (!sourcePath) this.assertProcessingActive()
       this.requireLocalUpload(baseId, parentDirectoryId)
       const validateQuota = quota ? await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES) : undefined
       try {
@@ -4861,10 +4860,15 @@ export class KnowledgeService extends Service {
         if (quota && !store.getDocument(document.id)) await this.creditStorageQuota(quota, DOCUMENT_ROW_BYTES)
         throw error
       }
+      await this.touchBase(baseId)
     }
     if (sourcePath) await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, create)
-    else await this.withBaseWriteLock(baseId, create)
-    await this.touchBase(baseId)
+    else await this.withBaseWriteLock(baseId, () => {
+      // A browser request must reject promptly while paused. After admission,
+      // pause waits for the shared store queue and the base timestamp write.
+      this.assertProcessingActive()
+      return this.trackPublication(create)
+    })
     return document
   }
 
