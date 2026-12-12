@@ -838,6 +838,9 @@ describe('directory import resume', () => {
     const internal = first.service as unknown as { buildChunks(): Promise<unknown> }
     vi.spyOn(internal, 'buildChunks').mockRejectedValueOnce(new MetadataWriteError(new Error('interrupted')))
     await expect(first.service.setBaseSourcePath(base.id, id, target)).rejects.toThrow(/interrupted/)
+    const before = (first.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const stagedPath = before.getStagedDocument(id)!.rawFilePath!
+    expect(await before.raw!.read(stagedPath)).toBeTruthy()
     await first.fiber.dispose()
     const second = await mountService()
     await waitForBootResumePass()
@@ -845,6 +848,13 @@ describe('directory import resume', () => {
     expect(store.getDocument(id)).toMatchObject({ sourcePath: original, rawText: 'first version' })
     expect(store.getDocument(id)?.incomplete).toBeFalsy()
     expect(second.service.listChunks(id)[0]?.text).toContain('first version')
+    expect(store.getStagedDocumentGeneration(id)).toBeUndefined()
+    expect(store.getStagedHeader(id)).toBeUndefined()
+    expect(store.getDocument(id)?.reindexPrior).toBeUndefined()
+    expect(store.getDocument(id)?.errorCode).toBeUndefined()
+    expect(store.getDocument(id)?.embeddingError).toBeUndefined()
+    expect(await store.raw!.read(stagedPath)).toBeNull()
+    expect(await store.raw!.read(store.getDocument(id)!.rawFilePath!)).toBeTruthy()
     await expect(second.service.setBaseSourcePath(base.id, id, target)).rejects.toThrow(/duplicate document/)
   })
 

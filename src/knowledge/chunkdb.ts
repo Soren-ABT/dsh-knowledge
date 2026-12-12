@@ -931,9 +931,9 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Insert/replace one document row (single O(1) SQLite statement). */
-  putDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument): void {
+  putDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument | null): void {
     this.syncDocumentCache()
-    if (acknowledge || candidate) {
+    if (acknowledge || candidate !== undefined) {
       this.db.exec('BEGIN IMMEDIATE')
       try {
         if (acknowledge) {
@@ -943,7 +943,8 @@ export class ChunkDatabase implements RetrievalLane {
           this.acknowledgeDocumentGeneration(doc.id)
         }
         this.runDocumentUpsert(doc)
-        if (candidate) {
+        if (candidate === null) this.clearStagedRows(doc.id)
+        else if (candidate) {
           validateRebuildTarget(doc, candidate)
           this.stageDocumentGenerationRows(candidate, [])
         }
@@ -1498,8 +1499,7 @@ export class ChunkDatabase implements RetrievalLane {
         }
         this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?').run(replaceId, doc.baseId)
         this.db.prepare('DELETE FROM document_generation_commit WHERE doc_id = ?').run(replaceId)
-        this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(replaceId)
-        this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(replaceId)
+        this.clearStagedRows(replaceId)
       }
       this.db.prepare('DELETE FROM chunk INDEXED BY chunk_doc_scope_idx WHERE doc_id = ? AND base_id = ?').run(doc.id, doc.baseId)
       const insert = this.db.prepare(INSERT_CHUNK)
@@ -1507,8 +1507,7 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.prepare(`INSERT INTO document_generation_commit(doc_id, base_id, previous_created_at, next_document) VALUES (?, ?, ?, ?)
         ON CONFLICT(doc_id) DO UPDATE SET base_id = excluded.base_id, previous_created_at = excluded.previous_created_at, next_document = excluded.next_document`)
         .run(doc.id, doc.baseId, previousCreatedAt, JSON.stringify(doc))
-      this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(doc.id)
-      this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(doc.id)
+      this.clearStagedRows(doc.id)
       // The document row commits with its chunks when provided: a crash can no
       // longer leave a "ready" document whose passages were never published.
       if (document !== undefined) this.runDocumentUpsert(document)
@@ -1576,12 +1575,16 @@ export class ChunkDatabase implements RetrievalLane {
     this.db.prepare('DELETE FROM document_generation_commit WHERE doc_id = ?').run(docId)
   }
 
+  private clearStagedRows(docId: string): void {
+    this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(docId)
+    this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(docId)
+  }
+
   discardDocumentGenerations(docId: string): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       this.db.prepare('DELETE FROM document_generation_commit WHERE doc_id = ?').run(docId)
-      this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(docId)
-      this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(docId)
+      this.clearStagedRows(docId)
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
@@ -1589,8 +1592,7 @@ export class ChunkDatabase implements RetrievalLane {
   discardStagedDocumentGeneration(docId: string): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.db.prepare('DELETE FROM document_generation_stage WHERE doc_id = ?').run(docId)
-      this.db.prepare('DELETE FROM document_generation_chunk WHERE doc_id = ?').run(docId)
+      this.clearStagedRows(docId)
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }

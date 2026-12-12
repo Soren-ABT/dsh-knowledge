@@ -312,7 +312,9 @@ export interface Store {
   findDocumentByContentHash(baseId: string, contentHash: string): KnowledgeDocument | undefined
   findDocumentByFileName(baseId: string, fileName: string, parentDirectoryId?: string): KnowledgeDocument | undefined
   listDocumentFileNames(baseId: string): string[]
-  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument): Promise<void>
+  /** Omit the candidate to keep staging, pass a document to replace it,
+   * or pass null to clear staging atomically with the restored row. */
+  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null): Promise<void>
   deleteDocument(id: string): Promise<void>
   /** Delete every document row of one base (chunk rows are swept separately). */
   deleteDocumentsByBase(baseId: string): Promise<void>
@@ -857,7 +859,7 @@ class DomainStore implements Store {
    * retried, and the caller sees a {@link MetadataWriteError} that means
    * "previous metadata retained".
    */
-  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument): Promise<void> {
+  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument | null): Promise<void> {
     try {
       await this.metadata.run(() => this.chunkDb.putDocumentRow(doc, acknowledge, candidate))
     } catch (error) {
@@ -900,7 +902,7 @@ class DomainStore implements Store {
     }
   }
 
-  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument): Promise<void> {
+  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null): Promise<void> {
     return this.writeDocuments(async () => {
       const pending = this.chunkDb.pendingDocumentGeneration(doc.id)
       if (pending !== undefined && doc.processing?.revision !== pending.document.processing?.revision) {
@@ -1553,8 +1555,9 @@ class MemoryStore implements Store {
       .map(doc => doc.fileName as string)
   }
 
-  async putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument): Promise<void> {
-    if (candidate) {
+  async putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null): Promise<void> {
+    if (candidate === null) this.staged.delete(doc.id)
+    else if (candidate) {
       validateRebuildTarget(doc, candidate)
       this.stageRows(candidate, [])
     }

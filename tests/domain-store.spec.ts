@@ -1685,6 +1685,14 @@ describe('local-path import source tracking', () => {
         await store.putDocument(next, candidate('C.md'))
         expect(store.getDocument(doc.id)?.updatedAt).toBe(200)
         expect(store.getStagedDocument(doc.id)?.fileName).toBe('C.md')
+        disk.exec("CREATE TRIGGER reject_cleanup BEFORE DELETE ON document_generation_stage BEGIN SELECT RAISE(ABORT, 'cannot discard'); END")
+        await expect(store.putDocument(doc, null)).rejects.toThrow(/cannot discard/)
+        expect(store.getDocument(doc.id)?.updatedAt).toBe(200)
+        expect(store.getStagedDocument(doc.id)?.fileName).toBe('C.md')
+        disk.exec('DROP TRIGGER reject_cleanup')
+        await store.putDocument(doc, null)
+        expect(store.getDocument(doc.id)?.incomplete).toBeFalsy()
+        expect(store.getStagedDocument(doc.id)).toBeUndefined()
       } finally { disk.close() }
     } finally {
       await closeStore(service)

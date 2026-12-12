@@ -2039,9 +2039,12 @@ export class KnowledgeService extends Service {
       const revision = await this.finishRecoveredGeneration(doc, candidate, processed, controller, quota)
       recovered?.set(id, revision)
     } catch (error) {
-      if (claimed && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+      const code = processorErrorCode(error)
+      const rejectedReplacement = claimed?.reindexPrior && (code === 'duplicate_document' || code === 'source_path_conflict')
+      if (claimed && (rejectedReplacement || (error instanceof AuthError && error.code === 'storage_quota_exceeded'))) {
         this.deferredDocuments.delete(id)
-        await this.settleRecoveryQuota(claimed, stagedRaw, reserved)
+        if (rejectedReplacement) this.ctx.logger.warn(`knowledge: rejected replacement for ${id} (${code})`)
+        await this.settleRejectedRecovery(claimed, stagedRaw, reserved)
         return
       }
       if (reserved && claimed && this.indexing.get(id)?.controller?.signal.reason === userCancellation) {
@@ -2084,20 +2087,19 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async settleRecoveryQuota(doc: KnowledgeDocument, stagedRaw: string | undefined, reserved: boolean): Promise<void> {
+  private async settleRejectedRecovery(doc: KnowledgeDocument, stagedRaw: string | undefined, reserved: boolean): Promise<void> {
     const store = this.requireStore()
     const { id } = doc
     await this.withBaseWriteLock(doc.baseId, async () => {
       const live = store.getDocument(id)
       if (!live || !samePublication(doc, live) || (!reserved && this.indexing.has(id))) return
-      await store.discardStagedDocumentGeneration(id)
       if (!doc.reindexPrior && doc.errorCode !== 'parse_failed' && doc.chunkCount === 0) {
         await this.discardQuotaRejectedImport(doc)
       } else {
         const { incomplete: _interrupted, reindexPrior, processingAccountId: _actor, processingAsAdmin: _admin,
           processingRechunk: _mode, processingQuotaEnforced: _enforced, ...prior } = live
         await store.putDocument({ ...prior, ...(reindexPrior === 'empty' ? { incomplete: false } : {}),
-          ...(reindexPrior === 'failed' ? { incomplete: false, errorCode: 'parse_failed' as const } : {}) })
+          ...(reindexPrior === 'failed' ? { incomplete: false, errorCode: 'parse_failed' as const } : {}) }, null)
       }
       if (stagedRaw && stagedRaw !== doc.rawFilePath) await store.raw?.delete(stagedRaw)
     })
@@ -5990,8 +5992,6 @@ export class KnowledgeService extends Service {
       if (!generationStarted) {
         await discardCandidate()
       } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {
-        await store.discardStagedDocumentGeneration(id)
-        await discardCandidate()
         await this.withBaseWriteLock(document.baseId, async () => {
           // Clear only the recovery marker this reindex wrote. Re-reading the
           // current row preserves a concurrent rename, ACL refresh, or any other
@@ -6003,9 +6003,12 @@ export class KnowledgeService extends Service {
               processingRechunk: document.processingRechunk, processingQuotaEnforced: document.processingQuotaEnforced, reindexPrior: document.reindexPrior, errorCode: prior.errorCode ?? document.errorCode }
             // Restore the pre-marker revision when no concurrent edit landed;
             // otherwise leave the newer updatedAt untouched.
-            await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored)
+            await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored, null)
+          } else {
+            await store.discardStagedDocumentGeneration(id)
           }
         })
+        await discardCandidate()
       }
       throw error
     }
@@ -7746,12 +7749,9 @@ export class KnowledgeService extends Service {
       // The saved original stays available for an explicit manual retry.
       const { processingAccountId: _actor, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, reindexPrior: _prior, ...rest } = live
       await store.putDocument({ ...rest, incomplete: false, errorCode: 'interrupted',
-        embeddingError: 'Processing cancelled. Reindex to resume.', updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) })
+        embeddingError: 'Processing cancelled. Reindex to resume.', updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) }, null)
       this.deferredDocuments.delete(doc.id)
-      if (staged) {
-        await store.discardStagedDocumentGeneration(doc.id)
-        if (staged.rawFilePath && staged.rawFilePath !== live.rawFilePath) await store.raw?.delete(staged.rawFilePath)
-      }
+      if (staged?.rawFilePath && staged.rawFilePath !== live.rawFilePath) await store.raw?.delete(staged.rawFilePath)
     })
   }
 
@@ -9734,7 +9734,7 @@ export class KnowledgeService extends Service {
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {
     const duplicate = this.requireStore().findDocumentByContentHash(baseId, hash)
     if (duplicate !== undefined && duplicate.id !== exceptId) {
-      throw new Error(`duplicate document: "${duplicate.title}" already contains identical content`)
+      throw Object.assign(new Error(`duplicate document: "${duplicate.title}" already contains identical content`), { code: 'duplicate_document' })
     }
   }
 
