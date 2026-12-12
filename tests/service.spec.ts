@@ -1501,6 +1501,27 @@ describe('KnowledgeService', () => {
     } finally { await rm(parent, { recursive: true, force: true }) }
   })
 
+  it('does not carry permission to replace a child mount across an interrupted move', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'nested tree' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-moved-'))
+    const child = join(root, 'sub')
+    try {
+      await mkdir(child)
+      await writeFile(join(child, 'policy.md'), 'Keep this original')
+      const { sourceId } = await service.importDirectoryTree(base.id, root)
+      const original = service.listDocuments(base.id).find(doc => doc.fileName === 'policy.md')!
+      const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+      await store.putDocument({ ...store.getDocument(sourceId)!, relocatingSource: true })
+      await rm(child, { recursive: true })
+      await mkdir(child)
+      expect((await service.importDirectoryTree(base.id, root)).sync.failed).toBeGreaterThan(0)
+      expect(service.getDocument(original.id).rawText).toContain('Keep this original')
+      await service.setBaseSourcePath(base.id, sourceId, root)
+      expect(service.listDocuments(base.id).some(doc => doc.id === original.id)).toBe(false)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
   it('advances a capped directory scan past a completed markup-only file', async () => {
     const service = await mountService()
     Object.assign(service, { directoryMaxFiles: 1 })

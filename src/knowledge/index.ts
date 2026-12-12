@@ -4823,7 +4823,7 @@ export class KnowledgeService extends Service {
       await sourceDirectory(canonical)
       const bound = await this.bindDocumentSourcePath(source, canonical, true)
       if (bound.relocatingSource) {
-        const outcome = await this.syncDirectorySource(bound, canonical, 'synced', [], undefined, bound.importedBy)
+        const outcome = await this.syncDirectorySource(bound, canonical, 'rebound', [], undefined, bound.importedBy)
         if (outcome.failed) throw new Error(`Moved directory has ${outcome.failed} unresolved items. Retry the scan.`)
       }
     } else {
@@ -5720,7 +5720,7 @@ export class KnowledgeService extends Service {
   private async syncDirectorySource(
     root: KnowledgeDocument,
     sourcePath: string,
-    mode: 'created' | 'synced',
+    mode: 'created' | 'synced' | 'rebound',
     items: DirectorySyncItem[] = [],
     runId?: string,
     importedBy?: string,
@@ -5755,7 +5755,7 @@ export class KnowledgeService extends Service {
   private async performDirectorySync(
     root: KnowledgeDocument,
     sourcePath: string,
-    mode: 'created' | 'synced',
+    mode: 'created' | 'synced' | 'rebound',
     items: DirectorySyncItem[],
     importedBy?: string,
     quota?: ImportQuota,
@@ -5806,7 +5806,7 @@ export class KnowledgeService extends Service {
         childrenByParent, directoryPaths,
         items,
         budget: { files: 0, capReached: false },
-        rebuildTree,
+        rebuildTree, rebind: mode === 'rebound',
         missingVectors: this.getConfigFor(root.baseId).embeddingProvider === 'none'
           ? undefined : store.docChunkStatus(root.baseId).missingEmbedding,
         ...(importedBy !== undefined ? { importedBy } : {}),
@@ -5894,6 +5894,8 @@ export class KnowledgeService extends Service {
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
     directoryPaths: Map<string, string>
+    /** Trust a new identity at the same path only during explicit confirmation. */
+    rebind: boolean
     rebuildTree?: boolean
     missingVectors?: ReadonlySet<string>
     items: DirectorySyncItem[]
@@ -6125,11 +6127,11 @@ export class KnowledgeService extends Service {
           child = await this.createDirectory(directory.baseId, entry.name, directory.id, importedBy, quota, fullPath)
           action = 'created'
         }
-        const bound = await this.bindDocumentSourcePath(child, fullPath, directory.relocatingSource)
+        const bound = await this.bindDocumentSourcePath(child, fullPath, args.rebind)
         args.directoryPaths.set(key, bound.id)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+        await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebind: args.rebind, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
