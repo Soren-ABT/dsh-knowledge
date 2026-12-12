@@ -8,6 +8,10 @@ export class ConflictError extends Error {
   readonly code = 'conflict'
 }
 
+export class DocumentChangedError extends ConflictError {
+  constructor() { super('Document changed. Reload this document.') }
+}
+
 /** Raised when a caller names a base that does not exist; the HTTP layer maps
  *  it to 404 so a typo answers "not found" instead of a plausible empty
  *  summary that hides the mistake. */

@@ -5,6 +5,7 @@ import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 /** Absolute UTF-16 offsets in the stored source, never offsets into HTML. */
 export interface TextRange { start: number; end: number }
 export interface CitationTextWindow extends TextRange {
+  publication?: string
   /** Offsets are relative to a legacy passage view when the original is missing. */
   approximate?: true
   format?: 'text' | 'markdown'

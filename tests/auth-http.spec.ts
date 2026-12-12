@@ -373,6 +373,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       expect(second.updatedAt).toBeGreaterThan(first.updatedAt!)
     } finally { clock.mockRestore() }
     expect((await fetchPart('/chunks')).status).toBe(409)
+    const stale = await fetch(`${root}/documents/${pubId}/raw?publication=${revision}`, { headers: { cookie, accept: 'text/html' } })
+    expect(stale.status).toBe(409)
+    expect(await stale.text()).toContain('Reload the citation')
     await service.renameDocument(pubId, 'new name')
     for (const part of ['', '/chunks', '/raw']) expect((await fetchPart(part)).status, part).toBe(409)
   })

@@ -44,6 +44,12 @@ interface SourceProps { useTabInfo: () => TabInfo }
 
 interface CitationTarget { docId: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; href: string }
 
+function publishedOriginal(target: CitationTarget, publication: string): string {
+  const url = new URL(target.href)
+  url.searchParams.set('publication', publication)
+  return url.href
+}
+
 function parseTarget(href: string): CitationTarget | undefined {
   try {
     const url = new URL(href, window.location.origin)
@@ -365,7 +371,7 @@ function TextDocument({ target, title, revision, reload }: {
         {first?.approximate && <span>Saved passages · original text positions unavailable</span>}
         {focus && <button type="button" onClick={back}>Return to citation</button>}
         {loading && <span role="status">Loading text…</span>}
-        <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>
+        {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>}
       </header>
       {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
       {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
@@ -389,6 +395,7 @@ interface CitationViewResponse {
   retryable?: boolean
   imageUrl?: string
   revision?: string
+  publication?: string
 }
 
 interface OriginalParams { href?: string; title?: string; chunkId?: string; page?: number }
@@ -671,7 +678,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         <span style={{ opacity: .7 }}>Page {displayPage + 1} of {Math.max(1, view.pageCount)}</span>
         <button type="button" onClick={toCitation}>Return to citation</button>
         <button type="button" onClick={() => setShowText(true)}>Extracted text</button>
-        {target !== undefined && <a href={target.href} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
+        {target && view.publication && <a href={publishedOriginal(target, view.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external>Open file</a>}
       </div>
       {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
         <p className="kb-original-note">{view.reason}</p>

@@ -74,7 +74,7 @@ import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { ConflictError, DirectorySourceError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, DocumentChangedError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { summarizeBase, visibleDrive } from './base-summary.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
@@ -8536,6 +8536,7 @@ export class KnowledgeService extends Service {
     const title = doc.fileName ?? doc.title
     return {
       ...citationTextWindow(source, revision, title, { before, after, focus }, index),
+      publication: documentRevision(doc),
       format: doc.sourceType === 'url' ? 'markdown' : citationFormat(title, doc.processing?.provider, doc.mimeType),
       ...(approximate && { approximate }),
     }
@@ -8595,6 +8596,7 @@ export class KnowledgeService extends Service {
     reason?: string
     imageUrl?: string
     revision?: string
+    publication?: string
     source?: 'text' | 'ocr'
     retryable?: boolean
   }> {
@@ -8691,7 +8693,7 @@ export class KnowledgeService extends Service {
       const show = (index: number, text: PdfPageText, boxes: readonly CitationRect[], reason?: string) => {
         this.assertCitationRevision(documentId, revision)
         return { kind: boxes.length ? 'pdf' as const : 'no-match' as const, page: index,
-          pageCount: first.pageCount, width: text.width, height: text.height, boxes, reason, revision,
+          pageCount: first.pageCount, width: text.width, height: text.height, boxes, reason, revision, publication: documentRevision(document),
           ...(boxes.length ? { source: 'text' as const } : {}),
           imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${index}&revision=${revision}` }
       }
@@ -8742,7 +8744,7 @@ export class KnowledgeService extends Service {
         boxes,
         ...(reason === undefined ? {} : { reason }),
         ...(source === undefined ? {} : { source }),
-        revision,
+        revision, publication: documentRevision(document),
         imageUrl: `/knowledge/documents/${encodeURIComponent(documentId)}/page-image?page=${String(page)}&revision=${revision}`,
       }
       this.assertCitationRevision(documentId, revision)
@@ -8860,7 +8862,7 @@ export class KnowledgeService extends Service {
     const release = async () => { try { await close?.() } finally { releaseBytes?.(); done() } }
     try {
       const store = this.requireStore(), doc = documentHeaderById(store, id)
-      if (doc && publication !== undefined && documentRevision(doc) !== publication) throw new ConflictError('Document changed. Reload this document.')
+      if (doc && publication !== undefined && documentRevision(doc) !== publication) throw new DocumentChangedError()
       if (!doc?.rawFilePath) return undefined
       const size = await store.raw?.size(doc.rawFilePath) ?? null
       const large = size !== null && size > 2 * 1024 * 1024 && !!store.raw?.openDownload

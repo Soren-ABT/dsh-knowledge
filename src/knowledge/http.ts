@@ -12,7 +12,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { lookup } from 'node:dns/promises'
 import type { ImportQuota, KnowledgeService } from './index.js'
-import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, DocumentChangedError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { PdfViewBusyError } from './pdf-view-workers.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { StorageUnavailableError } from './store.js'
@@ -230,8 +230,8 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       writeJson(res, 503, { ok: false, error: { code: 'pdf_busy', message: error.message } })
       return
     }
-    if (error instanceof SourceUnavailableError) {
-      writeSourceUnavailable(req, res)
+    if (error instanceof SourceUnavailableError || error instanceof DocumentChangedError) {
+      writeSourceUnavailable(req, res, error instanceof DocumentChangedError)
       return
     }
     if (error instanceof DeploymentError) {
@@ -1452,7 +1452,7 @@ async function dispatchRoute(
     const publication = query.get('publication') ?? undefined
     if (method === 'GET' && publication !== undefined && (segments.length === 2 || segments[2] === 'chunks')
       && documentRevision(service.getDocumentHeader(documentId)) !== publication) {
-      throw new ConflictError('Document changed. Reload this document.')
+      throw new DocumentChangedError()
     }
     if (segments.length === 2) {
       if (method === 'GET') {
@@ -1627,25 +1627,27 @@ export class SourceUnavailableError extends Error {
   }
 }
 
-/** The browser-facing 404 for a deleted/missing original file. This is a
+/** Browser response for an unavailable or replaced original file. This is a
  *  destination for a citation click, so it must explain the state instead of
  *  presenting a broken download. */
-function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse): void {
+function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse, changed: boolean): void {
   const acceptsHtml = (req.headers.accept ?? '')
     .split(',')
     .some(part => part.trim().toLowerCase().startsWith('text/html'))
   if (!acceptsHtml) {
-    writeJson(res, 404, { ok: false, error: { code: 'not_found', message: 'source unavailable' } })
+    if (changed) writeJson(res, 409, { ok: false, error: { code: 'conflict', message: new DocumentChangedError().message } })
+    else writeJson(res, 404, { ok: false, error: { code: 'not_found', message: 'source unavailable' } })
     return
   }
   const body = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
     + '<meta name="color-scheme" content="light dark"><title>Source unavailable</title></head>'
     + '<body style="font-family:system-ui,sans-serif;line-height:1.5;margin:2rem auto;max-width:40rem;padding:0 1rem">'
     + '<h1>Source unavailable</h1>'
-    + '<p>The original file for this citation is no longer stored in this knowledge base.</p>'
-    + '<p>Search the knowledge base again, or re-import the document, to restore the source.</p>'
+    + (changed ? '<p>This document changed. Reload the citation or search again to open the current version.</p>'
+      : '<p>The original file for this citation is no longer stored in this knowledge base.</p>'
+        + '<p>Search the knowledge base again, or re-import the document, to restore the source.</p>')
     + '</body></html>'
-  res.writeHead(404, {
+  res.writeHead(changed ? 409 : 404, {
     'content-type': 'text/html; charset=utf-8',
     'content-length': String(Buffer.byteLength(body)),
     'x-content-type-options': 'nosniff',

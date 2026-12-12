@@ -2305,6 +2305,11 @@ and each page on one revision. On HTTP 409, refresh the list and restart at
 the first page. The panel does this automatically. Evidence uses its own
 `processing.revision`.
 
+The citation viewer uses the `publication` returned by `/text-window` or
+`/citation-view` for the original-file link. The text or page `revision`
+identifies the displayed representation and can differ from the original's
+publication. If the file changed, the link asks you to reload the citation.
+
 ### 9.5 Recall test
 
 The Recall panel searches only the selected base, with no explicit Top K or
