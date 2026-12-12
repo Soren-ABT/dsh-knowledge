@@ -99,6 +99,7 @@
     "scripts/build-if-source.mjs",
     "scripts/check-guides.mjs",
     "scripts/compare-hardware.py",
+    "scripts/eval-client.mjs",
     "scripts/eval-questions.example.json",
     "scripts/eval-rag.example.json",
     "scripts/eval-rag.mjs",

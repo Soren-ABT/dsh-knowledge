@@ -24,7 +24,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const BASE_URL = process.env.DSH_URL ?? 'http://127.0.0.1:3080'
+import { request, search } from './eval-client.mjs'
 // The private set lives OUTSIDE the published directory: `scripts/` ships in the
 // npm package, so a real set kept there would be committed and published (the
 // privacy regression the 0.2.12 changelog records). `eval/` is git-ignored.
@@ -38,23 +38,6 @@ function arg(name, fallback) {
   return i !== -1 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : fallback
 }
 
-async function get(path) {
-  const res = await fetch(`${BASE_URL}/knowledge${path}`)
-  const body = await res.json()
-  if (!res.ok || body.ok !== true) throw new Error(`GET ${path}: ${body.error?.message ?? res.status}`)
-  return body.value
-}
-
-async function search(query, baseId, topK, mode) {
-  const res = await fetch(`${BASE_URL}/knowledge/search`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ query, ...(baseId ? { baseId } : {}), topK, ...(mode ? { mode } : {}) }),
-  })
-  const body = await res.json()
-  if (!res.ok || body.ok !== true) throw new Error(`search "${query}": ${body.error?.message ?? res.status}`)
-  return body.value
-}
 
 const discovered = EVAL_SET_CANDIDATES.find(candidate => existsSync(candidate))
 const setPath = resolve(arg('file', discovered ?? EVAL_SET_CANDIDATES[0]))
@@ -67,7 +50,7 @@ const defaultTopK = arg('topK', String(set.topK ?? 5))
 const forceBase = arg('base', undefined)
 const forceMode = arg('mode', undefined) // auto | hybrid | vector | lexical — compare modes on the same set
 
-const bases = await get('/bases')
+const bases = await request('/bases')
 console.log(`knowledge bases: ${bases.map(b => `${b.name} (${b.id.slice(0, 8)}, ${b.chunkCount} chunks)`).join(' | ')}\n`)
 
 const rows = []

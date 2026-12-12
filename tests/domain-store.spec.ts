@@ -1771,6 +1771,33 @@ describe('local-path import source tracking', () => {
     } finally { release(); await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('runs both packaged evaluators against the real trusted-local search route', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    const route = knowledgeRoute(service)
+    const server = createServer((req, res) => { void route.handler(req, res) })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as { port: number }
+      const { promisify } = await import('node:util')
+      const run = promisify((await import('node:child_process')).execFile)
+      const base = await service.createBase({ name: 'evaluation' })
+      await service.addTextDocument({ baseId: base.id, title: 'Atlas', content: 'Galvanometer calibration' })
+      const file = join(dir, 'evaluation.json')
+      await writeFile(file, JSON.stringify({ questions: [{ query: 'Galvanometer', expect: ['Atlas'] }] }))
+      for (const name of ['retrieval', 'rag']) {
+        const { stdout } = await run(process.execPath, [`scripts/eval-${name}.mjs`, '--base', base.id, '--file', file], {
+          env: { ...process.env, DSH_URL: `http://127.0.0.1:${port}/` }, timeout: 10_000,
+        })
+        expect(stdout).toMatch(/MRR.*1\.000/)
+      }
+    } finally {
+      server.close()
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('reconnects to the same directory scan after a long HTTP request disconnects (#84)', async () => {
     const dir = await tempDir()
     const source = join(dir, 'wiki')

@@ -36,23 +36,13 @@ import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BASE_URL = process.env.DSH_URL ?? 'http://127.0.0.1:3080'
+import { search } from './eval-client.mjs'
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`)
   return i !== -1 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : fallback
 }
 
-async function search(query, baseId, topK) {
-  const res = await fetch(`${BASE_URL}/knowledge/search`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ query, ...(baseId ? { baseId } : {}), topK }),
-  })
-  const body = await res.json()
-  if (!res.ok || body.ok !== true) throw new Error(`search "${query}": ${body.error?.message ?? res.status}`)
-  return body.value
-}
 
 /** Sentence-level splitting for CJK + latin text. */
 const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' })
@@ -125,7 +115,7 @@ async function main() {
     ? ranked.reduce((sum, row) => sum + 1 / row.firstRank, 0) / rows.length
     : 0
 
-  console.log(`\nRAG evaluation — ${rows.length} question(s), topK ${defaultTopK} (${BASE_URL})\n`)
+  console.log(`\nRAG evaluation — ${rows.length} question(s), topK ${defaultTopK}\n`)
   for (const row of rows) {
     console.log(
       `  ${row.hitAtK ? '✓' : '✗'} ${row.query}`

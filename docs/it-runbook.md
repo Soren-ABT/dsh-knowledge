@@ -215,6 +215,20 @@ finally:
 
 A `401` generally calls for sign-in. A `403` can indicate missing permissions or a missing request header. A protected resource may return `404` to avoid disclosing its existence. A throttled login returns `429`. Inspect the structured error code and the effective search method before retrying. The [HTTP reference](FEATURES.md) lists route-specific permissions, inputs, limits and errors. The [developer integration guide](USAGE.md#9-developer-integration) distinguishes this API from Harness session and tool RPC.
 
+## Evaluate retrieval in a test profile
+
+The packaged evaluators support trusted-local mode (`authMode: none`) on an
+isolated loopback profile. They do not sign in to local accounts or AD.
+Keep production authentication enabled. For an authenticated installation,
+use the signed-in API example above to exercise search under a test account.
+
+Set `DSH_URL` to the test service origin. Copy `scripts/eval-questions.example.json`
+or `scripts/eval-rag.example.json` outside the package, and supply expected
+document titles. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
+or `node scripts/eval-rag.mjs --file /path/to/rag.json`. Use `--base` to select
+one library. Both measure retrieval. The second can also compare retrieved
+passages with a reference answer. Neither evaluates a generated answer.
+
 ## Observe, audit and recover
 
 | Operator question | Where to look and what it establishes |
