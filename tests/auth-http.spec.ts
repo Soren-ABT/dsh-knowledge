@@ -1163,6 +1163,23 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
   })
 
+  it('requires sync on AD source changes and records the initiating administrator', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-binding-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'revision.md')
+    await writeFile(path, 'updated original')
+    const { root, service, engineeringBaseId: baseId, pubId: sourceId } = await adFixture(dir)
+    const change = (cookie: string) => call(root, 'POST', `/bases/${baseId}/source-path`, { cookie, body: { sourceId, path } })
+    const internal = service as unknown as { store: Store }
+    const writes = vi.spyOn(internal.store, 'putDocument')
+    expect((await change(await login(root, 'editor', 'editor-pw'))).status).toBe(403)
+    expect(writes).not.toHaveBeenCalled()
+    const allowed = await change(await login(root, 'bob', 'bob-pw'))
+    expect(allowed.status, JSON.stringify(allowed.body)).toBe(200)
+    const marker = writes.mock.calls.map(([doc]) => doc).find(doc => doc.id === sourceId && doc.incomplete)
+    expect(marker).toMatchObject({ processingAccountId: 'bob', processingAsAdmin: true })
+  })
+
   it.each(['startup', 'manual'])('resumes stored rechunk without granting the settings operator sync on %s', async mode => {
     const { root, service, pubId } = await adFixture()
     const cookie = await login(root, 'editor', 'editor-pw')

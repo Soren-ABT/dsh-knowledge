@@ -5242,6 +5242,10 @@ export class KnowledgeService extends Service {
    */
   async setBaseSourcePath(baseId: string, sourceId: string, path: string): Promise<{ set: number }> {
     this.assertProcessingActive()
+    const admin = this.sourceAdmin.getStore()
+    if (admin && !admin.permissions.includes('sync')) {
+      throw new AuthError(403, 'forbidden', 'Binding a live source requires sync permission.')
+    }
     return this.withDirectorySyncLock(baseId, () => this.setBaseSourcePathUnlocked(baseId, sourceId, path))
   }
 

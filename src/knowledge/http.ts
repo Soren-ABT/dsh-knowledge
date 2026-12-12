@@ -1303,11 +1303,11 @@ async function route(
         }))
       }
       if (segments[2] === 'source-path' && method === 'POST') {
-        return service.setBaseSourcePath(
+        return service.withSourceAccess(user, () => service.setBaseSourcePath(
           baseId,
           typeof body.sourceId === 'string' ? body.sourceId : '',
           typeof body.path === 'string' ? body.path : '',
-        )
+        ))
       }
       if (segments[2] === 'directories' && method === 'POST') {
         return service.createDirectory(

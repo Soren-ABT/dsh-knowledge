@@ -1515,6 +1515,7 @@ function KnowledgeWorkspace(props: {
   const ownsBase = (base: BaseSummary): boolean => !!auth.user && !base.config?.shared && base.config?.ownerId === auth.user.id
   const canUpload = !processingPaused && selectedBase?.canUploadFiles === true
   const canImportPath = !processingPaused && selectedBase?.canImportPath === true
+  const canBindPath = canManage && (auth.mode !== 'ad' || canSync)
   const canRescan = !processingPaused && canSync && (selectedBase?.canImportPath ?? canManage)
   const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
   useEffect(() => {
@@ -1708,7 +1709,7 @@ function KnowledgeWorkspace(props: {
       const bound = doc.sourcePath !== undefined || doc.sourceBound === true
       return entries.filter(entry => {
         if (entry.key === 'open') return true
-        if (entry.key === 'bind-source') return canManage && !processingPaused
+        if (entry.key === 'bind-source') return canBindPath && !processingPaused
         if (entry.key === 'reindex') return bound ? canRescan : !processingPaused && canManage
         return canManage
       })
@@ -1974,10 +1975,10 @@ function KnowledgeWorkspace(props: {
                       <span style={style.baseSourceGlyph}>{baseSourceGlyph(source.kind)}</span>
                       <span style={style.baseSourceText} title={source.text}>{source.text}</span>
                       {source.kind === 'directory' && (
-                        <DirectorySyncControls canBind={canManage} canSync={canRescan} paused={processingPaused} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
+                        <DirectorySyncControls canBind={canBindPath} canSchedule={canManage} canSync={canRescan} paused={processingPaused} source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
                           onBind={() => promptForSourcePath(source)} onInterval={minutes => setSyncInterval(source.sourceId, minutes)} />
                       )}
-                      {canManage && source.kind !== 'directory' && source.sourcePath !== undefined && (
+                      {canBindPath && source.kind !== 'directory' && source.sourcePath !== undefined && (
                         <button
                           className="kb-iconbtn"
                           style={{ ...style.baseSourceEdit, ...style.iconOnlyButton }}

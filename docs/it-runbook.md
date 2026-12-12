@@ -81,7 +81,7 @@ and verify the volume, canonical path and expected files on the server.
 Reconnect the original volume and retry first. A matching path alone cannot
 prove a drive is online. For older bindings and intentional replacements,
 back up the base and confirm the directory source again, even when the path
-has stayed the same. As an administrator, send
+has stayed the same. In AD, use an account with both `settings` and `sync`. Send
 `POST /knowledge/bases/{baseId}/source-path` with the headers and session
 below and a JSON body such as `{"sourceId":"directory-id","path":"/srv/manuals"}`.
 Use the bound directory's document ID. **Confirmation can remove indexed

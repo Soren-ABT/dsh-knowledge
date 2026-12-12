@@ -494,6 +494,7 @@ re-parses changed files. Legacy containers without `sourcePath` only reindex
 their existing children.
 
 `POST /bases/:id/source-path` repoints one top-level file or directory source.
+AD requires both `settings` and `sync` for this operation.
 The target must exist, be of the same kind, have a supported extension for a
 file, and be free of source conflicts. A file changes its source identity only
 when the replacement raw copy, text and index are ready to publish together.
@@ -1856,7 +1857,7 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
 | `POST /knowledge/bases/:id/import-directory-tree` | `sync` | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
 | `POST /knowledge/bases/:id/import-path` | `sync` | `{path}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
-| `POST /knowledge/bases/:id/source-path` | `settings` | `{sourceId, path}` | `{set: 1}`. Repoints one top-level source. |
+| `POST /knowledge/bases/:id/source-path` | `settings` plus `sync` in AD | `{sourceId, path}` | `{set: 1}`. Repoints one top-level source. |
 | `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?}` | Created directory container. |
 | `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | Readers see configuration availability and the authorized document count. Full diagnostics require `settings`. |
 | `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | Settings operators receive `SharePointSyncResult` with status, counts, `deltaCommitted`, `truncated`, times and items. Other authorized owners receive `{completed: true}`. |

@@ -1928,7 +1928,7 @@ loopback peer/`Host` guard (and requires the panel header on mutations).
 | `/bases/:id/documents` | GET/POST | read / settings | list; add text/file/URL. |
 | `/bases/:id/files-batch` | POST | read and ownership or settings | Check `partial` for accepted files before retrying. |
 | `/bases/:id/import-directory[-tree]`, `/import-path` | POST | sync | path imports. |
-| `/bases/:id/source-path` | POST | settings | repoint a source. |
+| `/bases/:id/source-path` | POST | settings plus sync in AD | repoint a source. |
 | `/bases/:id/directories` | POST | settings | create a directory container. |
 | `/bases/:id/reindex` | POST | settings | background base reindex. |
 | `/bases/:id/restore` | POST | settings | Rebuild into a new base. A `config` override merges over the source config, preserving SMB/Graph ACL coordinates. |

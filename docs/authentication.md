@@ -95,7 +95,7 @@ lists, citation/raw downloads; `settings` gates base/content administration;
 `sync` gates directory imports/rescans; `models` gates local model/processor
 management; `policy` gates the read-only policy endpoint.
 
-Server path imports require `sync`. Administrators with `settings` may
+Server path imports require `sync`. Binding or changing a source path in AD requires both `sync` and `settings`. Administrators with `settings` may
 select any path the host can read. Other operators can import only from
 a restricted SMB base with an administrator-configured, canonical
 `smb.localRoot`. The service checks the target with the operator's ticket
