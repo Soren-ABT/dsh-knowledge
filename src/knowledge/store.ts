@@ -1093,7 +1093,9 @@ class DomainStore implements Store {
       if (doc.sourceType === 'directory') continue
       // Parsing failed in a completed import. Keep its raw source for an
       // explicit retry, but never re-run a potentially paid processor at boot.
-      if (doc.errorCode === 'parse_failed') continue
+      // Older builds kept the terminal code during an explicit retry. Only
+      // resume one if the successful parse was already checkpointed.
+      if (doc.errorCode === 'parse_failed' && !(doc.incomplete && this.getStagedHeader(id)?.revision)) continue
       // A settled failure (embedding provider down, dimension mismatch,
       // interrupted recovery) is terminal until the user retries explicitly:
       // resuming it on every boot would re-run the failing work forever.
@@ -1700,7 +1702,9 @@ class MemoryStore implements Store {
         continue
       }
       if (doc.sourceType === 'directory') continue
-      if (doc.errorCode === 'parse_failed') continue
+      // Older builds kept the terminal code during an explicit retry. Only
+      // resume one if the successful parse was already checkpointed.
+      if (doc.errorCode === 'parse_failed' && !(doc.incomplete && this.getStagedHeader(id)?.revision)) continue
       if (doc.incomplete !== true && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
       if (doc.incomplete === true) {
         if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)

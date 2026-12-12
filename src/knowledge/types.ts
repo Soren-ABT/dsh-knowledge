@@ -466,6 +466,8 @@ export interface KnowledgeDocument {
    * zero-chunk document sets this to false so recovery can recognize it.
    */
   readonly incomplete?: boolean
+  /** The published row under a reindex marker, distinct from a new import. */
+  readonly reindexPrior?: 'empty' | 'failed' | 'indexed'
   /** Incomplete work admitted under this user's delegated source grant. */
   readonly processingAccountId?: string
   /** Reason embedding failed at import/reindex time, when it degraded to lexical-only. */

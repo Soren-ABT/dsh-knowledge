@@ -1833,13 +1833,14 @@ export class KnowledgeService extends Service {
       } catch (error) {
         if (quota && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
           await store.discardStagedDocumentGeneration(id)
-          if (doc.chunkCount === 0) {
+          if (!doc.reindexPrior && doc.errorCode !== 'parse_failed' && doc.chunkCount === 0) {
             await this.withBaseWriteLock(doc.baseId, () => this.discardQuotaRejectedImport(doc))
           } else {
             const live = store.getDocument(id)
             if (live) {
-              const { incomplete: _interrupted, ...prior } = live
-              await store.putDocument(prior)
+              const { incomplete: _interrupted, reindexPrior, processingAccountId: _actor, ...prior } = live
+              await store.putDocument({ ...prior, ...(reindexPrior === 'empty' ? { incomplete: false } : {}),
+                ...(reindexPrior === 'failed' ? { incomplete: false, errorCode: 'parse_failed' as const } : {}) })
             }
           }
           if (candidate.rawFilePath && candidate.rawFilePath !== doc.rawFilePath) await store.raw?.delete(candidate.rawFilePath)
@@ -1908,7 +1909,7 @@ export class KnowledgeService extends Service {
       || current.rawFilePath !== previous.rawFilePath || current.processing?.revision !== previous.processing?.revision) {
       throw new Error('document_changed_during_generation')
     }
-    const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = current
+    const { incomplete: _incomplete, reindexPrior: _prior, processingAccountId: _actor, embeddingError: _error, errorCode: _code, ...rest } = current
     const title = current.title === previous.title ? candidate.title : current.title
     const rawFilePath = candidate.rawFilePath ?? current.rawFilePath
     const sourceHash = processing?.sourceHash ?? candidate.sourceHash ?? current.sourceHash
@@ -5294,7 +5295,13 @@ export class KnowledgeService extends Service {
         // later metadata edit changes it and the final commit is rejected instead
         // of overwriting fields this reindex does not own.
         markerAt = Math.max(Date.now(), (current.updatedAt ?? 0) + 1)
-        await store.putDocument({ ...current, ...provenance, incomplete: true, updatedAt: markerAt })
+        // A published markup-only file and an uncommitted insertion both
+        // have zero chunks. Keep the difference durable across a crash.
+        const reindexPrior = current.reindexPrior ?? (hasCompletedEmptyIndex(current) ? 'empty'
+          : current.errorCode === 'parse_failed' ? 'failed' : 'indexed')
+        await store.putDocument({ ...current, ...provenance, reindexPrior,
+          ...(current.errorCode === 'parse_failed' ? { errorCode: undefined } : {}),
+          incomplete: true, updatedAt: markerAt })
         return current
       }, grant?.current)
       generationStarted = true
@@ -5312,7 +5319,7 @@ export class KnowledgeService extends Service {
       const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision, grant?.authorize)
       signal.throwIfAborted()
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
-      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, processingAccountId: _account, contentHash: _staleHash, ...rest } = candidate
+      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, reindexPrior: _prior, processingAccountId: _account, contentHash: _staleHash, ...rest } = candidate
       const contentHash = sha256(rebuilt.text)
       // A processor artifact knows the hash of the source bytes it parsed. When
       // the raw file changed (for example `verifyFiles` was just enabled), the
@@ -5416,8 +5423,9 @@ export class KnowledgeService extends Service {
         // metadata edit instead of restoring the stale pre-reindex snapshot.
         const current = store.getDocument(id)
         if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
-          const { incomplete: _marker, processingAccountId: _actor, ...prior } = current
-          const restored = { ...prior, ...(document.incomplete ? { incomplete: true, processingAccountId: document.processingAccountId } : {}) }
+          const { incomplete: _marker, reindexPrior: _prior, processingAccountId: _actor, ...prior } = current
+          const restored = { ...prior, incomplete: document.incomplete, processingAccountId: document.processingAccountId,
+            reindexPrior: document.reindexPrior, errorCode: prior.errorCode ?? document.errorCode }
           // Restore the pre-marker revision when no concurrent edit landed;
           // otherwise leave the newer updatedAt untouched.
           await store.putDocument(current.updatedAt === markerAt ? { ...restored, updatedAt: document.updatedAt } : restored)

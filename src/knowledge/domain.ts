@@ -207,6 +207,7 @@ const documentSchema = z.object({
   tokenCount: z.number().int().gte(0).optional(),
   chunkCount: z.number().int().gte(0),
   incomplete: z.boolean().optional(),
+  reindexPrior: z.enum(['empty', 'failed', 'indexed']).optional(),
   processingAccountId: z.string().optional(),
   embeddingError: z.string().optional(),
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),

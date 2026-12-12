@@ -350,6 +350,53 @@ describe('directory import resume', () => {
     }
   })
 
+  it.each(['empty', 'failed', 'legacy'] as const)('keeps the published %s source after an interrupted retry', async state => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'restore previous', config: { ownerId: 'importer' } })
+    first.service.setUserControls('importer', { storageLimitBytes: 10_000_000 })
+    const path = await writeSourceFile(join(home, 'retry'), 'prior.md', '---')
+    await first.service.importFileFromPath(base.id, path, 'importer')
+    const internal = first.service as unknown as {
+      store: import('../src/knowledge/store.js').Store
+      buildChunks(...args: unknown[]): Promise<unknown>
+    }
+    const id = first.service.listDocuments(base.id)[0]!.id
+    const prior = internal.store.getDocument(id)!
+    expect(prior).toMatchObject({ chunkCount: 0, incomplete: false })
+    if (state !== 'empty') await internal.store.putDocument({ ...prior, errorCode: 'parse_failed',
+      rawText: undefined, processing: undefined, embeddingError: 'old parse failure' })
+    await writeFile(path, 'New searchable evidence about a changed policy. '.repeat(150))
+    const { MetadataWriteError } = await import('../src/knowledge/metadata-write.js')
+    vi.spyOn(internal, 'buildChunks').mockRejectedValueOnce(new MetadataWriteError(new Error('interrupted')))
+    await expect(first.service.reindexDocument(id, { mode: 'reparse' })).rejects.toThrow(/interrupted/)
+    const marker = internal.store.getDocument(id)!
+    expect(marker).toMatchObject({ incomplete: true, reindexPrior: state === 'legacy' ? 'failed' : state })
+    if (state === 'legacy') await internal.store.putDocument({ ...marker, reindexPrior: undefined, errorCode: 'parse_failed' })
+    const staged = internal.store.getStagedDocument(id)!
+    expect(staged.processing).toBeDefined()
+    if (state === 'empty') first.service.setUserControls('importer', { storageLimitBytes: 1024 })
+    await first.fiber.dispose()
+    await rm(path)
+    const second = await mountService()
+    const restored = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => !restored.getDocument(id)?.incomplete)
+    const live = restored.getDocument(id)!
+    expect(live).toBeDefined()
+    expect(live.reindexPrior).toBeUndefined()
+    expect(live.errorCode).toBeUndefined()
+    if (state === 'empty') {
+      expect(live).toMatchObject({ incomplete: false, rawFilePath: prior.rawFilePath, rawText: prior.rawText })
+      expect(await restored.raw!.read(prior.rawFilePath!)).toBeTruthy()
+      expect(await restored.raw!.read(staged.rawFilePath!)).toBeNull()
+    } else {
+      expect(live.rawText).toContain('New searchable evidence')
+      expect(live.chunkCount).toBeGreaterThan(0)
+      expect(live.processing?.revision).toBe(staged.processing?.revision)
+    }
+    expect(restored.getStagedDocument(id)).toBeUndefined()
+  })
+
   it('retains a partial resumed tree and reports its failed child until a later retry succeeds', async () => {
     const first = await mountService()
     await waitForBootResumePass()
