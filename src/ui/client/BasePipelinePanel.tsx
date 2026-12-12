@@ -62,13 +62,13 @@ const Line = ({ label, detail, value, color }: { label: string; detail: string; 
 
 /** Each endpoint owns its request and timeout. A slow file-access check
  * must never delay the global control or invalidate its acknowledgement. */
-function useSnapshot<T>(endpoint: string | null) {
-  const [value, setValue] = useState<T | null>(null)
+function useSnapshot<T>(endpoint: string | null, clock: { current: number }) {
+  const [sample, setSample] = useState<{ value: T; order: number } | null>(null)
   const [failed, setFailed] = useState(false)
   const requestSequence = useRef(0)
   const retry = useRef<() => void>(() => {})
   useEffect(() => {
-    setValue(null)
+    setSample(null)
     setFailed(false)
     if (!endpoint) return
     let cancelled = false
@@ -78,6 +78,7 @@ function useSnapshot<T>(endpoint: string | null) {
       if (cancelled || inFlight) return
       inFlight = true
       const sequence = ++requestSequence.current
+      const order = ++clock.current
       const request = new AbortController()
       controller = request
       const timeout = window.setTimeout(() => request.abort(), 10_000)
@@ -87,7 +88,7 @@ function useSnapshot<T>(endpoint: string | null) {
         const envelope = await response.json() as { ok: boolean; value?: T }
         if (cancelled || sequence !== requestSequence.current) return
         if (envelope.ok && envelope.value) {
-          setValue(envelope.value)
+          setSample({ value: envelope.value, order })
           setFailed(false)
         } else setFailed(true)
       } catch {
@@ -102,8 +103,16 @@ function useSnapshot<T>(endpoint: string | null) {
     void load()
     const timer = setInterval(() => { void load() }, 2000)
     return () => { cancelled = true; controller?.abort(); clearInterval(timer) }
-  }, [endpoint])
-  return { value, setValue, failed, retry: () => retry.current(), invalidate: () => { requestSequence.current++ } }
+  }, [endpoint, clock])
+  return {
+    value: sample?.value, order: sample?.order ?? 0, failed,
+    retry: () => retry.current(),
+    invalidate: () => { requestSequence.current++ },
+    acknowledge: (value: T) => {
+      setSample({ value, order: ++clock.current })
+      setFailed(false)
+    },
+  }
 }
 
 const emptyPipeline: PipelineSnapshot = {
@@ -116,9 +125,13 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   const [rebuilding, setRebuilding] = useState(false)
   const [pausing, setPausing] = useState(false)
   const [processingError, setProcessingError] = useState<string | null>(null)
-  const global = useSnapshot<ProcessingSnapshot>(canManage ? '/knowledge/processing' : null)
-  const base = useSnapshot<PipelineSnapshot>(baseId ? `/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}` : null)
-  const processing = canManage ? global.value ?? base.value?.processing : base.value?.processing
+  // Order polls by dispatch, not completion. If the global endpoint fails,
+  // a later base snapshot can still confirm that a transition has finished.
+  const clock = useRef(0)
+  const global = useSnapshot<ProcessingSnapshot>(canManage ? '/knowledge/processing' : null, clock)
+  const base = useSnapshot<PipelineSnapshot>(baseId ? `/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}` : null, clock)
+  const fallback = global.failed && base.order > global.order && base.value?.processing
+  const processing = canManage ? fallback || global.value || base.value?.processing : base.value?.processing
   const snapshot = { ...(base.value ?? emptyPipeline), processing }
   const paused = snapshot?.processing?.paused
   useEffect(() => {
@@ -199,7 +212,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       // A poll begun before this action cannot overwrite the confirmed state.
       global.invalidate()
       base.invalidate()
-      global.setValue({
+      global.acknowledge({
         ...processing, phase: action === 'pause' ? 'released' : 'running',
         paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined,
       })

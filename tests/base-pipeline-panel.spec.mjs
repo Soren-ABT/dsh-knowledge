@@ -92,6 +92,31 @@ describe('BasePipelinePanel polling', () => {
     } finally { window.unmountPipeline(); window.close() }
   })
 
+  it('uses a newer base response when the global control poll fails during shutdown', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    const ticks = []
+    let released = false
+    window.setInterval = fn => ticks.push(fn)
+    window.fetch = async url => {
+      const global = url.endsWith('/processing')
+      if (global && released) throw new Error('unreachable')
+      const processing = { paused: true, phase: released ? 'released' : 'draining' }
+      return { ok: true, json: async () => ({ ok: true, value: global ? processing : { ...snapshot(2), processing } }) }
+    }
+    window.eval(fixture)
+    try {
+      window.renderPipeline(true)
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Stopping…'))
+      released = true
+      ticks.forEach(tick => tick())
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
+      expect(doc.body.textContent).toContain('Retry status')
+      expect(doc.querySelector('button').disabled).toBe(false)
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('keeps global controls usable while the selected base is blocked or fails', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page
