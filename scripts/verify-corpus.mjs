@@ -62,7 +62,7 @@ try {
     SELECT d.id, json_extract(d.payload, '$.sourcePath') AS path,
       json_extract(d.payload, '$.sourceHash') AS hash,
       json_extract(d.payload, '$.chunkCount') AS declared,
-      json_extract(d.payload, '$.incomplete') AS incomplete,
+      json_extract(d.payload, '$.incomplete') OR json_extract(d.payload, '$.sharePointWithheld') AS incomplete,
       json_extract(d.payload, '$.embeddingError') IS NOT NULL OR
         json_extract(d.payload, '$.errorCode') IS NOT NULL AS failed,
       coalesce(c.total, 0) AS total, coalesce(c.absent, 0) AS absent

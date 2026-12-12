@@ -57,6 +57,9 @@ it('gates only the requested source tree and base on complete, published vectors
   const windows = process.platform === 'win32'
   expect(run(windows ? 0 : 1)).toMatchObject({ missingDocuments: windows ? 0 : 1 })
   change.run(path)
+  db.exec("UPDATE document SET payload=json_set(payload, '$.sharePointWithheld', 1) WHERE id='doc'")
+  expect(run(1)).toMatchObject({ unfinishedDocuments: 1 })
+  db.exec("UPDATE document SET payload=json_remove(payload, '$.sharePointWithheld') WHERE id='doc'")
   writeFileSync(path, 'changed contents')
   expect(run(1)).toMatchObject({ staleSources: 1 })
   rmSync(path)
@@ -88,6 +91,9 @@ it('checks the complete index snapshot in the selected profile and rejects empty
     return JSON.parse(result.stdout)
   }
   expect(run(0)).toMatchObject({ chunks: 1, chunksWithVectors: 1 })
+  db.exec("UPDATE document SET payload=json_set(payload, '$.sharePointWithheld', 1)")
+  expect(run(1)).toMatchObject({ unfinishedDocuments: 1, chunksWithVectors: 1 })
+  db.exec("UPDATE document SET payload=json_remove(payload, '$.sharePointWithheld')")
   db.exec(`INSERT INTO document VALUES ('folder', 'test', '{"sourceType":"directory","chunkCount":7}')`)
   expect(run(1)).toMatchObject({ wrongChunkCounts: 1 })
   db.exec("DELETE FROM document WHERE id='folder'")

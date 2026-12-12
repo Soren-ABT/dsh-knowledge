@@ -73,7 +73,7 @@ cause.
 `node scripts/verify-index.mjs [database] [baseId]` reads one SQLite snapshot.
 Supply the database path or set `DSH_HOME`. With the environment variable set,
 pass `""` as the database argument to select a base by ID. The check fails for
-an unknown or empty scope, unfinished rows, orphan chunks, inconsistent counts,
+an unknown or empty scope, unfinished rows (including withheld Graph revisions), orphan chunks, inconsistent counts,
 missing or empty vector blobs, and any content document without chunks. This
 strict gate also flags intentionally empty or markup-only files. Review them
 separately before release. Use `verify-corpus.mjs` for source, encoder and

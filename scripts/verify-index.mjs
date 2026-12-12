@@ -25,7 +25,7 @@ try {
     FROM (
       SELECT json_extract(payload, '$.sourceType') IS NOT 'directory' AS leaf,
         json_extract(payload, '$.chunkCount') AS declared, coalesce(n, 0) AS total,
-        json_extract(payload, '$.incomplete') AS incomplete,
+        json_extract(payload, '$.incomplete') OR json_extract(payload, '$.sharePointWithheld') AS incomplete,
         json_extract(payload, '$.errorCode') IS NOT NULL OR json_extract(payload, '$.embeddingError') IS NOT NULL AS failed
       FROM (SELECT * FROM document ${scope}) d LEFT JOIN counts c ON c.doc_id=d.id AND c.base_id=d.base_id
     )
