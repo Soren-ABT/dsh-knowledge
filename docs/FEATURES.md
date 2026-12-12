@@ -1353,9 +1353,12 @@ off-screen content. All windows use the same document revision.
 
 ### 5.6 Scanned pages: OCR word boxes
 
-The Original viewer never relies on OCR at ingestion time. When a PDF page has no
-text layer, the viewer renders the page, runs the system `tesseract` binary in TSV
-mode, and matches the cited chunk against recognized word boxes. Spaced scripts
+For a citation with a saved page or a single-page PDF, the Original viewer
+can locate text on a scan independently of import-time OCR. If the page has
+no text layer, the viewer renders it, runs the system `tesseract` binary in TSV
+mode, and matches the cited chunk against recognized word boxes. On older
+multi-page scans without a saved citation page, the viewer can show the
+document without highlights. A page hint alone does not verify a match. Spaced scripts
 use the longest contiguous token run; text containing Han/Kana uses a
 character-level run over per-character boxes, merged per line. This
 is what lets a Chinese/Japanese scan match at all, because tesseract may emit one
