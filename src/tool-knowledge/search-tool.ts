@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
-import { citationOf, renderKnowledgeSearchResult } from './render.js'
+import { CITATION_GUIDANCE, citationOf, renderKnowledgeSearchResult } from './render.js'
 import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
 
 export function registerSearchTool(ctx: Context): void {
@@ -19,8 +19,7 @@ export function registerSearchTool(ctx: Context): void {
       + 'search BEFORE answering so the reply cites the sources. Explicit requests to 查看/查询/运用 your '
       + '资料/知识/文档 (look up, review, or search "my materials") are direct commands to search. '
       + 'If nothing relevant comes back, say so instead of guessing; for a hard query try 2–3 phrasings '
-      + 'via extraQueries. Each hit carries a source line whose Markdown link opens the original uploaded '
-      + 'file; for PDFs it targets the cited page. Quote that source link beside the claim it supports. '
+      + 'via extraQueries. ' + CITATION_GUIDANCE + ' '
       + 'DEPTH: run a light search first for any factual question. When the question is broad, comparative, or asks for a report, '
       + 'ask the user whether they want a deep research pass (slower, multi-round, more sources) before doing it. '
       + 'If the user asked for deep research upfront, set depth to "deep" on the first call instead of asking again.',
@@ -143,7 +142,7 @@ export function registerSearchTool(ctx: Context): void {
           citations: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Markdown citation blocks (quote + source + original-file link) for the top hits, index-aligned with hits — quote these verbatim when answering so the answer stays traceable to the source and the link opens the original document page.',
+            description: 'Markdown citations in hit order with an excerpt, source label and IDs. Links are included only when a stored original is available.',
           },
         },
       },

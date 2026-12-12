@@ -221,11 +221,13 @@ describe('original-source citation paths', () => {
     const rendered = renderKnowledgeSearchResult(
       value, () => 'manual', candidate => originalCitationFor(candidate, pdfDocument(), ORIGIN),
     )
-    expect(rendered).toContain('Cite the source link under a result when quoting it.')
+    expect(rendered).toContain('Use the supplied source link when available.')
     expect(rendered).toContain(`source: [scan.pdf, p. 3](${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1#page=3)`)
 
     const unavailable = renderKnowledgeSearchResult(value, () => 'manual', () => undefined)
     expect(unavailable).toContain('[source unavailable]')
+    expect(unavailable).toContain('Otherwise cite the source label')
+    expect(unavailable).toContain('chunkId=chunk-1')
     expect(unavailable).not.toContain('](http')
 
     // Callers that opt out of the resolver keep the historical text exactly.

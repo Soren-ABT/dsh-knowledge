@@ -232,6 +232,7 @@ describe('model-facing knowledge tool contracts', () => {
     expect(text).toContain(`Selected internal knowledge bases: primary (${harness.primaryBase.id}), foreign (${harness.foreignBase.id}).`)
     expect(text).toContain('Before searching or answering')
     expect(text).toContain('Use them for questions about policies, reports, contracts')
+    expect(text).toContain('Otherwise cite the source label')
     expect(text).not.toContain('extraQueries')
     expect(text).not.toContain('proactively')
   })

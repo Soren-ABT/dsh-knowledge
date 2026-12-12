@@ -10,6 +10,8 @@ import type { AutoRetrieveCandidate } from './auto-retrieve-selection.js'
 /** Hard ceiling for the complete model-visible native search rendering. */
 export const SEARCH_RENDER_MAX_TOKENS = 8192
 
+export const CITATION_GUIDANCE = 'Use the supplied source link when available. Otherwise cite the source label and any supplied document and chunk IDs. Never invent a link.'
+
 const AUTO_RETRIEVE_HIT_MAX_TOKENS = 180
 const AUTO_RETRIEVE_TOTAL_MAX_TOKENS = 640
 
@@ -134,7 +136,7 @@ export function renderKnowledgeSearchResult(
   if (value.hits.length === 0) return ensureWellFormed(`${heading}${warning}no matches for "${value.query}"`)
 
   const scoreKind = value.scoreKind === undefined ? '' : `, ${value.scoreKind}`
-  const citationHint = citationFor === undefined ? '' : 'Cite the source link under a result when quoting it.\n'
+  const citationHint = citationFor === undefined ? '' : `${CITATION_GUIDANCE}\n`
   const header = `${heading}${warning}${value.hits.length} result(s) for "${value.query}" (${value.mode}${scoreKind}):\n${citationHint}`
   const top = value.hits[0]
   const continuation = top === undefined
