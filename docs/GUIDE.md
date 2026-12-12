@@ -549,7 +549,7 @@ The **Add source** menu has five entries:
 |---|---|---|
 | File | A file document with a stored raw copy | Interactive picker caps at 20 files; each file is pre-checked at 90 MiB by the client; unsupported extensions are skipped with a warning. |
 | Directory | A nested directory tree uploaded as file copies | No item cap; hidden/unsupported files skipped; each file is still limited by the client 90 MiB check. |
-| Path | A file or directory imported from an absolute path on the DSH host | Requires `sync`. Arbitrary host paths also require `settings`. An authorized operator can import from an approved SMB root in a private base while signed in, subject to SMB access checks. Scans recurse to depth 8. A rescan removes deleted files. |
+| Path | A file or directory imported from an absolute path on the DSH host | Requires `sync`. Arbitrary host paths also require `settings`. An authorized operator can import from an approved SMB root in a private base while signed in, subject to SMB access checks. Scans recurse to depth 8. Delegated scans keep unseen files. |
 | URL | One HTML page or raw Markdown URL | 8 MiB / 30 s; SSRF policy; stores a Markdown snapshot. |
 | Text | A plain-text note | Title + body; chunked/embedded like any document. |
 
@@ -558,9 +558,11 @@ Folder/directory bases:
 - A directory uploaded through the picker has no server path; it is a set of
   uploaded copies and cannot be rescanned from disk until you bind an absolute
   path (`Directory` row menu → **Bind disk directory** / **Edit source path**).
-- A path-imported directory has a live `sourcePath`; **Rescan directory**
-  re-reads the tree, creates new files, updates changed files, and deletes
-  children whose source disappeared.
+- **Rescan directory** reads a bound `sourcePath`, adds new files and updates
+  changed ones. An AD operator with `sync` alone may see only part of the
+  share. That scan keeps unseen files. To remove indexed copies of deleted
+  files, run an approved scheduled scan or ask an administrator with `sync`
+  and `settings` to rescan the verified directory.
 - Per-source automatic sync is available for top-level path-bound directories:
   0 (manual), 5, 15, or 60 minutes. The scheduler uses a fixed delay and does
   not overlap runs.

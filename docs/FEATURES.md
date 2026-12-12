@@ -346,7 +346,11 @@ Directory path (`importFromPath` with a directory, `importDirectoryTree`):
   `source_path_conflict`.
 - Walks the tree and creates one container per directory plus one file
   document per supported file. Each item stores `sourcePath`.
-- Deletes path-bound children that disappeared from disk or changed kind.
+- A full scan of a verified directory removes path-bound children that
+  disappeared from disk or changed kind. A delegated AD scan without
+  `settings` skips this removal step because its listing may be incomplete.
+  Use an approved scheduled scan or rescan with both `sync` and `settings`
+  to reconcile removals.
 - Leaves user-created or legacy children without `sourcePath` alone until a
   unique name and kind match is found. For files, adoption also requires
   identical original bytes. A mismatch leaves the upload intact and reports
@@ -501,9 +505,10 @@ are eligible. The scheduler is a fixed-delay timer per source:
 - A manual rescan and a scheduled run share the per-base directory sync lock,
   so two scans of one base cannot interleave.
 
-A directory reindex with no mode set and a remembered `sourcePath` is a rescan:
-it walks disk, ingests new files, removes missing path-bound children, and
-re-parses changed files. Legacy containers without `sourcePath` only reindex
+A directory reindex with no mode set and a remembered `sourcePath` rescans
+the directory, ingests new files and re-parses changed files. Only a full
+scan of a verified directory can remove missing path-bound children.
+Delegated scans preserve them. Legacy containers without `sourcePath` only reindex
 their existing children.
 
 `POST /bases/:id/source-path` repoints one top-level file or directory source.
