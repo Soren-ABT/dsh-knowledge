@@ -569,6 +569,12 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           || typeof current.eTag !== 'string' || !current.eTag.trim()) {
           throw new Error('SharePoint item is unavailable or has no verifiable version')
         }
+        // Only the authoritative current size can establish an empty file.
+        // Missing metadata or an unexpectedly short download is retryable.
+        if (current.size === 0) {
+          await withdraw('Empty file')
+          continue
+        }
         if (!isSupportedSharePointFile(current.name) || (current.size ?? 0) > maxFileBytes) {
           await withdraw(!isSupportedSharePointFile(current.name) ? 'Unsupported file type' : `File exceeds the ${maxFileBytes} byte sync limit`)
           continue

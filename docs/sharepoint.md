@@ -5,6 +5,11 @@ through Microsoft Graph. Files are downloaded and ingested through the same
 parser → OCR → chunk → embedding pipeline as panel uploads; deletion in the
 drive removes the local document on the next delta sync.
 
+A current file confirmed as zero bytes is skipped. If it replaced an indexed
+file, the old publication is withdrawn. A short or failed download remains
+a retryable error. An interrupted full listing that could not save its next
+checkpoint restarts from the beginning, so unconfirmed permissions stay hidden.
+
 ## App registration
 
 Create an Entra ID app registration with an **application** permission:

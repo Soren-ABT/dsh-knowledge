@@ -40,7 +40,7 @@ const FILES = {
 } as const
 
 /** Local stand-in for the subset of Microsoft Graph this feature uses. */
-function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean): {
+function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => boolean, empty = new Set<string>()): {
   server: Server
   seen: { deltaTokens: Array<string | null>; downloads: string[]; permissions: string[]; tokenRequests: number }
 } {
@@ -112,7 +112,7 @@ function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => 
     const metadata = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)$/.exec(pathname)
     if (metadata) {
       const id = metadata[1] as keyof typeof FILES
-      return json({ id, name: FILES[id].name, eTag: 'version-1', file: { mimeType: 'text/markdown' },
+      return json({ id, name: FILES[id].name, ...(empty.has(id) ? { size: 0 } : {}), eTag: 'version-1', file: { mimeType: 'text/markdown' },
         parentReference: { path: '/drives/drive-hr/root:/' + ({ item1: 'Policies', item2: 'Engineering', item3: 'Board' })[id] } })
     }
     const content = /^\/v1\.0\/drives\/drive-hr\/items\/(item\d)\/content$/.exec(pathname)
@@ -340,6 +340,30 @@ describe('SharePoint Graph ingestion', () => {
     expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, deltaCommitted: true })
     expect(service.listDocuments(id).map(doc => doc.fileName)).toEqual(['handbook.md'])
     expect(await service.canAccessDocument(toUser('u-alice'), old.id)).toBe(false)
+  })
+
+  it('publishes valid neighbors of an empty file and withdraws a revision that becomes empty', async () => {
+    const empty = new Set(['item2'])
+    const { server, seen } = startFakeGraph((_url, res) => {
+      res.end(JSON.stringify({ value: [{ id: 'item1', name: 'policy.md', file: {} }, { id: 'item2', name: 'handbook.md', file: {} }],
+        deltaLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=after` }))
+      return true
+    }, empty)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'First listing', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ created: 1, failed: 0, deltaCommitted: true })
+    const original = service.listDocuments(id)[0]!
+    expect(await service.canAccessDocument(toUser('u-alice'), original.id)).toBe(true)
+    empty.add('item1')
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, failed: 0, deltaCommitted: true })
+    expect(service.listDocuments(id)).toEqual([])
+    expect(seen.downloads).toEqual(['item1'])
   })
 
   it('discards uncheckpointed marks when a resumed full scan cannot save its cursor', async () => {
