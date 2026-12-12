@@ -543,7 +543,7 @@ A PDF preview uses a blob URL and a `#page=N` fragment, so page navigation stays
 Check these in order:
 
 1. Read the source line. It names the base, document, chunk index, and heading. A wrong document title means the model cited the wrong hit, not that the viewer failed.
-2. Click the chunk link. If the viewer shows `The cited passage could not be located; showing the document from the top`, the stored raw text no longer matches the chunk, often after an edit or a reindex.
+2. Click the chunk link. If the text viewer says “The cited passage could not be located.”, it could not verify a matching range. A repeated quote, an edited document or an older citation can cause this. Check the surrounding text before relying on the quotation.
 3. Compare with Open original. For PDFs, check the page fragment and the surrounding page.
 4. Run Recall Test with an exact phrase from the quoted text. If the correct chunk is not returned, the index is stale or the document was replaced.
 5. Open the Chunks tab and find the chunk by text. If its text differs from the quote, ask the model to quote the supplied excerpt again; if it matches, the model paraphrased inside a blockquote, which the prompt forbids.

@@ -589,12 +589,13 @@ The detail panel has tabs:
 | Chunks | Ordered chunks with headings and expand/collapse. |
 | Evidence | Structured blocks, page indices, normalized regions, assets, and continuation; available when the document has `processing` metadata. |
 
-Citations in chat that include `chunk=<chunkId>` open the **Source** tab in the
-right sidebar: it fetches the document and its chunks, locates the cited chunk
-by exact or whitespace-normalized text, shows a ±60-line window, scrolls to the
-passage, and pulses a highlight. Links without `chunk=` open the original file
-in a new browser tab. If the document is deleted or the original bytes are
-missing, the route returns a human-readable **Source unavailable** page.
+Click either citation link to open **Original** beside the chat. The viewer
+scrolls to the cited passage when it can verify the match. Scroll through
+the document in either direction. PDF highlights stay attached to their
+page as you scroll or zoom. The text view loads adjacent sections as you
+move. **Return to citation** takes you back. An ambiguous or unavailable
+passage can leave the document unmarked. Use **Open original** to inspect
+the source file when available.
 
 ### 4.7 Status meanings
 
@@ -602,9 +603,9 @@ missing, the route returns a human-readable **Source unavailable** page.
 
 | Status | Meaning | What to do |
 |---|---|---|
-| `pending` | No vectors yet; indexing has not started or the document is lexical-only | Wait; if it never progresses, check the model/status and reindex. Note: lexical-only documents currently also report `pending`, so the UI's "Lexical only" label is not reached. |
+| `pending` | Waiting for a complete index | Check queued jobs, pause state and model availability. |
 | `processing` | Parsing or embedding now | Watch `indexingPhase`/`indexingProgress`; cancel if needed. |
-| `completed` | Vectors are ready (or the document is a deliberately empty index) | Normal. `processing.completeness = partial` shows a warning badge. |
+| `completed` | Vectors are ready, the index is intentionally empty, or keyword-only indexing finished with saved passages. | **Ready** means indexing finished. **Partial** means some content needs review. Keyword-only bases do not need a vector retry. |
 | `failed` | Parsing or embedding failed | Hover/see `errorCode`: `interrupted`, `dimension_mismatch`, `parse_failed`, `embedding_provider`; reindex from the stored raw copy. |
 
 Directory rows have no chunk status; they show **Importing** while any
@@ -975,10 +976,11 @@ Consequences:
 A search hit rendered by the tool contains two kinds of link:
 
 1. **Chunk link** — `…/knowledge/documents/<docId>/raw?inline=1&chunk=<chunkId>`
-   (plus `#page=N` for a current PDF page). Clicking it opens the sidebar
-   source reader and highlights the chunk.
-2. **Original link** — the same URL without `chunk=`. It opens the original file
-   in a new tab.
+   (plus `#page=N` for a current PDF page). A normal click opens the
+   **Original** sidebar and attempts to highlight the cited passage.
+2. **Original link** — the same URL without `chunk=`. A normal click opens
+   the same sidebar and can use the preceding citation for the same document.
+   Use **Open original** or Ctrl/Cmd-click for browser navigation.
 
 `citationOf` (used for the optional `citations` array) adds a blockquote of the
 hit text, a source line with baseId/docId/chunkId, the chunk link, and the
