@@ -629,11 +629,11 @@ function KnowledgeWorkspace(props: {
     setDocLimit(100)
   }, [currentDirectoryId, documents])
 
-  const reloadDocuments = useCallback(async (kickPoll = true): Promise<void> => {
-    if (selectedBaseId === null || selectedBaseRef.current !== selectedBaseId) return
+  const reloadDocuments = useCallback(async (kickPoll = true, baseId = selectedBaseId): Promise<void> => {
+    if (baseId === null || selectedBaseRef.current !== baseId) return
     const sequence = ++reloadSequence.current
-    const [next, nextStats] = await Promise.all([api.listDocuments(selectedBaseId), api.stats(selectedBaseId)])
-    if (sequence !== reloadSequence.current || selectedBaseRef.current !== selectedBaseId) return
+    const [next, nextStats] = await Promise.all([api.listDocuments(baseId), api.stats(baseId)])
+    if (sequence !== reloadSequence.current || selectedBaseRef.current !== baseId) return
     setDocuments(next)
     setStats(nextStats)
     for (const doc of next) if (doc.directoryScan) watchScan(doc.directoryScan)
@@ -642,7 +642,7 @@ function KnowledgeWorkspace(props: {
     // listDocuments itself, so the poll only watches for state FLIPS (a
     // placeholder appearing, or processing rows settling). Kick the poll when
     // this refresh observed processing rows; it stops itself once idle.
-    if (kickPoll && selectedBaseRef.current === selectedBaseId && next.some(doc => doc.status === 'processing' || doc.indexingPhase)) setPollKick(kick => kick + 1)
+    if (kickPoll && selectedBaseRef.current === baseId && next.some(doc => doc.status === 'processing' || doc.indexingPhase)) setPollKick(kick => kick + 1)
   }, [api, refreshBases, watchScan, selectedBaseId])
 
   // Cherry's conditional polling: 800ms while anything is importing/embedding
@@ -1026,11 +1026,13 @@ function KnowledgeWorkspace(props: {
     notify('error', err instanceof Error ? err.message : String(err))
   }, [notify])
 
-  const refreshAfterUpload = useCallback(async (): Promise<void> => {
+  const refreshAfterUpload = useCallback(async (baseId: string): Promise<void> => {
     if (!panelRef.current) return
-    try { await reloadDocuments() }
-    catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
-  }, [reloadDocuments, notify, t])
+    try {
+      if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)
+      else await refreshBases()
+    } catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
+  }, [refreshBases, reloadDocuments, notify, t])
 
   const runFileImport = useCallback(async (
     files: File[],
@@ -1054,11 +1056,12 @@ function KnowledgeWorkspace(props: {
       // A first drop creates a private base through the normal create route.
       // The default-base ensure path creates a shared deployment default, which
       // is wrong for a personal import in an authenticated profile.
+      const navigation = navSeq.current
       const created = await api.createBase(nameOf(accepted[0]!), '', '', undefined, undefined, true)
       baseId = created.id
       directoryId = null
       await refreshBases()
-      await selectBase(baseId)
+      if (navigation === navSeq.current && selectedBaseRef.current === null) await selectBase(baseId)
       notify('success', t('autoBaseCreated').replace('{name}', created.name))
     }
     // Check collisions across the entire selection, including duplicates
@@ -1112,8 +1115,7 @@ function KnowledgeWorkspace(props: {
       if (skipped > 0) notify('warning', `${skipped} ${t('conflictSkipped')}`)
       if (failed > 0) notify('warning', `${failed} ${t('uploadUnconfirmed')} ${firstError}`)
     }
-    if (selectedBaseId === baseId) await refreshAfterUpload()
-    else await selectBase(baseId)
+    await refreshAfterUpload(baseId)
   }, [api, notify, refreshAfterUpload, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase])
 
   const resolveConflict = useCallback((resolution: 'rename' | 'replace' | 'cancel'): void => {
@@ -1193,7 +1195,7 @@ function KnowledgeWorkspace(props: {
       job.running = false
       if (!resumable) removeTransfer(job.baseId)
       else setFolderTransfers(current => new Map(current))
-      await refreshAfterUpload()
+      await refreshAfterUpload(job.baseId)
     }
   }
 

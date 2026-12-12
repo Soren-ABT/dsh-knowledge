@@ -42,6 +42,15 @@ describe('knowledge UI policy', () => {
     expect(panel).toMatch(/return \(\) => \{ cancelled = true; controller\?\.abort\(\)/)
   })
 
+  it('refreshes uploads without overriding a newer base or document selection', async () => {
+    const panel = await source('KnowledgeSection.tsx')
+    const upload = panel.slice(panel.indexOf('const runFileImport ='), panel.indexOf('const resolveConflict ='))
+    expect(upload.match(/await selectBase\(/g)).toHaveLength(1)
+    expect(upload).toContain('navigation === navSeq.current && selectedBaseRef.current === null')
+    expect(upload).toContain('await refreshAfterUpload(baseId)')
+    expect(panel).toContain('if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)')
+  })
+
   it('previews the real impact and confirms a cascading directory delete', async () => {
     const panel = await source('KnowledgeSection.tsx')
 
