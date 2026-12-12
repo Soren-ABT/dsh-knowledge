@@ -7273,42 +7273,7 @@ export class KnowledgeService extends Service {
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const documents = documentHeaders(store, baseId)
     const ids = documents.map(doc => doc.id)
-    // Fold to outermost roots: a directory reindexes its subtree recursively,
-    // so its descendants must not be reindexed a second time as siblings.
-    let reindexed = 0
-    let skipped = 0
-    let failed = 0
-    const items: DirectorySyncItem[] = []
-    for (const id of this.outermostSelectedIds(ids, documents, 'reindex')) {
-      await this.processingGate.wait(store.getDocument(id)?.baseId)
-      // In-flight documents are skipped (Cherry's REINDEX_ALLOWED_STATUSES),
-      // never failed: a base reindex triggered while an import is running must
-      // not abort the whole sweep because one row is busy.
-      if (this.indexing.has(id)) {
-        skipped += 1
-        continue
-      }
-      try {
-        const result = await this.continueReindex(id, { rebuildTree: true })
-        if (result.embeddingError) throw new Error(result.embeddingError)
-        if (!result.sync?.failed) reindexed += 1
-        if (result.sync !== undefined) {
-          items.push(...result.sync.items)
-          failed += result.sync.failed
-        }
-      } catch (error) {
-        failed += 1
-        const document = store.getDocument(id)
-        items.push({
-          relativePath: document?.title ?? id,
-          kind: document?.sourceType === 'directory' ? 'directory' : 'file',
-          documentId: id,
-          action: 'failed',
-          error: this.directoryItemError(error),
-        })
-      }
-    }
-    return { reindexed, skipped, failed, items }
+    return this.reindexSelection(this.outermostSelectedIds(ids, documents))
   }
 
   /** Start re-embedding a whole base as a cancellable background job.
@@ -7454,14 +7419,14 @@ export class KnowledgeService extends Service {
     // files; overlap independent roots the same way directory import does.
     const concurrency = clampInt(this.getConfigFor(baseId).importConcurrency, 1, 8, 2)
     const slots = new Capacity(concurrency)
-    let cursor = 0
+    const order = plan.mode === 'full' ? this.rebuildOrder(roots) : undefined
     let stopped = false
-    const worker = async (): Promise<void> => {
+    const worker = async (claim: () => string | undefined): Promise<void> => {
       for (;;) {
         if (stopped || job.cancelled || this.shutdown.signal.aborted) return
         if (this.processingGate.paused && !await this.waitForJobResume(job)) return
         if (stopped) return
-        const id = roots[cursor++]
+        const id = claim()
         if (id === undefined) return
         // Waiting for a directory lock or for children must not hold a
         // file slot. Its leaves compete with independent roots in this job.
@@ -7491,8 +7456,10 @@ export class KnowledgeService extends Service {
             continue
           }
           job.current = doc.title
+          let covered: string[] = []
           try {
             const result = await this.continueReindex(doc.id, plan.mode === 'backfill' ? { mode: 'rechunk' } : { rebuildTree: plan.mode === 'full' })
+            if (result.sync && order) covered = order.adopted(result.sync.items)
             if (result.sync && result.sync.failed > 0) {
               job.errors.push({ file: doc.title, error: `directory sync failed for ${result.sync.failed} item(s)` })
             } else if (result.embeddingError) {
@@ -7507,35 +7474,79 @@ export class KnowledgeService extends Service {
             }
             job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
           }
+          for (const child of covered) {
+            job.imported++
+            await settled(child)
+          }
           await settled(id)
         } finally { release?.() }
       }
     }
     // Stop claiming roots on a fatal checkpoint error. The final snapshot
     // must include the outcome of every already-started root.
-    const workers = Array.from({ length: Math.min(concurrency, roots.length) }, async () => {
-      try { await this.reindexSlots.run(slots, () => this.processingGate.withJob(job, worker)) } catch (error) {
-        stopped = true
-        throw error
-      }
-    })
-    const results = await Promise.allSettled(workers)
-    for (const result of results) if (result.status === 'rejected') throw result.reason
+    for (const batch of order?.batches() ?? [roots]) {
+      let cursor = 0
+      const claim = () => batch[cursor++]
+      const workers = Array.from({ length: Math.min(concurrency, batch.length) }, async () => {
+        try { await this.reindexSlots.run(slots, () => this.processingGate.withJob(job, () => worker(claim))) } catch (error) {
+          stopped = true
+          throw error
+        }
+      })
+      const results = await Promise.allSettled(workers)
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    }
   }
 
   async reindexDocuments(ids: readonly string[]): Promise<ReindexDocumentsResult> {
     this.assertProcessingActive()
+    return this.reindexSelection(this.outermostSelectedIds(ids))
+  }
+
+  // A scan can bind a previously independent upload. Run possible adoptees
+  // after the selected tree, but never drop them on a name match alone.
+  private rebuildOrder(roots: readonly string[]) {
     const store = this.requireStore()
-    // Fold the selection to its outermost roots first (Cherry's
-    // `getOutermostSelectedItemIds`): a directory and one of its descendants
-    // in the same batch must not reindex the subtree twice, and each selected
-    // directory reindexes its whole subtree recursively. In-flight rows are
-    // skipped and counted so the UI can tell the user (Cherry's bulk gate).
+    const selected = new Set(roots)
+    const first: string[] = []
+    const deferred = new Set<string>()
+    for (const id of roots) {
+      const row = documentHeaderById(store, id)
+      let parent = row?.sourcePath === undefined && (row?.sourceType === 'file' || row?.sourceType === 'directory')
+        ? row.parentDirectoryId : undefined
+      const seen = new Set<string>()
+      while (parent && !seen.has(parent)) {
+        seen.add(parent)
+        const dir = documentHeaderById(store, parent)
+        if (dir?.sourceType !== 'directory' || dir.baseId !== row?.baseId) break
+        if (dir.sourcePath && selected.has(parent)) { deferred.add(id); break }
+        parent = dir.parentDirectoryId
+      }
+      if (!deferred.has(id)) first.push(id)
+    }
+    function* batches() {
+      yield first
+      if (deferred.size) yield [...deferred]
+    }
+    function adopted(items: readonly DirectorySyncItem[]): string[] {
+      const covered: string[] = []
+      for (const item of items) {
+        if (!deferred.size) break
+        if (item.action === 'updated' && item.documentId && deferred.delete(item.documentId)) covered.push(item.documentId)
+      }
+      return covered
+    }
+    return { batches, adopted }
+  }
+
+  private async reindexSelection(roots: readonly string[]) {
+    const store = this.requireStore()
+    const order = this.rebuildOrder(roots)
     let reindexed = 0
     let skipped = 0
     let failed = 0
     const items: DirectorySyncItem[] = []
-    for (const id of this.outermostSelectedIds(ids, undefined, 'reindex')) {
+    for (const batch of order.batches()) for (const id of batch) {
       await this.processingGate.wait(store.getDocument(id)?.baseId)
       const document = store.getDocument(id)
       if (document === undefined) continue
@@ -7550,6 +7561,7 @@ export class KnowledgeService extends Service {
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {
+          order.adopted(result.sync.items)
           items.push(...result.sync.items)
           failed += result.sync.failed
         }

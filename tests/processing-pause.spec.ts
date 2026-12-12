@@ -535,6 +535,29 @@ describe('processing pause (service)', () => {
     for (const leaf of [disk, manual, note]) expect(calls.mock.calls.filter(([id]) => id === leaf.id)).toHaveLength(1)
   })
 
+  it.each(['root first', 'upload first', 'base', 'background'])('rebuilds an adopted upload exactly once (%s)', async mode => {
+    const service = await mountService({ importConcurrency: 4 })
+    const base = await service.createBase({ name: 'adoption' })
+    const root = await makeFiles(0)
+    const { sourceId } = await service.importDirectoryTree(base.id, root)
+    const upload = await service.addFileDocument({ baseId: base.id, parentDirectoryId: sourceId, fileName: 'match.md',
+      contentBase64: Buffer.from('Independent document').toString('base64') })
+    await service.waitForIdle()
+    const file = join(root, 'match.md')
+    await writeFile(file, 'Independent document')
+    const rebuild = vi.spyOn(service, 'reindexDocument')
+    if (mode === 'background') {
+      const started = await service.startReindexBase(base.id)
+      expect(await waitForJob(service, started.jobId)).toMatchObject({ done: true, imported: 2, errors: 0 })
+    } else {
+      const ids = mode === 'root first' ? [sourceId, upload.id] : [upload.id, sourceId]
+      const result = mode === 'base' ? await service.reindexBase(base.id) : await service.reindexDocuments(ids)
+      expect(result).toMatchObject({ failed: 0, reindexed: 1 })
+    }
+    expect(rebuild.mock.calls.filter(([id]) => id === upload.id)).toHaveLength(1)
+    expect(service.getDocumentHeader(upload.id).sourcePath).toBe(file)
+  })
+
   it('stops dispatching leaves inside a running tree immediately after reindex cancellation', async () => {
     const service = await mountService({ importConcurrency: 1 })
     const base = await service.createBase({ name: 'cancel tree' })
