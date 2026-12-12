@@ -2585,6 +2585,11 @@ export class KnowledgeService extends Service {
       validate(headers)
     }
     await authorize(sourceHeaders)
+    // A partially moved tree still contains paths from the previous root.
+    // Rebuilding that mixed snapshot would detach children from future scans.
+    if (sourceHeaders.some(doc => doc.relocatingSource)) {
+      throw new ConflictError('Finish moving the source folder before rebuilding this base. Retry the source path update.')
+    }
     const mergedConfig = mergeRestoreConfig(source.config, config)
     const restoredOwner = mergedConfig?.ownerId
     const base = await this.prepareBase({

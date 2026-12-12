@@ -1821,11 +1821,17 @@ describe('local-path import source tracking', () => {
       fail.mockRestore()
       expect(store.getDocument(old.id)?.sourcePath).toBe(old.sourcePath)
       expect(store.getDocument(old.id)?.rawText).toContain('old sensitive')
+      await expect(service.restoreBase(base.id, 'mixed tree')).rejects.toThrow(/Finish moving the source folder/)
+      expect(store.listBases().some(row => row.name === 'mixed tree')).toBe(false)
       await service.setBaseSourcePath(base.id, result.sourceId!, b)
       expect(store.getDocument(old.id)?.sourcePath).toBe(await realpath(join(b, 'folder', 'private.txt')))
       expect(store.getDocument(old.id)?.rawText).toContain('replacement evidence')
       expect(store.listDocuments(base.id).filter(d => d.sourceType === 'file')).toHaveLength(1)
       expect(store.listDocuments(base.id).some(d => d.relocatingSource)).toBe(false)
+      const rebuilt = await service.restoreBase(base.id, 'settled tree')
+      const files = store.listDocuments(rebuilt.id).filter(d => d.sourceType === 'file')
+      expect(files).toHaveLength(1)
+      expect(files[0]?.rawText).toContain('replacement evidence')
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
