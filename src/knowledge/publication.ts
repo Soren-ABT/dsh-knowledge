@@ -10,6 +10,12 @@ export function documentRevision(doc: KnowledgeDocument): string {
     doc.processing?.revision, doc.contentHash ?? (doc.rawText === undefined ? null : sha256(doc.rawText))]))
 }
 
+// A timestamp identifies a document publication, including the incomplete
+// marker. Rechunking identical text replaces chunk IDs even on a frozen clock.
+export function nextPublicationTime(previous?: number): number {
+  return Math.max(Date.now(), (previous ?? 0) + 1)
+}
+
 export function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }

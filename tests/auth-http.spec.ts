@@ -364,6 +364,15 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const revision = rows.find(doc => doc.id === pubId)!.publication
     const fetchPart = (part: string) => call(root, 'GET', `/documents/${pubId}${part}?publication=${revision}`, { cookie })
     expect((await fetchPart('/chunks')).status).toBe(200)
+    const prior = service.getDocumentHeader(pubId)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(prior.updatedAt ?? prior.createdAt)
+    try {
+      const first = await service.reindexDocument(pubId, { mode: 'rechunk' })
+      const second = await service.reindexDocument(pubId, { mode: 'rechunk' })
+      expect(first.updatedAt).toBeGreaterThan(prior.updatedAt ?? prior.createdAt)
+      expect(second.updatedAt).toBeGreaterThan(first.updatedAt!)
+    } finally { clock.mockRestore() }
+    expect((await fetchPart('/chunks')).status).toBe(409)
     await service.renameDocument(pubId, 'new name')
     for (const part of ['', '/chunks', '/raw']) expect((await fetchPart(part)).status, part).toBe(409)
   })

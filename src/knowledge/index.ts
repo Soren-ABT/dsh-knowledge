@@ -12,7 +12,7 @@ import { withSourceRequestGuard } from './net.js'
 import { resolveModelCacheDir } from './model-cache.js'
 import { EmbeddingChangedError, cpuModelLocation, effectiveEmbeddingModel, embeddingKey, encoderEndpoint, fingerprintRuntime, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { accessPolicy, currentGrantedRows, documentRevision, sameAcl, samePublication, sha256, sha256Bytes } from './publication.js'
+import { accessPolicy, currentGrantedRows, documentRevision, nextPublicationTime, sameAcl, samePublication, sha256, sha256Bytes } from './publication.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { documentGrep } from './document-grep.js'
 import { MaintenanceReceipts } from './maintenance-receipts.js'
@@ -1240,7 +1240,7 @@ export class KnowledgeService extends Service {
               embeddingError: account
                 ? 'Import interrupted. Enable startup recovery, restart and sign in as the original importer.'
                 : 'import was interrupted by a shutdown; reindex to resume',
-              errorCode: 'interrupted', updatedAt: Date.now(),
+              errorCode: 'interrupted', updatedAt: nextPublicationTime(doc.updatedAt),
             })
             marked++
           } catch (error) {
@@ -2108,7 +2108,7 @@ export class KnowledgeService extends Service {
             const current = store.getDocument(id)
             if (current && samePublication(doc, current)) await store.putDocument({ ...current, incomplete: true,
               embeddingError: 'Original bytes unavailable. Restore the saved file or verify the source and reindex.',
-              errorCode: 'parse_failed', updatedAt: Date.now() })
+              errorCode: 'parse_failed', updatedAt: nextPublicationTime(current.updatedAt) })
             return
           }
           restoredRaw = await store.raw.write(doc.baseId, crypto.randomUUID(), safeRawExtension(candidate.fileName ?? candidate.title), source.bytes)
@@ -2187,7 +2187,7 @@ export class KnowledgeService extends Service {
           if (!current || !samePublication(owner, current) || !this.needsRecovery(store, current)
             || (!reserved && this.indexing.has(id))) return
           await store.putDocument({ ...current, incomplete: false, embeddingError: processorErrorMessage(error),
-            errorCode: current.rawText === undefined ? 'parse_failed' : 'embedding_provider', updatedAt: Date.now() })
+            errorCode: current.rawText === undefined ? 'parse_failed' : 'embedding_provider', updatedAt: nextPublicationTime(current.updatedAt) })
         })
       } catch (writeError) {
         this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id}; previous metadata retained: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
@@ -2258,7 +2258,7 @@ export class KnowledgeService extends Service {
       sourcePath: candidate.sourcePath, fileName: candidate.fileName, mimeType: candidate.mimeType,
       fileSize: candidate.fileSize, fileMtime: candidate.fileMtime,
       contentHash: sha256(text), charCount: text.length, tokenCount: estimateTokens(text),
-      ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
+      ...completedChunkState(result.chunks.length), updatedAt: nextPublicationTime(current.updatedAt),
       ...(result.embeddingError !== undefined ? { embeddingError: result.embeddingError, errorCode: result.embeddingErrorCode } : {}),
     }
     // The newly seeded account ledger already contains the interrupted row
@@ -3394,7 +3394,7 @@ export class KnowledgeService extends Service {
       restrict: async (_drive, item) => this.withBaseWriteLock(baseId, async () => {
         const doc = lookup(item)
         if (doc && !doc.sharePointWithheld) await store.putDocument({ ...doc, sharePointWithheld: true, acl: [],
-          updatedAt: Math.max(Date.now(), (doc.updatedAt ?? 0) + 1) })
+          updatedAt: nextPublicationTime(doc.updatedAt) })
       }),
       remove: (base, documentId) => this.removeSharePointDocument(base, documentId, driveId),
     }
@@ -3441,14 +3441,14 @@ export class KnowledgeService extends Service {
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && this.hasCurrentIndex(current)) {
           if (repair || current.fileSize !== fileSize || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
             await this.writeExemptRevision(current, { ...current, fileSize, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
-              updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }, next => store.putDocument(next))
+              updatedAt: nextPublicationTime(current.updatedAt) }, next => store.putDocument(next))
           }
           return undefined
         }
         // Revoke access before parsing changed bytes. Keep the old revision
         // intact and inaccessible until its replacement is ready. Graph will
         // replay an unfinished delta, so no private candidate needs recovery.
-        const now = Math.max(Date.now(), (current?.updatedAt ?? 0) + 1)
+        const now = nextPublicationTime(current?.updatedAt)
         const guarded: KnowledgeDocument = {
           ...(current ?? { id: documentId, baseId: input.baseId, title, fileName: input.name, sourceType: 'file', charCount: 0,
             chunkCount: 0, createdAt: now, sharePointDriveId: input.driveId, sharePointItemId: input.itemId }),
@@ -3489,7 +3489,7 @@ export class KnowledgeService extends Service {
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, sharePointReconciliation: input.reconciliation,
-          updatedAt: Math.max(Date.now(), marker.updatedAt! + 1),
+          updatedAt: nextPublicationTime(marker.updatedAt),
         }, next => this.publishGeneration(store, next, chunks, { expectedUpdatedAt: marker.updatedAt }))
       })
       if (marker.rawFilePath) await store.raw?.delete(marker.rawFilePath).catch(() => {})
@@ -3899,7 +3899,7 @@ export class KnowledgeService extends Service {
           expireAt: Date.now() + FAILURE_LINGER_TTL_MS,
         })
         try {
-          await store.putDocument({ ...current, embeddingError: message, errorCode: 'parse_failed', updatedAt: Date.now() })
+          await store.putDocument({ ...current, embeddingError: message, errorCode: 'parse_failed', updatedAt: nextPublicationTime(current.updatedAt) })
         } catch {
           // best-effort: the row already exists; the status flip is cosmetic
         }
@@ -5696,7 +5696,7 @@ export class KnowledgeService extends Service {
     if (!existing) throw new NotFoundError('document not found')
     const { baseId } = existing
     const next = { ...existing, title: title.trim() || existing.title,
-      updatedAt: Math.max(Date.now(), (existing.updatedAt ?? 0) + 1),
+      updatedAt: nextPublicationTime(existing.updatedAt),
       ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
     }
     const check = () => {
@@ -5784,7 +5784,7 @@ export class KnowledgeService extends Service {
         written = await raw.write(current.baseId, crypto.randomUUID(), extension, verified)
         signal.throwIfAborted()
         if (!samePublication(current, store.getDocument(current.id))) throw new ConflictError('Document changed while restoring its original bytes')
-        const restored = { ...current, rawFilePath: written, updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }
+        const restored = { ...current, rawFilePath: written, updatedAt: nextPublicationTime(current.updatedAt) }
         await this.writeExemptRevision(current, restored, next => store.putDocument(next))
         return store.getDocument(document.id)!
       })
@@ -5885,7 +5885,7 @@ export class KnowledgeService extends Service {
         if (!live || live.baseId !== document.baseId || live.createdAt !== document.createdAt || live.sourceType !== 'directory') {
           throw new NotFoundError('directory no longer exists')
         }
-        const next = { ...live, updatedAt: Date.now() }
+        const next = { ...live, updatedAt: nextPublicationTime(live.updatedAt) }
         await store.putDocument(next)
         return next
       })
@@ -6008,7 +6008,7 @@ export class KnowledgeService extends Service {
         // next start. The marker timestamp becomes the optimistic token: any
         // later metadata edit changes it and the final commit is rejected instead
         // of overwriting fields this reindex does not own.
-        markerAt = Math.max(Date.now(), (current.updatedAt ?? 0) + 1)
+        markerAt = nextPublicationTime(current.updatedAt)
         // A published markup-only file and an uncommitted insertion both
         // have zero chunks. Keep the difference durable across a crash.
         const reindexPrior = current.reindexPrior ?? (hasCompletedEmptyIndex(current) ? 'empty'
@@ -6052,7 +6052,7 @@ export class KnowledgeService extends Service {
         ...(embeddingError !== undefined
           ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
           : {}),
-        updatedAt: Date.now(),
+        updatedAt: nextPublicationTime(markerAt),
       }
       // putChunks overwrites the doc's chunk bundle in one write (legacy
       // per-chunk rows, if any, stay hidden because a bundle record is
@@ -6473,7 +6473,7 @@ export class KnowledgeService extends Service {
         throw new DirectorySourceError('invalid_sync_source', 'scheduled sync requires a top-level directory bound to a server path')
       }
       await store.putDocument({ ...current, syncApproved: intervalMinutes > 0, syncIntervalMinutes: intervalMinutes,
-        updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
+        updatedAt: nextPublicationTime(current.updatedAt) })
       this.directorySyncScheduler.configure(sourceId, intervalMinutes)
       return { intervalMinutes }
     }))
@@ -6587,7 +6587,7 @@ export class KnowledgeService extends Service {
       })
       await this.withProcessingPublication(root.baseId, this.shutdown.signal, () => undefined, async () => {
         const current = store.getDocument(root.id)
-        if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
+        if (current !== undefined) await store.putDocument({ ...current, updatedAt: nextPublicationTime(current.updatedAt) })
         await this.touchBase(root.baseId)
       })
     } finally {
@@ -6622,7 +6622,7 @@ export class KnowledgeService extends Service {
       if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
       const roots = new Set(current.relocatingSource ? current.relocationRoots : undefined)
       if (current.sourcePath && !this.sameSourcePath(sourcePath, current.sourcePath)) roots.add(current.sourcePath)
-      const next = { ...current, sourcePath, directoryIdentity, updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
+      const next = { ...current, sourcePath, directoryIdentity, updatedAt: nextPublicationTime(current.updatedAt),
         ...(current.sourcePath ? { relocatingSource: true, relocationRoots: [...roots] } : {}) }
       await this.requireStore().putDocument(next)
       return next
@@ -7026,7 +7026,7 @@ export class KnowledgeService extends Service {
             if (!live || live.sourcePath !== sourcePath || live.parentDirectoryId || parent?.sourceType !== 'directory' || parent.baseId !== baseId) {
               throw new ConflictError('The tracked source folder changed during import')
             }
-            const adopted = { ...live, parentDirectoryId, updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) }
+            const adopted = { ...live, parentDirectoryId, updatedAt: nextPublicationTime(live.updatedAt) }
             await store.putDocument(adopted)
             return adopted
           })
@@ -7116,7 +7116,7 @@ export class KnowledgeService extends Service {
             // Keep a visible, explicitly retryable target and its original
             // charge. The saved receipt also protects a recreated path.
             await store.putDocument({ ...current, incomplete: false, errorCode: 'parse_failed',
-              embeddingError: processorErrorMessage(error), updatedAt: Date.now() })
+              embeddingError: processorErrorMessage(error), updatedAt: nextPublicationTime(current.updatedAt) })
           } else if (current) await this.deleteDocumentRecursive(documentId)
           else if (rawFilePath !== undefined) await store.raw?.delete(rawFilePath)
         })
@@ -7264,7 +7264,7 @@ export class KnowledgeService extends Service {
       validate(child)
       const current = store.getDocument(child.id)!
       await store.putDocument({ ...current, parentDirectoryId: root.parentDirectoryId,
-        updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
+        updatedAt: nextPublicationTime(current.updatedAt) })
     })
     for (const node of [...tracked.values()].reverse()) await this.withProcessingPublication(base, signal, () => undefined, async () => {
       await renew()
@@ -7888,7 +7888,7 @@ export class KnowledgeService extends Service {
       // The saved original stays available for an explicit manual retry.
       const { processingAccountId: _actor, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, reindexPrior: _prior, ...rest } = live
       await store.putDocument({ ...rest, incomplete: false, errorCode: 'interrupted',
-        embeddingError: 'Processing cancelled. Reindex to resume.', updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) }, null)
+        embeddingError: 'Processing cancelled. Reindex to resume.', updatedAt: nextPublicationTime(live.updatedAt) }, null)
       this.deferredDocuments.delete(doc.id)
       if (staged?.rawFilePath && staged.rawFilePath !== live.rawFilePath) await store.raw?.delete(staged.rawFilePath)
     })
@@ -10042,7 +10042,7 @@ export class KnowledgeService extends Service {
         processingQuotaEnforced: !!input.quota,
         incomplete: true,
         createdAt,
-        updatedAt: Math.max(Date.now(), (prior?.updatedAt ?? 0) + 1),
+        updatedAt: nextPublicationTime(prior?.updatedAt),
       }
       // A retained raw file, extracted text and row are billable even if
       // parsing or embedding fails, pauses or is interrupted by shutdown.
@@ -10158,7 +10158,7 @@ export class KnowledgeService extends Service {
             ...(embeddingError !== undefined
               ? { embeddingError, ...(embeddingErrorCode !== undefined ? { errorCode: embeddingErrorCode } : {}) }
               : {}),
-            updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
+            updatedAt: nextPublicationTime(current.updatedAt),
           }
           await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
           if (input.quota && publicationCharge < 0) await this.creditStorageQuota(input.quota, -publicationCharge)
