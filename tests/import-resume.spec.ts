@@ -965,6 +965,33 @@ describe('directory import resume', () => {
     expect((await records().list()).some(row => row.jobId === 'last-attempt')).toBe(false)
   })
 
+  it('shows an exhausted flat import when a nested directory cannot be enumerated', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'nested offline' })
+    const source = join(home, 'root')
+    await writeSourceFile(join(source, 'offline'), 'a.md', 'unavailable')
+    const path = await realpath(source)
+    const jobId = randomUUID()
+    await records().remember({ jobId, baseId, kind: 'flat', path, attempts: MAX_RESUME_ATTEMPTS - 1 })
+    const internal = service as unknown as {
+      queueResumePass(): Promise<void>
+      sourceEntries(base: string, path: string): Promise<unknown>
+    }
+    const list = internal.sourceEntries.bind(internal)
+    vi.spyOn(internal, 'sourceEntries').mockImplementation(async (id, dir) => {
+      if (dir === join(path, 'offline')) throw new Error('directory unavailable')
+      return list(id, dir)
+    })
+    await internal.queueResumePass()
+    expect(service.directoryImportStatus(jobId)).toMatchObject({
+      done: true, partial: true, errors: [{ error: expect.stringContaining('retries exhausted') }],
+    })
+    expect((await records().list())[0]?.attempts).toBe(MAX_RESUME_ATTEMPTS)
+    await service.cancelDirectoryImport(jobId)
+    expect(await pendingRecords()).toEqual([])
+  })
+
   it('cancels an AD resume before the original operator signs back in', async () => {
     const source = join(home, 'signed-out')
     await writeSourceFile(source, 'first.md', 'never imported')

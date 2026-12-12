@@ -1898,6 +1898,12 @@ export class KnowledgeService extends Service {
           return
         }
         await this.markResumeFailure(record.jobId, error)
+        // Enumeration and quota checks precede live job registration.
+        // The attempt is already charged, even if no worker was launched.
+        const actor = this.sourceActor.getStore() ?? this.sourceAdmin.getStore()
+        if (!this.shutdown.signal.aborted && (!actor || this.authService.sessionActive(actor))) {
+          this.showRecoveryFailure(next, next.attempts >= MAX_RESUME_ATTEMPTS)
+        }
         this.ctx.logger.warn(`knowledge: could not start the resumed flat import of ${canonical}: ${error instanceof Error ? error.message : String(error)} (record retained)`)
       }
       return
