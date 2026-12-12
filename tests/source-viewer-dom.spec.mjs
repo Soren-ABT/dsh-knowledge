@@ -137,6 +137,43 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('loads the opposite edge when the reader reverses during a pending request', async () => {
+    let finish
+    const delayed = new Promise(resolve => { finish = resolve })
+    const calls = []
+    const { window, doc, close } = browser(async url => {
+      const query = url.searchParams
+      const at = query.has('before') ? Number(query.get('before')) - 100 : Number(query.get('after') ?? 0)
+      calls.push(at)
+      if (at === 600) await delayed
+      return { start: at, end: at + 100, text: 'x'.repeat(100), total: 1200, line: 1, title: 'Report', revision: 'r' }
+    })
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(calls).toHaveLength(5))
+      const panel = doc.querySelector('[role=region]')
+      const nodes = () => [...panel.querySelectorAll('[data-text-start]')]
+      Object.defineProperty(panel, 'scrollHeight', { get: () => 700 * nodes().length })
+      window.HTMLElement.prototype.getBoundingClientRect = function () {
+        const i = nodes().indexOf(this)
+        const top = i < 0 ? 0 : i * 700 - panel.scrollTop
+        return { top, bottom: top + 700 }
+      }
+      const scroll = position => {
+        panel.scrollTop = position
+        panel.dispatchEvent(new window.Event('scroll'))
+      }
+      scroll(2800)
+      await vi.waitFor(() => expect(nodes()[0].dataset.textStart).toBe('100'))
+      scroll(2800)
+      await vi.waitFor(() => expect(calls.at(-1)).toBe(600))
+      scroll(0)
+      finish()
+      await vi.waitFor(() => expect(nodes()[0].dataset.textStart).toBe('0'))
+      expect(calls.slice(-2)).toEqual([600, 0])
+    } finally { finish(); close() }
+  })
+
   it('loads adjacent text automatically, keeps the highlight and rejects revision drift', async () => {
     const calls = []
     const { window, doc, close } = browser(url => {

@@ -150,6 +150,8 @@ function TextDocument({ target, title, revision, reload }: {
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ element: Element; top: number }>()
   const center = useRef(true)
+  const movedWhileLoading = useRef(false)
+  const [edgeRetry, setEdgeRetry] = useState(0)
   const path = `/knowledge/documents/${encodeURIComponent(target.docId)}/text-window`
   const first = parts[0]
   const last = parts.at(-1)
@@ -177,7 +179,11 @@ function TextDocument({ target, title, revision, reload }: {
 
   const loadAtEdge = useCallback((fromScroll = false) => {
     const panel = scroller.current
-    if (!panel || !panel.clientHeight || !first || !last || active.current || error || loading) return
+    if (!panel || !panel.clientHeight || !first || !last || error) return
+    if (active.current || loading) {
+      if (fromScroll) movedWhileLoading.current = true
+      return
+    }
     // Mounting zero-height Markdown must never evict and immediately
     // refetch the opposite edge. Once full, require actual reader movement.
     if (!fromScroll && parts.length >= MAX_TEXT_WINDOWS) return
@@ -210,7 +216,12 @@ function TextDocument({ target, title, revision, reload }: {
     }).catch((failure: unknown) => {
       if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
     }).finally(() => {
-      if (active.current === request) { active.current = undefined; setLoading(false) }
+      if (active.current === request) {
+        active.current = undefined
+        setLoading(false)
+        // Fast responses can batch both loading transitions into one render.
+        if (movedWhileLoading.current) setEdgeRetry(value => value + 1)
+      }
     })
   }, [error, first, last, loading, parts, path])
 
@@ -224,14 +235,20 @@ function TextDocument({ target, title, revision, reload }: {
       panel.scrollTop += anchor.current.element.getBoundingClientRect().top - anchor.current.top
     }
     anchor.current = undefined
-    loadAtEdge()
-  }, [first, parts, loadAtEdge])
+    // A reader can reverse direction all the way to an edge during a slow
+    // request. At scrollTop zero the next wheel tick emits no scroll event.
+    // Recheck the actual position once, independently of anchor restoration.
+    const moved = movedWhileLoading.current
+    if (!active.current && !loading) movedWhileLoading.current = false
+    loadAtEdge(moved)
+  }, [first, parts, loadAtEdge, edgeRetry])
 
   const back = (): void => {
     active.current?.abort()
     active.current = undefined
     setLoading(false)
     center.current = true
+    movedWhileLoading.current = false
     setParts([initial.current!])
   }
   return (
