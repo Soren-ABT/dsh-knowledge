@@ -77,6 +77,7 @@ import {
   Toasts,
   readFileAsBase64,
 } from './dialogs.js'
+import { FolderUpload } from './folder-upload.js'
 import { uploadSelection, uploadBatches } from './upload-batches.js'
 import type { CreateSharePointBaseOptions, RestoreEmbeddingConfig, Toast } from './dialogs.js'
 import { ContextMenu, PopoverMenu } from './popover.js'
@@ -1153,87 +1154,43 @@ function KnowledgeWorkspace(props: {
     void runFileImport(files).catch(reportImportFailure)
   }, [runFileImport, notify, t])
 
-  const runDirectoryImport = useCallback(async (files: File[]): Promise<void> => {
-    if (selectedBaseId === null || files.length === 0) return
-    // Cherry's directory scan only picks up supported files and skips hidden
-    // entries — mirror that here so a folder of mixed content imports
-    // cleanly instead of shipping unsupported binaries to the parser.
-    const { accepted: supported, unsupported, oversized } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS, true)
-    if (oversized.length) notify('warning', t('fileTooLarge').replace('{name}', oversized.length === 1 ? oversized[0]!.name : String(oversized.length) + ' files'))
-    let skippedCount = unsupported
-    if (!supported.length) {
-      if (unsupported) notify('warning', t('noSupportedFiles'))
-      return
-    }
-    if (pausedRef.current) {
-      notify('warning', `${supported.length} ${t('uploadPaused')}`)
-      return
-    }
-    const rel = (file: File): string => file.webkitRelativePath || file.name
-    const segments = (file: File): string[] => rel(file).split('/')
-    const rootName = segments(supported[0])[0] ?? 'folder'
-    notify('info', `${t('tabDir')}: ${supported.length} ${t('queuedFiles')}…`)
-    // Counters live OUTSIDE the try so the success toast below can read them
-    // even when the per-file loop never ran (whole-batch failure).
-    let submitted = 0
-    let remaining = supported.length
-    let failed = 0
-    let firstError = ''
+  const [folderTransfers, setFolderTransfers] = useState<Map<string, FolderUpload>>(new Map())
+  const folder = selectedBaseId ? folderTransfers.get(selectedBaseId) : undefined
+  const removeTransfer = (baseId: string) => setFolderTransfers(current => {
+    const next = new Map(current)
+    next.delete(baseId)
+    return next
+  })
+  const transferFolder = async (job: FolderUpload): Promise<void> => {
+    if (job.running || pausedRef.current) return
+    job.running = true
+    setFolderTransfers(current => new Map(current).set(job.baseId, job))
     try {
-      // 1. collect unique directory paths (excluding the root) sorted by depth
-      const dirPaths = new Set<string>()
-      for (const file of supported) {
-        const parts = segments(file)
-        for (let i = 1; i < parts.length - 1; i += 1) dirPaths.add(parts.slice(0, i + 1).join('/'))
+      const result = await job.submit(api, readFileAsBase64, () => pausedRef.current || !panelRef.current)
+      if (result.added) notify('success', `${result.added} ${t('uploadAccepted')}`)
+      if (result.skipped) notify('info', `${result.skipped} ${t('existingFilesKept')}`)
+      if (result.failed) notify('error', `${result.failed} ${t('importFailed')}: ${result.firstError}`)
+      if (job.remaining) notify('warning', `${job.remaining} ${t('folderPaused')}`)
+    } finally {
+      job.running = false
+      if (!job.remaining) removeTransfer(job.baseId)
+      else setFolderTransfers(current => new Map(current))
+      if (panelRef.current) {
+        try { await reloadDocuments() }
+        catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
       }
-      const sortedDirs = [...dirPaths].sort((a, b) => a.split('/').length - b.split('/').length)
-      // 2. create the root directory container, then nested directories
-      const dirId = new Map<string, string>()
-      const root = await api.createDirectory(selectedBaseId, rootName, currentDirectoryId ?? undefined)
-      dirId.set(rootName, root.id)
-      for (const dirPath of sortedDirs) {
-        if (pausedRef.current) break
-        const parts = dirPath.split('/')
-        const parentPath = parts.slice(0, -1).join('/')
-        const created = await api.createDirectory(selectedBaseId, parts[parts.length - 1], dirId.get(parentPath))
-        dirId.set(dirPath, created.id)
-      }
-      // 3. submit every file under its directory — rows land immediately and
-      //    the background pool processes them (Cherry: whole directory, no cap)
-      for (const file of supported) {
-        if (pausedRef.current) break
-        const parts = segments(file)
-        const dirPath = parts.slice(0, -1).join('/')
-        const parentId = dirPath === rootName || dirPath === '' ? root.id : dirId.get(dirPath)
-        try {
-          const contentBase64 = await readFileAsBase64(file)
-          if (pausedRef.current) break
-          const result = await api.addFileDocument(selectedBaseId, file.name, file.type || 'application/octet-stream', contentBase64, undefined, parentId)
-          if (result.skipped) skippedCount += 1
-          else submitted += 1
-        } catch (err) {
-          if ((err as { code?: string })?.code === 'processing_paused') break
-          // One bad file must not abort the whole directory import.
-          failed += 1
-          if (firstError === '') firstError = err instanceof Error ? err.message : String(err)
-        }
-        remaining--
-      }
-      if (remaining) notify('warning', `${remaining} ${t('uploadPaused')}`)
-      if (failed > 0) {
-        notify('warning', `${submitted}/${supported.length} ${t('uploadAccepted')}`)
-        notify('error', `${failed} ${t('importFailed')}: ${firstError}`)
-      }
-    } catch (err) {
-      if ((err as { code?: string })?.code === 'processing_paused') notify('warning', `${remaining} ${t('uploadPaused')}`)
-      else notify('error', err instanceof Error ? err.message : String(err))
     }
-    await reloadDocuments()
-    // Only claim success for work that happened: the toast used to fire outside
-    // the try, so a failed directory import showed the error AND "0 accepted".
-    if (submitted > 0) notify('success', `${submitted} ${t('uploadAccepted')}`)
-    if (skippedCount > 0) notify('info', t('skippedFiles').replace('{count}', String(skippedCount)))
-  }, [api, notify, reloadDocuments, selectedBaseId, currentDirectoryId, t])
+  }
+
+  const runDirectoryImport = (files: File[]): void => {
+    if (selectedBaseId === null || !files.length || folder || pausedRef.current) return
+    const { accepted, unsupported, oversized } = uploadSelection(files, SUPPORTED_IMPORT_EXTENSIONS, true)
+    if (oversized.length) notify('warning', t('fileTooLarge').replace('{name}', oversized.length === 1 ? oversized[0]!.name : String(oversized.length) + ' files'))
+    if (unsupported) notify('info', accepted.length ? t('skippedFiles').replace('{count}', String(unsupported)) : t('noSupportedFiles'))
+    if (!accepted.length) return
+    notify('info', `${t('tabDir')}: ${accepted.length} ${t('queuedFiles')}…`)
+    void transferFolder(new FolderUpload(selectedBaseId, currentDirectoryId ?? undefined, accepted)).catch(reportImportFailure)
+  }
 
   const renameDocument = useCallback(async (doc: DocumentSummary, title: string): Promise<void> => {
     await run(async () => {
@@ -1694,7 +1651,7 @@ function KnowledgeWorkspace(props: {
     { key: 'path', label: t('tabPath'), onSelect: () => promptForPath() },
     { key: 'url', label: t('tabUrl'), onSelect: () => promptForUrl() },
     { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
-  ].filter(item => item.key === 'path' ? canImportPath : canUpload && (item.key === 'file' || canManage))
+  ].filter(item => item.key === 'dir' && folder ? false : item.key === 'path' ? canImportPath : canUpload && (item.key === 'file' || canManage))
 
   const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
     if (doc.sourceType === 'directory') {
@@ -2001,6 +1958,16 @@ function KnowledgeWorkspace(props: {
                       )}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {folder && (
+                <div role="status" style={{ marginBottom: 8 }}>
+                  {folder.name} · {folder.running ? t('queuedFiles') : `${folder.remaining} ${t('folderPaused')}`}
+                  {!folder.running && <>
+                    <button disabled={processingPaused || !canManage} onClick={() => void transferFolder(folder).catch(reportImportFailure)}>{t('continueFolder')}</button>
+                    <button onClick={() => removeTransfer(folder.baseId)}>{t('cancel')}</button>
+                  </>}
                 </div>
               )}
 
@@ -2644,7 +2611,7 @@ function KnowledgeWorkspace(props: {
       />
       <input
         ref={dirInputRef}
-        disabled={processingPaused}
+        disabled={processingPaused || !!folder}
         type="file"
         multiple
         // @ts-expect-error webkitdirectory is a Chromium-only attribute for a native folder picker

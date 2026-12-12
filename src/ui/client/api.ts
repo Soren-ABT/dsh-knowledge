@@ -681,7 +681,7 @@ export class KnowledgeApi {
   private async tracked<T>(path: string, body: Record<string, unknown>, scope: 'maintenance' | 'operations' = 'operations'): Promise<T> {
     const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
     try {
-      return await this.call<T>('POST', path, { ...body, operationId }, scope === 'maintenance' ? DOCUMENT_INDEX_TIMEOUT_MS : 60_000)
+      return await this.call<T>('POST', path, { ...body, operationId }, DOCUMENT_INDEX_TIMEOUT_MS)
     } catch (error) {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
@@ -1043,7 +1043,7 @@ export class KnowledgeApi {
   }
 
   createDirectory(baseId: string, title: string, parentDirectoryId?: string): Promise<{ id: string; title: string }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/directories`, {
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/directories`, {
       baseId, title,
       ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
     })

@@ -351,7 +351,7 @@ The menu has five entries:
 | Entry | What it does |
 | --- | --- |
 | Files | Opens the file picker. The panel accepts up to 20 files per selection and 90 MiB per file. Supported extensions: `txt`, `md`, `markdown`, `mdx`, `csv`, `html`, `htm`, `json`, `log`, `pdf`, `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub` |
-| Directory | Opens a folder picker and imports the supported files in that folder tree. This is an upload copy, not a persistent binding. The 90 MiB per-file panel limit applies |
+| Directory | Opens a folder picker and imports the supported files in that folder tree. This uploads a copy with a 90 MiB per-file limit. After a pause, keep this panel open, resume processing and choose **Continue folder upload**. **Cancel** discards only the remaining selection. Closing the panel loses access to unsubmitted files |
 | Path | Accepts an absolute path on the DSH host. A directory path binds a source that can be rescanned and synced. A file path imports one server-side file |
 | Link | Imports one HTML page or raw Markdown URL, up to 8 MiB and 30 seconds per fetch |
 | Note | Creates a text document from typed content |

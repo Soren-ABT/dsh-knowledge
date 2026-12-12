@@ -98,7 +98,7 @@ partial move, verify all child mounts before confirming again.
 
 For a slow upload or drive sync, include a new `operationId` in the JSON
 body of `POST /knowledge/import` or `POST /knowledge/bases/{baseId}/`
-followed by `files-batch`, `documents` or `sharepoint/sync`. Use the same ID
+followed by `files-batch`, `documents`, `directories` or `sharepoint/sync`. Use the same ID
 format as for moves below. If the response is lost, keep the same account
 and grants and query `GET /knowledge/operations/{operationId}`. The status
 and retention rules below apply. A single document receipt includes only

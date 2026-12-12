@@ -69,6 +69,10 @@ export type KnowledgeKey =
   | 'errorParseFailed'
   | 'errorEmbeddingProvider'
   | 'uploadUnconfirmed'
+  | 'folderRefreshFailed'
+  | 'folderPaused'
+  | 'continueFolder'
+  | 'existingFilesKept'
   | 'uploadPaused'
   | 'fileTooLarge'
   | 'noSupportedFiles'
@@ -561,6 +565,10 @@ export const zh: Record<KnowledgeKey, string> = {
   listEndReached: '已到底',
   unsupportedFilesSkipped: '已跳过 {count} 个不支持的文件',
   resolvingConflict: '处理中…',
+  folderRefreshFailed: '无法刷新文件列表。请在重试上传之前检查已提交的文件。',
+  folderPaused: '个文件尚未提交。恢复处理后，继续上传此文件夹。',
+  continueFolder: '继续上传文件夹',
+  existingFilesKept: '个已有文件已保留',
   uploadPaused: '个文件尚未提交，处理已暂停。恢复后请重新选择这些文件。',
   uploadUnconfirmed: '个文件尚未确认或未提交。重试前请检查列表。',
   fileTooLarge: '「{name}」超过浏览器上传上限 90 MiB，已跳过。可通过服务器路径导入。',
@@ -1059,6 +1067,10 @@ export const en: Record<KnowledgeKey, string> = {
   listEndReached: 'End of list',
   unsupportedFilesSkipped: '{count} unsupported file(s) skipped',
   resolvingConflict: 'Resolving…',
+  folderRefreshFailed: 'Could not refresh the list. Check submitted files before retrying.',
+  folderPaused: 'files waiting. Resume processing, then continue this folder.',
+  continueFolder: 'Continue folder upload',
+  existingFilesKept: 'existing files kept',
   uploadPaused: 'files not submitted because processing paused. Resume and select those files again.',
   uploadUnconfirmed: 'files unconfirmed or not sent. Check the list before retrying.',
   fileTooLarge: 'Skipped "{name}" because it exceeds the 90 MiB browser limit. Use a server path for larger files.',
@@ -1311,7 +1323,7 @@ export const en: Record<KnowledgeKey, string> = {
   conflictDialogMessage: 'Conflicting names in your selection or the destination folder ({count}). Choose how to handle them.',
   conflictKeepAll: 'Rename all (keep both)',
   conflictReplaceAll: 'Replace existing',
-  conflictSkipped: 'same-name file(s) skipped (existing kept)',
+  conflictSkipped: 'existing files kept',
   localModelReady: 'Local model ready',
   localModelDownloading: 'Downloading model',
   localModelError: 'Model load failed',

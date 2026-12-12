@@ -643,7 +643,7 @@ async function route(
   const id = body.operationId
   if (method !== 'POST' || id === undefined) return execute()
   const move = (first === 'local-models' && second === 'migrate') || (first === 'bases' && third === 'source-path')
-  const ingest = first === 'import' || (first === 'bases' && (third === 'files-batch' || third === 'documents'
+  const ingest = first === 'import' || (first === 'bases' && (third === 'files-batch' || third === 'documents' || third === 'directories'
     || (third === 'sharepoint' && fourth === 'sync')))
   if (!move && !ingest) return execute()
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(id)) throw new InvalidRequestError('Invalid operation ID')
@@ -651,7 +651,7 @@ async function route(
   if (service.maintenance.get(key, id)) throw new ConflictError('Operation ID already in use')
   // Single-document results can include an entire extracted book. Keep
   // only the acknowledgement the panel consumes, never the source text.
-  const summarize = first === 'bases' && third === 'documents'
+  const summarize = first === 'bases' && (third === 'documents' || third === 'directories')
   return service.maintenance.run(key, id, execute, summarize)
 }
 

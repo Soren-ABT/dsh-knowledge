@@ -467,7 +467,9 @@ describe('desktop knowledge panel (#83)', () => {
   })
 
   it('stops a folder on a processing pause and reports all unsubmitted files', async () => {
-    const addFileDocument = vi.fn(async () => { throw Object.assign(new Error('paused'), { code: 'processing_paused' }) })
+    const addFileDocument = vi.fn(async () => ({ skipped: true }))
+      .mockResolvedValueOnce({ id: 'one' })
+      .mockRejectedValueOnce(Object.assign(new Error('paused'), { code: 'processing_paused' }))
     const createDirectory = vi.fn(async () => ({id: 'folder'}))
     Object.assign(page.window.panelApi, {
       listDocuments: async () => [{id: 'parent', title: 'Parent', sourceType: 'directory', baseId: 'b', status: 'completed'}],
@@ -486,9 +488,18 @@ describe('desktop knowledge panel (#83)', () => {
     })
     Object.defineProperty(input(), 'files', {value: files})
     input().dispatchEvent(new page.window.Event('change', {bubbles: true}))
-    await vi.waitFor(() => expect(doc.body.textContent).toContain('3 uploadPaused'))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('2 folderPaused'))
     expect(createDirectory).toHaveBeenCalledWith('b', 'folder', 'parent')
-    expect(addFileDocument).toHaveBeenCalledTimes(1)
+    expect(addFileDocument).toHaveBeenCalledTimes(2)
+    page.window.panelApi.stats = async () => { throw new Error('failed reload') }
+    Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'continueFolder').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('2 existingFilesKept'))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('folderRefreshFailed'))
+    expect(doc.body.textContent).not.toContain('skippedFiles')
+    expect(createDirectory).toHaveBeenCalledTimes(1)
+    expect(addFileDocument.mock.calls.map(args => [args[1], args[5]])).toEqual([
+      ['one.md', 'folder'], ['two.md', 'folder'], ['two.md', 'folder'], ['three.md', 'folder'],
+    ])
   })
 
   it('shows the number of conflicting names in a mixed selection', async () => {
