@@ -1781,7 +1781,7 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
 // A directory status may span descendants with different access rights.
 function redactDirectorySyncRun(run: NonNullable<DirectoryScanSnapshot['last']>): NonNullable<DirectoryScanSnapshot['last']> {
   const { error: _error, ...rest } = run
-  return { ...rest, created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
+  return { ...rest, countsRedacted: true, created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
 }
 
 function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot, user: SessionUser | undefined): DirectoryScanSnapshot {
@@ -1789,7 +1789,7 @@ function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot, user: Sess
   const { lastPath: _path, ...active } = snapshot.active ?? {}
   return {
     ...(snapshot.last ? { last: redactDirectorySyncRun(snapshot.last) } : {}),
-    ...(snapshot.active ? { active: { ...active, processed: 0 } as NonNullable<DirectoryScanSnapshot['active']> } : {}),
+    ...(snapshot.active ? { active: { ...active, processed: 0, countsRedacted: true } as NonNullable<DirectoryScanSnapshot['active']> } : {}),
   }
 }
 

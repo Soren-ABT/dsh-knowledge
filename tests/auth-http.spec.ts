@@ -602,7 +602,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const scan = await call(root, 'GET', `/documents/${directory.id}/rescan`, { cookie })
     expect(scan.status).toBe(200)
     expect(JSON.stringify(scan.body)).not.toContain(active.lastPath)
-    expect(scan.body.value).toMatchObject({ active: { processed: 0 } })
+    expect(scan.body.value).toMatchObject({ active: { processed: 0, countsRedacted: true } })
     const impact = await call(root, 'GET', `/documents/${directory.id}/delete-impact`, { cookie })
     expect(impact.body.value).toMatchObject({ files: 0, directories: 0, chunks: 0, rawSnapshots: 0 })
     const stats = await call(root, 'GET', `/bases/${baseId}/stats`, { cookie })
@@ -1468,7 +1468,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const reader = await call(root, 'GET', `/documents/${pubId}/rescan`, { cookie: alice })
     expect(reader.status, JSON.stringify(reader.body)).toBe(200)
     const readerValue = reader.body.value as { last?: { error?: string; status?: string; failed?: number } }
-    expect(readerValue.last).toMatchObject({ status: 'failed', failed: 0 })
+    expect(readerValue.last).toMatchObject({ status: 'failed', failed: 0, countsRedacted: true })
     expect(readerValue.last?.error).toBeUndefined()
     expect(JSON.stringify(reader.body.value)).not.toContain('/srv/kb/secret')
 

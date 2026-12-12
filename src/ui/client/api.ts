@@ -233,6 +233,7 @@ export interface DirectorySyncResult {
 }
 
 export interface DirectorySyncRun {
+  countsRedacted?: true
   runId?: string
   startedAt: number
   finishedAt: number

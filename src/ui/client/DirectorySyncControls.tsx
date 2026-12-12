@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react'
-import type { BaseSourceInfo, DirectoryScanProgress, DirectoryScanSnapshot, KnowledgeApi } from './api.js'
+import type { BaseSourceInfo, DirectorySyncRun, DirectoryScanProgress, DirectoryScanSnapshot, KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
 import { C, style } from './theme.js'
+
+export function scanOutcome(t: Translate, status: DirectorySyncRun['status']): string {
+  switch (status) {
+    case 'synced': return t('directoryScanSynced')
+    case 'partial': return t('directoryScanPartial')
+    case 'failed': return t('syncFailed')
+    case 'unchanged': return t('syncNoChanges')
+  }
+}
 
 export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval, canBind = true, canSync = true }: {
   canBind?: boolean; canSync?: boolean
@@ -25,8 +34,8 @@ export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBin
         </label>
       ) : <span style={{ fontSize: 12, color: C.muted }}>{t('directoryUnboundHint')}</span>)}
       {last !== undefined && (
-        <span role="status" style={{ flexBasis: '100%', fontSize: 12, overflowWrap: 'anywhere', color: last.failed > 0 ? C.danger : C.muted }} title={last.error}>
-          {t('directoryLastSync')} {new Date(last.finishedAt).toLocaleString()} · {t('syncCreated')} {last.created} · {t('syncUpdated')} {last.updated} · {t('syncDeleted')} {last.deleted} · {t('syncUnchanged')} {last.unchanged} · {t('syncFailed')} {last.failed}
+        <span role="status" style={{ flexBasis: '100%', fontSize: 12, overflowWrap: 'anywhere', color: last.failed > 0 || last.status === 'failed' || last.status === 'partial' ? C.danger : C.muted }} title={last.error}>
+          {t('directoryLastSync')} {new Date(last.finishedAt).toLocaleString()} · {last.countsRedacted ? scanOutcome(t, last.status) : <>{t('syncCreated')} {last.created} · {t('syncUpdated')} {last.updated} · {t('syncDeleted')} {last.deleted} · {t('syncUnchanged')} {last.unchanged} · {t('syncFailed')} {last.failed}</>}
           {last.error !== undefined ? ` · ${last.error}` : ''}
         </span>
       )}
@@ -68,7 +77,7 @@ export function DirectoryScanStatus({ initial, api, t, onFinish }: {
   }, [api, initial, onFinish])
   return (
     <div role="status" style={{ fontSize: 12, color: C.muted, overflowWrap: 'anywhere' }}>
-      {progress.title} · {t('directoryScanProgress')} {progress.processed}
+      {progress.title} · {progress.countsRedacted ? t('directoryScanRunning') : <>{t('directoryScanProgress')} {progress.processed}</>}
       {progress.lastPath ? ` · ${progress.lastPath}` : ''}
       {reconnecting ? ` · ${t('directoryScanReconnecting')}` : ''}
     </div>

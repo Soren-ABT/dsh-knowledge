@@ -309,6 +309,7 @@ export interface DirectorySyncResult {
 
 /** Persist only the last run's summary; itemized outcomes remain in the response. */
 export interface DirectorySyncRun {
+  readonly countsRedacted?: true
   readonly runId?: string
   readonly startedAt: number
   readonly finishedAt: number
@@ -323,6 +324,7 @@ export interface DirectorySyncRun {
 
 /** A rescan can be observed from another panel without keeping its original HTTP request open. */
 export interface DirectoryScanProgress {
+  readonly countsRedacted?: true
   readonly runId: string
   readonly sourceId: string
   readonly title: string

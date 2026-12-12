@@ -80,7 +80,7 @@ import type { CreateSharePointBaseOptions, RestoreEmbeddingConfig, Toast } from 
 import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
 import { RagConfigPanel } from './rag-config.js'
-import { DirectoryScanStatus, DirectorySyncControls } from './DirectorySyncControls.js'
+import { DirectoryScanStatus, DirectorySyncControls, scanOutcome } from './DirectorySyncControls.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { Translate } from './locales.js'
 import type { KnowledgePanelStore } from './panel-store.js'
@@ -861,6 +861,11 @@ function KnowledgeWorkspace(props: {
    *  "0 documents" for a sync that confirmed every file — and a sync with per-file
    *  failures presented the successes as an overall success. */
   const notifySync = useCallback((label: string, sync: DirectorySyncResult | DirectorySyncRun, diagnostic?: string): void => {
+    if ('countsRedacted' in sync && sync.countsRedacted) {
+      const kind = sync.status === 'failed' ? 'error' : sync.status === 'partial' ? 'warning' : sync.status === 'synced' ? 'success' : 'info'
+      notify(kind, `${label} · ${scanOutcome(t, sync.status)}`)
+      return
+    }
     const parts: string[] = []
     if (sync.created > 0) parts.push(`${t('syncCreated')} ${sync.created}`)
     if (sync.updated > 0) parts.push(`${t('syncUpdated')} ${sync.updated}`)

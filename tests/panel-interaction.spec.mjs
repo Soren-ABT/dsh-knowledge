@@ -45,9 +45,11 @@ describe('bound directory rescan (#84)', () => {
   it.each([false, true])('hides administrative controls and honors sync permission with a redacted path (sync=%s)', async sync => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
-    const source = {sourceId: 'root', kind: 'directory', text: 'Manuals', sourceBound: true}
+    const last = { status: 'failed', countsRedacted: true, finishedAt: 1, created: 0, failed: 0 }
+    const source = {sourceId: 'root', kind: 'directory', text: 'Manuals', sourceBound: true, lastDirectorySync: last}
     const totals = {documentCount: 1, charCount: 16, chunkCount: 1}
     Object.assign(page.window.panelApi, {
+      startDirectoryRescan: async (_, runId) => ({ last: { ...last, status: 'synced', runId } }),
       authStatus: async () => ({mode: 'ad', signedIn: true, canConfigure: false, bootstrap: false,
         user: {id: 'sam', name: 'Sam', permissions: sync ? ['sync'] : []}}),
       listBases: async () => [{id: 'b', name: 'Shared', sourceInfo: [source], ...totals}],
@@ -66,6 +68,13 @@ describe('bound directory rescan (#84)', () => {
       const scan = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
       expect(scan?.disabled).toBe(sync ? false : undefined)
     })
+    expect(doc.body.textContent).toContain('syncFailed')
+    expect(doc.body.textContent).not.toContain('syncFailed 0')
+    if (sync) {
+      Array.from(doc.querySelectorAll('button')).find(b => b.textContent === 'directoryRescan').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('directoryScanSynced'))
+      expect(doc.body.textContent).not.toContain('syncNoChanges')
+    }
     // Manual sync never delegates the power to schedule service-account scans.
     expect(doc.querySelector('select[aria-label^="directorySyncInterval"]')).toBeNull()
   })

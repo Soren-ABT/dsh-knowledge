@@ -168,6 +168,9 @@ export type KnowledgeKey =
   | 'modelIdleWarm'
   | 'modelIdleResident'
   | 'directoryRescan'
+  | 'directoryScanRunning'
+  | 'directoryScanSynced'
+  | 'directoryScanPartial'
   | 'directoryScanProgress'
   | 'pdfFormatUnknown'
   | 'directoryScanReconnecting'
@@ -652,6 +655,9 @@ export const zh: Record<KnowledgeKey, string> = {
   modelIdleWarm: '保温（15 分钟）',
   modelIdleResident: '常驻（持续占用内存）',
   directoryRescan: '重新扫描目录',
+  directoryScanRunning: '正在扫描目录',
+  directoryScanSynced: '目录已同步',
+  directoryScanPartial: '部分同步，请联系管理员查看详情',
   directoryScanProgress: '已扫描条目',
   pdfFormatUnknown: '无法识别 PDF 格式，可下载原文件查看。',
   directoryScanReconnecting: '正在重新连接以查询扫描进度',
@@ -1142,6 +1148,9 @@ export const en: Record<KnowledgeKey, string> = {
   modelIdleWarm: 'Keep warm (15 minutes)',
   modelIdleResident: 'Resident (keeps memory allocated)',
   directoryRescan: 'Rescan directory',
+  directoryScanRunning: 'Scanning directory',
+  directoryScanSynced: 'Directory synced',
+  directoryScanPartial: 'Partially synced. Ask an administrator for details.',
   directoryScanProgress: 'Entries scanned',
   pdfFormatUnknown: 'The PDF format could not be recognized. Download the original file to inspect it.',
   directoryScanReconnecting: 'Reconnecting to check scan progress',

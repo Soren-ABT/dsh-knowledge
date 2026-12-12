@@ -1812,8 +1812,8 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/artifacts/:assetId` | `read` + document access | query `revision` required | Binary asset, inline. |
 | `GET /knowledge/documents/:id/delete-impact` | `read` + document access | none | `DeleteImpact`: directories, files, chunks, rawSnapshots, `requiresRecursive`. |
 | `POST /knowledge/documents/:id/refresh` | `settings` | none | `{changed, title, chunkCount}` for a URL document. |
-| `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. Non-`settings` callers get the run without `last.error`. |
-| `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same non-`settings` error redaction; starts a background rescan if none is active and the run id is new. |
+| `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. Without `settings`, `countsRedacted: true` marks zero placeholders for counts. Status remains visible. The last path and error details are hidden. |
+| `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same count, path and error redaction. It starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `settings` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `quote?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
