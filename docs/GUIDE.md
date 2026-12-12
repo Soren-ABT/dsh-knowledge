@@ -941,7 +941,10 @@ Pipeline (`src/tool-knowledge/auto-retrieve.ts`):
 
 1. Extract the user's latest message; ignore plugin/injected messages.
 2. Resolve an explicitly named base (longest name match) against the full
-   registry. A named base must be enabled for automatic retrieval. When a
+   registry. For example, `Café` matches a library by that name, while
+   `cafés` and `Café-private` do not. Names entirely in Han, kana or Hangul
+   can appear inside a sentence without spaces. A named base must be
+   enabled for automatic retrieval. When a
    separate question remains, the base name sets the scope. IDs repeated
    outside the name still have to appear in the passage. A number attached
    directly to prose such as `订单号12345678` stays an exact search term.

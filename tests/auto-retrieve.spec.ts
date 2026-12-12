@@ -10,6 +10,7 @@ import {
   renderKnowledgeReadResult,
   clipAroundQuery,
 } from '../src/tool-knowledge/index.js'
+import { findNamedBase } from '../src/tool-knowledge/auto-retrieve-query.js'
 import { estimateContextTokens } from '../src/knowledge/index.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 import type { SearchResult } from '../src/knowledge/types.js'
@@ -753,6 +754,29 @@ describe('autoRetrieveBackground', () => {
     )
     expect(requests).toHaveLength(1)
     expect(requests[0].queries).toBeUndefined()
+  })
+
+  it.each([
+    ['Café', 'Compare cafés in Lisbon', false],
+    ['Café', 'Café-private hours', false],
+    ['Café', 'Check Cafe\u0301 hours', true],
+    ['Café', '查看Café的价格', true],
+    ['Cafe', 'Check Cafe\u0301 hours', false],
+    ['Café', 'Check 𐐀Café hours', false],
+    ['База', 'База-архив', false],
+    ['報告', '確認報告内容', true],
+    ['文档', '检查文档更新', true],
+    ['자료', '자료에서 확인', true],
+    ['ハンドブック', 'ハンドブックを参照', true],
+  ] as const)('resolves the name %s in %s', (name, query, matches) => {
+    expect(findNamedBase([{ name, id: 'docs' }], query)?.id).toBe(matches ? 'docs' : undefined)
+  })
+
+  it('keeps other libraries eligible when a disabled accented name occurs inside a word', async () => {
+    const search = vi.fn(async () => ({ query: 'q', mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
+    const knowledge = stubKnowledge({ baseCount: 2, baseNames: ['Café', 'Travel'], scope: ['b1'], search })
+    await buildAutoRetrieveMessage(knowledge, stubAgent() as never, 'Compare cafés in Lisbon')
+    expect(search).toHaveBeenCalledTimes(1)
   })
 
   it('restricts the search to an explicitly named base', async () => {

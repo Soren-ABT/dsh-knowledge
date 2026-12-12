@@ -16,7 +16,7 @@ export interface StrictIdentifier {
 const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|然后|继续|呢)|第\s*[一二三四五六七八九十百千万\d]+\s*步|\b(?:that|this|it|those|these|above|previous|next|continue|then)\b/i
 // Han and kana often touch a code without whitespace. Keep letters in
 // alphabetic words and all adjacent digits inside the same identifier.
-const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}))[\p{L}\p{N}_]/u
+const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}))[\p{L}\p{M}\p{N}_]/u
 
 /** Current-turn-first query planning. A second history-enhanced variant is
  * created only for short/deictic turns; KnowledgeService performs RRF over the
@@ -65,13 +65,14 @@ export function planAutoRetrieveQueries(
  * latin/id-like names require token boundaries so `docs` does not capture
  * `docs-private`. */
 export function findNamedBase(bases: readonly { id: string; name: string }[], text: string) {
-  const haystack = text.toLowerCase()
+  const haystack = text.toLowerCase().normalize('NFC')
   let best: { id: string; name: string; index: number } | undefined
   for (const base of bases) {
-    const name = base.name.trim().toLowerCase()
+    const name = base.name.trim().toLowerCase().normalize('NFC')
     if (!name || (best && (best.name.length > name.length ||
       (best.name.length === name.length && best.name.localeCompare(name) <= 0)))) continue
-    const index = /[^\x00-\x7f]/.test(name) ? haystack.indexOf(name) : identifierIndex(haystack, name, 'compound')
+    const index = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+$/u.test(name)
+      ? haystack.indexOf(name) : identifierIndex(haystack, name, 'compound')
     if (index >= 0) best = { id: base.id, name, index }
   }
   if (!best) return undefined
@@ -91,25 +92,18 @@ export function findNamedBase(bases: readonly { id: string; name: string }[], te
  * tokens must be 3–64 ASCII token characters and contain a digit. */
 function extractStrictIdentifiers(text: string): StrictIdentifier[] {
   const found: StrictIdentifier[] = []
-  const numeric = /\d{6,32}/g
-  for (const match of text.matchAll(numeric)) {
-    const value = match[0]
-    const index = match.index
-    const before = index > 0 ? text[index - 1] : undefined
-    const after = index + value.length < text.length ? text[index + value.length] : undefined
-    if ((before === undefined || !IDENTIFIER_WORD_CHAR.test(before))
-      && (after === undefined || !IDENTIFIER_WORD_CHAR.test(after))) {
-      found.push({ value, kind: 'numeric' })
+  const collect = (pattern: RegExp, kind: StrictIdentifier['kind']) => {
+    for (const { 0: value, index } of text.matchAll(pattern)) {
+      if (kind === 'compound' && (value.length < 3 || value.length > 64 || !/\d/.test(value)
+        || /^\d+$/.test(value) || /^(?:(?:https?|ftp):\/\/|www\.)/i.test(value))) continue
+      if (identifierBoundary(text, index - 1, kind, -1)
+        && identifierBoundary(text, index + value.length, kind, 1)) found.push({ value, kind })
     }
   }
-  // Tokenize the whole compound first, then enforce the length. A bounded
-  // regex alone would incorrectly accept the first 64 characters of a longer
-  // attacker-controlled token.
-  for (const token of text.match(/[A-Za-z0-9][A-Za-z0-9._:/-]*[A-Za-z0-9]/g) ?? []) {
-    if (token.length < 3 || token.length > 64 || !/\d/.test(token) || /^\d+$/.test(token)) continue
-    if (/^(?:https?|ftp):\/\//i.test(token) || /^www\./i.test(token)) continue
-    found.push({ value: token, kind: 'compound' })
-  }
+  collect(/\d{6,32}/g, 'numeric')
+  // Match the whole token before checking length so a long ID cannot
+  // introduce a shorter prefix as a required match.
+  collect(/[A-Za-z0-9][A-Za-z0-9._:/-]*[A-Za-z0-9]/g, 'compound')
   const seen = new Set<string>()
   return found.filter(identifier => {
     const key = `${identifier.kind}:${identifier.value.toLowerCase()}`
@@ -127,28 +121,23 @@ function identifierIndex(haystack: string, needle: string, kind: StrictIdentifie
   if (!needle) return -1
   let index = haystack.indexOf(needle)
   while (index >= 0) {
-    const before = index > 0 ? haystack[index - 1] : undefined
-    const afterIndex = index + needle.length
-    const after = afterIndex < haystack.length ? haystack[afterIndex] : undefined
-    if (identifierBoundary(haystack, index - 1, before, kind, 'before')
-      && identifierBoundary(haystack, afterIndex, after, kind, 'after')) return index
+    if (identifierBoundary(haystack, index - 1, kind, -1)
+      && identifierBoundary(haystack, index + needle.length, kind, 1)) return index
     index = haystack.indexOf(needle, index + 1)
   }
   return -1
 }
 
-function identifierBoundary(
-  text: string,
-  index: number,
-  char: string | undefined,
-  kind: StrictIdentifier['kind'],
-  side: 'before' | 'after',
-): boolean {
-  if (char === undefined) return true
+function characterAt(text: string, index: number): string {
+  const point = text.codePointAt(snapSliceEnd(text, index))
+  return point === undefined ? '' : String.fromCodePoint(point)
+}
+
+function identifierBoundary(text: string, index: number, kind: StrictIdentifier['kind'], direction: -1 | 1): boolean {
+  const char = characterAt(text, index)
   if (IDENTIFIER_WORD_CHAR.test(char)) return false
   if (kind === 'numeric' || !/[.:/-]/.test(char)) return true
-  const outward = side === 'before' ? text[index - 1] : text[index + 1]
-  return outward === undefined || !IDENTIFIER_WORD_CHAR.test(outward)
+  return !IDENTIFIER_WORD_CHAR.test(characterAt(text, index + direction))
 }
 
 /** Common conversational filler that carries no retrieval signal (English words,
