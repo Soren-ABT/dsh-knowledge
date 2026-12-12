@@ -94,9 +94,14 @@ HTTP surface:
 - Files are matched case-insensitively by extension against the knowledge
   parser set: `txt, md, markdown, mdx, csv, html, htm, json, log, pdf, docx,
   doc, pptx, ppt, xlsx, xls, epub`.
-- A changed drive item reuses its existing document id; identical bytes only
-  refresh the permission snapshot. A deleted delta item removes chunks, the raw
-  copy and the document row.
+- The drive ID and item ID identify each document. Separate items can have
+  identical bytes and independent permissions. An update keeps the document ID.
+  Matching bytes, filename and MIME type permit reuse of a complete index.
+  A rename or MIME change triggers processing again. A deletion removes the
+  document, its chunks and its saved original.
+- If a folder change or expired cursor restarts a sync, the report includes
+  completed actions from both passes. One item may appear twice, for example
+  once when created and again when verified unchanged.
 - Parsing/OCR/embedding failures are reported per item and counted in
   `failed`. The plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync. Restoring a base also requires access to every source revision, including in local authentication modes. A paused sync waits before publishing an item or saving its cursor and renews a permission check interrupted by the pause.
   File bytes, passages and permissions become visible together on success.

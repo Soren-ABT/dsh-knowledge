@@ -782,6 +782,30 @@ describe('SharePoint Graph vocabulary', () => {
     expect((await first).created).toBe(1)
   })
 
+  it('keeps completed item reports when a later folder event restarts a delta', async () => {
+    let stage = 0
+    const { server } = startFakeGraph((url, res) => {
+      const file = { id: 'item1', name: 'policy.md', file: {} }
+      const value = stage === 0 ? [] : stage === 1 ? [file, { id: 'folder', folder: {} }] : [file]
+      const link = `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=sync-${++stage}`
+      res.end(JSON.stringify({ value, '@odata.deltaLink': link }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'Restart', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    await service.syncSharePointBase(id)
+    const receipt = await service.syncSharePointBase(id)
+    expect(receipt).toMatchObject({ created: 1, unchanged: 1, failed: 0, deltaCommitted: true })
+    expect(receipt.items.map(row => row.action)).toEqual(['created', 'unchanged'])
+    expect(receipt.items[0]?.documentId).toBe(receipt.items[1]?.documentId)
+  })
+
   it('requests a fresh enumeration after a folder-only incremental event', async () => {
     const client = { validateCursor, get: vi.fn(async () => ({ value: [{ id: 'folder', name: 'Moved', folder: {} }], deltaLink: 'https://graph.test/v1.0/next' })) } as unknown as GraphClient
     await expect(syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd', deltaToken: 'before' }, client, host: {} as SharePointSyncHost })).rejects.toThrow(/descendants/)

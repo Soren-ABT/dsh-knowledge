@@ -505,9 +505,15 @@ There are two content identities:
 | Field | Hash of | Checked when |
 |---|---|---|
 | `sourceHash` | Original uploaded bytes | Before parsing, for file uploads, path files, and SharePoint downloads. |
-| `contentHash` | Extracted text | Inside `ingestDocument`, for every source type. |
+| `contentHash` | Extracted text | When detecting duplicate extracted text in ordinary local imports. |
 
-Re-dropping identical bytes into the same base is a no-op that returns the
+SharePoint and OneDrive use the drive ID and item ID as their identity. Two
+items with the same bytes can have separate permissions. The same item keeps
+its document ID. Its index is reusable only when complete and when the bytes,
+filename and MIME type still match. Path files with their own access checks
+can also preserve separate copies.
+
+For ordinary uploads, re-dropping identical bytes into the same base is a no-op that returns the
 existing document with `skipped: true`. Identical extracted text from a
 different source fails with a duplicate-content error; for queued uploads that
 error marks the document failed rather than failing the batch.

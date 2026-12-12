@@ -167,6 +167,7 @@ import type {
   SharePointResolvedDrive,
   SharePointSource,
   SharePointStatus,
+  SharePointSyncItem,
   SharePointSyncResult,
   UpdateBaseRequest,
 } from './types.js'
@@ -3004,8 +3005,9 @@ export class KnowledgeService extends Service {
       const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
       const checkpoint = () => this.processingGate.wait(baseId, this.shutdown.signal)
       const enumeration = { pages: 0, items: 0 }
+      let report: SharePointSyncItem[] = []
       const run = (current: SharePointSource) => syncSharePoint({
-        baseId, source: current, counts, enumeration, client: new GraphClient(this.graphConfig(), fetch, checkpoint), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
+        baseId, source: current, counts, report, enumeration, client: new GraphClient(this.graphConfig(), fetch, checkpoint), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
         directorySids: this.authService.usesDirectorySids, checkpoint,
         signal: this.shutdown.signal,
       })
@@ -3041,6 +3043,9 @@ export class KnowledgeService extends Service {
         }
         try { outcome = await run(source) } catch (error) {
           if (!(error instanceof GraphDeltaExpired) || !(source.deltaLink || source.deltaToken || source.continuation)) throw error
+          // The new enumeration resets unresolved failures. Retain the
+          // operations whose counts survive the restart, in execution order.
+          report = report.filter(row => row.action !== 'failed')
           source = await resetEnumeration()
           outcome = await run(source)
         }
@@ -3213,8 +3218,8 @@ export class KnowledgeService extends Service {
 
   /**
    * Parse + chunk + embed one downloaded drive item through the normal upload
-   * pipeline. A changed item reuses its existing document id; identical bytes
-   * only refresh the permission snapshot.
+   * pipeline. The drive and item IDs identify a document. A complete index
+   * with matching bytes, filename and MIME type can reuse its chunks.
    */
   private async ingestSharePointItem(input: SharePointIngestInput, existing?: KnowledgeDocument, documentId = existing?.id ?? crypto.randomUUID()): Promise<{
     documentId: string

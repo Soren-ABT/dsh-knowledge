@@ -452,6 +452,7 @@ export interface SharePointSyncOptions {
   readonly signal?: AbortSignal
   readonly directorySids?: boolean
   /** Retain counts even when a later page or cursor validation fails. */
+  readonly report?: SharePointSyncItem[]
   readonly counts?: Record<'created' | 'updated' | 'unchanged' | 'deleted' | 'failed', number>
   /** A 410 or folder change can restart enumeration inside this same run. */
   readonly enumeration?: { pages: number; items: number }
@@ -476,7 +477,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const maxItems = options.maxItems ?? SHAREPOINT_MAX_ITEMS
   const maxFileBytes = options.maxFileBytes ?? SHAREPOINT_MAX_FILE_BYTES
   const startedAt = Date.now()
-  const report: SharePointSyncItem[] = []
+  const report: SharePointSyncItem[] = options.report ?? []
   const counts = options.counts ?? { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
   const enumeration = options.enumeration ?? { pages: 0, items: 0 }
   let truncated = false
