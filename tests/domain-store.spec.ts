@@ -1367,6 +1367,32 @@ describe('local-path import source tracking', () => {
     expect(hits[0]?.text).toBe('current text')
   })
 
+  it('resumes the accepted processor job for a withheld first Graph item after shutdown', async () => {
+    const dir = await tempDir()
+    const domain = fakeDomain()
+    let service = await mount(dir, domain)
+    const remote = vi.spyOn(await import('../src/knowledge/mineru-local.js'), 'extractWithMineruLocal')
+      .mockImplementationOnce(async (_bytes, _name, _settings, options) => {
+        options?.onProgress?.({ stage: 'queued', jobId: 'job-1' })
+        ;(service as unknown as { shutdown: AbortController }).shutdown.abort()
+        throw new DOMException('stopped', 'AbortError')
+      })
+      .mockRejectedValueOnce(Object.assign(new Error('fixture finished'), { code: 'job_lost' }))
+    try {
+      const { id: baseId } = await service.createBase({ name: 'drive' })
+      await service.renameBase(baseId, { config: { documentProcessorProvider: 'mineru-local', sharepoint: { target: 'drive', driveId: 'drive' } } })
+      const sync = () => (service as unknown as { sharePointHost(id: string, drive: string): import('../src/knowledge/sharepoint.js').SharePointSyncHost })
+        .sharePointHost(baseId, 'drive').ingest({ baseId, driveId: 'drive', itemId: 'doc', name: 'a.pdf', relPath: 'a.pdf', bytes: Buffer.from('fixture'), acl: [] })
+      await expect(sync()).rejects.toThrow()
+      expect(storeOf(service).listDocuments(baseId)).toMatchObject([{ sharePointWithheld: true }])
+      await closeStore(service)
+      service = await mount(dir, domain)
+      await expect(sync()).rejects.toThrow()
+      expect(remote).toHaveBeenCalledTimes(2)
+      expect(remote.mock.calls[1]![3]?.resumeJobId).toBe('job-1')
+    } finally { remote.mockRestore(); await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('accounts for exempt Graph writes and repairs missing or corrupt originals without rebuilding chunks', async () => {
     const dir = await tempDir()
     const service = await mount(dir)

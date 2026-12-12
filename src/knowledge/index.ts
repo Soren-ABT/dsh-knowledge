@@ -3263,8 +3263,10 @@ export class KnowledgeService extends Service {
           acl: [], sharePointWithheld: true, updatedAt: now,
         }
         await store.putDocument(guarded)
-        placeholder = current === undefined
-        if (placeholder) await this.reconcileExemptStorage(guarded)
+        // A withheld row from a stopped first sync owns the processor job
+        // until its first publication, even across a service restart.
+        placeholder = !current?.sourceHash
+        if (!current) await this.reconcileExemptStorage(guarded)
         return guarded
       })
       if (!marker) {
@@ -3304,8 +3306,8 @@ export class KnowledgeService extends Service {
     } catch (error) {
       const current = store.getDocument(documentId)
       if (candidatePath && current?.rawFilePath !== candidatePath) await store.raw?.delete(candidatePath).catch(() => {})
-      if (placeholder && current && !current.sourceHash) await this.withBaseWriteLock(input.baseId, async () => {
-        if (!store.getDocument(documentId)) return
+      if (placeholder && current && !current.sourceHash && !this.shutdown.signal.aborted) await this.withBaseWriteLock(input.baseId, async () => {
+        if (this.shutdown.signal.aborted || !samePublication(current, store.getDocument(documentId))) return
         await store.deleteDocument(documentId)
         await this.reconcileExemptStorage(current, true)
       })

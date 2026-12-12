@@ -1112,6 +1112,9 @@ class DomainStore implements Store {
       const pending = published.get(id)
       if (pending !== undefined && pending.previousCreatedAt === doc.createdAt && pending.document.baseId === doc.baseId) continue
       if (doc.sourceType === 'directory') continue
+      // A first Graph sync keeps its job under this ID. Only the drive can
+      // refetch its bytes and validate the grant before resuming the job.
+      if (doc.sharePointWithheld && doc.sharePointItemId && !doc.sourceHash) continue
       // Parsing failed in a completed import. Keep its raw source for an
       // explicit retry, but never re-run a potentially paid processor at boot.
       // Older builds kept the terminal code during an explicit retry. Only
@@ -1761,6 +1764,9 @@ class MemoryStore implements Store {
         continue
       }
       if (doc.sourceType === 'directory') continue
+      // A first Graph sync keeps its job under this ID. Only the drive can
+      // refetch its bytes and validate the grant before resuming the job.
+      if (doc.sharePointWithheld && doc.sharePointItemId && !doc.sourceHash) continue
       // Older builds kept the terminal code during an explicit retry. Only
       // resume one if the successful parse was already checkpointed.
       if (doc.errorCode === 'parse_failed' && !(doc.incomplete && this.getStagedHeader(id)?.revision)) continue
