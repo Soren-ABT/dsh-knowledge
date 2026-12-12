@@ -136,27 +136,33 @@ export function maximalMarginalRelevance(
   topK: number,
   encoder?: string,
 ): RankedHit[] {
-  const withEmbedding = hits.filter(hit => {
+  const remaining: RankedHit[] = []
+  const withoutEmbedding: RankedHit[] = []
+  for (const hit of hits) {
     const row = byId.get(hit.id)
-    if (encoder !== undefined && row?.embeddingModel !== encoder) return false
-    return row?.embedding !== undefined && row.embedding.length === queryVector.length
-  })
-  const withoutEmbedding = hits.filter(hit => !withEmbedding.includes(hit))
-  if (withEmbedding.length < 2) return [...hits]
+    const valid = row?.embedding?.length === queryVector.length && (encoder === undefined || row.embeddingModel === encoder)
+    if (valid) remaining.push(hit)
+    else withoutEmbedding.push(hit)
+  }
+  if (remaining.length < 2) return [...hits]
 
   const selected: RankedHit[] = []
-  const remaining = [...withEmbedding]
-  const target = Math.min(withEmbedding.length, topK)
+  const target = Math.min(remaining.length, topK)
+  // The penalty is the maximum over all previous picks. Only the newest
+  // pick can raise it, so evaluate each pair once and preserve tie order.
+  const penalties = new Map<RankedHit, number>()
   while (selected.length < target && remaining.length > 0) {
+    const latest = selected.at(-1)
+    const picked = latest && lambda !== 1 ? byId.get(latest.id)!.embedding : undefined
     let bestIndex = 0
     let bestScore = Number.NEGATIVE_INFINITY
     for (let i = 0; i < remaining.length; i += 1) {
       const hit = remaining[i]
-      const embedding = byId.get(hit.id)!.embedding!
       let maxSimilarity = 0
-      for (const picked of selected) {
-        const pickedEmbedding = byId.get(picked.id)!.embedding!
-        maxSimilarity = Math.max(maxSimilarity, cosineSimilarity(embedding, pickedEmbedding))
+      if (picked) {
+        const embedding = byId.get(hit.id)!.embedding!
+        maxSimilarity = Math.max(penalties.get(hit) ?? 0, cosineSimilarity(embedding, picked))
+        penalties.set(hit, maxSimilarity)
       }
       const score = lambda * hit.score - (1 - lambda) * maxSimilarity
       if (score > bestScore) {

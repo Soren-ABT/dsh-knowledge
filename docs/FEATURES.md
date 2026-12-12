@@ -1008,7 +1008,9 @@ threshold rules as the SQLite path. A memory store requires explicit opt-in.
   fusion; the fused RRF score is not thresholded again unless the reranker ran.
 - `mmrDiversity` greater than 0 enables maximal marginal relevance. The
   request flag `mmr: true` alone does not, because the code requires a positive
-  configured diversity and a query vector. MMR targets `max(topK * 3, 12)`
+  configured weight and a query vector. The weight multiplies relevance.
+  Smaller positive values penalize similar results more strongly. At 1
+  there is no similarity penalty. MMR targets `max(topK * 3, 12)`
   results.
 - `siblingChunks` controls the context radius attached to each hit. The
   context window is capped at 768 estimated tokens for search results and 352
@@ -2356,7 +2358,7 @@ parentheses when different. "Base" means the field exists in
 | `topK` | integer 1 to 50 | `6` (`4`) | Yes | Yes | Results returned after rerank and thresholds. |
 | `searchMode` | `auto`, `hybrid`, `vector`, `lexical` | `auto` | Yes | Yes | Default retrieval mode. |
 | `similarityThreshold` | number 0 to 1 | `0` | Yes | Yes | Applied to vector cosine and rerank relevance only. |
-| `mmrDiversity` | number 0 to 1 | `0` | Yes | Yes | MMR strength; 0 disables. |
+| `mmrDiversity` | number 0 to 1 | `0` | Yes | Yes | MMR relevance weight. 0 disables it. Smaller positive values favor variety and 1 removes the duplicate penalty. |
 | `rrfVectorWeight` | number 0.1 to 5 | `1` | Yes | Yes | Vector lane weight in RRF; lexical weight is 1. |
 | `siblingChunks` | integer 0 to 3 | `1` | Yes | Yes | Neighbor chunks attached as context. |
 

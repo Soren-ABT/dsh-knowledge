@@ -1535,7 +1535,7 @@ Request fields:
 | `topK` | 1 through 50 |
 | `mode` | `auto`, `hybrid`, `vector`, or `lexical` |
 | `threshold` | Vector cosine or rerank score threshold |
-| `mmr` | MMR diversity toggle |
+| `mmr` | Enable or disable MMR when vectors are available. Set `mmrDiversity` above zero to enable it. Lower positive values favor variety and 1 removes the similarity penalty. |
 | `filter.docIds`, `filter.excludeDocIds` | Document allow or deny list |
 | `filter.titleIncludes`, `filter.titleExcludes` | Title substrings |
 | `filter.sourceTypes` | `file`, `text`, `url`, `directory` |

@@ -101,6 +101,17 @@ describe('reciprocalRankFusion', () => {
   })
 })
 
+it('penalizes duplicates more at lower positive MMR relevance weights', () => {
+  const hits = [{ id: 'a', score: 1 }, { id: 'b', score: 0.9 }, { id: 'c', score: 0.8 }, { id: 'd', score: 0.7 }]
+  const rows = new Map([
+    ['a', { embedding: [1, 0, 0] }], ['b', { embedding: [1, 0, 0] }],
+    ['c', { embedding: [0, 1, 0] }], ['d', { embedding: [0, 0, 1] }],
+  ])
+  const rank = (weight: number) => maximalMarginalRelevance(hits, rows, [1, 0, 0], weight, 4).map(item => item.id)
+  expect(rank(0.2)).toEqual(['a', 'c', 'd', 'b'])
+  expect(rank(1)).toEqual(['a', 'b', 'c', 'd'])
+})
+
 it('ignores stale same-width embeddings from the lexical lane when diversifying hybrid hits', () => {
   const hits = [{ id: 'a', score: 1 }, { id: 'b', score: 0.9 }, { id: 'c', score: 0.8 }]
   const rows = new Map([
