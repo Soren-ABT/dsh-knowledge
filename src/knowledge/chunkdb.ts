@@ -141,7 +141,7 @@ function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string
     console.warn(`[dsh-knowledge] BM25 query exceeds the MATCH term cap; shedding the tail (${distinct.length} terms)`)
   }
   // Use the same script boundaries for both filters, including e.g. IN报销条款.
-  const shortTerms = [...new Set(words.filter(word => [...word].length < 3 && !SHORT_FUNCTION_WORDS.has(word)))]
+  const shortTerms = [...new Set(words.filter(word => [...word].length < 3 && !isShortFunctionWord(word)))]
   return { matchTerms: distinct.slice(0, MAX_MATCH_TERMS), shortTerms }
 }
 
@@ -149,6 +149,11 @@ function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string
 // substring matches. For example, "be" in "can receipts be submitted" can
 // otherwise exclude the actual policy while matching an unrelated "number".
 // Preserve uppercase identifiers, numbers, CJK, and pure short-token queries.
+function isShortFunctionWord(word: string): boolean {
+  // Sentence case is common at the start of questions. Keep codes like IT.
+  return SHORT_FUNCTION_WORDS.has(word) || (/^[A-Z][a-z]$/.test(word) && SHORT_FUNCTION_WORDS.has(word.toLowerCase()))
+}
+
 const SHORT_FUNCTION_WORDS = new Set([
   'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'if', 'in', 'is', 'it',
   'of', 'on', 'or', 'so', 'to', 'we',

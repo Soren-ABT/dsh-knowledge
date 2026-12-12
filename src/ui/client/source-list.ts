@@ -71,8 +71,10 @@ export function sourceLists(parse: (href: string) => { href: string; chunkId?: s
         const entry = /^\[([^\]\n]{1,200})\](?!\()([\s\S]*)$/.exec(before)
         const href = entry && targets.get(entry[1]!)
         if (!entry || !href) continue
-        const supplied = /\bdocId=([\w-]+)/i.exec(entry[2]!)?.[1]
-        if (supplied && supplied !== parse(href)?.docId) continue
+        const target = parse(href)
+        const ids = entry[2]!.matchAll(/\b((?:doc|chunk)?id)\s*=\s*([^\s;,\])]+)/gi)
+        if (!target || [...ids].some(([, key, value]) =>
+          value !== (key!.toLowerCase() === 'chunkid' ? target.chunkId : target.docId))) continue
         keep.add(item)
         if (old && old.label.href === href && old.label.textContent === entry[1]) continue
         restore(item)

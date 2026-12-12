@@ -384,6 +384,37 @@ describe('shared chat citations', () => {
     }
   })
 
+  it('uses an adjacent handle for duplicate page labels and retains unrelated citations', async () => {
+    const label = '[Report.pdf, p. 1]'
+    const first = label + '(' + href(0) + ')'
+    const second = label + '(' + href(1) + ')'
+    const both = [question, ...read(0, 'knowledge_search', first + '\n' + second)]
+    for (const ref of [label + ' [K2]', '[Report.pdf, p. 1 K2]']) {
+      const { streamed } = await run(both, 'Signed ' + ref)
+      expect(streamed.split('\n')[0]).toBe('Signed ' + second)
+    }
+    const other = [question, ...read(0, 'knowledge_search', first + '\n' + link(1))]
+    expect((await run(other, label + ' [K2]')).streamed.split('\n')[0]).toBe(first + ' ' + link(1))
+  })
+
+  it('preserves substantive text after source headings, including punctuation next to the handle', async () => {
+    const turns = [question, ...read(2, 'knowledge_research', '[S1] ' + link(0))]
+    for (const gap of ['\n', '\n\n']) {
+      const { streamed } = await run(turns, 'Signed.\nSources:' + gap + '- [S1]: Approval is still required.')
+      expect(streamed).toContain('- ' + link(0) + ': Approval is still required.')
+    }
+  })
+
+  it('ignores literal page labels and URLs when rewriting and assigning footer groups', async () => {
+    const label = '[Report.pdf, p. 1]'
+    const first = label + '(' + href(0) + ')'
+    const turns = [question, ...read(0, 'knowledge_search', first + '\n' + link(1))]
+    const code = '`' + label + '` and `' + first + '`\n````md\n```\n' + first + '\n````'
+    const { streamed } = await run(turns, code + '\nReal [K2].')
+    expect(streamed).toBe(code + '\nReal ' + link(1) + '.\n\n**Sources**\n\n**Cited**\n\n- ' +
+      link(1) + '\n\n**Also retrieved**\n\n- ' + first)
+  })
+
   it('requires a handle to disambiguate matching filenames', async () => {
     const { streamed } = await run([question, ...read(0, 'knowledge_search'),
       ...read(1, 'knowledge_get_document', link(1).replace(files[1]!, files[0]!))], 'Handover.txt\nHandover.txt [K2]')

@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Library selection waits for saves, and an open folder that disappears during a scan returns you to the root. OCR setup respects directory edits and platform availability.
+- Ranked questions handle sentence-case function words. Citations keep distinct page references, preserve code and substantive notes, and recognize quotes following numbered Chinese clauses.
+
 - Late document reads link to the matching passage. Tracked PDFs stay available while indexing pauses. Research checks scope before asking for confirmation and excludes approval time from its timer.
 
 - Tracked originals survive interrupted imports, reparsing and rebuilds. The split chat bridge follows the indexer’s prompt settings and reports unavailable searches. The indexer can reclaim a stale local socket after a crash.

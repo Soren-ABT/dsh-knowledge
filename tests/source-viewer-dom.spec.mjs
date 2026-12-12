@@ -282,7 +282,7 @@ describe('continuous source viewer', () => {
       const path = '/knowledge/documents/A/raw?inline=1&chunk=c1&processingRevision=v1'
       const original = '[A.txt] — date ([source: Aster; id=A])'
       answer.innerHTML = '<p><a href="' + path + '">A.txt</a></p><p><strong>Sources:</strong></p><ul><li>' + original +
-        '</li><li>[B.txt]</li><li>[A.txt] ([source: x; docId=B])</li></ul>'
+        '</li><li>[B.txt]</li><li>[A.txt] ([source: x; docId=B])</li><li>[A.txt] ([source: x; id=B])</li><li>[A.txt] ([source: x; id=A; chunkId=c2])</li></ul>'
       doc.body.append(answer)
       window.setup()
       const link = () => answer.querySelector('li a[href*="chunk="]')

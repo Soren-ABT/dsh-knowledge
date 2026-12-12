@@ -146,6 +146,10 @@ describe('ChunkDatabase lexical lane', () => {
         { id: 'policy', docId: 'p', baseId: 'b', index: 0, text: 'File receipts no later than 21 days after travel.' },
         { id: 'other', docId: 'o', baseId: 'b', index: 0, text: 'Training may be completed after induction. IT team.' },
       ])
+      db.putChunks(['Travel covered', 'Travel history'].map((text, index) =>
+        ({ id: 't' + index, docId: 'd', baseId: 't', index, text })))
+      expect((await db.lexical('Is travel covered?', ['t'], 10)).hits[0]?.id).toBe('t0')
+      expect((await db.lexical('IS travel covered?', ['t'], 10)).hits.map(h => h.id)).toEqual(['t1'])
       expect((await db.lexical('When after travel can receipts be submitted', ['b'], 10)).hits[0]?.id).toBe('policy')
       expect((await db.lexical('after IT', ['b'], 10)).hits.map(h => h.id)).toEqual(['other'])
       expect((await db.lexical('after 21', ['b'], 10)).hits.map(h => h.id)).toEqual(['policy'])

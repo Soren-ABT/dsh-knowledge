@@ -205,9 +205,16 @@ export class CitationCatalog {
   }
 
   private resolve(line: string): string {
-    const fence = /^\s*(```|~~~)/.exec(line)?.[1]
-    if (fence) this.fence = this.fence === fence ? '' : (this.fence || fence)
-    if (fence || this.fence) return line
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]
+    if (this.fence) {
+      if (fence?.startsWith(this.fence) && line.trim() === fence) this.fence = ''
+      return line
+    }
+    if (fence) {
+      this.fence = fence
+      this.bibliography = false
+      return line
+    }
     if (!line.includes('`')) return this.resolveText(line)
     // Protect literal handles through every rewriting pass. Keep ordinary
     // backticked document IDs visible to the metadata cleanup below.
@@ -215,7 +222,7 @@ export class CitationCatalog {
     let marker = '\uE000'
     while (line.includes(marker)) marker += '\uE001'
     const masked = line.replace(/(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)/gu, (span, ticks, body) =>
-      /\[[KS]\d+/i.test(body) ? ticks + marker + (code.push(body) - 1) + marker + ticks : span)
+      /^[\w-]+$/.test(body) ? span : ticks + marker + (code.push(body) - 1) + marker + ticks)
     const result = this.resolveText(masked)
     return code.length ? result.replace(new RegExp(marker + '(\\d+)' + marker, 'g'), (full, i) => code[i] ?? full) : result
   }
@@ -225,26 +232,24 @@ export class CitationCatalog {
       this.bibliography = true
       return ''
     }
-    // Some templates put the entire duplicate list on the heading line.
-    if (/^\s*(?:\*\*)?(?:sources|citations|references):(?:\*\*)?\s+/i.test(line) &&
-        !/https?:\/\//i.test(line) && (/\[[KS]\d+\]/i.test(line) ||
-        this.sources.some(s => line.includes(s.label.replace(/, p\. \d+$/, ''))))) return ''
     if (this.hasBody && /^\s*(?:#{1,6} )?(?:\*\*)?(?:(?:direct |final )?answer in (?:one )?bold(?: sentence)?|answer \(bold\))(?=[:*\s])/i.test(line)) return ''
-    // A heading or a new claim terminates the model's source list. A
-    // handle at the start of a bullet can be followed by substantive text.
-    if (this.bibliography && line.trim() && !/^\s*(?:[-+*]|\d+[.)])?\s*\[/.test(line) &&
-        !/^\s*(?:\(?Note: )?(?:The )?(?:user-provided |request[- ]time |current )?(?:timestamp|time zone)\b/i.test(line) &&
-        !/^\s*---+\s*$/.test(line)) this.bibliography = false
-    if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[[SK]\d+\]\s+(?![—–]|https?:|\[)(?=\S)/iu.test(line)) this.bibliography = false
-    if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[/.test(line) &&
-        (/\[[SK]\d+\]/i.test(line) || this.sources.some(source => line.includes(source.label.replace(/, p\. \d+$/, ''))))) {
-      // The interface owns bibliographies. Keep substantive unquoted notes
-      // from a supplied list, without duplicating the row or its metadata.
-      const note = line.split(/\s+[—–]\s+/, 2)[1]?.trim()
-      return note && !/^["“]|^https?:|^\[/.test(note) && !/\b(?:docId|chunkId|id)=/.test(note) ? note + '\n' : ''
+    // Drop duplicate references, not everything that follows a heading.
+    // A leading citation may introduce a substantive claim or exception.
+    const heading = /^\s*(?:\*\*)?(?:sources|citations|references):(?:\*\*)?\s+/i.exec(line)
+    if (heading || this.bibliography) {
+      const row = line.slice(heading?.[0].length ?? 0).trim().replace(/^(?:[-+*]|\d+[.)])\s+/, '')
+      if (!row || /^---+$/.test(row)) return ''
+      const reference = /^\[([^\]\n]+)\](.*)$/.exec(row)
+      if (reference) {
+        const label = reference[1]!.replace(/,?\s+p\.\s*\d+$/i, '')
+        const known = /^[SK]\d+$/i.test(label) || this.sources.some(s => s.label.replace(/, p\. \d+$/, '') === label)
+        const rest = reference[2]!.replace(/^\(https?:\/\/[^\s)]+\)(?: \(chunk \d+\))?/i, '')
+          .replace(/^,?\s*p\.\s*\d+/i, '').replace(/^\s*K\d+\b/i, '').trim()
+        if (known && (!rest || /^(?:[—–]\s+)?(?:https?:\/\/\S+(?: \(p\. \d+\))?|["“][^"”]+["”]|\(\[source:[^\]]+\]\))$/iu.test(rest) ||
+            /^[—–]\s+.*\(\[source:[^\]]+\]\)$/.test(rest))) return ''
+      }
+      this.bibliography = false
     }
-    if (this.bibliography && !line.trim()) return ''
-    if (this.bibliography && /^\s*(?:\(?Note: )?(?:The )?(?:user-provided |request[- ]time |current )?(?:timestamp|time zone)\b/i.test(line)) return ''
     if (!this.hasBody) line = line.replace(/^\s*\*\*(?:(?:Direct |Final )?answer):(?:\*\*\s*|\s+(?=[^\n]*\*\*))/i,
       prefix => prefix.trimEnd().endsWith('**') ? '' : '**')
     if (!this.hasBody) line = line.replace(/^\s*(?:#{1,6} )?(?:\*\*)?Answer (?:\(bold\)|in (?:one )?bold sentence):(?:\*\*)?\s*/i, '')
@@ -264,8 +269,8 @@ export class CitationCatalog {
         this.used.set(hit.href, hit)
         return markdown(hit)
       }
-      if (!hit.quoted) return full
       this.used.set(hit.href, hit)
+      if (!hit.quoted) return full
       return label === source.label ? markdown(hit) : '[' + label + '](' + hit.href + ')'
     })
     // A model may wrap a handle in a copied search label, or
@@ -296,19 +301,24 @@ export class CitationCatalog {
         const [only, other] = verified.length ? verified : matches
         return only && !other ? '[K' + (this.sources.indexOf(only) + 1) + ']' : title
       })
-    if (this.bibliography && /^\s*[-+*]\s+/.test(line) && this.sources.some(s =>
-      line.includes(s.label.replace(/, p\. \d+$/, '')) && /["“]/.test(line))) return ''
     // Only accept copied page labels from the current tool results. An
     // explicit matching chunk beats an inconsistent model-written page.
-    line = line.replace(/\[([^\[\]\n]{1,200}?),?\s+p\.\s*(\d+)([^\[\]\n]{0,400})\](?!\()(?:[ \t]*\[?K\d+(?:\/K\d+)*\]?)?/gi,
-      (full, title: string, page, metadata: string) => {
+    line = line.replace(/\[([^\[\]\n]{1,200}?),?\s+p\.\s*(\d+)([^\[\]\n]{0,400})\](?!\()([ \t]*(?:\[K\d+(?:\/K\d+)*\](?!\()|K\d+\b))?/gi,
+      (full, title: string, page, metadata: string, adjacent = '') => {
         const doc = /\bdocId=([\w-]+)/i.exec(metadata)?.[1]
         const chunk = /\bchunk(?:Id=|\s+)([\w-]+)/i.exec(metadata)?.[1]
         const pool = this.sources.filter(s => s.label.replace(/, p\. \d+$/, '') === title && (!doc || s.doc === doc))
-        if (!pool.length) return doc || chunk ? title : full
+        if (!pool.length) return doc || chunk ? title + adjacent : full
         const candidates = pool.filter(s => chunk ? s.chunk === chunk : s.label === title + ', p. ' + Number(page))
-        if (candidates.length !== 1) return title
-        return '[K' + (this.sources.indexOf(candidates[0]!) + 1) + ']'
+        const refs = (text: string) => [...text.matchAll(/\bK(\d+)\b/gi)].map(m => this.sources[Number(m[1]) - 1])
+        const named = [...refs(metadata), ...refs(adjacent)]
+        const selected = candidates.length === 1 ? candidates : candidates.filter(s => named.includes(s))
+        if (selected.length !== 1) return title + adjacent
+        const target = selected[0]!
+        // Only consume a following handle if it denotes this very passage.
+        const others = refs(adjacent).filter(s => s && s !== target)
+        return '[K' + (this.sources.indexOf(target) + 1) + ']' +
+          others.map(s => ' [K' + (this.sources.indexOf(s!) + 1) + ']').join('')
       })
     line = line.replace(/(\[K\d+\])(?:[ \t]*\1)+/gi, '$1')
     const explicit = new Set<Source>()
@@ -389,7 +399,7 @@ export class CitationCatalog {
     const cited = new Map<string, Source>()
     const other = new Map<string, Source>()
     for (const source of this.sources) {
-      if (this.used.has(source.href) || answer.includes('](' + source.href + ')')) cited.set(source.doc, source)
+      if (this.used.has(source.href)) cited.set(source.doc, source)
       if (!other.has(source.doc) || source.research) other.set(source.doc, source)
     }
     // Prefer the precise link even when an earlier summary cited the page.

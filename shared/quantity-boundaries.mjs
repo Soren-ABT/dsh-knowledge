@@ -39,7 +39,13 @@ function boundaryText(value) {
 // around a proposed boundary, including powers in the numerator or denominator.
 // Whitespace between ordinary words still separates units from nearby prose.
 const unitPower = /(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
-const unitFactor = /[°\p{L}][°\p{L}\p{M}]*/u.source + unitPower
+// A run of Han, Kana or Thai letters can be an entire clause, including
+// ordinary text after an article number. Keep explicit multi-letter units
+// together without treating the following prose as more of the same unit.
+const unsegmented = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.source
+const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|毫升|小时|分钟|摄氏度|華氏度|攝氏度|ミリ|キロ/u.source
+const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
+const unitFactor = '(?:' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'

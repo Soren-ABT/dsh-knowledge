@@ -551,6 +551,19 @@ describe('model-facing knowledge tool contracts', () => {
     expect(links).toEqual([expect.stringContaining('excerpt=0-' + quote.length)])
   })
 
+  it('accepts an exact Chinese claim following a numbered article', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'leave' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const quote = '所有员工都有带薪假期。'
+    await knowledge.addTextDocument({ baseId: base.id, title: 'leave', content: '根据第3条规定' + quote })
+    await knowledge.waitForIdle()
+    const result = await runResearch(knowledge, { question: '带薪假期', baseIds: [base.id], signal, maxSteps: 3 }, async turn =>
+      !turn.plan.length ? { name: 'search_library', args: { query: '带薪假期', plan: ['Check policy'] } }
+        : { name: 'finish_research', args: { findings: [{ source: 'S1', claim: quote, quote }], gaps: [] } })
+    expect(result.findings[0]?.quote).toBe(quote)
+  })
+
   it.each(['123.45', '123'])('checks a numeric quote against the full publication for %s', async amount => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'invoice', config: { smartChunk: false, chunkSize: 64, chunkOverlap: 0 } })
