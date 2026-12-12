@@ -11,10 +11,11 @@
  * Usage: node scripts/smoke-worker-protocol.mjs   (run after a build)
  */
 import { fork } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -145,6 +146,53 @@ async function smokeWorkerBundle({ name, file, probe, expectReply }) {
   }
 }
 
+// Short-lived workers exit after their input. The long-lived query and
+// citation workers use host termination instead of a shutdown message.
+async function smokeDataWorker(name, workerData, probe, validate) {
+  const worker = new Worker(join(LIB, name), { workerData })
+  let error, reply
+  const exit = new Promise(resolve => worker.once('exit', resolve))
+  worker.on('error', failure => { error = failure })
+  worker.on('message', message => { reply = message })
+  try {
+    if (probe) {
+      const result = nextMessage(worker, name)
+      worker.postMessage(probe)
+      await result
+    } else if (await waitForShutdown(exit) !== 0) {
+      throw error ?? new Error('worker did not exit cleanly')
+    }
+    if (error || !validate(reply)) throw error ?? new Error('invalid worker result')
+    record(name, probe ? 'answered its probe' : 'completed and exited 0')
+  } catch (failure) {
+    fail(name, failure.message)
+  } finally { await worker.terminate() }
+}
+
+async function smokeStorage(tmp) {
+  const path = join(tmp, 'worker.sqlite')
+  const db = new DatabaseSync(path)
+  try {
+    db.exec('PRAGMA journal_mode=WAL; CREATE TABLE fixture (v BLOB)')
+    db.prepare('INSERT INTO fixture VALUES (?)').run(new Uint8Array(new Float32Array([1, 0]).buffer))
+    await smokeDataWorker('lexical-worker.mjs', { path }, {
+      id: 1, flag: new Int32Array(new SharedArrayBuffer(4)),
+      plan: {
+        vector: new Float32Array([1, 0]),
+        count: { sql: 'SELECT count(*) AS c FROM fixture', params: [] },
+        main: { sql: 'SELECT knowledge_vector_score(v) AS score FROM fixture', params: [] },
+      },
+    }, reply => reply?.id === 1 && reply.total === 1 && reply.rows[0]?.score === 1)
+    const info = statSync(path, { bigint: true })
+    const uri = pathToFileURL(path)
+    uri.searchParams.set('mode', 'rw')
+    const state = new Int32Array(new SharedArrayBuffer(8))
+    await smokeDataWorker('sqlite-checkpoint.mjs', {
+      path, uri: uri.href, identity: `${info.dev}/${info.ino}`, shared: state.buffer,
+    }, undefined, reply => !reply && Atomics.load(state, 0) === 2 && statSync(path + '-wal').size === 0)
+  } finally { db.close() }
+}
+
 // A single page with a vector rectangle and no extractable text.
 function scan() {
   const drawing = '20 30 60 70 re f\n'
@@ -255,6 +303,13 @@ try {
     probe: { id: 1, data: new Uint8Array(Buffer.from('this is not a pdf at all %%%')) },
     expectReply: reply => reply?.id === 1 && reply?.ok === false && typeof reply?.error === 'string',
   })
+  await smokeDataWorker('grep-worker.mjs', {
+    text: 'one\nTwo two', pattern: 'two', ignoreCase: true, cap: 1,
+  }, undefined, reply => reply?.totalMatches === 2 && reply.matches.length === 1 && reply.matches[0].charStart === 4)
+  await smokeDataWorker('citation-pdf-worker.mjs', undefined, {
+    action: 'render', bytes: scan(), pages: [0],
+  }, reply => reply?.value?.pageCount === 1 && reply.value.png[0] === 137)
+  await smokeStorage(tmp)
   await smokeOvis(tmp)
 } finally {
   clearTimeout(watchdog)
@@ -267,5 +322,5 @@ if (failures.length > 0) {
   for (const line of failures) console.error(`  - ${line}`)
   process.exitCode = 1
 } else {
-  console.log(`\nworker protocol smoke passed for ${results.length} bundle(s)`)
+  console.log(`\nworker protocol smoke passed for ${results.length} worker/adapter probe(s)`)
 }
