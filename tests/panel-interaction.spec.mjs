@@ -131,7 +131,7 @@ describe('bound directory rescan (#84)', () => {
     expect(probeEmbeddingDimensions).toHaveBeenCalledTimes(staleEmbeddings ? 0 : 1)
   })
 
-  it.each([false, true])('hides administrative controls and honors sync permission with a redacted path (sync=%s)', async sync => {
+  it.each([[false, false], [true, false], [true, true]])('gates redacted rescans on both sync role (%s) and base eligibility (%s)', async (sync, eligible) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
     const last = { status: 'failed', countsRedacted: true, finishedAt: 1, created: 0, failed: 0 }
@@ -141,7 +141,7 @@ describe('bound directory rescan (#84)', () => {
       startDirectoryRescan: async (_, runId) => ({ last: { ...last, status: 'synced', runId } }),
       authStatus: async () => ({mode: 'ad', signedIn: true, canConfigure: false, bootstrap: false,
         user: {id: 'sam', name: 'Sam', permissions: sync ? ['sync'] : []}}),
-      listBases: async () => [{id: 'b', name: 'Shared', sourceInfo: [source], ...totals}],
+      listBases: async () => [{id: 'b', name: 'Shared', canImportPath: eligible, sourceInfo: [source], ...totals}],
       listDocuments: async () => [{id: 'root', baseId: 'b', title: 'Manuals', sourceType: 'directory', sourceBound: true,
         status: 'completed', createdAt: 1, updatedAt: 1, ...totals}],
       stats: async () => totals, getIndexingStatus: async () => [],
@@ -155,11 +155,11 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toMatch(/newGroup|sourcePathEdit|directoryBind|bulkReindex/)
     await vi.waitFor(() => {
       const scan = Array.from(doc.querySelectorAll('button')).find(button => button.textContent === 'directoryRescan')
-      expect(scan?.disabled).toBe(sync ? false : undefined)
+      expect(scan?.disabled).toBe(eligible ? false : undefined)
     })
     expect(doc.body.textContent).toContain('syncFailed')
     expect(doc.body.textContent).not.toContain('syncFailed 0')
-    if (sync) {
+    if (eligible) {
       Array.from(doc.querySelectorAll('button')).find(b => b.textContent === 'directoryRescan').click()
       await vi.waitFor(() => expect(doc.body.textContent).toContain('directoryScanSynced'))
       expect(doc.body.textContent).not.toContain('syncNoChanges')

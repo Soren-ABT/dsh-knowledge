@@ -6222,12 +6222,22 @@ export class KnowledgeService extends Service {
     return doc === undefined ? {} : { active: this.activeDirectoryScan(doc), last: doc.lastDirectorySync }
   }
 
-  startDirectoryRescan(sourceId: string, runId?: string): DirectoryScanSnapshot {
+  private canImportPathFor(user: SessionUser, baseId: string): boolean {
+    const base = this.requireStore().getBase(baseId)
+    const root = base?.config?.smb?.localRoot
+    return !!base && user.permissions.includes('sync') && !base.config?.sharepoint
+      && (user.permissions.includes('settings') || (!!root && isAbsolute(root) && !base.config?.shared))
+  }
+
+  startDirectoryRescan(sourceId: string, runId?: string, user = this.sourceActor.getStore() ?? this.sourceAdmin.getStore()): DirectoryScanSnapshot {
     this.assertProcessingActive()
     const doc = this.requireStore().getDocument(sourceId)
     if (doc === undefined) throw new NotFoundError('directory source not found')
     if (doc.sourceType !== 'directory' || doc.sourcePath === undefined) {
       throw new DirectorySourceError('invalid_sync_source', 'rescan requires a directory bound to a server path')
+    }
+    if (user && !this.canImportPathFor(user, doc.baseId)) {
+      throw new AuthError(403, 'forbidden', 'This base does not allow path imports for this account')
     }
     if (!this.directoryScans.has(sourceId) && (runId === undefined || runId !== doc.lastDirectorySync?.runId)) {
       this.runBackground('directory rescan', this.rescanDirectory(doc, runId).result)
@@ -9466,9 +9476,8 @@ export class KnowledgeService extends Service {
       const manage = user.permissions.includes('settings')
       const sync = user.permissions.includes('sync')
       const writable = manage || this.baseOwnedBy(user, summary.id)
-      const root = config?.smb?.localRoot
       return { ...summary,
-        canImportPath: sync && !config?.sharepoint && (manage || (!!root && isAbsolute(root) && !config?.shared)),
+        canImportPath: this.canImportPathFor(user, summary.id),
         canUploadFiles: writable && !config?.sharepoint,
         canSyncDrive: sync && writable && !!config?.sharepoint,
       }

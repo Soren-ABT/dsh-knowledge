@@ -1724,6 +1724,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const adminStart = await call(root, 'POST', `/documents/${directory.id}/rescan`, { cookie: bob, body: { runId: 'run-1' } })
     expect(adminStart.status, JSON.stringify(adminStart.body)).toBe(200)
     expect((adminStart.body.value as { last?: { error?: string } }).last?.error).toBe(secret)
+    await service.renameBase(base.id, { config: { shared: true } })
+    const denied = await call(root, 'POST', `/documents/${directory.id}/rescan`, { cookie: dave, body: { runId: 'run-2' } })
+    expect(denied.status).toBe(403)
+    expect(service.getDirectoryRescan(directory.id)).toMatchObject({ active: undefined, last: failedRun })
   }, 30_000)
 
   it('keeps reindex and directory-import job routes kind-separated', async () => {

@@ -1451,7 +1451,7 @@ async function route(
           if (body.runId !== undefined && (typeof body.runId !== 'string' || body.runId.length === 0 || body.runId.length > 128)) {
             throw new InvalidRequestError('runId must be a non-empty string of at most 128 characters')
           }
-          return service.withSourceAccess(user, () => redactDirectoryScanSnapshot(service.startDirectoryRescan(documentId, body.runId as string | undefined), user))
+          return service.withSourceAccess(user, () => redactDirectoryScanSnapshot(service.startDirectoryRescan(documentId, body.runId as string | undefined, user), user))
         }
       }
       if (segments[2] === 'delete-impact' && method === 'GET') {
