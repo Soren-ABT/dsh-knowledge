@@ -63,6 +63,8 @@ export interface ResumeRecord {
   readonly lastAttemptAt?: number
   readonly lastError?: string
   readonly quotaStopped?: true
+  /** Last rejected file, including the minimum space its measured output needs. */
+  readonly quotaBlock?: { path: string; sourceHash: string; requiredBytes: number }
   /** Work finished but removal failed. This record only permits cleanup. */
   readonly retired?: true
   readonly store: ResumeStoreIdentity
@@ -171,6 +173,10 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   if (record.lastAttemptAt !== undefined && !isFiniteNumber(record.lastAttemptAt)) return undefined
   if (record.retired !== undefined && (record.retired !== true || record.attempts !== MAX_RESUME_ATTEMPTS)) return undefined
   if (record.quotaStopped !== undefined && (record.quotaStopped !== true || record.kind === 'reindex')) return undefined
+  const block = record.quotaBlock
+  if (block !== undefined && (!record.quotaStopped || !block || typeof block.path !== 'string'
+    || typeof block.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(block.sourceHash)
+    || !Number.isSafeInteger(block.requiredBytes) || block.requiredBytes <= 0)) return undefined
   if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
   return {
     version: 1,
@@ -190,7 +196,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     updatedAt,
     ...(record.lastAttemptAt !== undefined ? { lastAttemptAt: record.lastAttemptAt } : {}),
     ...(record.retired ? { retired: true } : {}),
-    ...(record.quotaStopped ? { quotaStopped: true } : {}),
+    ...(record.quotaStopped ? { quotaStopped: true, quotaBlock: block } : {}),
     ...(record.lastError !== undefined ? { lastError: record.lastError } : {}),
     store: { home: record.store.home, chunkStorePath: record.store.chunkStorePath },
   }
@@ -357,7 +363,7 @@ export class DirectoryImportResumeStore {
     const current = await this.readOne(record.jobId)
     if (current === undefined || current.retired || !this.matchesIdentity(current)) return undefined
     const now = Date.now()
-    const { lastError: _previousError, quotaStopped: _previousStop, ...rest } = current
+    const { lastError: _previousError, quotaStopped: _previousStop, quotaBlock: _previousBlock, ...rest } = current
     const next: ResumeRecord = {
       ...rest,
       attempts: current.attempts + 1,
@@ -379,14 +385,14 @@ export class DirectoryImportResumeStore {
   }
 
   /** Remember the last failure without consuming another attempt. */
-  async markFailed(jobId: string, message: string, reason: 'retry' | 'terminal' | 'quota' = 'retry'): Promise<void> {
+  async markFailed(jobId: string, message: string, reason: 'retry' | 'terminal' | 'quota' = 'retry', quotaBlock?: ResumeRecord['quotaBlock']): Promise<void> {
     const current = await this.readOne(jobId)
     if (current === undefined || current.retired || !this.matchesIdentity(current)) return
     await this.writeRecord({
       ...current,
       updatedAt: Date.now(),
       lastError: message.slice(0, 2_000),
-      ...(reason === 'quota' ? { quotaStopped: true } : {}),
+      ...(reason === 'quota' ? { quotaStopped: true, quotaBlock } : {}),
       ...(reason === 'terminal' ? {
         retired: true, attempts: MAX_RESUME_ATTEMPTS,
         ...(current.plan && { plan: { ...current.plan, roots: [] } }),

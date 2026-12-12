@@ -1856,6 +1856,41 @@ describe('directory import resume', () => {
     } finally { denied.mockRestore() }
   })
 
+  it.each(['flat', 'tree'])('defers an unchanged %s PDF after quota rejection without buying another extraction', async kind => {
+    const source = join(home, 'quota-' + kind)
+    await writeSourceFile(source, 'entry.pdf', '%PDF-1.7 original')
+    const config = { documentProcessorProvider: 'mineru' as const, mineruApiKey: 'fixture', imageCaptionProvider: 'off' as const }
+    const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockResolvedValue('Long extracted text '.repeat(500))
+    try {
+      const first = await mountService(config)
+      await waitForBootResumePass()
+      const base = await first.service.createBase({ name: 'quota PDF' })
+      first.service.setUserControls('importer', { storageLimitBytes: 8192 })
+      const { jobId } = kind === 'tree' ? await first.service.importDirectoryTree(base.id, source, undefined, 'importer')
+        : await first.service.importDirectory({ baseId: base.id, path: source, importedBy: 'importer' })
+      await waitFor(() => first.service.importJobs().some(job => job.jobId === jobId && job.done))
+      expect(submit).toHaveBeenCalledOnce()
+      await first.fiber.dispose()
+      const second = await mountService(config)
+      await waitForBootResumePass()
+      expect(submit).toHaveBeenCalledOnce()
+      expect((await records().list())[0]).toMatchObject({ jobId, attempts: 0, quotaStopped: true })
+      expect(second.service.importJobs().find(row => row.jobId === jobId)).toMatchObject({ done: true, partial: true })
+      if (kind === 'tree') second.service.setUserControls('importer', { storageLimitBytes: 1_000_000 })
+      else {
+        await writeSourceFile(source, 'entry.pdf', '%PDF-1.7 modified')
+        submit.mockResolvedValue('Short result')
+      }
+      await second.fiber.dispose()
+      const third = await mountService(config)
+      await waitForBootResumePass()
+      await waitFor(async () => (await pendingRecords()).length === 0)
+      expect(submit).toHaveBeenCalledTimes(2)
+      expect(third.service.listDocuments(base.id).some(row => row.chunkCount > 0)).toBe(true)
+    } finally { submit.mockRestore() }
+  })
+
   it('stops a fresh tree on actual quota exhaustion and keeps the remainder cancellable', async () => {
     const source = join(home, 'tree-quota')
     for (let i = 0; i < 4; i++) await writeSourceFile(source, i + '.md', 'entry ' + i)

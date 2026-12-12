@@ -629,6 +629,7 @@ export class KnowledgeService extends Service {
   /** Resolve a reservation handle back to its ledger (including callers that
    *  hand-build an {@link ImportQuota}); WeakMap keeps handles off the entry. */
   private readonly storageQuotaHandles = new WeakMap<ImportQuota, StorageQuotaLedger>()
+  private readonly quotaBlocks = new WeakMap<ImportQuota, NonNullable<ResumeRecord['quotaBlock']>>()
   private readonly localEmbeddingBatchLimits = new Map<string, number>()
   private readonly directorySyncChains = new Map<string, Promise<unknown>>()
   /** Serialize manual/scheduled SharePoint delta runs per base. */
@@ -1644,9 +1645,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async markResumeFailure(jobId: string, error: unknown, reason: 'retry' | 'quota' = 'retry'): Promise<void> {
+  private async markResumeFailure(jobId: string, error: unknown, reason: 'retry' | 'quota' = 'retry', quota?: ImportQuota): Promise<void> {
     try {
-      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error), reason))
+      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error), reason, quota && this.quotaBlocks.get(quota)))
     } catch (writeError) {
       this.ctx.logger.warn(`knowledge: could not update the import resume record ${jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
     }
@@ -1958,6 +1959,25 @@ export class KnowledgeService extends Service {
     } catch (error) {
       await this.recordResumeFailure(record, error)
       return
+    }
+    // Check a rejected extraction after authorization and root validation,
+    // before claiming a retry or sending unchanged bytes to a provider.
+    const block = record.quotaBlock
+    if (block && record.importedBy && withinLocalRoot(canonical, block.path)) {
+      const quota = await this.beginStorageQuota(record.importedBy)
+      if (quota && quota.limit - quota.usedBytes < block.requiredBytes) {
+        const path = await realpath(block.path).catch(() => undefined)
+        const identity = record.directoryIdentity ?? (record.sourceId
+          ? documentHeaderById(store, record.sourceId)?.directoryIdentity : undefined)
+        const digest = path && this.sameSourcePath(path, block.path) && identity
+          ? await this.directoryBinding.run(new DirectoryBinding(canonical, identity),
+            () => this.importDigest(record.baseId, path)).catch(() => undefined)
+          : undefined
+        if (digest?.sourceHash === block.sourceHash) {
+          this.showRecoveryFailure(record, false, 'Storage quota still blocks this file. Free space or raise the limit, then retry the import.')
+          return
+        }
+      }
     }
     const next = await this.claimResume(record)
     if (this.jobs.get(record.jobId)?.explicitCancel) return
@@ -4807,7 +4827,7 @@ export class KnowledgeService extends Service {
         job.partial = true
         job.unprocessed = Math.max(0, files.length - cursor)
         job.retainResumeRecord = true
-        await this.markResumeFailure(jobId, 'Storage quota stopped this import.', 'quota')
+        await this.markResumeFailure(jobId, 'Storage quota stopped this import.', 'quota', job.quota)
         if (job.unprocessed && job.errors.length) job.errors[job.errors.length - 1]!.error +=
           `. ${job.unprocessed} files were not started. Free space or raise the limit, then retry the import.`
       }
@@ -5009,7 +5029,7 @@ export class KnowledgeService extends Service {
             recursiveTree: true, ...treeJobCounts(sync), current: '', errors: [...errors],
             partial: true, retainResumeRecord: true })
         }
-        await this.markResumeFailure(jobId, new Error(diagnostic), changed ? 'retry' : 'quota')
+        await this.markResumeFailure(jobId, new Error(diagnostic), changed ? 'retry' : 'quota', quota)
       } else if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
       } else {
@@ -5344,7 +5364,7 @@ export class KnowledgeService extends Service {
     } catch (error) { owned?.release(); throw error }
   }
 
-  private async importDigest(baseId: string, path: string, document: KnowledgeDocument, signal?: AbortSignal) {
+  private async importDigest(baseId: string, path: string, document?: KnowledgeDocument, signal?: AbortSignal) {
     const actor = this.sourceActor.getStore()
     if (actor) signal = this.delegatedLifetime(baseId, signal)
     return this.processingGate.parse(baseId, signal, async attempt => {
@@ -10284,6 +10304,11 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const config = this.getConfigFor(input.baseId)
     const contentHash = sha256(input.text)
+    const rememberQuotaBlock = (error: unknown, requiredBytes: number) => {
+      if (input.quota && input.sourcePath && input.sourceHash && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+        this.quotaBlocks.set(input.quota, { path: input.sourcePath, sourceHash: input.sourceHash, requiredBytes })
+      }
+    }
     // Dedup check + first persist run under the per-base write lock: concurrent
     // imports of identical content must not both pass the check (Cherry guards
     // the same read-then-write with its per-base mutation lock).
@@ -10363,6 +10388,7 @@ export class KnowledgeService extends Service {
         try {
           validateQuota = await this.chargeStorageQuota(input.quota, textDelta)
         } catch (error) {
+          rememberQuotaBlock(error, actual)
           if (prior) await this.discardQuotaRejectedImport(prior)
           if (snapshot && snapshot !== prior?.rawFilePath) await store.raw?.delete(snapshot)
           throw error
@@ -10380,6 +10406,7 @@ export class KnowledgeService extends Service {
       } catch (error) {
         const live = store.getDocument(docId)
         if (input.quota && textDelta > 0 && live?.updatedAt !== halfDoc.updatedAt) await this.creditStorageQuota(input.quota, textDelta)
+        if (halfDoc.quotaChargedBytes) rememberQuotaBlock(error, halfDoc.quotaChargedBytes)
         if (prior && error instanceof AuthError && error.code === 'storage_quota_exceeded') await this.discardQuotaRejectedImport(prior)
         if (snapshot !== undefined && live?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
         throw error
@@ -10429,6 +10456,7 @@ export class KnowledgeService extends Service {
         const settle = async () => {
           publicationCharge = actualBytes - this.chargedBytesFor(quota, half)
           try { validateQuota = await this.chargeStorageQuota(quota, publicationCharge) } catch (error) {
+            rememberQuotaBlock(error, actualBytes)
             await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
             throw error
           }
@@ -10485,6 +10513,7 @@ export class KnowledgeService extends Service {
         if (input.quota && publicationCharge > 0 && (error as { published?: boolean } | null)?.published !== true) {
           await this.creditRemovedStorage(input.quota, publicationCharge, input.quota.userId)
           if (error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+            rememberQuotaBlock(error, publicationCharge + (half.quotaChargedBytes ?? 0))
             await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
           }
         }
