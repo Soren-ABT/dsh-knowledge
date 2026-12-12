@@ -25,11 +25,12 @@ function boundaryText(value) {
 // A compound unit may span several OCR words. Match the whole expression
 // around a proposed boundary, including powers in the numerator or denominator.
 // Whitespace between ordinary words still separates units from nearby prose.
-const unitFactor = /[°\p{L}][°\p{L}\p{M}]*(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
+const unitPower = /(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
+const unitFactor = /[°\p{L}][°\p{L}\p{M}]*/u.source + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
-const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])`
+const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])` + unitPower
 const compoundUnit = unitChain('(?:' + unitFactor + '|' + groupedUnit + ')')
 const unitExpression = new RegExp(/\p{N}\s*/u.source + compoundUnit, 'gu')
 // At a range or tolerance sign, the entire preceding measure belongs to
