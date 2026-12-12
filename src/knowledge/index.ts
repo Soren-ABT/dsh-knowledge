@@ -416,6 +416,8 @@ interface DirectoryScan {
  *  the same ceiling or it can create more rows than the pre-scan charged. */
 interface DirectorySyncBudget {
   files: number
+  pendingFiles: number
+  quotaExhausted?: boolean
   capReached: boolean
 }
 
@@ -1808,7 +1810,8 @@ export class KnowledgeService extends Service {
         { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
         record.importedBy,
       )))
-      treeJob.total = result.sync.items.length
+      treeJob.unprocessed = result.sync.unprocessed
+      treeJob.total = result.sync.items.length + (treeJob.unprocessed ?? 0)
       treeJob.imported = result.sync.created + result.sync.updated
       treeJob.skipped = result.sync.unchanged + result.sync.deleted
       treeJob.errors = [...result.errors]
@@ -4473,7 +4476,17 @@ export class KnowledgeService extends Service {
       const errors = sync.items
         .filter(item => item.action === 'failed' && item.error !== undefined)
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
-      if (resume && sync.failed > 0) {
+      if (sync.unprocessed !== undefined) {
+        const diagnostic = `Storage quota stopped this import. At least ${sync.unprocessed} files were not started. Free space or raise the limit before resuming.`
+        errors.push({ file: '.', error: diagnostic })
+        if (!resume) {
+          this.pruneJobs()
+          this.jobs.set(jobId, { baseId, importedBy, kind: 'directory', startedAt: Date.now(), done: true, cancelled: false,
+            total: sync.items.length + sync.unprocessed, unprocessed: sync.unprocessed, current: '', errors: [...errors],
+            partial: true, retainResumeRecord: true, skipped: sync.unchanged + sync.deleted, imported: sync.created + sync.updated })
+        }
+        await this.markResumeFailure(jobId, new Error(diagnostic))
+      } else if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
       } else {
         const job = this.jobs.get(jobId) ?? { baseId, importedBy, kind: 'directory' as const, startedAt: Date.now(),
@@ -6042,7 +6055,7 @@ export class KnowledgeService extends Service {
     }
     try {
       const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, rebuildTree)
-      const { items: _items, sourceId: _sourceId, ...summary } = result
+      const { items: _items, sourceId: _sourceId, unprocessed: _unstarted, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
         ...(firstFailure !== undefined ? { error: safeIndexingErrorMessage(`${firstFailure.relativePath}: ${firstFailure.error?.message ?? 'sync failed'}`) } : {}) })
@@ -6095,6 +6108,7 @@ export class KnowledgeService extends Service {
       children.push(document)
       childrenByParent.set(document.parentDirectoryId, children)
     }
+    const budget: DirectorySyncBudget = { files: 0, pendingFiles: 0, capReached: false }
     this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0 })
     try {
       const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource)
@@ -6111,7 +6125,7 @@ export class KnowledgeService extends Service {
         depth: 0,
         childrenByParent, directoryPaths,
         items,
-        budget: { files: 0, capReached: false },
+        budget,
         rebuildTree, rebind: mode === 'rebound',
         missingVectors: this.getConfigFor(root.baseId).embeddingProvider === 'none'
           ? undefined : store.docChunkStatus(root.baseId).missingEmbedding,
@@ -6131,6 +6145,7 @@ export class KnowledgeService extends Service {
     const changed = count('created') + count('updated') + count('deleted')
     return {
       sourceId: root.id,
+      ...(budget.quotaExhausted ? { unprocessed: budget.pendingFiles } : {}),
       status: failed > 0 ? 'partial' : changed === 0 ? 'unchanged' : 'synced',
       created: count('created'),
       updated: count('updated'),
@@ -6242,6 +6257,17 @@ export class KnowledgeService extends Service {
       return
     }
     entries.sort((left, right) => left.name.localeCompare(right.name))
+    // Count discovered files only. Never walk another directory to estimate
+    // progress after hitting a live quota.
+    for (const entry of entries) {
+      if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) budget.pendingFiles++
+    }
+    const stopOnQuota = (error: unknown) => {
+      if (error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+        budget.quotaExhausted = true
+        budget.capReached = true
+      }
+    }
     const entriesByName = new Map(entries.map(entry => [this.sourcePathKey(join(diskPath, entry.name)), entry]))
     const children = childrenByParent.get(directory.id) ?? []
     const removed = new Set<string>()
@@ -6337,6 +6363,7 @@ export class KnowledgeService extends Service {
           : { relativePath, kind: 'file', documentId: document.id, action }
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+        stopOnQuota(error)
         return { relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) }
       }
     }
@@ -6363,6 +6390,7 @@ export class KnowledgeService extends Service {
             if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
             this.assertIndexTargetAlive(directory.id, directory.baseId)
             const index = cursor++
+            budget.pendingFiles--
             active++
             try {
               results[index] = await syncFile(files[index]!)
@@ -6442,6 +6470,7 @@ export class KnowledgeService extends Service {
         await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebind: args.rebind, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+        stopOnQuota(error)
         items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
       }
     }

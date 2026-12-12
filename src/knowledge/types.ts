@@ -295,6 +295,8 @@ export interface DirectorySyncItem {
 
 /** Truthful aggregate result for initial directory import and later syncs. */
 export interface DirectorySyncResult {
+  /** Lower bound of unstarted files in folders already enumerated when quota stopped discovery. */
+  readonly unprocessed?: number
   readonly sourceId: string
   readonly status: 'synced' | 'unchanged' | 'partial'
   readonly created: number

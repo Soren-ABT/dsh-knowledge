@@ -1080,6 +1080,22 @@ describe('directory import resume', () => {
     } finally { denied.mockRestore() }
   })
 
+  it('stops a fresh tree on actual quota exhaustion and keeps the remainder cancellable', async () => {
+    const source = join(home, 'tree-quota')
+    for (let i = 0; i < 4; i++) await writeSourceFile(source, i + '.md', 'entry ' + i)
+    const { service } = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'quota' })
+    service.setUserControls('importer', { storageLimitBytes: 1024 })
+    const result = await service.importDirectoryTree(base.id, source, undefined, 'importer')
+    expect(result.sync).toMatchObject({ status: 'partial', failed: 1, unprocessed: 3 })
+    const job = service.importJobs().find(job => job.baseId === base.id)!
+    expect(job).toMatchObject({ partial: true, unprocessed: 3 })
+    expect(await pendingRecords()).toContain(job.jobId + '.json')
+    await service.cancelDirectoryImport(job.jobId)
+    expect(await pendingRecords()).not.toContain(job.jobId + '.json')
+  })
+
   it('keeps quota-stopped files visible and lets the owner discard the saved remainder', async () => {
     const source = join(home, 'limited')
     for (let i = 0; i < 4; i++) await writeSourceFile(source, i + '.md', 'entry ' + i)

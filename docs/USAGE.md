@@ -807,7 +807,7 @@ Base creation, deletion, sharing, document uploads, and downloads are not writte
 
 The plugin reads local files in blocks and hashes unchanged sources while scanning. Its default budget is 512 MiB shared across local source reads and Graph downloads. A Graph file reserves its reported size or, if unknown, up to the 50 MiB per-file limit. Its reservation ends after extraction. An oversized or changed response cannot exceed the reserved space. To import a larger single file, set `DSH_KNOWLEDGE_SOURCE_BUFFER_MIB` in the host environment before starting the isolated profile. The supported range is 1–4096 MiB. Leave additional memory for the parser, workers and database.
 
-If a quota stops an import, the panel shows how many files were never started. The service keeps its recovery record. Raise the limit or free space before retrying. Use the job cancel endpoint to discard an outstanding partial job.
+When a running directory import reaches its storage quota, the service stops assigning new files and keeps its recovery record. Flat imports report how many files never started. Tree imports report a lower bound covering only folders already reached. A rejection before a job is created leaves no recovery record. Raise the limit or free space before retrying. Use the job cancel endpoint to discard an outstanding partial job.
 
 For local OpenVINO embeddings, `scripts/setup-local-embeddings.sh` validates the model weights and tokenizer before installing them. Automatic scheduling can use a qualified NVIDIA GPU alongside the Intel GPU, NPU and CPU. Set `localEmbeddingMainGpu` to `false` to exclude the discrete GPU from embedding. The standby control can also park a running main lane.
 

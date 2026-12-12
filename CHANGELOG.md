@@ -1,5 +1,11 @@
 ## Unreleased
 
+- Recover administrator SMB imports with their original access mode. Preserve accepted MinerU jobs across shutdown and uncertain submission outcomes during automatic recovery.
+- Exclude omitted passages before candidate limits and skip unrelated lexical results. Verify numeric citations against complete amounts and reject invalid page links.
+- Use a temporary CPU reference to calibrate CUDA-only layouts. Report unavailable main GPU controls accurately.
+- Preserve Graph progress across reordered response fields, account for reconciliation removals, and report partial uploads and quota pauses.
+- Honor HTML encoding declarations and report missing EPUB chapters.
+
 - Save every vector backfill job before applying new embedding settings. Estimate remaining work from the current attempt after a restart.
 - Keep omitted passages out of neighboring search evidence, combine deep search rounds by rank and preserve literal text on long citation lines.
 - Report missing local models and the selected embedding backend. Reject invalid worker layouts before switching pools.
