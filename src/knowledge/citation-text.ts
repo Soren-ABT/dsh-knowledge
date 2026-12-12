@@ -71,6 +71,12 @@ function splitsNumber(source: string, at: number): boolean {
   if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)) return true
   if (/(?:[Ee^]|\*\*)$/u.test(before) && /^(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)
     && /\p{N}$/u.test(source.slice(0, left - (before.endsWith('**') ? 2 : 1)).trimEnd())) return true
+  // TeX can wrap the exponent in braces. A quote must include the
+  // base and closing delimiter even when individual runs are spaced apart.
+  if (before.endsWith('{') && /^(?:[+−-]\s*)?\p{N}/u.test(after)
+    && /(?:\^|\*\*)$/u.test(source.slice(0, left - 1).trimEnd())) return true
+  if (/\p{N}$/u.test(before) && after.startsWith('}')
+    && /(?:\^|\*\*)\s*\{\s*(?:[+−-]\s*)?[\p{N}.,]+$/u.test(source.slice(Math.max(0, left - 64), left))) return true
   // The separator and the following digits can occupy separate boxes.
   if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)) {
     const prefix = source.slice(Math.max(0, left - 32), left - 1).normalize('NFKC')
