@@ -243,6 +243,17 @@ describe('MultiLaneEmbedder', () => {
     expect(recordedTexts(log).flatMap(row => row.texts)).not.toContain('one import')
   })
 
+  it('preserves NPU priority after a prior query when search holds CPU bulk work', async () => {
+    const { pool, log } = await poolFor('npu,cpu:1')
+    await pool.embed(['text-1'], 'query')
+    pool.setSearchActive(true)
+    try {
+      await pool.embed(['text-2'], 'query')
+      await pool.embed(['text-3'], 'query')
+      expect(recordedTexts(log).map(row => row.device)).toEqual(['npu', 'npu', 'npu'])
+    } finally { pool.setSearchActive(false) }
+  })
+
   it('prefers the NPU for a single-text query and leaves the other lanes idle', async () => {
     const { pool, log } = await poolFor('igpu,npu,cpu:1')
     const [vector] = await pool.embed(['text-42'], 'query')

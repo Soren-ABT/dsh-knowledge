@@ -1394,6 +1394,9 @@ export class MultiLaneEmbedder {
       && this.lanes.some(other => other.kind === 'igpu' && other.enabled && other.qualified)
       && (lane.kind !== 'igpu' || this.bulkQueue.some(job => !job.call.settled && !job.fullLength))
     const queryOnly = coldCompanion || (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused))
+    // A CPU waiting before a newly idle NPU wakes first. A search hold
+    // removes its bulk work but must not give it the NPU's short query.
+    if (queryOnly && preferNpu) return []
     const queues = queryOnly ? [this.queryQueue] : preferNpu ? [this.bulkQueue] : [this.queryQueue, this.bulkQueue]
     const batch: Job[] = []
     // CUDA can drain a document in less time than a CPU batch of eight.
