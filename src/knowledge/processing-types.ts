@@ -115,3 +115,30 @@ export interface DocumentEvidence {
   readonly truncated: boolean
   readonly next?: { readonly blockId: string; readonly blockOffset: number }
 }
+
+/** The base pipeline exposes only these fields to readers. */
+export interface ProcessingState {
+  paused: boolean
+  phase: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming'
+}
+
+/** Global processing and worker progress returned by GET /knowledge/processing. */
+export interface ProcessingStatus extends ProcessingState {
+  pausedAt?: number
+  waitingForSignIn: { jobs: number; documents: number }
+  active: { imports: number; reindexes: number; documents: number }
+  embedding: {
+    configured: string
+    workers: boolean
+    lanes?: Array<{
+      device: string
+      backend: string
+      enabled: boolean
+      completed: number
+      pending: number
+      paused: boolean
+      qualified: boolean
+      reason?: string
+    }>
+  }
+}

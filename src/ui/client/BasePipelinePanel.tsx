@@ -3,19 +3,10 @@ import { stageKeys } from './processing-evidence.js'
 import { checkSession } from './session-events.js'
 import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
+import type { ProcessingState, ProcessingStatus } from './api.js'
 
-interface ProcessingSnapshot {
-  paused: boolean
-  phase?: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming'
-  pausedAt?: number
-  waitingForSignIn?: { jobs: number; documents: number }
-  active?: { imports: number; reindexes: number; documents: number }
-  embedding?: {
-    configured: string
-    workers: boolean
-    lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean; qualified?: boolean; reason?: string }>
-  }
-}
+// The panel also displays the reduced reader response and local action receipts.
+type ProcessingSnapshot = ProcessingState & Partial<ProcessingStatus>
 
 interface JobSnapshot {
   jobId?: string

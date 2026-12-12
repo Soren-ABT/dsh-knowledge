@@ -117,6 +117,24 @@ describe('lost move responses', () => {
   })
 })
 
+describe('KnowledgeApi processing', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('exposes the release phase and worker progress to typed callers', async () => {
+    const fetch = stubFetch()
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, value: {
+      paused: true, phase: 'released', active: { imports: 0, reindexes: 0, documents: 0 },
+      waitingForSignIn: { jobs: 0, documents: 0 },
+      embedding: { configured: 'auto', workers: false, lanes: [
+        { device: 'GPU.1', backend: 'cuda', enabled: true, qualified: true, paused: true, pending: 0, completed: 125 },
+      ] },
+    } }))
+    const state = await new KnowledgeApi().getProcessingStatus()
+    expect(state.phase).toBe('released')
+    expect(state.embedding.lanes?.find(lane => lane.device === 'GPU.1')?.completed).toBe(125)
+  })
+})
+
 describe('KnowledgeApi password setup', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 

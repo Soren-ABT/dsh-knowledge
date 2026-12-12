@@ -6,14 +6,14 @@ import { checkSession, sessionChanged } from './session-events.js'
  * @module dsh-knowledge/client/api
  */
 
-import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
+import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessingState, ProcessingStatus, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { ReaderKnowledgeConfig } from '../../knowledge/http.js'
 export type KnowledgeConfigView = KnowledgeConfig | ReaderKnowledgeConfig
 import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot, DirectorySyncItem, DirectorySyncResult, DirectorySyncRun, IndexingPhase } from '../../knowledge/types.js'
 export type { DirectoryScanProgress, DirectoryScanSnapshot, DirectorySyncItem, DirectorySyncResult, DirectorySyncRun }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
-export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
+export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessingState, ProcessingStatus, ProcessorCapabilities }
 
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
 export type SearchMode = 'auto' | 'hybrid' | 'vector' | 'lexical'
@@ -34,15 +34,6 @@ export interface AuthStatus {
   canConfigure: boolean
   /** Local mode before the first admin password is set. */
   bootstrap: boolean
-}
-
-/** Global processing-pause state (settings permission). */
-export interface ProcessingStatus {
-  paused: boolean
-  pausedAt?: number
-  waitingForSignIn?: { jobs: number; documents: number }
-  active: { imports: number; reindexes: number; documents: number }
-  embedding: { configured: string; workers: boolean }
 }
 
 /** SMB coordinates attached to a folder/directory base for per-user ACLs. */

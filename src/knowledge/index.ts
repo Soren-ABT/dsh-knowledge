@@ -27,7 +27,7 @@ import { ArtifactRepository } from './artifacts.js'
 import { processDocumentFile, processorFingerprint, processorErrorCode, processorErrorMessage, type ProcessedFile } from './document-processing.js'
 import { probeMineruLocal } from './mineru-local.js'
 import { MineruDeployment } from './mineru-deployment.js'
-import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
+import type { DocumentEvidence, ProcessingProgress, ProcessingState, ProcessingStatus } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { nativeOwner, scopeNativeMethods, withNativeOwner, type NativeOwner } from './native-scope.js'
@@ -881,20 +881,16 @@ export class KnowledgeService extends Service {
    *  stay available while paused; this describes what is stopped. */
   get processingSignal(): AbortSignal { return this.processingGate.signal }
 
-  private processingPhase: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming' = 'running'
+  private processingPhase: ProcessingState['phase'] = 'running'
 
-  processingStatus(): {
-    phase: KnowledgeService['processingPhase']
-    paused: boolean
-    pausedAt?: number
-    active: { imports: number; reindexes: number; documents: number }
-    waitingForSignIn: { jobs: number; documents: number }
-    embedding: { configured: string; workers: boolean; lanes?: Array<{ device: string; backend: string; enabled: boolean; completed: number; pending: number; paused: boolean; qualified: boolean; reason?: string }> }
-  } {
+  private processingState(): ProcessingState {
+    return { paused: this.processingGate.paused, phase: this.processingPhase }
+  }
+
+  processingStatus(): ProcessingStatus {
     const jobs = [...this.jobs.values()]
     return {
-      paused: this.processingGate.paused,
-      phase: this.processingPhase,
+      ...this.processingState(),
       ...(this.processingGate.pausedAt !== undefined ? { pausedAt: this.processingGate.pausedAt } : {}),
       waitingForSignIn: { jobs: this.waitingForSignIn.size, documents: this.deferredDocuments.size },
       active: {
@@ -4411,7 +4407,7 @@ export class KnowledgeService extends Service {
       .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress ?? 0 }))
     return {
       baseId,
-      processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused, phase: this.processingPhase },
+      processing: privileged ? this.processingStatus() : this.processingState(),
       scanning: {
         total: job?.total ?? documentCount,
         unit: job ? (job.recursiveTree ? 'items' : 'files') : 'documents',
