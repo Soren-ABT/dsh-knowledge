@@ -43,7 +43,13 @@ export function SourceReferences(props: { documentId: string; spans?: readonly D
       const current = props.revision === undefined || props.revision === span.revision
       const pageUrl = current && span.pageIndex !== undefined ? sourcePageUrl(documentId, span.pageIndex) : undefined
       return <div key={`${span.revision}-${span.blockId}-${index}`}>
-        {pageUrl ? <a href={pageUrl} target="_blank" rel="noreferrer" onClick={props.onPage ? event => { event.preventDefault(); props.onPage?.(span.pageIndex!) } : undefined} style={{ color: C.accent }}>{t('sourcePage').replace('{page}', String(span.pageIndex! + 1))}</a> : <span>{t('sourceUnavailable')}</span>}
+        {pageUrl ? <a href={pageUrl} target="_blank" rel="noreferrer"
+          data-knowledge-source-external={props.onPage ? true : undefined}
+          onClick={props.onPage ? event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+            event.preventDefault()
+            props.onPage?.(span.pageIndex!)
+          } : undefined} style={{ color: C.accent }}>{t('sourcePage').replace('{page}', String(span.pageIndex! + 1))}</a> : <span>{t('sourceUnavailable')}</span>}
         {' · '}{t('sourceBlock')} {span.blockId} · {span.blockType}
         {span.bbox ? <span> · {t('sourceRegion')}: [{[span.bbox.x0, span.bbox.y0, span.bbox.x1, span.bbox.y1].map(value => value.toFixed(3)).join(', ')}]</span> : null}
         {current ? span.assetIds?.map(assetId => <a key={assetId} href={artifactUrl(documentId, span.revision, assetId)} target="_blank" rel="noreferrer" style={{ color: C.accent, marginLeft: 8 }}>{t('sourceAsset')} {assetId}</a>) : null}

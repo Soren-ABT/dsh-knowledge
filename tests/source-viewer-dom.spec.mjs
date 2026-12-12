@@ -11,12 +11,22 @@ beforeAll(async () => {
       contents: `
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
+        import { EvidenceInspector, SourceReferences } from './src/ui/client/processing-evidence'
         import { installKnowledgeSource, KnowledgeOriginal, KnowledgeSource } from './src/ui/client/source-viewer'
         const root = createRoot(document.getElementById('root'))
         window.show = (original = true, href = '/knowledge/documents/doc/raw?chunk=c1#page=2') => {
           const Viewer = original ? KnowledgeOriginal : KnowledgeSource
           const params = { href, title: 'Plan' }
           flushSync(() => root.render(<Viewer useTabInfo={() => ({ tab: { navigation: { params } } })} />))
+        }
+        window.references = evidence => {
+          const props = { documentId: 'doc', revision: 'rev', t: key => key, onPage: page => { window.preview = page } }
+          const api = { readDocumentEvidence: async () => ({
+            processing: { revision: 'rev' }, blocks: [{ id: 'b', text: 'Clause', type: 'text', pageIndex: 4 }],
+          }) }
+          flushSync(() => root.render(evidence
+            ? <EvidenceInspector {...props} api={api} />
+            : <SourceReferences {...props} spans={[{ revision: 'rev', blockId: 'b', pageIndex: 4 }]} />))
         }
         const cleanups = []
         window.setup = () => installKnowledgeSource({ inject: (_, install) => install({
@@ -48,6 +58,18 @@ function browser(api) {
 }
 
 describe('continuous source viewer', () => {
+  it.each(['evidence', 'chunks'])('keeps %s page links in Preview while the chat viewer is active', async panel => {
+    const { window, doc, close } = browser(() => ({ ready: true }))
+    try {
+      window.setup()
+      window.references(panel === 'evidence')
+      await vi.waitFor(() => expect(doc.querySelector('a[href$="#page=5"]')).toBeTruthy())
+      doc.querySelector('a[href$="#page=5"]').click()
+      expect(window.preview).toBe(4)
+      expect(window.openedHref).toBeUndefined()
+    } finally { close() }
+  })
+
   it.each(['0', '2x', '-1', '100002', '10000000'])('flags invalid original page %s without loading another page', async page => {
     const load = vi.fn()
     const { window, doc, close } = browser(load)
