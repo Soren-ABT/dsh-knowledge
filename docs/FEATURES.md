@@ -1650,10 +1650,14 @@ Sign-in:
    A supplied realm must match the configured realm.
 2. `kinit -F -P -l <sessionMinutes>m principal` runs with a temporary
    `KRB5CCNAME` file, password on stdin, 15-second default timeout.
-3. Group lookup runs the Python worker with the ticket and the policy group
-   names. Only those groups are requested and returned.
-4. `permissionsFor` matches group names case-insensitively against the policy.
-   No permission means 403 `no_permissions`.
+3. The Python worker verifies the user SID and finds group SIDs present in
+   both the ticket and current directory membership. The service keeps
+   those SIDs on the server for [SharePoint access checks](sharepoint.md#identity-matching).
+   A group can grant access to a file even if it grants no plugin permissions.
+4. For plugin permissions, the worker returns only matching entries from
+   the policy file. `permissionsFor` compares those group names or SIDs
+   case-insensitively. Without a plugin permission, sign-in returns
+   403 `no_permissions`.
 5. A disabled account id means 403 `account_disabled`.
 6. The session holds the ticket path; logout, expiry, or teardown removes the
    ticket directory.
