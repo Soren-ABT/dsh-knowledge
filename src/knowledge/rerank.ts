@@ -7,7 +7,7 @@
  * @module dsh-knowledge/knowledge/rerank
  */
 
-import { httpFetchPinnedNoRedirect } from './net.js'
+import { httpFetchPinnedNoRedirect, providerEndpoint } from './net.js'
 import { rerankInLocalProcess, LocalRerankError } from './local-rerank.js'
 import { assertLocalRerankerReady, localRerankActionFor } from './localModels.js'
 import { getHfEndpoint, localModelCacheDir } from './embed.js'
@@ -144,7 +144,7 @@ export async function rerankCandidates(
     return out
   }
   if (baseUrl.trim() === '') throw new RerankExecutionError({ code: 'provider_error', message: 'rerank base URL is empty', retryable: false, action: 'check_config' })
-  const url = `${baseUrl.replace(/\/+$/, '')}/rerank`
+  const url = providerEndpoint(baseUrl, 'rerank')
   let response: Response
   try {
     response = await httpFetchPinnedNoRedirect(url, {

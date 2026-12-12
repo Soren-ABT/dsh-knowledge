@@ -54,7 +54,8 @@ describe('rerank provider validation', () => {
     }), { status: 200, headers: { 'content-type': 'application/json' } }))
     vi.stubGlobal('fetch', fetchMock)
 
-    const result = await rerankCandidates('https://rerank.test', 'model', '', query, candidates, { retries: 0 })
+    const result = await rerankCandidates('https://rerank.test/v1/?tenant=A', 'model', '', query, candidates, { retries: 0 })
+    expect(fetchMock.mock.calls[0][0]).toBe('https://rerank.test/v1/rerank?tenant=A')
     const request = JSON.parse(fetchMock.mock.calls[0][1]!.body as string)
 
     expect(request).toMatchObject({

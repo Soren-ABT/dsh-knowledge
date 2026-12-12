@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { applyGlobalProxy, errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
+import { applyGlobalProxy, errorBodyText, httpFetchPinnedNoRedirect, providerEndpoint } from './net.js'
 import { MAX_PROVIDER_JSON_BYTES, readJsonResponse } from './response-body.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
@@ -922,7 +922,7 @@ async function embedOpenAI(
   redirect?: 'follow' | 'manual',
   beforeSend?: () => void | Promise<void>,
 ): Promise<number[][]> {
-  const url = `${trimBase(baseUrl)}/embeddings`
+  const url = providerEndpoint(baseUrl, 'embeddings')
   const response = await httpFetchPinnedNoRedirect(url, {
     method: 'POST',
     headers: {
@@ -962,9 +962,9 @@ async function embedOllama(
   redirect?: 'follow' | 'manual',
   beforeSend?: () => void | Promise<void>,
 ): Promise<number[][]> {
-  const base = trimBase(baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl)
+  const base = baseUrl.trim() || 'http://127.0.0.1:11434'
   // Modern Ollama: POST /api/embed { model, input: [..] } -> { embeddings: [[..]] }
-  const response = await httpFetchPinnedNoRedirect(`${base}/api/embed`, {
+  const response = await httpFetchPinnedNoRedirect(providerEndpoint(base, 'api/embed'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, input: texts }),
@@ -987,7 +987,7 @@ async function embedOllama(
   // Legacy Ollama: one prompt at a time -> { embedding: [..] }
   const vectors: number[][] = []
   for (const text of texts) {
-    const legacy = await httpFetchPinnedNoRedirect(`${base}/api/embeddings`, {
+    const legacy = await httpFetchPinnedNoRedirect(providerEndpoint(base, 'api/embeddings'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, prompt: text }),
@@ -1025,10 +1025,6 @@ export function normalize(vector: number[]): number[] {
   const length = Math.sqrt(sum)
   if (length === 0) return vector
   return vector.map(value => value / length)
-}
-
-function trimBase(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '')
 }
 
 class EmbeddingWorkers {

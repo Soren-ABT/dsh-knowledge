@@ -17,7 +17,7 @@ export interface ProcessedFile {
 export function processorFingerprint(config: KnowledgeConfig): string {
   const configured = config.imageCaptionBaseUrl?.trim()
   const captionHost = config.imageCaptionProvider === 'off' ? config.imageCaptionBaseUrl
-    : (configured || (config.imageCaptionProvider === 'ollama' ? 'http://127.0.0.1:11434' : config.embeddingBaseUrl))?.replace(/\/+$/, '')
+    : (configured || (config.imageCaptionProvider === 'ollama' ? 'http://127.0.0.1:11434' : config.embeddingBaseUrl))?.replace(/^([^?#]*?)\/+(?=[?#]|$)/, '$1')
   // Credentials are neither persisted nor used as an artifact identity.
   return hash(JSON.stringify({
     version: 2, provider: config.documentProcessorProvider,

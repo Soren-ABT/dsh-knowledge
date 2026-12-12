@@ -6,6 +6,20 @@ describe('embedding provider URL defaults', () => {
     vi.unstubAllGlobals()
   })
 
+  it('preserves query strings on OpenAI and both Ollama endpoints', async () => {
+    const root = 'http://127.0.0.1:11434/v1'
+    const query = '?tenant=A%20B&version=2/'
+    const request = vi.fn().mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1, 2] }] }))
+      .mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ embedding: [1, 2] }))
+    vi.stubGlobal('fetch', request)
+    for (const provider of ['openai', 'ollama'] as const) {
+      await embedTexts(provider, root + '/' + query, 'model', '', ['hello'])
+    }
+    expect(request.mock.calls.map(call => call[0])).toEqual(
+      ['/embeddings', '/api/embed', '/api/embeddings'].map(path => root + path + query))
+  })
+
   it('uses the local Ollama endpoint when the configured base URL is empty', async () => {
     const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ embeddings: [[0.25, 0.75]] }), {
       status: 200,

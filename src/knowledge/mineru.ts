@@ -13,7 +13,7 @@
 import { processingBudget, processingDelay, ProcessorError } from './processor-transport.js'
 import type { ProcessingGate } from './processing-gate.js'
 import JSZip from 'jszip'
-import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, withValidatedHost, normalizeHostname } from './net.js'
+import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, withValidatedHost, normalizeHostname, providerEndpoint } from './net.js'
 import { isBlockedUrlHost } from './url-document.js'
 import { readResponseBytes } from './response-body.js'
 import { readZipEntryText } from './parse.js'
@@ -118,7 +118,7 @@ export async function extractPdfWithMineru(
   signal?: AbortSignal,
   gate?: ProcessingGate,
 ): Promise<string> {
-  const host = settings.apiHost.trim() === '' ? 'https://mineru.net' : settings.apiHost.trim().replace(/\/+$/, '')
+  const host = settings.apiHost.trim() === '' ? 'https://mineru.net' : settings.apiHost.trim()
   // A self-hosted MinerU can be configured by DNS name (mineru.internal) that
   // resolves to a private address. Resolve once so its signed upload/result
   // URLs are treated as the same private deployment.
@@ -135,7 +135,7 @@ export async function extractPdfWithMineru(
 
   // 1. Create the batch task and get a signed upload URL.
   await gate?.wait(undefined, signal)
-  const batch = await apiJson<BatchData>(`${host}/api/v4/file-urls/batch`, settings, {
+  const batch = await apiJson<BatchData>(providerEndpoint(host, 'api/v4/file-urls/batch'), settings, {
     method: 'POST',
     body: JSON.stringify({
       files: [{ name: fileName, data_id: 'dsh-knowledge' }],
@@ -181,7 +181,7 @@ async function collectBatch(
   // 3. Poll the batch result until the file is done (or failed).
   const budget = processingBudget(EXTRACT_TIMEOUT_MS, signal, gate)
   const poll = (attempt: AbortSignal) => apiJson<{ extract_result?: ExtractFileResult[] }>(
-    `${host}/api/v4/extract-results/batch/${encodeURIComponent(batch.batch_id)}`, settings, { signal: attempt },
+    providerEndpoint(host, `api/v4/extract-results/batch/${encodeURIComponent(batch.batch_id)}`), settings, { signal: attempt },
   )
   try {
     for (;;) {

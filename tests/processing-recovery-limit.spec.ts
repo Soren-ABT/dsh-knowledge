@@ -89,6 +89,9 @@ describe('bounded automatic startup recovery (#37)', () => {
     const route = { ...config, imageCaptionProvider: 'openai' as const, imageCaptionBaseUrl: '', embeddingBaseUrl: 'https://example.test/v1/' }
     expect(processorFingerprint(route)).toBe(processorFingerprint({ ...route, imageCaptionBaseUrl: 'https://example.test/v1' }))
     expect(processorFingerprint(route)).not.toBe(processorFingerprint({ ...route, embeddingBaseUrl: 'https://another.test/v1' }))
+    const at = (base: string) => processorFingerprint({ ...route, embeddingBaseUrl: base })
+    expect(at('https://example.test/v1/?tenant=a')).toBe(at('https://example.test/v1?tenant=a'))
+    expect(at('https://example.test/v1?tenant=a/')).not.toBe(at('https://example.test/v1?tenant=a'))
   })
 
   it('stops after three interrupted startup attempts without starting the parser', async () => {

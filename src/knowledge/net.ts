@@ -16,6 +16,13 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { readResponseBytes } from './response-body.js'
 
+// Append to the API path without rewriting tenant or version parameters.
+export function providerEndpoint(base: string, operation: string): string {
+  const url = new URL(base)
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/' + operation
+  return url.href
+}
+
 let proxyApplied = false
 let proxyOptions: { httpProxy: string; httpsProxy: string } | undefined
 
