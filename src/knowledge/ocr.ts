@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import { localModelCacheDir } from './embed.js'
 import { isOvisAvailable, ovisOcrPdfPages } from './ovis.js'
 import { createPageToken, pageMarker } from './page-markers.js'
+import { lineBreaks } from './line-breaks.mjs'
 import { ocrError } from './ocr-protocol.js'
 
 /** Cap on OCR work per PDF (Cherry refuses >300 pages; images are capped similarly). */
@@ -444,6 +445,41 @@ function crc32(buffer: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0
 }
 
+/** Match each native line at most once. A scanned body can separate a
+ * selectable header and footer even when OCR already captured both. */
+function mergeScanText(recognized: string, native: string): string {
+  const key = (text: string) => text.trim().replace(/\s+/gu, ' ')
+  // The worker may reflow a single continuous text layer.
+  if ((' ' + key(recognized) + ' ').includes(' ' + key(native) + ' ')) return recognized
+  const lines = recognized.split(lineBreaks)
+  const positions = new Map<string, number[]>()
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const value = key(lines[i]!).replace(/^#{1,6} /, '')
+    const offsets = positions.get(value) ?? []
+    offsets.push(i)
+    positions.set(value, offsets)
+  }
+
+  // Place missing headers before the scan, intervening text before its
+  // next known line and unanchored text (usually a footer) after the scan.
+  const merged: string[] = []
+  let cursor = 0
+  let pending: string[] = []
+  for (const line of native.split(lineBreaks)) {
+    const value = key(line)
+    if (!value) continue
+    const match = positions.get(value)?.pop()
+    if (match === undefined) { pending.push(line); continue }
+    if (match < cursor) continue
+    const insert = cursor === 0 ? 0 : match
+    while (cursor < insert) merged.push(lines[cursor++]!)
+    for (const missing of pending) merged.push(missing)
+    pending = []
+    while (cursor <= match) merged.push(lines[cursor++]!)
+  }
+  return merged.concat(lines.slice(cursor), pending).join('\n')
+}
+
 /** Run OvisOCR3 on the full PDF or on a prepared subset of scanned pages.
  * Merge recognized text in source order and reject incomplete page coverage. */
 export async function ocrPdfText(
@@ -476,7 +512,7 @@ export async function ocrPdfText(
         // Fragmented native text can be improved by OCR, but an empty
         // recognition can never erase evidence from the original page.
         if (!options.repair || !text.trim()) text = original.text
-      } else if (!text.replace(/\s/g, '').includes(original.text.replace(/\s/g, ''))) text += '\n' + original.text
+      } else text = mergeScanText(text, original.text)
     }
     return text.trim() ? `${pageMarker(page, token)}\n${text}` : ''
   })

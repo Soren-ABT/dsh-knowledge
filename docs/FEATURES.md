@@ -742,7 +742,7 @@ Managed install:
   root, too close to it, DSH home, the storages directory, the legacy install,
   or overlaps those paths through symlinks.
 
-The built-in parser inspects each page before OCR. On a mixed PDF it copies just the scanned pages into a temporary PDF and sets `ocr_only` to true. A scan-only PDF also forces OCR. If the fallback inspector cannot isolate a subset, the adapter can submit the original file. The service maps recognized pages back to their original page numbers, retains native text and restores any missing short footer. The worker has a 15-minute deadline and a 64 MiB reply limit.
+The built-in parser inspects each page before OCR. On a mixed PDF it copies just the scanned pages into a temporary PDF and sets `ocr_only` to true. A scan-only PDF also forces OCR. If the fallback inspector cannot isolate a subset, the adapter can submit the original file. The service maps recognized pages back to their original page numbers, retains native text and restores missing text lines without repeating a header or footer already recognized on its own line. The worker has a 15-minute deadline and a 64 MiB reply limit.
 
 The adapter checks the result status, page count, unique one-based page
 numbers, completion flags and text. Empty results need a confirmed native

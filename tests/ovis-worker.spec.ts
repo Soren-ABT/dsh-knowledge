@@ -341,6 +341,22 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     await expect(ovisOcrPdfPages(Buffer.from('scan'))).rejects.toMatchObject({ code: 'ocr_incomplete' })
   })
 
+  it.each([
+    ['Policy 8\nScanned body\nPage 1', 'Policy 8\nScanned body\nPage 1'],
+    ['Scanned body\nPage 1', 'Policy 8\nScanned body\nPage 1'],
+    ['Policy 8\nScanned body', 'Policy 8\nScanned body\nPage 1'],
+    ['# Policy 8\nScanned body\nPage 10', '# Policy 8\nScanned body\nPage 10\nPage 1'],
+  ])('merges native lines around a scanned body once (%#)', async (recognized, expected) => {
+    if (process.platform === 'win32') return
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 1, page_results: [
+      { page: 1, text: recognized, method: 'ovisocr3', finish_reason: 'stop' },
+    ] }))
+    await fakeOvisInstall()
+    const merged = await ocrPdfText(Buffer.from('mixed'), undefined, [{ text: 'Policy 8\r\nPage 1', scan: true }])
+    expect(merged.slice(merged.indexOf('\n') + 1)).toBe(expected)
+  })
+
   it('checks the report against the PDF and preserves all native prose next to a scan', async () => {
     if (process.platform === 'win32') return
     vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
