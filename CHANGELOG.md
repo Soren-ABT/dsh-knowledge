@@ -2,6 +2,7 @@
 
 ### Before upgrading
 
+- Update managed OCR removal clients to send the reviewed `root` and `revision` from install status. A changed installation returns HTTP 409. See [OCR removal](docs/it-runbook.md#remove-a-managed-ocr-installation).
 - Back up the stopped profile, database, originals, artifacts and job records together. Keep the database filename. Resuming unfinished directory imports and reindexes requires the same absolute profile home and database path. See [backup and restore](docs/USAGE.md#76-backup-and-restore).
 - Check [AD account migration](docs/authentication.md#existing-domain-accounts) before switching from account names to verified SIDs. Give panel users `read` in addition to any operator permissions. Reapprove older delegated schedules before relying on them.
 - Check vector coverage after upgrading. Rebuild vectors whose encoder, weights, tokenizer or endpoint cannot be verified. See [local model compatibility](docs/local-embeddings.md).

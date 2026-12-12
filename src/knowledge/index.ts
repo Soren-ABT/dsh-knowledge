@@ -70,7 +70,7 @@ import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActi
 import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, loadLocalReranker, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
 import { disposeOcrWorker, type OcrModelStatus } from './ocr.js'
-import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
+import { Ocr3Installer, type OcrInstallStatus, type OcrRemovalTarget } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
@@ -8157,8 +8157,8 @@ export class KnowledgeService extends Service {
   }
 
   /** Remove only the managed install; the legacy install is never touched. */
-  async removeOcrInstall(): Promise<{ removed: boolean; root: string }> {
-    return this.processingGate.change(() => this.ocr3Installer.remove())
+  async removeOcrInstall(expected: OcrRemovalTarget): Promise<{ removed: boolean; root: string }> {
+    return this.processingGate.change(() => this.ocr3Installer.remove(expected))
   }
 
   async downloadOcr(): Promise<OcrModelStatus> {

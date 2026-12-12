@@ -277,6 +277,7 @@ export interface LocalModelStatus {
 export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'finalizing' | 'ready' | 'error'
 
 export interface OcrInstallStatus {
+  revision?: string
   state: OcrInstallState
   /** 0–100. */
   progress: number
@@ -801,9 +802,9 @@ export class KnowledgeApi {
     return this.call('POST', '/ocr/install/cancel', {})
   }
 
-  removeOcrInstall(): Promise<{ removed: boolean; root: string }> {
+  removeOcrInstall(expected: { root: string; revision: string }): Promise<{ removed: boolean; root: string }> {
     // Deleting ~1.8 GB can take a while on a cold filesystem.
-    return this.call('DELETE', '/ocr/remove', undefined, 120_000)
+    return this.call('DELETE', '/ocr/remove', expected, 120_000)
   }
 
   downloadOcr(): Promise<{ status: string; progress: number; message: string }> {

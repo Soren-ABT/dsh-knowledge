@@ -61,44 +61,41 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   const { api, t, compact = false, pickDirectory } = props
   const [status, setStatus] = useState<OcrInstallStatus | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [operationError, setError] = useState<string | null>(null)
   const [dir, setDir] = useState('')
-  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [reviewed, review] = useState<OcrInstallStatus | null>(null)
+  const confirmRemove = status !== null && reviewed === status
+  const [readError, setReadError] = useState<string | null>(null)
+  const error = operationError ?? readError
   const active = status !== null && ACTIVE.has(status.state)
 
-  const refresh = async (): Promise<void> => {
+  // Polling can clear a transient read error. It must never erase a failed
+  // install, cancellation or removal before the operator can read it.
+  const refresh = async (current: () => boolean = () => true): Promise<void> => {
     try {
-      setStatus(await api.getOcrInstallStatus())
-      setError(null)
+      const next = await api.getOcrInstallStatus()
+      if (!current()) return
+      setStatus(next)
+      setReadError(null)
     } catch (err) {
-      setError(message(err))
+      if (current()) setReadError(message(err))
     }
   }
 
-  // One status read on mount, then a 2 s poll only while work is in flight.
-  // Stopping the timer at the terminal state keeps an idle settings page from
-  // hammering the host.
   useEffect(() => {
+    if (busy || (status && !active)) return
     let cancelled = false
-    const load = async (): Promise<void> => {
-      try {
-        const next = await api.getOcrInstallStatus()
-        if (!cancelled) {
-          setStatus(next)
-          setError(null)
-        }
-      } catch (err) {
-        if (!cancelled) setError(message(err))
-      }
+    let timer: number | undefined
+    const poll = async (): Promise<void> => {
+      await refresh(() => !cancelled)
+      if (!cancelled && active) timer = window.setTimeout(() => { void poll() }, 2000)
     }
-    void load()
-    if (!active) return () => { cancelled = true }
-    const timer = window.setInterval(() => { void load() }, 2000)
+    void poll()
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, active])
+  }, [api, active, busy])
 
   useEffect(() => {
     let cancelled = false
@@ -113,7 +110,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
     setError(null)
     try {
       setStatus(await api.installOcr())
-      setConfirmRemove(false)
+      review(null)
     } catch (err) {
       setError(message(err))
       await refresh()
@@ -135,19 +132,20 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   }
 
   const remove = async (): Promise<void> => {
+    if (!status?.revision || !status.managed) return
     if (!confirmRemove) {
-      setConfirmRemove(true)
+      review(status)
       return
     }
     setBusy(true)
     setError(null)
+    review(null)
     try {
-      await api.removeOcrInstall()
-      setConfirmRemove(false)
-      await refresh()
+      await api.removeOcrInstall({ root: status.root, revision: status.revision })
     } catch (err) {
       setError(message(err))
     } finally {
+      await refresh()
       setBusy(false)
     }
   }
@@ -156,7 +154,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
     if (pickDirectory === undefined) return
     try {
       const picked = await pickDirectory()
-      if (picked !== null) setDir(picked)
+      if (picked !== null) { review(null); setDir(picked) }
     } catch (err) {
       setError(message(err))
     }
@@ -166,6 +164,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
     setBusy(true)
     setError(null)
     try {
+      review(null)
       const config = await api.setConfig({ ocrInstallDir: dir.trim() })
       setDir(config.ocrInstallDir ?? '')
       await refresh()
@@ -238,7 +237,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
             {t('cancel')}
           </button>
         ) : managed ? (
-          <button className="kb-btn" style={style.button} disabled={busy} onClick={() => void remove()}>
+          <button className="kb-btn" style={style.button} disabled={busy || !status?.revision} onClick={() => void remove()}>
             <IconTrash size={13} /> {confirmRemove ? t('ocrConfirmRemove') : t('ocrRemovePipeline')}
           </button>
         ) : legacy ? (
@@ -260,7 +259,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
               value={dir}
               disabled={active || busy}
               spellCheck={false}
-              onChange={event => setDir(event.target.value)}
+              onChange={event => { review(null); setDir(event.target.value) }}
             />
             {pickDirectory !== undefined && (
               <button className="kb-btn" style={style.button} disabled={active || busy} onClick={() => void browse()}>

@@ -2024,10 +2024,10 @@ Additional permission checks apply to the following operations.
 | `POST /knowledge/local-models/custom` | `models` | `{id}` | Registers a custom local reranker. |
 | `POST /knowledge/local-models/cache-directory` | `settings` | `{path?}` | `{path}`; creates the directory. |
 | `POST /knowledge/local-models/migrate` | `settings` | `{to, operationId?}` | `{moved, from, to}`. Refuses active downloads, indexing, conflicting destinations and overlapping MinerU roots. Copies recognized model files before saving the new location. Supply an empty string to use the profile default. Retrying the same interrupted migration verifies any earlier copy. |
-| `GET /knowledge/ocr/install-status` | `settings` | none | `OcrInstallStatus`: state, progress, bytes, root, managed, legacyDetected, message. |
+| `GET /knowledge/ocr/install-status` | `settings` | none | `OcrInstallStatus`: state, progress, bytes, root, managed, legacyDetected, message and an optional removal `revision`. |
 | `POST /knowledge/ocr/install` | `settings` | none | First status snapshot; 409 `install_running` or `already_installed`, 409 `unsupported_platform`, 400 `invalid_root`. |
 | `POST /knowledge/ocr/install/cancel` | `settings` | none | Status after requesting cancellation. |
-| `DELETE /knowledge/ocr/remove` | `settings` | none | `{removed, root}`. Refuses while running; never touches a legacy install. |
+| `DELETE /knowledge/ocr/remove` | `settings` | `{root, revision}` from install status | `{removed, root}`. Refuses running or changed installations with 409. Legacy installs remain untouched. |
 | `GET /knowledge/local-ocr` | `models` | none | Legacy `OcrModelStatus` derived from the managed installer state. |
 | `POST /knowledge/local-ocr/download` | `models` | none | `409 ocr_managed`. Use the managed installer. |
 | `DELETE /knowledge/local-ocr/remove` | `models` | none | `409 ocr_managed`. The legacy release is never removed. |

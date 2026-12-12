@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { lstat, mkdir, mkdtemp, readdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -414,7 +414,14 @@ describe('managed OvisOCR3 installer state machine', () => {
     resetOvisInstallCache()
     expect(findOvisInstall()?.source).toBe('managed')
 
-    await installer.remove()
+    const reviewed = { root, revision: installer.status().revision! }
+    expect(reviewed.revision).toMatch(/^[a-f0-9]{64}$/)
+    await expect(installer.remove({ ...reviewed, root: join(parent, 'other') })).rejects.toMatchObject({ code: 'install_changed' })
+    const receipt = ocr3Paths(root).receipt
+    await writeFile(receipt, (await readFile(receipt, 'utf8')) + ' ')
+    await expect(installer.remove(reviewed)).rejects.toMatchObject({ code: 'install_changed' })
+    expect(existsSync(root)).toBe(true)
+    await installer.remove({ root, revision: installer.status().revision! })
     expect(existsSync(root)).toBe(false)
     resetOvisInstallCache()
     expect(findOvisInstall()?.source).toBe('legacy')
@@ -511,7 +518,9 @@ describe('managed OCR HTTP surface', () => {
     expect((await install.json() as { error: { code: string } }).error.code).toBe('install_running')
     const cancel = await fetch(`${root}/ocr/install/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-knowledge-management': '1' }, body: '{}' })
     expect(cancel.status).toBe(200)
-    const remove = await fetch(`${root}/ocr/remove`, { method: 'DELETE', headers: { 'x-dsh-knowledge-management': '1' } })
+    const headers = { 'x-dsh-knowledge-management': '1', 'content-type': 'application/json' }
+    expect((await fetch(`${root}/ocr/remove`, { method: 'DELETE', headers, body: '{}' })).status).toBe(400)
+    const remove = await fetch(`${root}/ocr/remove`, { method: 'DELETE', headers, body: JSON.stringify({ root: status.root, revision: 'a'.repeat(64) }) })
     expect(remove.status).toBe(200)
     expect(started).toEqual(['install', 'cancel', 'remove'])
   })

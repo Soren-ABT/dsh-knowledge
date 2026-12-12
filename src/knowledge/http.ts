@@ -966,7 +966,13 @@ async function dispatchRoute(
     if (segments.length === 2 && segments[1] === 'install-status' && method === 'GET') return service.getOcrInstallStatus()
     if (segments.length === 2 && segments[1] === 'install' && method === 'POST') return service.startOcrInstall()
     if (segments.length === 3 && segments[1] === 'install' && segments[2] === 'cancel' && method === 'POST') return service.cancelOcrInstall()
-    if (segments.length === 2 && segments[1] === 'remove' && method === 'DELETE') return service.removeOcrInstall()
+    if (segments.length === 2 && segments[1] === 'remove' && method === 'DELETE') {
+      const { root, revision } = body
+      if (typeof root !== 'string' || !root || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) {
+        throw new InvalidRequestError('Provide the root and revision from the reviewed OCR installation status')
+      }
+      return service.removeOcrInstall({ root, revision })
+    }
     return undefined
   }
 

@@ -1210,6 +1210,10 @@ populated base's embedding model is rejected until the base is rebuilt.
   the `settings` permission. Installs run in the background (2 s polling),
   are cancellable, and only become discoverable after the atomic
   `releases/<worker sha256>/runtime.json` receipt lands.
+  Review the root in the status response before removing an installation.
+  Send `{root, revision}` from that response in the DELETE body. A 409
+  means the installation is busy or has changed. Review its status again
+  before deciding whether to remove it.
 - The pipeline is an external managed install; the plugin spawns
   `python -m ovisocr3_pipeline worker --model-dir ...` and sends one PDF at a
   time (15-minute timeout). The worker is serialized; concurrent imports wait.

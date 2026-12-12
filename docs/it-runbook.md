@@ -113,6 +113,19 @@ Grant the permissions each group needs. A new sign-in looks up directory members
 
 **Sharing.** Marking a base available to everyone publishes it to authenticated readers. For valid bound sources, this can bypass per-file SMB or Graph checks. A missing, mismatched, or reconciling Graph drive remains withheld. The chat tools use a separate service identity and do not inherit the panel user's Kerberos ticket. Avoid publishing restricted material simply to make it appear in chat. For Graph tenant consent, drive identity, and permission synchronization, use the [SharePoint guide](sharepoint.md).
 
+## Remove a managed OCR installation
+
+Use **Local Models** to check the full install directory. Confirm removal
+only for the installation you intend to delete. This removes the managed
+directory, including its models. Legacy installations remain in place.
+
+API clients with settings permission first call `GET /knowledge/ocr/install-status`.
+Check the directory and copy `root` and `revision` from that response into
+the JSON body of `DELETE /knowledge/ocr/remove`. Include the management
+header. If the status has no revision, removal is unavailable. On HTTP 409
+stop and review the current status. A different path or a replacement
+release needs its own confirmation.
+
 ## Recover a changed directory mount
 
 If a scan reports a replacement or unmounted directory, stop scheduled imports

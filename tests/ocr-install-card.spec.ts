@@ -150,7 +150,7 @@ describe('managed OCR settings card', () => {
   })
 
   it('requires a second click before removing the managed install', async () => {
-    const api = apiFixture(status({ state: 'ready', progress: 100, managed: true }))
+    const api = apiFixture(status({ state: 'ready', progress: 100, managed: true, revision: 'first' }))
     const panel = renderer(api)
     panel.render()
     await settle()
@@ -163,7 +163,30 @@ describe('managed OCR settings card', () => {
     expect(confirm).toBeDefined()
     ;(confirm!.props.onClick as () => void)()
     await settle()
-    expect(api.removeOcrInstall).toHaveBeenCalledTimes(1)
+    expect(api.removeOcrInstall).toHaveBeenCalledExactlyOnceWith({ root: '/tmp/ocr3', revision: 'first' })
+  })
+
+  it('keeps a rejected installation visible after the automatic status refresh', async () => {
+    const api = apiFixture(status(), { installOcr: vi.fn().mockRejectedValue(new Error('Processing paused')) })
+    const panel = renderer(api)
+    panel.render()
+    await settle()
+    ;(button(panel.render(), t('ocrInstall'))!.props.onClick as () => void)()
+    await settle()
+    expect(api.getOcrInstallStatus).toHaveBeenCalledTimes(2)
+    expect(text(panel.render())).toContain('Processing paused')
+  })
+
+  it('drops a pending confirmation when the operator edits the install directory', async () => {
+    const api = apiFixture(status({ state: 'ready', managed: true, revision: 'first' }))
+    const panel = renderer(api)
+    panel.render()
+    await settle()
+    ;(button(panel.render(), t('ocrRemovePipeline'))!.props.onClick as () => void)()
+    const input = elements(panel.render()).find(element => element.type === 'input')!
+    ;(input.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'other' } })
+    expect(button(panel.render(), t('ocrConfirmRemove'))).toBeUndefined()
+    expect(api.removeOcrInstall).not.toHaveBeenCalled()
   })
 
   it('saves the managed install directory through the config API', async () => {

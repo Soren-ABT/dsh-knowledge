@@ -16,7 +16,8 @@
  */
 
 import { lockOcr3Root } from './ocr3-lock.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { link, lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
@@ -43,7 +44,27 @@ import { runOcr3Command, type RunOcr3Options } from './ocr3-process.js'
 
 export type OcrInstallState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'finalizing' | 'ready' | 'error'
 
+export interface OcrRemovalTarget { root: string; revision: string }
+
+// Bind the confirmation to the directory, ownership marker and atomic release
+// receipt. Older and incomplete installations may lack a release receipt.
+function installRevision(root: string): string | undefined {
+  const { marker, receipt } = ocr3Paths(root)
+  try {
+    const hash = createHash('sha256').update(root)
+    for (const path of [root, marker, receipt]) {
+      const info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!info && path === receipt) continue
+      if (!info || (path === root ? !info.isDirectory() : !info.isFile())) return undefined
+      hash.update(`|${info.dev}:${info.ino}:${info.birthtimeNs}`)
+      if (path !== root) hash.update(`:${info.ctimeNs}:${info.mtimeNs}:${info.size}`)
+    }
+    return hash.digest('hex')
+  } catch { return undefined }
+}
+
 export interface OcrInstallStatus {
+  revision?: string
   state: OcrInstallState
   /** 0–100, monotonic within one install. */
   progress: number
@@ -164,8 +185,10 @@ export class Ocr3Installer {
     if (this.controller && this.live.state !== 'ready') return { ...this.live, root, managed: false, legacyDetected }
     let managed = false
     try { managed = this.deps.findManaged(root) !== undefined } catch { managed = false }
+    const revision = installRevision(root)
     if (managed) {
       return {
+        revision,
         state: 'ready', progress: 100, receivedBytes: this.live.totalBytes, totalBytes: this.live.totalBytes,
         root, managed: true, legacyDetected, message: 'OvisOCR3 is ready (managed install)',
       }
@@ -177,8 +200,8 @@ export class Ocr3Installer {
       }
     }
     if (this.live.state === 'ready') this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: '' }
-    if (this.live.state === 'error') return { ...this.live, root, managed: false, legacyDetected }
-    return { ...this.live, state: 'idle', progress: 0, root, managed: false, legacyDetected }
+    if (this.live.state === 'error') return { ...this.live, root, revision, managed: false, legacyDetected }
+    return { ...this.live, revision, state: 'idle', progress: 0, root, managed: false, legacyDetected }
   }
 
   /**
@@ -235,11 +258,14 @@ export class Ocr3Installer {
   }
 
   /** Remove only the managed install; the legacy install is never touched. */
-  async remove(): Promise<{ removed: boolean; root: string }> {
+  async remove(expected?: OcrRemovalTarget): Promise<{ removed: boolean; root: string }> {
     if (this.running) {
       throw new OcrInstallError('install_running', 'Cancel the running OvisOCR3 installation first.', 409)
     }
     const root = assertManagedOcr3Root(this.rootProvider())
+    const reviewed = expected ?? { root, revision: installRevision(root) }
+    const changed = () => new OcrInstallError('install_changed', 'The OCR installation changed. Review the current location before removing it.', 409)
+    if (reviewed.root !== root) throw changed()
     this.removing = true
     let release: (() => void) | undefined
     let resume: (() => void) | undefined
@@ -254,6 +280,7 @@ export class Ocr3Installer {
         throw new OcrInstallError('not_managed', 'The configured directory is not owned by this plugin. Refusing removal.', 409)
       }
       resume = await this.beginChange?.()
+      if (this.rootProvider() !== root || !reviewed.revision || reviewed.revision !== installRevision(root)) throw changed()
       await rm(root, { recursive: true, force: true })
       this.live = { state: 'idle', progress: 0, receivedBytes: 0, totalBytes: 0, message: 'OvisOCR3 was removed' }
       this.onInstalled?.()
