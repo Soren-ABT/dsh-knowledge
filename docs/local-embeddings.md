@@ -138,7 +138,7 @@ whole inference pool.
 
 ### Moving local accelerator models
 
-The encoder fingerprint covers the role, filename and contents of each model and tokenizer artifact. Moving identical artifacts leaves vectors searchable without inference. The runtime separately checks the open files for changes while it is serving work.
+The encoder fingerprint covers the role, filename and contents of each eligible model and tokenizer artifact. Only layouts with a main lane include CUDA weights and alternative INT8 directories. Putting that lane on standby leaves its fingerprint intact. If an older pool included unused accelerators in its fingerprint, check vector coverage after upgrading. Rebuild any mismatched vectors with the intended layout. The plugin cannot infer which device produced an older vector from that tag alone. Moving identical artifacts leaves vectors searchable without inference. The runtime separately checks the open files for changes while it is serving work.
 
 For a database created by an older integration build, start this version once with the original model paths before moving them. It verifies the old fingerprint and updates matching vector labels in resumable batches. Other model generations remain untouched. If an old model directory was already moved, restore its original layout for this one-time upgrade or rebuild the affected base. The plugin cannot verify an unknown legacy fingerprint from its model name alone.
 

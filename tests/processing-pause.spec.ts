@@ -848,6 +848,10 @@ describe('processing pause (service)', () => {
     expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'pool', mainGpuAllowed: false })
     expect(service.setEmbeddingMainGpuAllowed(true)).toEqual({ supported: false, allowed: false })
     const binding = owner.runtimeFor(config)!
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(dir + '-int8')
+    cleanups.push(() => rm(dir + '-int8', { recursive: true, force: true }))
+    await writeFile(join(dir + '-int8', 'config.json'), '{"unused":true}')
     expect(binding.unchanged()).toBe(true)
     await service.setConfig({ localEmbeddingCpuReserve: 3, localEmbeddingCpuInstances: 2, localEmbeddingMainGpuMinFreeMiB: 4000 })
     expect(owner.runtimeFor(service.getConfig())?.identity).toBe(binding.identity)

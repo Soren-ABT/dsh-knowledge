@@ -1019,16 +1019,7 @@ export class KnowledgeService extends Service {
     const workerPath = defaultIgpuWorkerPath()
     const lanes = (config.localEmbeddingLanes ?? 'auto').trim()
     const multi = config.localEmbeddingDevice === 'auto' && lanes !== ''
-    const cudaAssets = multi ? cudaRuntime(workerPath) : undefined
-    const cuda = config.localEmbeddingMainGpu !== false ? cudaAssets : undefined
-    const roots = [modelDir]
-    if (multi) {
-      roots.push(modelDir + '-int8', join(dirname(modelDir), 'model-int8'))
-      if (cudaAssets) roots.push(cudaAssets.modelDir)
-    }
-    const identity = await fingerprintRuntime(config, [...new Set(roots)], false, this.shutdown.signal, cudaAssets?.modelDir)
-    if (!identity) throw new Error(`Missing local accelerator model`)
-    this.shutdown.signal.throwIfAborted()
+    const cuda = multi && config.localEmbeddingMainGpu !== false ? cudaRuntime(workerPath) : undefined
     const embedder = multi
       ? new MultiLaneEmbedder({
           python,
@@ -1050,6 +1041,17 @@ export class KnowledgeService extends Service {
           workerPath,
           device: config.localEmbeddingDevice,
         })
+    // The pool resolves the layout once. Only a configured main lane can
+    // load CUDA weights or an alternative INT8 IR, including after standby.
+    const roots = new Set([modelDir])
+    const main = embedder instanceof MultiLaneEmbedder && embedder.hasMainGpu
+    if (main) {
+      roots.add(modelDir + '-int8').add(join(dirname(modelDir), 'model-int8'))
+      if (cuda) roots.add(cuda.modelDir)
+    }
+    const identity = await fingerprintRuntime(config, [...roots], false, this.shutdown.signal, main ? cuda?.modelDir : undefined)
+    if (!identity) throw new Error('Missing local accelerator model')
+    this.shutdown.signal.throwIfAborted()
     return { embedder, identity, multi, lanes, device: config.localEmbeddingDevice }
   }
 
