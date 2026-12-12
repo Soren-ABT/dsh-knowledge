@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createServer, type Server, type ServerResponse } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -123,6 +124,10 @@ function startFakeGraph(deltaOverride?: (url: URL, response: ServerResponse) => 
         return res.end('not found')
       }
       seen.downloads.push(content[1]!)
+      if (currentNames.get(content[1]!)?.endsWith('.pdf')) {
+        res.writeHead(200, { 'content-type': 'application/pdf' })
+        return res.end(readFileSync(new URL('./fixtures/citation-page.pdf', import.meta.url)))
+      }
       res.writeHead(200, { 'content-type': 'text/markdown' })
       return res.end(file.text)
     }
@@ -804,6 +809,12 @@ describe('SharePoint Graph vocabulary', () => {
       const report = await service.syncSharePointBase(id)
       expect(report).toMatchObject({ failed: 1, deltaCommitted: false })
       expect(report.items).toHaveLength(2)
+      expect(remote).toHaveBeenCalledTimes(1)
+      // There is no upload placeholder to reparse manually. The operator
+      // can use the built-in processor for a verified, non-billable retry.
+      await service.renameBase(id, { config: { documentProcessorProvider: 'builtin' } })
+      const repaired = await service.syncSharePointBase(id)
+      expect(repaired).toMatchObject({ failed: 0, created: 1, deltaCommitted: true })
       expect(remote).toHaveBeenCalledTimes(1)
     } finally { remote.mockRestore() }
   })

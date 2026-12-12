@@ -105,6 +105,14 @@ HTTP surface:
 - Parsing/OCR/embedding failures are reported per item and counted in
   `failed`. The plugin withholds the previous revision from readers and model tools, including in a shared base. It restores access after it verifies the bytes and permissions and publishes the replacement. A failed update remains withheld until a successful sync. Restoring a base also requires access to every source revision, including in local authentication modes. A paused sync waits before publishing an item or saving its cursor and renews a permission check interrupted by the pause.
   File bytes, passages and permissions become visible together on success.
+- If a MinerU submission loses its response, check the provider before
+  retrying. The plugin blocks automatic resubmission of the same bytes for
+  that drive item. A new item may have no local document to reparse. To
+  recover without another MinerU call, an administrator can set
+  `documentProcessorProvider` to `builtin` in the base configuration and run
+  sync again. Check the resulting text and citations before restoring the
+  previous processor. The built-in parser can produce different text and
+  layout. Restoring the setting does not reparse unchanged items.
 - Reader status reports only configuration availability and visible document
   count. Paging links and delta tokens stay in the private store.
 - Link-scoped, invitation and time-limited permissions do not become
