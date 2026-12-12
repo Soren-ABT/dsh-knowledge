@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FolderUpload } from '../src/ui/client/folder-upload.js'
 import { KnowledgeApi } from '../src/ui/client/api.js'
 
 const status = { mode: 'local' as const, signedIn: true, canConfigure: true, bootstrap: false }
@@ -36,6 +37,22 @@ describe('lost move responses', () => {
     expect(id).toMatch(/^[a-f0-9]{32}$/)
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET'])
     expect(fetch.mock.calls[1]![0]).toBe('/knowledge/operations/' + id)
+  })
+
+  it.each([1, 3])('distinguishes the unconfirmed file from unsent siblings in a selection of %i', async count => {
+    vi.useFakeTimers()
+    const files = Array.from({ length: count }, (_, i) => ({ name: i + '.txt', webkitRelativePath: 'root/' + i + '.txt' }) as File)
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: true, value: { id: 'folder' } }))
+      .mockRejectedValueOnce(new TypeError('lost reply'))
+      .mockImplementation(async () => Response.json({ ok: true, value: { state: 'unknown' } }))
+    vi.stubGlobal('fetch', fetch)
+    const job = new FolderUpload('b', undefined, files)
+    const pending = job.submit(new KnowledgeApi(), async () => 'YQ==', () => false)
+    await vi.advanceTimersByTimeAsync(4001)
+    expect(await pending).toMatchObject({ failed: 0, added: 0, uncertainFile: 'root/0.txt', unsent: count - 1 })
+    expect(job.remaining).toBe(0)
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'POST', 'GET', 'GET', 'GET'])
   })
 
   it('waits for a pending source edit and reports partial publication without replaying it', async () => {

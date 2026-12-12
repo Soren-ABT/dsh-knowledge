@@ -1,4 +1,4 @@
-import type { KnowledgeApi } from './api.js'
+import { OperationUnconfirmed, type KnowledgeApi } from './api.js'
 
 /** One picker selection. Retain the original browser File handles and the
  * acknowledged directory IDs until the transfer finishes or is dismissed. */
@@ -13,7 +13,7 @@ export class FolderUpload {
   get remaining(): number { return this.files.length - this.cursor }
 
   async submit(api: KnowledgeApi, read: (file: File) => Promise<string>, stop: () => boolean) {
-    const counts = { added: 0, skipped: 0, failed: 0, unconfirmed: 0, firstError: '' }
+    const counts = { added: 0, skipped: 0, failed: 0, unsent: 0, uncertainFile: '', directoryError: '', firstError: '' }
     while (this.remaining && !stop()) {
       const file = this.files[this.cursor]!
       const parts = file.webkitRelativePath?.split('/').slice(0, -1) ?? []
@@ -42,13 +42,22 @@ export class FolderUpload {
         else counts.added++
       } catch (error) {
         if ((error as { code?: string })?.code === 'processing_paused') break
-        if (!counts.firstError) counts.firstError = error instanceof Error ? error.message : String(error)
+        const message = error instanceof Error ? error.message : String(error)
         if (creating) {
           // A missing acknowledgement may mean the directory exists. Do
           // not replay creation for the next sibling or offer blind resume.
-          counts.unconfirmed = this.remaining
+          counts.directoryError = message
+          counts.unsent = this.remaining
           return counts
         }
+        if (error instanceof OperationUnconfirmed) {
+          counts.uncertainFile = file.webkitRelativePath || file.name
+          counts.unsent = this.remaining - 1
+          // Do not offer to replay a file the server may have accepted.
+          this.cursor = this.files.length
+          return counts
+        }
+        if (!counts.firstError) counts.firstError = message
         counts.failed++
       }
       this.cursor++

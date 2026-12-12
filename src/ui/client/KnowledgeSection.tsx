@@ -1183,8 +1183,10 @@ function KnowledgeWorkspace(props: {
       if (result.added) notify('success', `${result.added} ${t('uploadAccepted')}`)
       if (result.skipped) notify('info', `${result.skipped} ${t('existingFilesKept')}`)
       if (result.failed) notify('error', `${result.failed} ${t('importFailed')}: ${result.firstError}`)
-      if (result.unconfirmed) {
-        notify('warning', `${result.unconfirmed} ${t('folderUnconfirmed')} ${result.firstError}`)
+      if (result.uncertainFile) {
+        notify('warning', t('folderFileUnconfirmed').replace('{count}', String(result.unsent)).replace('{name}', () => result.uncertainFile))
+      } else if (result.unsent) {
+        notify('warning', `${result.unsent} ${t('folderUnconfirmed')} ${result.directoryError}`)
       } else if (job.remaining) {
         resumable = true
         notify('warning', `${job.remaining} ${t('folderPaused')}`)

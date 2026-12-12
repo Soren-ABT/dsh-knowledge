@@ -632,6 +632,13 @@ interface Envelope<T> {
 // URL imports, refreshes and file rebuilds wait for indexing on the server.
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
+export class OperationUnconfirmed extends Error {
+  constructor() {
+    super('Could not confirm completion. Check processing status and the document list before retrying.')
+    this.name = 'OperationUnconfirmed'
+  }
+}
+
 export class KnowledgeApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
     super(message)
@@ -690,7 +697,10 @@ export class KnowledgeApi {
     let failures = 0
     while (Date.now() < deadline) {
       const status = await this.call<Status>('GET', '/' + scope + '/' + operationId, undefined, 10_000).catch(error => {
-        if (permanentRequestFailure(error)) throw error
+        if (permanentRequestFailure(error)) {
+          if (scope === 'operations') throw new OperationUnconfirmed()
+          throw error
+        }
         return undefined
       })
       if (status?.state === 'completed') return status.result
@@ -699,7 +709,7 @@ export class KnowledgeApi {
       else if (++failures >= 3) break
       await new Promise(resolve => setTimeout(resolve, 2000))
     }
-    if (scope === 'operations') throw new Error('Could not confirm completion. Check processing status and the document list before retrying.')
+    if (scope === 'operations') throw new OperationUnconfirmed()
     throw new Error('Could not confirm the move. It may still be running. Check the saved location before retrying.')
   }
 

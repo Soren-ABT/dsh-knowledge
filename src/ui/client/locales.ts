@@ -70,6 +70,7 @@ export type KnowledgeKey =
   | 'errorEmbeddingProvider'
   | 'uploadUnconfirmed'
   | 'folderUnconfirmed'
+  | 'folderFileUnconfirmed'
   | 'folderRefreshFailed'
   | 'folderPaused'
   | 'continueFolder'
@@ -569,6 +570,7 @@ export const zh: Record<KnowledgeKey, string> = {
   listEndReached: '已到底',
   unsupportedFilesSkipped: '已跳过 {count} 个不支持的文件',
   resolvingConflict: '处理中…',
+  folderFileUnconfirmed: '无法确认 {name} 是否已上传。另有 {count} 个文件未提交。请先检查文档列表，再重试。',
   folderUnconfirmed: '个文件尚未提交。请先检查是否已创建目标文件夹，再重试。',
   folderRefreshFailed: '无法刷新文件列表。请在重试上传之前检查已提交的文件。',
   folderPaused: '个文件尚未提交。恢复处理后，继续上传此文件夹。',
@@ -1075,6 +1077,7 @@ export const en: Record<KnowledgeKey, string> = {
   listEndReached: 'End of list',
   unsupportedFilesSkipped: '{count} unsupported file(s) skipped',
   resolvingConflict: 'Resolving…',
+  folderFileUnconfirmed: 'Upload unconfirmed for {name}. Files left unsent: {count}. Check the document list before retrying.',
   folderUnconfirmed: 'files not submitted. Check whether the folder was created before retrying.',
   folderRefreshFailed: 'Could not refresh the list. Check submitted files before retrying.',
   folderPaused: 'files waiting. Resume processing, then continue this folder.',

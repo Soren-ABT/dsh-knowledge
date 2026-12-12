@@ -368,7 +368,7 @@ When you drop files with no base selected, the panel creates a new base named af
 
 Directory and Path are different operations:
 
-- Directory uploads the chosen folder's files as copies. It creates directory container documents and is useful for a one-time import from the browser.
+- Directory uploads the chosen folder's files as copies. It creates directory container documents and is useful for a one-time import from the browser. If a file’s upload cannot be confirmed, the panel names that file, stops and reports how many files were never sent. Check the named file in the document list before selecting what remains.
 - Path reads an absolute path on the DSH server. A directory creates a bound source with a `sourcePath`, which enables Rescan directory and optional scheduled sync. A single file is imported once. If a folder operation is running or paused, let it finish before changing the schedule. A rejected change will not be applied later.
 
 Server path imports require `sync`. Administrators with `settings` may

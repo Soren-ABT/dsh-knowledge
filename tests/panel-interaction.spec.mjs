@@ -26,6 +26,7 @@ beforeAll(async () => {
         const store = createKnowledgePanelStore()
         const t = key => key === 'conflictDialogMessage' ? 'conflict count {count}'
           : key === 'bulkReindexSkipped' ? 'skipped {count} in progress'
+          : key === 'folderFileUnconfirmed' ? 'Check {name}, unsent {count}'
           : key === 'bulkReindexRequiresSync' ? 'skipped {count} requiring sync permission' : key
         const api = {
           listBases: async () => [{id: 'b', name: 'Handbook', documentCount: 0, charCount: 0}],
@@ -33,7 +34,8 @@ beforeAll(async () => {
           listLocalModels: async () => [],
           getKnowledgeToggle: async () => ({enabled: true, enabledBaseIds: []}),
         }
-        import { KnowledgeApiError } from './src/ui/client/api'
+        import { OperationUnconfirmed, KnowledgeApiError } from './src/ui/client/api'
+        window.unconfirmed = () => new OperationUnconfirmed()
         window.apiError = status => new KnowledgeApiError('Source gone', status)
         window.panelApi = api
         const root = createRoot(document.getElementById('root'))
@@ -586,9 +588,10 @@ describe('desktop knowledge panel (#83)', () => {
     expect(createBase).not.toHaveBeenCalled()
   })
 
-  it('stops before a second sibling when folder creation cannot be confirmed', async () => {
-    const createDirectory = vi.fn().mockRejectedValue(new Error('Cannot confirm creation'))
-    const addFileDocument = vi.fn()
+  it.each(['folder', 'file'])('stops before a second sibling when %s creation cannot be confirmed', async stage => {
+    const createDirectory = vi.fn().mockResolvedValue({ id: 'folder' })
+    if (stage === 'folder') createDirectory.mockRejectedValue(new Error('Cannot confirm creation'))
+    const addFileDocument = vi.fn().mockRejectedValue(page.window.unconfirmed())
     Object.assign(page.window.panelApi, { createDirectory, addFileDocument,
       listDocuments: async () => [], stats: async () => ({}), getIndexingStatus: async () => [] })
     doc.querySelector('.kb-card').click()
@@ -601,9 +604,10 @@ describe('desktop knowledge panel (#83)', () => {
     })
     Object.defineProperty(input(), 'files', { value: files })
     input().dispatchEvent(new page.window.Event('change', { bubbles: true }))
-    await vi.waitFor(() => expect(doc.body.textContent).toContain('2 folderUnconfirmed'))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain(stage === 'folder' ? '2 folderUnconfirmed' : 'Check root/a.txt, unsent 1'))
     expect(createDirectory).toHaveBeenCalledTimes(1)
-    expect(addFileDocument).not.toHaveBeenCalled()
+    expect(addFileDocument).toHaveBeenCalledTimes(stage === 'folder' ? 0 : 1)
+    expect(doc.body.textContent).not.toContain('importFailed')
     expect(doc.body.textContent).not.toContain('continueFolder')
   })
 
