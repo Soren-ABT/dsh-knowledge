@@ -370,6 +370,10 @@ function failedItems(job: BackgroundJob): number {
   return job.kind === 'directory' ? job.errors.reduce((n, item) => n + Number(item.file !== '.'), 0) : job.errors.length
 }
 
+function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
+  return !!doc.sourcePath && !doc.processingRechunk
+}
+
 interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
@@ -4087,6 +4091,8 @@ export class KnowledgeService extends Service {
         const doc = store.getDocument(id)
         return doc !== undefined && isDamageCandidate(doc)
       }).length
+    const canRepair = privileged && (!protectedMode || !user || user.permissions.includes('sync')
+      || !allDocs.some(doc => isDamageCandidate(doc) && reindexNeedsSync(doc)))
     const jobs = [...this.jobSnapshots()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
     // completed import must not hide a reindex that is still running.
@@ -4136,7 +4142,7 @@ export class KnowledgeService extends Service {
       reindex: reindexJob && reindexEntry ? jobSummary(reindexJob, reindexEntry[0]) : null,
       embedding: {
         documents: documentCount,
-        chunks, vectors, repairable,
+        chunks, vectors, repairable, canRepair,
         embedded: chunks > 0 && chunks === vectors,
         dimensions,
         chunkless: totals?.chunkless ?? docs.filter(doc => doc.chunkCount === 0 && doc.sourceType !== 'directory').length,
@@ -7012,7 +7018,7 @@ export class KnowledgeService extends Service {
     const damagedOnly = options.damagedOnly === true
     const documents = damagedOnly ? all.filter(isDamageCandidate) : all
     const admin = this.sourceAdmin.getStore()
-    if (admin && !admin.permissions.includes('sync') && documents.some(doc => doc.sourcePath && !doc.processingRechunk)) {
+    if (admin && !admin.permissions.includes('sync') && documents.some(reindexNeedsSync)) {
       throw new AuthError(403, 'forbidden', 'Reindexing live sources requires sync permission.')
     }
     // Damaged-only repair must not fold into directory roots: that would re-walk

@@ -377,6 +377,17 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     }
   }, 30_000)
 
+  it('requires sync for the pipeline repair action when a damaged live file needs it', async () => {
+    const { root, service, engineeringBaseId, pubId } = await adFixture()
+    const { store } = service as unknown as { store: Store }
+    await store.putDocument({ ...store.getDocument(pubId)!, incomplete: true })
+    for (const account of ['editor', 'bob']) {
+      const cookie = await login(root, account, account + '-pw')
+      const res = await call(root, 'GET', '/pipeline?baseId=' + engineeringBaseId, { cookie })
+      expect(res.body.value).toMatchObject({ embedding: { repairable: 1, canRepair: account === 'bob' } })
+    }
+  })
+
   it('filters pipeline counts and source paths through document access', async () => {
     const { root, service, engineeringBaseId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')

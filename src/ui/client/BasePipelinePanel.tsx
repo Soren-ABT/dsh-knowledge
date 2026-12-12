@@ -37,7 +37,7 @@ interface PipelineSnapshot {
   scanning: { total: number; done: boolean }
   import: JobSnapshot | null
   reindex: JobSnapshot | null
-  embedding: { documents: number; chunks: number; vectors: number; embedded: boolean; dimensions?: number; chunkless: number; repairable: number }
+  embedding: { documents: number; chunks: number; vectors: number; embedded: boolean; dimensions?: number; chunkless: number; repairable: number; canRepair?: boolean }
   active: Array<{ documentId: string; title: string; stage: string; progress: number }>
 }
 
@@ -160,7 +160,8 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
     + (entry.cancelled ? ' · cancelled' : '') + formatEta(entry.etaSeconds) + queueSuffix(entry.queuePosition)
   const parsePct = parsingActive.length > 0 ? parsingActive.reduce((sum, item) => sum + (item.progress || 0), 0) / parsingActive.length : (job?.done ? 100 : 0)
   const current = snapshot.active[0] ?? null
-  const failures = [...job?.errors ?? [], ...snapshot.reindex?.errors ?? []]
+  const diagnostics = job?.errors.filter(item => item.file === '.') ?? []
+  const failures = [...job?.errors.filter(item => item.file !== '.') ?? [], ...snapshot.reindex?.errors ?? []]
   const failureCount = (job?.failed ?? 0) + (snapshot.reindex?.failed ?? 0)
 
   const setProcessing = async (action: 'pause' | 'resume'): Promise<void> => {
@@ -295,6 +296,11 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
           Now: <strong>{current.title}</strong> — {current.stage}{current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
         </div>
       )}
+      {diagnostics.map((item, index) => (
+        <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
+          <strong>Scan warning</strong> · {item.error}
+        </div>
+      ))}
       {failureCount > 0 && (
         <div style={{ marginTop: 8, fontSize: 11.5, color: '#b91c1c' }}>
           <strong>{failureCount} failure{failureCount === 1 ? '' : 's'}</strong>{failureCount > 3 && ' · showing the first 3'}
@@ -309,7 +315,8 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
         <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: '#fef3c7', border: '1px solid #f59e0b', color: '#92400e', fontSize: 12 }}>
           <strong>Index incomplete</strong> · {repairable} document{repairable === 1 ? '' : 's'} can be rebuilt.
           {' '}
-          {canManage && <button
+          {canManage && snapshot.embedding.canRepair === false && 'A live source requires sync permission to rebuild.'}
+          {canManage && snapshot.embedding.canRepair !== false && <button
             type="button"
             disabled={rebuilding || snapshot.processing?.paused === true}
             onClick={() => { void rebuildMissingChunks() }}

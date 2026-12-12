@@ -102,6 +102,29 @@ describe('BasePipelinePanel polling', () => {
     }
   })
 
+  it.each([0, 1])('separates scan warnings from %s file failures and explains blocked repair', async failed => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const value = snapshot(3)
+    Object.assign(value.embedding, { repairable: 1, canRepair: false })
+    value.import = { total: 3, imported: 3 - failed, skipped: 0, failed, doneCount: 3, etaSeconds: null,
+      done: true, partial: true, errors: [{ file: '.', error: 'File limit reached' }] }
+    if (failed) value.import.errors.push({ file: 'a.pdf', error: 'parse failed' })
+    page.window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value }) })
+    page.window.eval(fixture)
+    page.window.renderPipeline(true)
+    try {
+      const doc = page.window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('File limit reached'))
+      expect(doc.body.textContent).toContain('requires sync permission')
+      expect(doc.body.textContent).not.toContain('Rebuild missing chunks')
+      expect(doc.body.textContent.includes('1 failure')).toBe(!!failed)
+      expect(doc.body.textContent.includes('a.pdf')).toBe(!!failed)
+    } finally {
+      page.window.unmountPipeline()
+      page.window.close()
+    }
+  })
+
   it.each([true, false])('keeps a partial reindex visible even with zero failures (suspended=%s)', async suspended => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
     const value = snapshot(4)

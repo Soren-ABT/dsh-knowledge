@@ -709,7 +709,9 @@ the next two-second tick. A base switch cancels the previous request.
 A response started before a confirmed control action cannot overwrite it.
 
 The panel shows scan, import, reindex, parsing and actual vector coverage.
-It displays the total failures and examples from at most three files.
+It displays scan warnings separately from the failure count and examples
+from at most three files. The `embedding.canRepair` flag requires settings
+permission and, for AD repairs that read live paths, sync permission.
 **Rebuild missing chunks** targets repairable documents only. A completed
 empty document and a terminal parse failure never trigger this prompt.
 AD totals use visible document headers and indexed chunk counts.

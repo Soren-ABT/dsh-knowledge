@@ -423,6 +423,8 @@ The panel polls every two seconds, with only one request outstanding.
 | Vectorizing chunks | Published chunks with vectors divided by published chunks |
 
 The panel lists up to three examples alongside the full failure count.
+A scan warning explains why a folder scan stopped early. In AD, a repair
+that reads live files requires both settings and sync permissions.
 ETA excludes paused time. **Index incomplete** counts only documents eligible
 for **Rebuild missing chunks**. The action uses `damagedOnly: true` and skips
 terminal parse failures, completed empty results and active work. For a
