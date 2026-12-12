@@ -239,7 +239,9 @@ function normalizeExact(text: string): string {
 }
 
 function* exactSpans(normalized: string, characters: boolean) {
-  const pattern = /(?:[+±-][ \t]*)?(?:\p{Sc}[ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]*[.,'’ʼ٬٫][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*e[ \t]*[+-]?[ \t]*\p{N}+)?(?:[ \t]*(?:%|\p{Sc}(?![ \t]*\p{N})))?|\p{L}+|[+±-]/gu
+  // Keep comparisons, accounting parentheses and per-unit suffixes on
+  // the amount. Otherwise the opposite condition can look like an exact run.
+  const pattern = /(?:[<>≤≥≠≈=~][ \t]*=?[ \t]*)?(?:\([ \t]*)?(?:[+±-][ \t]*)?(?:\p{Sc}[ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]*[.,'’ʼ٬٫][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*e[ \t]*[+-]?[ \t]*\p{N}+)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*\p{N})))?(?:[ \t]*\))?|\p{L}+|[<>≤≥≠≈=~+±-]/gu
   for (const match of normalized.matchAll(pattern)) {
     const unit = match[0].replace(/[ \t]/g, '')
     const tokens = characters && /^\p{L}/u.test(unit) ? [...unit] : [unit]

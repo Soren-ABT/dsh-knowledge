@@ -147,6 +147,12 @@ describe('citation OCR boxes', () => {
   it.each(['Balance', '余额'])('keeps numeric meaning in explicit quotes for %s', label => {
     const scan = (...values: string[]) => parseOcrTsv(['header', ...[label, ...values].map((text, i) => word(text, i*100, 30, 60, 18))].join('\n'), 700, 100)
     const match = (amount: string, ...values: string[]) => matchOcrCitation(scan(...values), label + ' ' + amount, { explicit: true })
+    expect(match('≤ 5%', '≥', '5', '%')).toEqual([])
+    expect(match('≤ 5%', '≤', '5', '%')).toHaveLength(1)
+    expect(match('(500)', '500')).toEqual([])
+    expect(match('500', '(', '500', ')')).toEqual([])
+    expect(match('(500)', '(', '500', ')')).toHaveLength(1)
+    expect(match('500', '500', '‰')).toEqual([])
     expect(match('−500', '500')).toEqual([])
     expect(match('500', '−500')).toEqual([])
     expect(match('500', '-', '500')).toEqual([])

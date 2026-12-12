@@ -29,6 +29,10 @@ function splitsNumber(source: string, at: number): boolean {
   while (right < source.length && /\s/u.test(source[right]!)) right++
   const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
   const after = source.slice(right, right + 24).normalize('NFKC')
+  // Parentheses can mark negative amounts. Comparisons and unit signs
+  // change the meaning even when a PDF puts them in separate text runs.
+  if (/[<>≤≥≠≈=~(]$/u.test(before) && /^(?:[+±−-]|\p{Sc}|[.,]?\p{N}|=)/u.test(after)) return true
+  if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^\)/u.test(after)) return true
   // PDF and OCR normalization can turn thin digit-group separators into
   // ordinary spaces. A three-digit group is ambiguous, so decline the box.
   if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)) return true
@@ -53,7 +57,7 @@ function splitsNumber(source: string, at: number): boolean {
     if (/[+±−\p{Sc}-]$/u.test(before) || /\p{N}[.,]$/u.test(before)) return true
     if (left === right && /\p{N}$/u.test(before)) return true
   }
-  if (/^[.,]\p{N}|^%/u.test(after) && /\p{N}$/u.test(before)) return true
+  if (/^[.,]\p{N}|^[%‰‱٪]/u.test(after) && /\p{N}$/u.test(before)) return true
   // A trailing currency belongs to this amount unless it prefixes the
   // next number. Match the OCR tokenizer's currency suffix rule.
   if (/\p{N}$/u.test(before) && /^\p{Sc}(?![ \t]*\p{N})/u.test(after)) return true
