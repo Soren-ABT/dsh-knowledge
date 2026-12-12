@@ -990,7 +990,20 @@ describe('processing pause (service)', () => {
     cleanups.push(() => rm(dir + '-int8', { recursive: true, force: true }))
     await writeFile(join(dir + '-int8', 'config.json'), '{"unused":true}')
     expect(binding.unchanged()).toBe(true)
-    await service.setConfig({ localEmbeddingCpuReserve: 3, localEmbeddingCpuInstances: 2, localEmbeddingMainGpuMinFreeMiB: 4000 })
+    const change = { localEmbeddingCpuReserve: 3, localEmbeddingCpuInstances: 2, localEmbeddingMainGpuMinFreeMiB: 4000 }
+    const workers = service as unknown as { localEmbedder: { dispose(): Promise<void> }; store: { setConfigOverrides(): Promise<void> } }
+    vi.spyOn(workers.localEmbedder, 'dispose').mockRejectedValueOnce(new Error('shutdown failed'))
+    await expect(service.setConfig(change)).rejects.toThrow('shutdown failed')
+    expect(service.getConfig()).toEqual(config)
+    expect(owner.runtimeFor(config)?.identity).toBe(binding.identity)
+    vi.spyOn(workers.store, 'setConfigOverrides').mockRejectedValueOnce(new Error('write failed'))
+    await expect(service.setConfig(change)).rejects.toThrow('write failed')
+    expect(service.getConfig()).toEqual(config)
+    expect(owner.runtimeFor(config)?.identity).toBe(binding.identity)
+    const previous = workers.localEmbedder
+    await service.setConfig(change)
+    expect(workers.localEmbedder).not.toBe(previous)
+    expect(service.getConfig()).toMatchObject(change)
     expect(owner.runtimeFor(service.getConfig())?.identity).toBe(binding.identity)
     expect(owner.runtimeFor({ ...service.getConfig(), localModelCacheDir: 'new-cache' })?.identity).toBe(binding.identity)
     expect(owner.runtimeFor({ ...config, embeddingModel: 'another/model' })).toBeUndefined()

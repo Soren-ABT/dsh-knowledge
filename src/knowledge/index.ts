@@ -1131,21 +1131,35 @@ export class KnowledgeService extends Service {
     return { embedder, identity, multi, lanes, device: config.localEmbeddingDevice }
   }
 
-  private async bindAcceleration(prepared: Awaited<ReturnType<KnowledgeService['prepareAcceleration']>>): Promise<void> {
-    if (!prepared) {
-      await this.disposeLocalEmbeddingWorkers()
-      this.binding = undefined
-      return
-    }
-    const { embedder, identity, multi, lanes, device } = prepared
-    if (identity.legacyIdentity && this.store) {
+  private async bindAcceleration(
+    prepared: Awaited<ReturnType<KnowledgeService['prepareAcceleration']>>,
+    commit?: () => Promise<void>,
+  ): Promise<void> {
+    if (prepared?.identity.legacyIdentity && this.store) {
+      const { identity } = prepared
       const prefix = `local:${DEFAULT_LOCAL_MODEL}@`
       await this.store.migrateEncoderTag(prefix + identity.legacyIdentity, prefix + identity.identity)
     }
     // Resume can construct a fresh pool after a pause disposed the previous
     // one, so replace any surviving pool instead of leaking its children.
     const previous = this.localEmbedder
-    if (previous !== undefined && previous !== embedder) await previous.dispose()
+    // Keep the old settings durable until migration and shutdown succeed.
+    // If the write fails, recreate the old pool. A disposed pool cannot be reused.
+    try {
+      if (previous && previous !== prepared?.embedder) await this.disposeLocalEmbeddingWorkers()
+      await commit?.()
+    } catch (error) {
+      if (commit && previous && this.binding) {
+        const restore = await this.prepareAcceleration(this.getConfig())
+        if (restore?.identity.identity === this.binding.identity) await this.bindAcceleration(restore)
+      }
+      throw error
+    }
+    if (!prepared) {
+      this.binding = undefined
+      return
+    }
+    const { embedder, identity, multi, lanes, device } = prepared
     this.localEmbedder = embedder
     if (embedder instanceof MultiLaneEmbedder) {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
@@ -2477,14 +2491,14 @@ export class KnowledgeService extends Service {
     if (checking && this.indexing.size) throw new ConflictError('Indexing started while checking the embedding workers')
     const releaseOcr = previous.ocrInstallDir !== proposed.ocrInstallDir ? await beginOvisChange() : undefined
     try {
-      await this.saveWithBackfill(backfill, () => store.setConfigOverrides(overrides), async () => {
-        this.applyModelSettings(this.getConfig())
-        if (changing) {
-          // A deliberate change has already passed the active-job and
-          // published-vector checks. Keep that exact choice until resume.
-          if (this.processingGate.paused) this.pausedAcceleration = { identity: prepared?.identity.identity }
-          else await this.bindAcceleration(prepared)
+      await this.saveWithBackfill(backfill, async () => {
+        const commit = () => store.setConfigOverrides(overrides)
+        if (changing && !this.processingGate.paused) await this.bindAcceleration(prepared, commit)
+        else {
+          await commit()
+          if (changing) this.pausedAcceleration = { identity: prepared?.identity.identity }
         }
+        this.applyModelSettings(this.getConfig())
       })
       return this.getConfig()
     } finally { releaseOcr?.() }
@@ -7323,7 +7337,7 @@ export class KnowledgeService extends Service {
   /** Stage every affected base before committing settings. A pre-commit
    * crash leaves a lexical base, so startup discards its unused intent. A
    * post-commit crash has the complete set of recoverable leaf plans. */
-  private async saveWithBackfill<T>(baseIds: readonly string[], save: () => Promise<T>, activate?: () => Promise<void>): Promise<T> {
+  private async saveWithBackfill<T>(baseIds: readonly string[], save: () => Promise<T>): Promise<T> {
     const store = this.requireStore()
     const generation = store.headerGeneration?.()
     const staged: Array<{ baseId: string; jobId: string; startedAt: number; attempts: number; plan: ReindexPlan }> = []
@@ -7345,7 +7359,6 @@ export class KnowledgeService extends Service {
       if (store.raw) for (const job of staged) await this.forgetResumeJob(job.jobId)
       throw error
     }
-    await activate?.()
     for (const job of staged) {
       this.runBackground('in-place embedding backfill', this.launchReindex(job.baseId, job.plan, job))
     }
