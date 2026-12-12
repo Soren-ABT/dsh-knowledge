@@ -1627,15 +1627,17 @@ performance shortcut for a sensitive one.
 - The Node side batches 64 probes per worker invocation and has a 90 s default
   timeout; the worker output is capped at 1 MiB.
 
-Server path imports require `sync`. Administrators with `settings` may
-select or repoint to any path the host can read, including outside a configured
-mount. The same rule applies when their job resumes after sign-in. This does
-not grant readers access to files outside the mount. Other operators can import only from
-a restricted SMB base with an administrator-configured, canonical
-`smb.localRoot`. The service checks the target with the operator's ticket
-before the quota scan. Use a trusted mount with stable paths. Symlink
-aliases and paths outside that mount are rejected. Existing directory
-rescans require access to the bound source.
+Server path imports require `sync`. In Active Directory (AD) mode, you need
+both `settings` and `sync` to bind or change a source path. With both
+permissions you can import from any path the host can read, including
+outside the configured SMB mount. Readers still need access to the files.
+
+Other AD operators can import only within a restricted library’s configured
+`smb.localRoot`. The service checks the target with the operator’s ticket
+before scanning for quota. Use a trusted mount with stable paths. Delegated
+imports reject symbolic links and paths outside the mount. In local and
+trusted modes, a configured SMB root still limits server paths.
+Rescans require access to the bound source. See [the permission and resume rules](authentication.md#group-policy-file).
 
 ### 7.9 Deployment checklist
 
