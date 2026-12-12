@@ -1151,8 +1151,11 @@ describe('KnowledgeService', () => {
     expect(service.listDocuments(base.id).map(doc => doc.id)).toEqual([c.id])
   })
 
-  it('records the embedding error instead of failing silently', async () => {
-    const service = await mountService()
+  it('reports lexical fallback only after publication and never on a rejected rebuild', async () => {
+    const ctx = new Context()
+    const service = await mountService(ctx)
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    onTestFinished(() => { warn.mockRestore() })
     // Point at a closed port so the OpenAI-compatible call fails fast and deterministically.
     const base = await service.createBase({
       name: 'embed-fail',
@@ -1162,6 +1165,14 @@ describe('KnowledgeService', () => {
     const summary = service.listDocuments(base.id)[0]
     expect(summary.embedded).toBe(false)
     expect(summary.embeddingError).toBeTruthy()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('published lexical-only chunks'))
+    warn.mockClear()
+    // Reproduce the same failure without waiting through a second retry cycle.
+    vi.spyOn(service as unknown as { embedWithRetry(): Promise<number[][]> }, 'embedWithRetry')
+      .mockRejectedValueOnce(new Error(summary.embeddingError))
+    await expect(service.reindexDocument(summary.id)).rejects.toThrow('previous document generation was preserved')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('embedding failed'))
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('lexical-only'))
   })
 
   it('clears a per-base config override back to the global value', async () => {

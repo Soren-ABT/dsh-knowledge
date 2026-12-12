@@ -10552,7 +10552,10 @@ export class KnowledgeService extends Service {
       this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
     })
     this.evictCitationCaches(document.id)
-    if (!document.embeddingError) this.indexingFailures.delete(document.id)
+    if (document.embeddingError === undefined) this.indexingFailures.delete(document.id)
+    else if (chunks.length && !chunks.some(chunk => chunk.embedding !== undefined)) {
+      this.ctx.logger.warn('knowledge: published lexical-only chunks after embedding failure')
+    }
     await this.reconcileExemptStorage(document)
   }
 
@@ -10792,7 +10795,7 @@ export class KnowledgeService extends Service {
           message: safeIndexingErrorMessage(embeddingError),
           expireAt: Date.now() + FAILURE_LINGER_TTL_MS,
         })
-        this.ctx.logger.warn(`knowledge: embedding during import failed, storing lexical-only chunks: ${embeddingError}`)
+        this.ctx.logger.warn(`knowledge: embedding failed (${embeddingErrorCode})`)
         // A local model that cannot embed must not keep reporting `ready` in the
         // settings poller: previously only the download path marked an error, so
         // every embed could fail while /local-model-status stayed green.
