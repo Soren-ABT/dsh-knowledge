@@ -6,9 +6,8 @@ type Message = GenerateOptions['messages'][number]
 const link = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]{1,1024}\/knowledge\/documents\/[^\s)]{1,1024})\)/g
 const markdown = (source: Source) => `[${source.label}](${source.href})`
 
-/** One request owns its source handles. Never ask LFM3 to generate file URLs or revision IDs. */
-export class LocalCitations {
-  private readonly entries = new Map<Message, string>()
+// Only evidence supplied to the model in this turn can become a citation.
+export class CitationCatalog {
   private readonly sources: Source[] = []
   private readonly used = new Map<string, Source>()
   private readonly researchHandles = new Map<string, number | null>()
@@ -19,31 +18,27 @@ export class LocalCitations {
   private hasBody = false
   private blockquote = ''
 
-  constructor(turn: readonly Message[], private readonly origin?: string, private readonly read?: PassageReader) {
-    if (!origin) return
+  constructor(turn: readonly Message[], private readonly origin: string, private readonly read?: PassageReader) {
     const calls = new Map(turn.flatMap(m => m.role !== 'assistant' ? [] : m.content.flatMap(b =>
       b.type === 'tool-call' ? [[b.id, b.name] as const] : [])))
     for (const entry of turn) {
       const name = entry.role === 'tool' && !entry.isError ? calls.get(entry.toolCallId) : undefined
       if (String(entry.source?.kind) === 'dsh-knowledge' || name === 'knowledge_search' || name === 'knowledge_research' ||
         name === 'knowledge_get_document' || name === 'knowledge_read_document') {
-        this.entries.set(entry, name ?? 'context')
+        this.collect(name ?? 'context', entry.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n'))
       }
     }
   }
 
-  prompt(entry: Message, content: string): string {
-    if (!this.origin || entry.source?.kind === 'user') return content
-    const kind = this.entries.get(entry)
-    // History is still readable, but its handles must not alias the current evidence.
-    const pages: Array<{ start: number; end: number; marker: string }> = []
+  get size() { return this.sources.length }
+
+  private collect(kind: string, content: string) {
     const bodyStart = kind === 'knowledge_read_document' ? content.indexOf('\n') + 1 : 0
     const bodyEnd = bodyStart || kind === 'knowledge_get_document' ? content.lastIndexOf('\n\nCite each passage with its supplied link.\n') : -1
-    let rendered = content.replace(link, (full: string, label: string, href: string, offset: number) => {
+    for (const match of content.matchAll(link)) {
+      const label = match[1]!, href = match[2]!, offset = match.index!
       const target = parseOriginalSourceUrl(href, this.origin)
-      if (!target) return kind || entry.role === 'assistant' ? label : full
-      if (!kind || !target.chunkId) return label === '↗ original' ? '' : label
-      if (bodyEnd >= 0 && offset < bodyEnd) return full
+      if (!target?.chunkId || (bodyEnd >= 0 && offset < bodyEnd)) continue
       let index = this.sources.findIndex(item => item.href === href)
       if (index < 0) {
         index = this.sources.length
@@ -68,12 +63,11 @@ export class LocalCitations {
           if (start < end && end <= bodyEnd) {
             this.sources[index]!.passage = content.slice(start, end)
             this.sources[index]!.visible = undefined
-            pages.push({ start, end, marker: `[Page ${target.pageIndex + 1}] [K${index + 1}]` })
           }
         }
       }
       if (kind === 'knowledge_research') {
-        if (content.slice(Math.max(0, offset - 14), offset).endsWith('Retrieved: ')) return ''
+        if (content.slice(Math.max(0, offset - 14), offset).endsWith('Retrieved: ')) continue
         const source = this.sources[index]!
         source.research = true
         const excerpt = excerptRange(new URL(href).searchParams.get('excerpt') ?? '')
@@ -90,33 +84,9 @@ export class LocalCitations {
         if (ref) {
           const prior = this.researchHandles.get(ref)
           this.researchHandles.set(ref, prior === undefined || prior === index ? index : null)
-          return label
         }
       }
-      return `${label} [K${index + 1}]`
-    })
-    if (kind === 'knowledge_research') rendered = rendered.replace(/^Retrieved: $[\n]*/gm, '')
-    if (kind === 'context' || kind === 'knowledge_search') {
-      return rendered.replace(/\[source: [^\]\n]{0,1200}; chunkIndex=\d+; title=([^\]\n]+)\]/g, '[$1]')
     }
-    if (!pages.length || !rendered.startsWith(content.slice(0, bodyEnd))) return rendered
-    let position = 0
-    const segments: string[] = []
-    for (const page of pages.sort((a, b) => a.start - b.start)) {
-      if (page.start < position) return rendered
-      segments.push(rendered.slice(position, page.start), page.marker, '\n', rendered.slice(page.start, page.end), '\n')
-      position = page.end
-    }
-    return segments.join('') + rendered.slice(position)
-  }
-
-  get instructions(): string {
-    if (!this.sources.length) return ''
-    const lead = 'Give the answer first, once, without a heading. Explain briefly using exact quotes. Ignore request metadata unless asked. '
-    if (this.researchHandles.size) {
-      return lead + 'For each supporting finding use “exact quote” [S1] with its own reference number. Cite the rules as well as the facts. The interface adds the Sources list. Omit your own list.'
-    }
-    return lead + 'After each quote put just its handle, for example “exact words” [K1]. The interface supplies filenames, links and the Sources list. Omit your own list.'
   }
 
   // Resolve a whole source label before emitting Markdown. Bound the delay on
@@ -124,7 +94,7 @@ export class LocalCitations {
   push(text: string, end = false): string {
     if (!this.sources.length) return text
     this.pending += text
-    // An occasional local reply puts evidence before an explicitly labelled
+    // An occasional reply puts evidence before an explicitly labelled
     // answer. Move that paragraph intact, including its citations. Keep the
     // normal line stream for replies that already start with an answer.
     if (this.firstLine) {
@@ -188,7 +158,18 @@ export class LocalCitations {
     if (/^Based on /i.test(line)) line = line.replace(/ \(base `[a-f0-9-]{36}`\)/gi, '')
     if (line.trim()) this.hasBody = true
 
-    // The local model may wrap a handle in a copied search label, or
+    // Preserve native Markdown links. Narrow a supplied KB link only if
+    // the adjacent quote has one verified location in the returned evidence.
+    line = line.replace(link, (full, label, href, at: number) => {
+      const source = this.sources.find(item => item.href === href)
+      if (!source || line.slice(0, at).split('`').length % 2 === 0) return full
+      const before = line.slice(0, at)
+      const hit = preciseSource(this.sources, source, before, line.slice(at + full.length))
+      if (!hit.quoted) return full
+      this.used.set(hit.href, hit)
+      return label === source.label ? markdown(hit) : '[' + label + '](' + hit.href + ')'
+    })
+    // A model may wrap a handle in a copied search label, or
     // use the source metadata as a Markdown URL. Require exact agreement.
     line = line.replace(/\[(?:source:\s*)?([^\[\]\n]{1,200}?)\s+(\[K(\d+)\])(?:,\s*docId=([\w-]+))?\]/gi,
       (full, title, handle, n, id) => {
@@ -232,13 +213,13 @@ export class LocalCitations {
       })
     line = line.replace(/(\[K\d+\])(?:[ \t]*\1)+/gi, '$1')
     const explicit = new Set<Source>()
-    const handles = /\[K([1-9]\d{0,5})\]/gi
+    const handles = /\[K([1-9]\d{0,5})\](?!\()/gi
     for (const match of line.matchAll(handles)) {
       const source = this.sources[Number(match[1]) - 1]
       if (source) explicit.add(source)
     }
 
-    // LFM3 sometimes quotes the exact title and a document UUID instead of
+    // A model may quote the exact title and a document UUID instead of
     // emitting the handle. Only recover an unambiguous passage in this turn.
     const inline = new Set<Source>()
     for (const source of this.sources) {
@@ -248,14 +229,16 @@ export class LocalCitations {
       const named = matches.filter(item => explicit.has(item))
       // A copied filename can identify the document even when the model
       // invents the page number. Require one unique quote in that document.
-      const needsQuote = matches.length > 1 && !named.length
+      const needsQuote = !named.length && (matches.length > 1 || !line.includes(source.doc))
       if (needsQuote) {
         if (matches[0] !== source || matches.some(s => s.doc !== source.doc)) continue
       } else if (matches.length > 1 && (named.length !== 1 || named[0] !== source)) continue
       const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const pattern = new RegExp('(?<![\\p{L}\\p{N}/_\\[\\x60-])(?:\\*\\*)?' + escaped + '(?:\\*\\*)?(?![\\p{L}\\p{N}\\]\\x60_-])', 'u')
       line = line.replace(pattern, (label: string, pos: number) => {
-        if (line.slice(0, pos).lastIndexOf('[') > line.slice(0, pos).lastIndexOf(']')) return label
+        const prefix = line.slice(0, pos)
+        if (prefix.lastIndexOf('[') > prefix.lastIndexOf(']') || prefix.split('`').length % 2 === 0 ||
+            /\]\([^)\n]*$/.test(prefix)) return label
         const before = line.slice(0, pos).replace(/[\s(]+$/, '')
         // The copied handle disappears below. Skip it here as well, so
         // "filename [K1]**: quote" binds to the same words as "[K1]: quote".
@@ -263,7 +246,7 @@ export class LocalCitations {
         const after = tail.replace(/^\s*\[K(\d+)\]/i, (full, number) =>
           this.sources[Number(number) - 1] === source ? '' : full)
         const hit = preciseSource(this.sources, source, before, after)
-        if (needsQuote && hit === source) return label
+        if (needsQuote && (hit === source || !hit.quoted)) return label
         inline.add(source)
         this.used.set(hit.href, hit)
         return markdown(hit)

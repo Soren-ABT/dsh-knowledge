@@ -65,8 +65,6 @@ export interface Config {
   ocrInstallDir?: string
   /** Deployment-only. Install managed OCR when a new empty storage domain first opens. */
   autoInstallOcr?: boolean
-  /** Offer LFM3 for local chat when the host has a model registry. */
-  localChat?: boolean
   /** Hugging Face endpoint override (mirror); empty = official hub / `HF_ENDPOINT` env. */
   hfEndpoint: string
   /** Optional package index for the isolated managed MinerU environment. */
@@ -216,7 +214,6 @@ export const Config: Schema<Config> = Schema.object({
   localModelCacheDir: Schema.string().default(''),
   ocrInstallDir: Schema.string().default(''),
   autoInstallOcr: Schema.boolean().default(false),
-  localChat: Schema.boolean().default(false),
   hfEndpoint: Schema.string().default(''),
   mineruPythonIndexUrl: Schema.string().default('https://pypi.org/simple'),
   chunkStorePath: Schema.string().default(''),

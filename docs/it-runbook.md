@@ -2,6 +2,10 @@
 
 The [architecture map](architecture.md) identifies the owner and contract of each processing stage. This runbook takes an IT operator from an empty test profile to a verified deployment. It also explains what the plugin can establish during an investigation. Keep the live service on its approved release until the staging checks and your change approval are complete.
 
+## Upgrading from bundled chat
+
+Select and test a chat model in Harness before removing the old `localChat` option from the Knowledge profile. Use a model with tool support for research. The plugin no longer starts a chat server or downloads chat weights. Keep the existing embeddings and OCR configuration. Switching chat models does not require reindexing.
+
 ## Protect local data and verify restores
 
 Use one writer per store. Keep the profile and local database on filesystems that support hard links within a directory. The plugin uses them to publish ownership and recovery records.

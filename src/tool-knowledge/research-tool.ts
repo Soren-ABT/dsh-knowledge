@@ -2,13 +2,12 @@ import { citationLabel, parseOriginalSourceUrl } from '../knowledge/citations.js
 import { notConfirmed } from './research-credit.js'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { ReasoningEffortId, type LlmRuntime, type ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { LlmRuntime, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { SEARCH_RENDER_MAX_TOKENS } from './render.js'
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
 import { assertSearchScope } from '../knowledge/search-scope.js'
-import { LOCAL_CHAT_PROVIDER } from '../knowledge/local-chat.js'
 import { ResearchOutputLimit, runResearch, type Decide, type ResearchReport } from './research.js'
 import { activityFor } from './research-activity.js'
 import { toolOutput } from './tool-schemas.js'
@@ -48,10 +47,6 @@ interface Route { provider: string; model: string }
 
 /** Each decision gets the bounded public state, never a transcript of reasoning or another tool's privileges. */
 export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): Decide {
-  // One closure per investigation. After a local reasoning overrun, keep
-  // subsequent tool decisions short without changing the final chat model.
-  const local = route.provider === LOCAL_CHAT_PROVIDER
-  let compact = false
   return async (turn, signal) => {
     const first = !turn.plan.length
     const search = action('search_library', 'Search selected bases using a new query of up to 500 characters. On the first call include one to five research questions.',
@@ -65,17 +60,15 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
     let finished = false
     for await (const chunk of llm.stream({
       provider: route.provider, model: route.model, signal, system: instructions, tools,
-      maxTokens: local ? 8192 : 3072,
-      ...(compact ? { reasoningEffort: ReasoningEffortId('off') } : {}),
+      maxTokens: 8192,
       messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(turn) }] }],
     })) {
       signal.throwIfAborted()
       assembled.push(chunk)
       if (chunk.type === 'finish') { finished = true; break }
     }
-    if (finished && assembled.finish.kind === 'max-tokens' && local) {
-      compact = true
-      throw new ResearchOutputLimit('Local research step reached its output limit')
+    if (finished && assembled.finish.kind === 'max-tokens') {
+      throw new ResearchOutputLimit('Research step reached its output limit')
     }
     if (!finished || !['tool-calls', 'stop'].includes(assembled.finish.kind)) throw new Error('Incomplete model response')
     const calls = assembled.blocks().filter(b => b.type === 'tool-call')
@@ -83,10 +76,10 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
     if (!call || calls.length !== 1 || !tools.some(tool => tool.name === call.name) || call.arguments.length > 48_000) return
     let args: unknown
     try { args = JSON.parse(call.arguments) } catch { return }
-    // A proposed answer is optional. Don't retry an entire local investigation
+    // A proposed answer is optional. Don't retry an entire investigation
     // just to add citations to a draft the foreground chat will write anyway.
     // Keep all findings and gaps for normal validation, including bad handles.
-    if (local && call.name === 'finish_research' && args && typeof args === 'object' &&
+    if (call.name === 'finish_research' && args && typeof args === 'object' &&
         'answer' in args && typeof args.answer === 'string' && !/\bS\d+\b/i.test(args.answer)) {
       const { answer: _, ...evidence } = args
       args = evidence

@@ -1726,11 +1726,13 @@ A live lexical query in this environment returned `result.ok: true`, a top hit, 
 
 Ask in your own words. You can also follow up on an answer with “Can you do some deep research?” When the model calls the research tool, the chat shows “This will use one credit.” Choose **Confirm** to start or **Cancel** to continue with ordinary search without using a credit. Only completed investigations count. No answer within three minutes leaves the request unconfirmed. Once you confirm, research has up to five minutes and 16 model decisions to verify the answer.
 
-Local LFM3 shows one confirmation even if it repeats the research request. If it runs out of space for an answer after a lookup, it tries once more with the sources it already found. If the second attempt also comes back empty, you can still open those sources.
+Choose your chat model in Harness. For deep research, choose one that supports tool calls. The plugin no longer installs a fallback chat model.
 
 Closing the last page viewing an ordinary web chat stops its active answer after a short reconnection window. Once **Deep research** starts, you can close the page and return to the same chat later. Expand **Called tools** and **Deep research**, then open a step to read its search and results. Use **Stop** to cancel explicitly. The server must stay running.
 
-The model places citations beside claims. The plugin builds **Sources** at the bottom from the linked evidence gathered for this answer. Each file appears once. **Cited** means the answer linked to it. **Also retrieved** lists other documents the search returned, which may include older drafts or unrelated matches. Files that were only listed in a folder are excluded. If every file was cited, you see a single list.
+The model places citations beside claims. If it writes a quote followed by a filename such as “Commissioning.pdf, note 08”, the plugin looks for those words in the passages returned for this answer. A unique match turns the filename into a link to the right page. If the words are missing or ambiguous, the filename stays plain. This applies to new replies. Saved answers are unchanged.
+
+The plugin builds **Sources** at the bottom from the linked evidence gathered for this answer. Each file appears once. **Cited** means the answer linked to it. **Also retrieved** lists other documents the search returned, which may include older drafts or unrelated matches. Files that were only listed in a folder are excluded. If every file was cited, you see a single list.
 
 Click the **filename** for the highlighted internal copy or **↗ original** for the highlighted PDF. Both open in the sidebar, in separate tabs. If a quote cannot be matched, the page opens without a highlight. You can scroll through the whole document. On scans, the boxes follow recognized words and can be slightly offset. In saved replies, a plain bracketed filename in the source list can reuse a matching link from the same answer. If several passages match a name, use the inline link beside the claim.
 

@@ -107,7 +107,7 @@ function publishedOriginal(target: CitationTarget, publication: string, page?: n
 function parseTarget(href: string): CitationTarget | undefined {
   try {
     const { origin, hostname, protocol, port } = window.location
-    // Some earlier LFM3 responses copied the loopback port separator as
+    // Some earlier responses copied the loopback port separator as
     // a dot. This is an invalid IPv4 URL. Recover only an exact citation
     // for this listener, without accepting any alternate origin.
     if (hostname === '127.0.0.1' && port && href.startsWith(`${protocol}//127.0.0.1.${port}/knowledge/documents/`)) {

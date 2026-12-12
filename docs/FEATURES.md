@@ -2233,17 +2233,15 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 Ask for deep research in ordinary language. The model calls `knowledge_research`
 for explicit requests and obscure questions. The chat asks for confirmation
 before research begins. **Cancel** returns a short instruction to continue
-the original question with ordinary search and document reads. LFM3 also
-removes the research tool from the rest of that turn. No credit is recorded
+the original question with ordinary search and document reads. No credit is recorded
 for cancellation, missing confirmation, timeout or partial results. Each
 completed run adds one to the usage log. There is no spending limit.
 
-If LFM3 proposes several investigations in one response, chat sends only
-the first for approval and keeps its selected libraries. Ordinary searches
-can still run in parallel. If LFM3 finishes thinking after a lookup without
-giving an answer or calling a tool, chat can retry once using the same
-evidence with thinking and tools disabled. Both attempts count toward
-token usage. The retry cannot start another investigation.
+Choose a chat model in Harness. The plugin does not supply a fallback chat
+model. Deep research requires a model that can call tools. Chat providers
+share one citation resolver. It checks a quoted filename reference against
+the passages returned in this turn and adds a link only for a unique match.
+An annotation like “note 08” is not a page number.
 
 `knowledge_research` accepts a question of 1 to 2,000 UTF-16 units. Name one
 base or supply a list, never both. Omit the scope for all enabled bases
@@ -2257,12 +2255,12 @@ can run at once per tool registration. The model can request up to two
 extra searches alongside a follow-up and can read up to two passages either
 side of a source per action. The last decision is reserved for synthesis.
 
-The local LFM3 adapter passes the original question and library scope on
-a follow-up. If its optional draft summary has no source handles, chat
-receives the checked evidence and gaps without that draft. Local research decisions allow up to 8,192 output tokens.
-If a decision reaches the limit, the tool discards the incomplete result
-and can use one remaining decision to retry with thinking off. This keeps
-the existing time limit and leaves the final chat response settings intact.
+If an optional draft summary has no source handles, chat receives the
+checked evidence and gaps without that draft. Each research decision can
+use up to 8,192 output tokens. If the response reaches this limit, the tool
+discards it and can spend one remaining decision on a retry. This does not
+extend the deadline or change the final chat response settings.
+
 Verified quotation links carry offsets in the cited revision so a PDF
 can highlight the same passage from an inline citation or the Sources list.
 Chat supplies `quoteOnly=1` on citation and text requests so a missing

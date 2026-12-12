@@ -2,25 +2,24 @@
 
 - Deep research now allows 16 model decisions and five minutes after confirmation. Repeated searches show the attempted query and the reason for retrying.
 
-- When LFM3 returns only thinking after a knowledge lookup, chat makes one answer-only attempt using the existing evidence. If that fails to produce a complete answer, the sources remain available.
-
-- Local chat asks once per research decision, even when LFM3 repeats a tool call. The expanded research row shows the confirmation status once.
+- Chat uses the model configured in Harness. The plugin no longer bundles, downloads or starts a fallback chat model. Embedding and OCR settings are unchanged.
+- All chat providers share inline citation handling. A quoted filename reference can link to a unique matching passage in this turn's evidence. The Sources list reuses its precise highlight.
+- The expanded research row shows confirmation status once.
 
 - Citation filenames open the highlighted internal copy in Source. The blue original links open the highlighted PDF in Original. Saved replies can recover a quotation on either side of the link. Native PDF highlights now stop mid-line when character positions are available.
 
-- Local research omits an uncited draft and sends verified findings to chat for the final answer. Quotation checks still apply.
+- Research omits an uncited draft and sends verified findings to chat for the final answer. Quotation checks still apply.
 
-- Local chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.
+- Chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.
 - Chat asks for one credit before starting deep research. Cancel continues the original question with ordinary search. Only completed runs count.
 
-- Local LFM3 can use up to 8,192 output tokens per research step and retry a truncated decision once.
+- Each configured model can use up to 8,192 output tokens per research step and retry a truncated decision once.
 - Verified research links carry the quoted range into the original PDF viewer. Page line breaks no longer invalidate a matching quote.
 
 - Chat now asks for the direct answer first, followed by supporting evidence. Pre-search acknowledgements default to off. Explicit settings still apply.
 
-- LFM3 uses a single library selector for local research. A redundant empty list no longer blocks confirmation.
 - The chat plugin builds Sources from the current turn and separates cited documents from other retrieved evidence. Unverified PDF passages open without a full-page highlight.
-- LFM3 places links beside claims. Saved lists can reuse matching links from the same answer. The research timer follows the Harness text size.
+- The research timer follows the Harness text size.
 
 - Ordinary web chat generation stops when the last viewer disconnects. Deep research keeps running after the page closes. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
 
