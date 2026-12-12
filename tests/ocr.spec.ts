@@ -56,7 +56,7 @@ function buildVectorOnlyPdf(): Buffer {
 
 /** Build a one-page "scanned" PDF embedding one raster (no text layer). */
 function makeScannedPdf(bits: 1 | 8, width: number, height: number): Buffer {
-  const pixels = new Uint8Array(bits === 1 ? Math.ceil((width * height) / 8) : width * height)
+  const pixels = new Uint8Array(bits === 1 ? Math.ceil(width / 8) * height : width * height)
   if (bits === 8) {
     for (let i = 0; i < pixels.length; i += 1) pixels[i] = (i * 3) % 256
   } else {
@@ -294,6 +294,16 @@ describe('pdfjs scanned-raster decode (real pipeline)', () => {
         expect(rgba[i * 4 + 3]).toBe(255)
       }
     }
+  })
+
+  it('skips byte padding at the end of odd-width monochrome rows and rejects truncation', () => {
+    const width = 161, height = 160
+    const data = new Uint8Array(21 * height).fill(255)
+    for (let row = 0; row < height; row++) data[row * 21 + 20] = 128
+    expect(normalizeRgba({ width, height, data }).every(byte => byte === 255)).toBe(true)
+    expect(() => normalizeRgba({ width, height, data: data.subarray(1) })).toThrow('bitmap length')
+    expect([...normalizeRgba({ width: 1, height: 2, kind: 1, data: Uint8Array.of(128, 127) })])
+      .toEqual([255, 255, 255, 255, 0, 0, 0, 255])
   })
 
   it('normalizes a single-channel 8-bit grayscale buffer (defensive branch)', () => {

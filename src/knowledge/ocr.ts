@@ -336,15 +336,19 @@ async function waitForImage(
 }
 
 /** Normalize pdfjs-decoded pixel data (RGBA / RGB / single-channel gray / 1-bit) to RGBA. */
-export function normalizeRgba(image: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }): Uint8ClampedArray {
+export function normalizeRgba(image: { width: number; height: number; kind?: number; data: Uint8ClampedArray | Uint8Array }): Uint8ClampedArray {
   const { width, height, data } = image
   const expected = width * height
   // Defense in depth: a forged dimension header must not allocate an
   // unbounded buffer here (extractPdfImages already filters, but this
   // function is exported and stands alone).
-  if (expected <= 0 || expected > MAX_IMAGE_PIXELS || expected * 4 > 0xffffffff) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0 || expected > MAX_IMAGE_PIXELS || expected * 4 > 0xffffffff) {
     throw new Error(`image dimensions out of range: ${width}×${height}`)
   }
+  // PDF.js ImageKind.GRAYSCALE_1BPP is 1. At width one, length
+  // alone cannot distinguish it from single-channel grayscale.
+  const packed = image.kind === 1 || data.length < expected
+  if (packed && data.length !== Math.ceil(width / 8) * height) throw new Error('Invalid packed bitmap length')
   if (data.length >= expected * 4) {
     // pdfjs decodes to RGBA; ensure the alpha channel is opaque (it usually is).
     const rgba = new Uint8ClampedArray(expected * 4)
@@ -363,7 +367,7 @@ export function normalizeRgba(image: { width: number; height: number; data: Uint
     }
     return rgba
   }
-  if (data.length >= expected) {
+  if (!packed && data.length >= expected) {
     // Single-channel 8-bit grayscale — one byte per pixel.
     const rgba = new Uint8ClampedArray(expected * 4)
     for (let i = 0; i < expected; i += 1) {
@@ -375,17 +379,20 @@ export function normalizeRgba(image: { width: number; height: number; data: Uint
     }
     return rgba
   }
-  // 1-bit bitmap (JBIG2/CCITT fax scans): pdfjs hands back bit-packed rows,
-  // MSB first, ~expected/8 bytes. Every byte carries 8 pixels — treating it
-  // as grayscale would shred the image and OCR would see noise.
+  // Each 1-bit row starts at a byte boundary. Ignore the low padding
+  // bits at its right edge, even when the next pixel is a different color.
+  const stride = Math.ceil(width / 8)
   const rgba = new Uint8ClampedArray(expected * 4)
-  for (let i = 0; i < expected; i += 1) {
-    const bit = (data[i >> 3] >> (7 - (i & 7))) & 1
-    const v = bit === 1 ? 255 : 0
-    rgba[i * 4] = v
-    rgba[i * 4 + 1] = v
-    rgba[i * 4 + 2] = v
-    rgba[i * 4 + 3] = 255
+  let offset = 0
+  for (let y = 0; y < height; y++) {
+    const row = y * stride
+    for (let x = 0; x < width; x++) {
+      const v = data[row + (x >> 3)] & (128 >> (x & 7)) ? 255 : 0
+      rgba[offset++] = v
+      rgba[offset++] = v
+      rgba[offset++] = v
+      rgba[offset++] = 255
+    }
   }
   return rgba
 }
