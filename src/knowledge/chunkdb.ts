@@ -1931,9 +1931,9 @@ export class ChunkDatabase implements RetrievalLane {
         .map(() => `(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`)
         .join(' AND ')
       const sql = `
-        SELECT ${ChunkDatabase.SELECT_COLUMNS}, search_text FROM chunk c
+        SELECT ${ChunkDatabase.SELECT_COLUMNS}, length(c.search_text) AS score_length FROM chunk c
         WHERE ${scopeSql} AND ${filters}
-        ORDER BY length(c.search_text) ASC, c.chunk_id ASC
+        ORDER BY score_length ASC, c.chunk_id ASC
         LIMIT ?
       `
       for (const token of tokens) {
@@ -1941,13 +1941,13 @@ export class ChunkDatabase implements RetrievalLane {
         params.push(pattern, pattern)
       }
       params.push(limit)
-      const { rows, total } = await this.reader.execute<ChunkRow & { search_text: string }>(
+      const { rows, total } = await this.reader.execute<ChunkRow & { score_length: number }>(
         this.db, { count, deadline: deadlineAt, main: { sql, params } }, signal)
       return {
         total,
         hits: rows.map(row => ({
           ...rowToChunk(row),
-          score: 1024 / (1024 + Math.max(1, row.search_text.length)),
+          score: 1024 / (1024 + Math.max(1, row.score_length)),
         })),
       }
     }

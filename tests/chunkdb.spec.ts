@@ -124,6 +124,21 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('uses the same Unicode length for the short-query cutoff and the reported score', async () => {
+    const db = open()
+    try {
+      const rows = Array.from({ length: 21 }, (_, i) => ({
+        id: 'c' + i, docId: 'd', baseId: 'b', index: i, text: i === 20 ? 'USabc' : 'US😀😀',
+      }))
+      db.putChunks(rows)
+      const limited = await db.lexical('US', ['b'], 20)
+      const all = await db.lexical('US', ['b'], 21)
+      expect(limited.hits).toEqual(all.hits.slice(0, 20))
+      expect(limited.hits).toHaveLength(20)
+      expect(limited.hits.every(hit => hit.score > all.hits[20].score)).toBe(true)
+    } finally { db.close() }
+  })
+
   it('does not require short grammatical words in ranked questions, retaining meaningful short filters', async () => {
     const db = open()
     try {
