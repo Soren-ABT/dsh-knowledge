@@ -31,7 +31,7 @@ function splitsNumber(source: string, at: number): boolean {
   const after = source.slice(right, right + 24).normalize('NFKC')
   // Parentheses can mark negative amounts. Comparisons and unit signs
   // change the meaning even when a PDF puts them in separate text runs.
-  if (/[<>≤≥≠≈=~(]$/u.test(before) && /^(?:[+±−-]|\p{Sc}|[.,]?\p{N}|=)/u.test(after)) return true
+  if (/[!<>≤≥≠≈=~(]$/u.test(before) && /^(?:[+±−-]|\p{Sc}|[.,]?\p{N}|[=<>])/u.test(after)) return true
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^\)/u.test(after)) return true
   // PDF and OCR normalization can turn thin digit-group separators into
   // ordinary spaces. A three-digit group is ambiguous, so decline the box.
