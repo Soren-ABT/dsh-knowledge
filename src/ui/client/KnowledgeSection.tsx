@@ -81,6 +81,7 @@ import type { CreateSharePointBaseOptions, RestoreEmbeddingConfig, Toast } from 
 import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
 import { RagConfigPanel } from './rag-config.js'
+import { readPreviewBlob } from './pdf-preview.js'
 import { DirectoryScanStatus, DirectorySyncControls, scanOutcome } from './DirectorySyncControls.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { Translate } from './locales.js'
@@ -3031,14 +3032,14 @@ function DocumentDetailPanel(props: {
     let objectUrl: string | null = null
     setPdfUrl(null)
     setPdfPreviewError(null)
-    void fetch(`/knowledge/documents/${doc.id}/raw`, { signal: AbortSignal.timeout(30_000) })
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 30_000)
+    void fetch(`/knowledge/documents/${doc.id}/raw`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        let blob = await response.blob()
+        let blob = await readPreviewBlob(response, PDF_PREVIEW_MAX_BYTES)
         if (disposed) return
-        // Cherry caps the in-panel viewer at 100 MB and falls back to the
-        // system app; here the fallback is a download of the same bytes.
-        if (blob.size > PDF_PREVIEW_MAX_BYTES) {
+        if (!blob) {
           setPdfPreviewError(t('pdfTooLarge'))
           return
         }
@@ -3056,8 +3057,11 @@ function DocumentDetailPanel(props: {
       .catch((error: unknown) => {
         if (!disposed) setPdfPreviewError(error instanceof Error ? error.message : String(error))
       })
+      .finally(() => clearTimeout(timeout))
     return () => {
       disposed = true
+      clearTimeout(timeout)
+      controller.abort()
       if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
     }
   }, [doc.id, isPdfPreview, mode, t])
