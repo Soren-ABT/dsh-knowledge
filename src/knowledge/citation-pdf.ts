@@ -18,6 +18,8 @@ export interface CitationRect {
 }
 
 export interface PdfTextLine {
+  /** x0, y0, x1, y1 for each UTF-16 position, in page coordinates. */
+  readonly glyphs?: Float32Array
   readonly text: string
   readonly x: number
   readonly y: number
@@ -59,11 +61,40 @@ export function renderPdfPage(bytes: Uint8Array, page: number, signal?: AbortSig
   return workers.run('render', bytes, [page], signal)
 }
 
-function lineRect(line: PdfTextLine, page: PdfPageText): CitationRect | undefined {
+function lineRect(line: CitationRect, page: PdfPageText): CitationRect | undefined {
   const x = Math.max(0, line.x / page.width), y = Math.max(0, line.y / page.height)
   const w = Math.min(1, (line.x + line.w) / page.width) - x
   const h = Math.min(1, (line.y + line.h) / page.height) - y
   return w > 0 && h > 0 ? { x, y, w, h } : undefined
+}
+
+// A citation often ends halfway across a printed line. Compute its union
+// from the real character quads, never by assuming a fixed font width.
+function clippedRect(line: PdfTextLine, page: PdfPageText, start: number, end: number): CitationRect | undefined {
+  const glyphs = line.glyphs
+  if (!glyphs) return lineRect(line, page)
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+  let offset = 0
+  for (const word of line.text.matchAll(/\S+/gu)) {
+    const raw = word[0], normalized = normalizeCitationGlyphs(raw)
+    const from = Math.max(0, start - offset), to = Math.min(normalized.length, end - offset)
+    if (from < to) {
+      // Ligatures and combining marks can change the normalized length.
+      // In this case keep the complete intersecting word.
+      const same = raw === normalized
+      const first = word.index! + (same ? from : 0)
+      const last = word.index! + (same ? to : raw.length)
+      for (let i = first * 4; i < last * 4; i += 4) {
+        left = Math.min(left, glyphs[i]!)
+        top = Math.min(top, glyphs[i + 1]!)
+        right = Math.max(right, glyphs[i + 2]!)
+        bottom = Math.max(bottom, glyphs[i + 3]!)
+      }
+    }
+    offset += normalized.length + 1
+    if (offset >= end) break
+  }
+  return lineRect({ x: left, y: top, w: right - left, h: bottom - top }, page)
 }
 
 export interface CitationMatch {
@@ -84,7 +115,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
   }
   const wanted = normalized(chunkText ?? '')
   if (!wanted) return { kind: 'no-match', boxes: [], reason: citationReasons.citationChunk }
-  const lines: Array<{ start: number; end: number; rect?: CitationRect }> = []
+  const lines: Array<{ start: number; end: number; line: PdfTextLine }> = []
   let at = 0
   let previous: PdfTextLine | undefined
   const parts: string[] = []
@@ -98,7 +129,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
     }
     parts.push(text)
     previous = l
-    lines.push({ start: at, end: at + text.length, rect: lineRect(l, page) })
+    lines.push({ start: at, end: at + text.length, line: l })
     at += text.length + 1
   }
   const pageText = joinCitationRows(parts.join(''))
@@ -131,7 +162,12 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
       let lo = 0, hi = lines.length
       while (lo < hi) { const mid = (lo + hi) >>> 1; if (lines[mid]!.end <= range.start) lo = mid + 1; else hi = mid }
       const boxes: CitationRect[] = []
-      for (let i = lo; i < lines.length && lines[i]!.start < range.end; i++) if (lines[i]!.rect) boxes.push(lines[i]!.rect!)
+      for (let i = lo; i < lines.length && lines[i]!.start < range.end; i++) {
+        const { line, start, end } = lines[i]!
+        const rect = evidence.explicit && (range.start > start || range.end < end)
+          ? clippedRect(line, page, range.start - start, range.end - start) : lineRect(line, page)
+        if (rect) boxes.push(rect)
+      }
       return boxes
     }
     // A native header or footer can repeat a quote in a scanned body.

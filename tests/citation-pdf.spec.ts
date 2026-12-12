@@ -153,6 +153,17 @@ describe('citation PDF matching', () => {
     }
   })
 
+  it('clips native highlights to the actual beginning and end of a quote inside a printed line', async () => {
+    const page = await readPdfPageText(fixture, 0)
+    const line = page.lines.find(row => row.text.includes('black holes'))!
+    const [box] = matchCitation(page, 'black holes', { explicit: true }).boxes
+    expect(box!.x).toBeGreaterThan(line.x / page.width)
+    expect(box!.x + box!.w).toBeLessThan((line.x + line.w) / page.width)
+    const first = line.text.indexOf('black holes')
+    expect(box!.x * page.width).toBeCloseTo(line.glyphs![first * 4]!)
+    expect((box!.x + box!.w) * page.width).toBeCloseTo(line.glyphs![(first + 10) * 4 + 2]!)
+  })
+
   it('returns undefined pages for malformed PDF bytes instead of throwing', async () => {
     const pages = await readPdfPagesText(new TextEncoder().encode('%PDF-1.7 not a real pdf'), [0, 1])
     expect(pages).toEqual([undefined, undefined])

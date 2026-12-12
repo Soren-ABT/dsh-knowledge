@@ -9189,7 +9189,8 @@ export class KnowledgeService extends Service {
   }
 
   private pruneCitationTexts(): void {
-    pruneBoundedCache(this.citationPageTexts, value => value.page.text.length * 2 + value.page.lines.length * 48, {
+    pruneBoundedCache(this.citationPageTexts, value => value.page.text.length * 2 +
+      value.page.lines.reduce((bytes, line) => bytes + 48 + (line.glyphs?.byteLength ?? 0), 0), {
       maxEntries: 60,
       maxBytes: 32 * 1024 * 1024,
       ttlMs: 10 * 60_000,

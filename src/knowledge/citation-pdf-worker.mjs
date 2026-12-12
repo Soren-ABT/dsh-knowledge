@@ -10,13 +10,35 @@ function textOf(doc, index, pageCount) {
   const page = doc.loadPage(Math.max(0, Math.min(pageCount - 1, index)))
   try {
     const b = bounds(page), value = page.toStructuredText('preserve-whitespace')
-    let blocks
-    try { blocks = JSON.parse(value.asJSON()).blocks } finally { value.destroy?.() }
     const lines = []
-    for (const block of blocks ?? []) for (const line of block.lines ?? []) {
-      if (line.text && line.bbox) lines.push({ text: line.text, x: line.bbox.x - b.x,
-        y: line.bbox.y - b.y, w: line.bbox.w, h: line.bbox.h })
-    }
+    try {
+      const blocks = JSON.parse(value.asJSON()).blocks
+      for (const block of blocks ?? []) for (const line of block.lines ?? []) {
+        if (line.text && line.bbox) lines.push({ text: line.text, x: line.bbox.x - b.x,
+          y: line.bbox.y - b.y, w: line.bbox.w, h: line.bbox.h })
+      }
+      // Retain exact glyph bounds for partial first/last lines. Keep the
+      // JSON Unicode text authoritative if the native walker differs.
+      const total = lines.reduce((sum, line) => sum + line.text.length, 0)
+      if (total && total <= 65536) {
+        let row = 0, text = '', boxes = []
+        value.walk({
+          beginLine() { text = ''; boxes = [] },
+          onChar(char, _origin, font, _size, quad) {
+            font.destroy()
+            text += char
+            const [x0, y0, x1, y1, x2, y2, x3, y3] = quad
+            boxes.push(Math.min(x0, x1, x2, x3) - b.x, Math.min(y0, y1, y2, y3) - b.y,
+              Math.max(x0, x1, x2, x3) - b.x, Math.max(y0, y1, y2, y3) - b.y)
+          },
+          endLine() {
+            if (!text) return
+            const line = lines[row++]
+            if (line?.text === text && boxes.length === text.length * 4) line.glyphs = Float32Array.from(boxes)
+          },
+        })
+      }
+    } finally { value.destroy?.() }
     return { width: b.w, height: b.h, lines, text: lines.map(line => line.text).join('\n'), pageCount }
   } finally { page.destroy?.() }
 }
