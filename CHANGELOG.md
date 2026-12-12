@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Save every vector backfill job before applying new embedding settings. Estimate remaining work from the current attempt after a restart.
+- Keep omitted passages out of neighboring search evidence, combine deep search rounds by rank and preserve literal text on long citation lines.
+- Report missing local models and the selected embedding backend. Reject invalid worker layouts before switching pools.
+- Verify and install one archive by digest. Include runtime dependencies in the managed MinerU package check.
+
 - Stop a same-name file on disk from overwriting an independent upload. Report a conflict when the originals differ.
 - Keep manual text and URLs out of drive-backed bases and share Graph limits across restarts of the same scan.
 - Reject an explicit citation page outside the document before attempting a quote match.

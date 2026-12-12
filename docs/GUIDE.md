@@ -336,14 +336,15 @@ The client bundle is built as a `window.__ModuleLoader__.load({...})` factory
 
 | Requirement | Notes |
 |---|---|
-| Node.js | `package.json` engines: `^22.19.0 \|\| >=24.0.0`. README mentions Node 24.9.0; prefer the package engine range. |
-| DSH | A DSH version that provides `webServer`, `storageDomain`, `tools`, `systemPrompt`, and the client slots used here. The README's compatibility statement (`0.2.2-rc.5`) is older than the 0.8.x line; verify against the DSH you run. |
-| Profile build permissions | `allowBuilds` in the profile's `pnpm-workspace.yaml` with the exact five decisions below. |
+| Node.js | The plugin supports `^22.19.0` or `>=24.0.0`. Use Node 24.9.0 or newer for the tested host. |
+| DSH | A DSH version that provides `webServer`, `storageDomain`, `tools`, `systemPrompt`, and the client slots used here. The tested DSH version is `0.2.2-rc.5`. |
+| Profile build permissions | `allowBuilds` in the profile's `pnpm-workspace.yaml` with the five required entries below. |
 | Disk | Chunk DB + raw + artifacts + local models (Qwen3-Embedding-0.6B ~585 MB, bge-reranker-base ~280 MB) + optional Ovis/MinerU. |
 | Network | Hugging Face (or `hfEndpoint` mirror) for local models; Graph for SharePoint; SMB/LDAP/KDC for AD; OpenAI/Ollama/rerank endpoints if configured. |
 
-`allowBuilds` must be exactly (case/spelling matter; the repository's
-`scripts/verify-build-policy.mjs` enforces it):
+Merge the entries below into the shared profile and preserve the other plugins'
+decisions. The repository's `scripts/verify-build-policy.mjs` checks the source
+workspace, where the list must contain exactly these five entries.
 
 ```yaml
 allowBuilds:

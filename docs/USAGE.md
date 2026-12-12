@@ -95,7 +95,10 @@ allowBuilds:
   tesseract.js: false
 ```
 
-This exact set is enforced by `scripts/verify-build-policy.mjs`. The reasons for each decision:
+The repository checker `scripts/verify-build-policy.mjs` expects exactly those
+five entries in the source workspace. In a shared DSH profile, merge those
+values and keep unrelated decisions for other plugins. The installer stops
+on a conflicting value.
 
 - `esbuild` and `sharp` need their install scripts for the build and image-processing paths.
 - `onnxruntime-node` is the native runtime for local embeddings and reranking.
@@ -111,18 +114,35 @@ Back up the profile file before editing it. If a first `add` fails, the profile 
 
 ### 1.3 Install from the tarball
 
-After building a clean checkout, run `pnpm pack` and `pnpm run verify:package`.
-For the current package version, install the resulting local archive with
+Source builds need the matching host SDK and Zod installation in a sibling
+`../dsh` checkout. Use Node.js 24.9.0 or newer and each repository's pinned
+pnpm version. For a new workspace, run these commands from the plugin root
+after reviewing the plugin revision. If the sibling already exists, check its
+revision and build the host libraries there without replacing it.
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-knowledge-0.9.21.tgz
+git clone https://github.com/deepseek-ai/deepseek-harness.git ../dsh
+git -C ../dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
+(cd ../dsh && pnpm install --frozen-lockfile && pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries)
 ```
 
-A source checkout needs a build before it can be installed:
+Set `KB_PROFILE` to your isolated profile name. From the clean plugin checkout,
+build and install one checked archive. The verifier refuses to replace an
+existing file. Keep the printed SHA-256 with your deployment record. When
+`KB_ARCHIVE_SHA256` is set, the installer compares it with the archive before
+changing the profile. Without it, the installer accepts a prebuilt archive
+without checking a digest.
 
 ```sh
-pnpm install
-pnpm run build
+set -eu
+pnpm install --frozen-lockfile
+npx tsc --noEmit
+node build.mjs
+KB_ARCHIVE="$PWD/dsh-knowledge-$(git rev-parse --short HEAD).tgz"
+KB_ARCHIVE_SHA256=$(node scripts/verify-package.mjs --output "$KB_ARCHIVE")
+export KB_ARCHIVE_SHA256
+printf '%s  %s\n' "$KB_ARCHIVE_SHA256" "$KB_ARCHIVE"
+sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "$KB_ARCHIVE"
 ```
 
 `pnpm run build` emits the host bundles, `lib/client.js`, type declarations, and the SMB worker. Installing a source directory without building leaves the package without its runtime bundles.

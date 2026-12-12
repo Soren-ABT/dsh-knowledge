@@ -21,6 +21,14 @@ fi
 case $TARBALL in /*) ;; *) TARBALL=./$TARBALL ;; esac
 TARBALL=$(cd "$(dirname "$TARBALL")" && pwd)/$(basename "$TARBALL")
 
+# With a reviewed digest, reject stale archives before creating a profile.
+if [ "${KB_ARCHIVE_SHA256+x}" = x ]; then
+  node - "$TARBALL" <<'JS'
+const digest = require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(process.argv[2])).digest('hex')
+if (digest !== process.env.KB_ARCHIVE_SHA256) throw new Error('Archive differs from the verified SHA-256')
+JS
+fi
+
 DSH_HOME_DIR=${DSH_HOME:-$HOME/.dsh}
 PROFILE_DIR=$DSH_HOME_DIR/profiles/$PROFILE
 # Check both path components before creating anything beneath them.

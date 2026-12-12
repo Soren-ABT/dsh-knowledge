@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -93,6 +94,12 @@ async function exists(path) {
 }
 
 async function main() {
+  const args = process.argv.slice(2)
+  const output = args[1]
+  if (args.length && (args.length !== 2 || args[0] !== '--output' || !output?.endsWith('.tgz'))) {
+    throw new Error('Usage: node scripts/verify-package.mjs [--output new-archive.tgz]')
+  }
+  let archive
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
   const manifest = JSON.parse(await readFile('dsh.plugin.json', 'utf8'))
   const errors = []
@@ -127,6 +134,12 @@ async function main() {
     if (packed.status !== 0) throw new Error(packed.stderr.trim() || `npm pack exited ${packed.status}`)
     const report = JSON.parse(packed.stdout)
     const entry = report[0]
+    if (output) {
+      archive = await readFile(join(root, basename(entry.filename)))
+      if (entry.integrity !== 'sha512-' + createHash('sha512').update(archive).digest('base64')) {
+        throw new Error('Packed archive does not match the npm integrity report')
+      }
+    }
     if (entry?.name !== pkg.name || entry?.version !== pkg.version) errors.push('npm pack metadata differs from package.json')
     const files = new Set((entry?.files ?? []).map(file => String(file.path).replaceAll('\\', '/')))
     for (const path of allowed) if (!files.has(path)) errors.push(`packed artifact is missing ${path}`)
@@ -190,6 +203,12 @@ async function main() {
     }
   }
   if (errors.length > 0) throw new Error(errors.join('\n'))
+  if (output) {
+    // Never let a failed or repeated build select a pre-existing artifact.
+    await writeFile(output, archive, { flag: 'wx' })
+    console.log(createHash('sha256').update(archive).digest('hex'))
+    return
+  }
   console.log(`packed artifact verified for ${pkg.name}@${pkg.version}`)
 }
 

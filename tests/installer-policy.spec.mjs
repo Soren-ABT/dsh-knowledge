@@ -28,6 +28,15 @@ describe.skipIf(process.platform === 'win32')('profile installer', () => {
     writeFileSync(join(home, 'plugin.tgz'), '')
   })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
+  it('checks the reviewed archive digest before changing the profile', () => {
+    const run = digest => spawnSync('sh', ['scripts/install-plugin.sh', 'web', join(home, 'plugin.tgz')], {
+      env: { ...process.env, PATH: home + ':' + process.env.PATH, DSH_HOME: home, KB_ARCHIVE_SHA256: digest },
+    })
+    for (const bad of ['', '0'.repeat(64)]) expect(run(bad).status).not.toBe(0)
+    expect(existsSync(workspace)).toBe(false)
+    expect(existsSync(join(home, 'invoked'))).toBe(false)
+    expect(run('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855').status).toBe(0)
+  })
   it('keeps other settings, user comments and approved builds across repeat installs', () => {
     writeFileSync(workspace, 'packages:\n  - projects/*\n# custom\nallowBuilds:\n  unrelated: true\n  sharp: true\nnodeLinker: isolated\n')
     expect(install().status).toBe(0)

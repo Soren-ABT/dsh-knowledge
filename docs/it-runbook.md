@@ -10,17 +10,32 @@ If startup reports a missing base or mismatched database, stop that profile and 
 
 ## Install into a separate profile
 
-1. Select a distinct `DSH_HOME`, profile name, loopback port, and storage locations for staging. Record the target plugin commit and package version. A version string by itself can identify more than one development build.
-2. From the reviewed checkout, install the locked dependencies, build, and verify the packed artifact. The [installation reference](USAGE.md#1-install-and-first-boot) lists the host requirements and exact pnpm build permissions. The installer preserves the profile’s existing build decisions and rejects conflicts.
-3. Install the reviewed archive into the chosen profile. Set authentication in its `cordis.patch.yml` before admitting users. The example uses environment variables so you choose the profile, archive, and port explicitly.
+Source builds need the matching host SDK and Zod installation in a sibling
+`../dsh` checkout. Use Node.js 24.9.0 or newer and each repository's pinned
+pnpm version. For a new workspace, run these commands from the plugin root
+after reviewing the plugin revision. If the sibling already exists, check its
+revision and build the host libraries there without replacing it.
 
 ```sh
+git clone https://github.com/deepseek-ai/deepseek-harness.git ../dsh
+git -C ../dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
+(cd ../dsh && pnpm install --frozen-lockfile && pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries)
+```
+
+1. Select a distinct `DSH_HOME`, profile name, loopback port, and storage locations for staging. Record the target plugin commit and package version. A version string by itself can identify more than one development build.
+2. From the reviewed checkout, install the locked dependencies, build, and verify the packed artifact. The [installation reference](USAGE.md#1-install-and-first-boot) lists the host requirements and exact pnpm build permissions. The installer preserves the profile’s existing build decisions and rejects conflicts.
+3. Install the reviewed archive into the chosen profile. Set authentication in its `cordis.patch.yml` before admitting users. The example uses environment variables so you choose the profile and port explicitly. Use a fresh archive name. The verifier refuses to overwrite a file, prints the SHA-256 of the verified package and passes that digest through the shell to the installer. Record the printed digest with the commit.
+
+```sh
+set -eu
 pnpm install --frozen-lockfile
 npx tsc --noEmit
 node build.mjs
-pnpm pack
-pnpm run verify:package
-sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "${KB_ARCHIVE:?set the absolute archive path}"
+KB_ARCHIVE="$PWD/dsh-knowledge-$(git rev-parse --short HEAD).tgz"
+KB_ARCHIVE_SHA256=$(node scripts/verify-package.mjs --output "$KB_ARCHIVE")
+export KB_ARCHIVE_SHA256
+printf '%s  %s\n' "$KB_ARCHIVE_SHA256" "$KB_ARCHIVE"
+sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "$KB_ARCHIVE"
 dsh "$KB_PROFILE" --port "${KB_PORT:?set a free staging port}" --no-open
 ```
 
