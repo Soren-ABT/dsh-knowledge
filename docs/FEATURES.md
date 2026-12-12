@@ -1877,7 +1877,7 @@ Tool calls reach the service as the trusted service principal. In AD mode:
   `knowledge_read_evidence`, `knowledge_stats`, `knowledge_omit_results`.
 - `baseVisibleToService` returns false for a non-shared Graph base and for an
   SMB-backed base that is not shared, because no ticket can be presented.
-  Internal bases and shared bases remain visible.
+  Unowned internal bases and explicitly shared bases remain visible.
 - `requireBaseEnabled` also enforces the invocation scope.
 
 This is a change from the 0.8.1 review, which found that mutating tools were
@@ -2214,7 +2214,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
   An absent scope means all; a stale or empty selection can mean none.
 - A `baseId` outside the enabled scope is an error.
 - The tool then calls `knowledge.search` or `knowledge.deepResearch`, which uses the service principal, so
-  AD SMB and non-shared Graph bases are unavailable even if named.
+  unshared SMB, Graph and private bases are unavailable in AD even if named.
 - Light search is the default. Deep research follows up inside up to two
   documents, then combines ranks across rounds. Each round can use its own
   reranker. The final scores use reciprocal rank fusion (`scoreKind: rrf`,
@@ -2266,7 +2266,7 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 As described in section 6.10, only the read-only set is exposed in AD mode.
 The guard message is: knowledge changes are disabled for model tools in AD
 mode; use the signed-in knowledge panel. `requireBaseEnabled` separately
-rejects bases whose SMB coordinates cannot be checked without a ticket.
+rejects unshared SMB, Graph and private bases.
 
 ### 8.5 Auto-retrieval injection
 

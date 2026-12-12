@@ -1112,7 +1112,9 @@ Fail-closed outcomes:
 - Disabled account: 403 `account_disabled`.
 - Missing ticket, SMB error, unmappable path, or digest mismatch: the document or base is hidden.
 - Empty or absent Graph permission snapshot on a non-shared graph base: denied for every reader.
-- Ticketless tool context: SMB-backed and non-shared Graph bases are hidden; only shared and internal bases are visible.
+- Ticketless model tools can see unowned internal bases and explicitly shared
+  bases, including shared SMB and Graph bases. In AD mode the document
+  inventory omits source paths even for shared bases.
 
 ### 5.7 AD troubleshooting
 

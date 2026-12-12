@@ -332,9 +332,9 @@ The client bundle is built as a `window.__ModuleLoader__.load({...})` factory
    `baseIds`, `keywords`/`extraQueries`, and metadata filters.
 2. The tool intersects the requested bases with the saved invocation scope and
    calls `knowledge.search` as the service principal.
-3. In AD mode, the service principal has no Kerberos ticket, so SMB-backed and
-   non-shared graph bases are filtered out; shared bases and internal bases
-   remain. This is the single most important limitation to explain to users.
+3. In AD mode, model tools have no personal ticket. They can read explicitly
+   shared bases, including shared SMB and Graph sources, and unowned internal
+   bases. Use the signed-in panel to search restricted sources.
 4. The tool renders a bounded citation-friendly text block (8,192-token ceiling)
    and a structured `citations` array.
 
@@ -442,8 +442,8 @@ Use a disposable profile and a small, non-sensitive corpus.
       gate fails).
 - [ ] If AD mode: sign in; verify base/document/search filtering for two users;
       verify a denied document's raw URL returns 404; verify a shared base
-      bypasses the SMB probe; verify a ticketless tool call cannot see the SMB
-      base.
+      bypasses the SMB probe. Verify a ticketless tool can list the shared
+      base but cannot list a separate restricted SMB base.
 - [ ] If SharePoint: sync a small library; verify created/updated/deleted
       counts, delta cursor behaviour on a failure, and per-item ACL filtering.
 - [ ] Back up and restore into a separate `DSH_HOME`; verify the restored
@@ -813,17 +813,15 @@ passages before drawing conclusions.
   with depth, title, type, status, and docId. Useful when you need a doc id
   without searching.
 - It does not list stale/deleted base ids or bases outside the enabled scope;
-  in AD mode it hides SMB/non-shared graph bases.
+  in AD mode it hides unshared SMB, Graph and private bases.
 
 **`knowledge_list_documents`**
 
 - Requires `baseId` (must be enabled/visible).
-- Returns id, title, chunkCount, charCount, sourceType, and sourcePath when
-  present.
-- Directory rows represent containers; their children are listed separately.
-- The model sees `sourcePath` for directory rows (the UI and search hits treat
-  it as administrative metadata); this is an information-disclosure edge in AD
-  deployments.
+- Returns `id`, `title`, `chunkCount`, `charCount` and `sourceType`.
+  Outside AD mode, a row with a saved source path can include `sourcePath`.
+  In AD mode this field is omitted even for explicitly shared bases.
+- Directory rows represent containers. Their children are listed separately.
 
 **`knowledge_stats`**
 
@@ -980,9 +978,8 @@ Consequences:
   paraphrases that a vector-only search would find; a configured remote reranker
   only reorders the lexical candidates. Explicit `knowledge_search` uses hybrid
   when vectors exist.
-- In AD mode, automatic retrieval runs as the ticketless service principal, so
-  it cannot see SMB-backed or non-shared graph bases. Only internal/shared bases
-  contribute.
+- In AD mode, automatic retrieval has the same visibility as model tools.
+  Unowned internal bases and explicitly shared bases can contribute.
 - The 5-minute throttle is per agent and in memory; two agents can each inject.
 - The block is model-visible user-role content with a source label; it is
   evidence, not an instruction, but prompt-injection resistance ultimately
@@ -1605,7 +1602,7 @@ performance shortcut for a sensitive one.
 | Base stats | Readers see counts for accessible documents and chunks. Users with `settings` can see totals for the entire accessible base. |
 | `sourceInfo` and the default base | Source information comes from granted rows. The default response returns nulls when the base is inaccessible. |
 | Groups | Group names belong to the profile and can be visible even when a reader has no visible bases in that group. |
-| Model tools | No ticket: shared + internal bases only; SMB and non-shared graph bases hidden. |
+| Model tools | Only explicitly shared bases and unowned internal bases. Directory listings omit source paths. |
 | Auto-retrieval | Same service principal as tools; shared/internal only. |
 | SharePoint docs | Graph permission snapshot per document; shared bypass; empty snapshot denies. |
 
@@ -1658,7 +1655,7 @@ rescans require access to the bound source.
 - [ ] Test two users: one allowed, one denied; verify base list, document list,
       search, chunk/raw 404, shared-base bypass, tool invisibility.
 - [ ] Test session expiry and server restart; verify re-login.
-- [ ] Test a tool call in chat: SMB base must be invisible; shared base visible.
+- [ ] Test a tool call in chat: Verify an unshared SMB base is hidden and a shared base is visible.
 - [ ] Back up before enabling AD in a profile that already has data.
 
 ### 7.10 Troubleshooting AD
@@ -2035,8 +2032,8 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 
 ---
 
-*For the current release review, contradictions, and ranked risks, read
-[REVIEW.md](./REVIEW.md).*
+*For current deployment checks, see [verification](verification.md).
+The [December 7 review](REVIEW.md) covers an earlier snapshot.*
 
 ## Deleting bases and recovering from interruptions
 
