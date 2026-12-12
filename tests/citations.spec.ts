@@ -183,6 +183,7 @@ describe('original-source citation paths', () => {
   })
 
   it('sanitizes untrusted titles in a bounded link label', () => {
+    expect(citationLabel('x'.repeat(156) + '📄.pdf')).toBe('x'.repeat(156) + '...')
     expect(citationLabel('scan.pdf', 3)).toBe('scan.pdf, p. 3')
     expect(citationLabel('bad] [label](javascript:alert(1))', 2)).not.toContain('](')
     expect(citationLabel('x'.repeat(300)).length).toBeLessThanOrEqual(160)

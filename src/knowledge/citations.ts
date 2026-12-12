@@ -12,6 +12,7 @@
  * @module dsh-knowledge/knowledge/citations
  */
 
+import { snapSliceEnd } from './text-safety.js'
 import type { DocumentProcessingInfo, DocumentSourceSpan } from './processing-types.js'
 import type { SearchHit } from './types.js'
 
@@ -66,7 +67,7 @@ export function citationLabel(title: string, page?: number): string {
     .replace(/`/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
-  const bounded = normalized.length > 160 ? `${normalized.slice(0, 157)}...` : normalized
+  const bounded = normalized.length > 160 ? `${normalized.slice(0, snapSliceEnd(normalized, 157))}...` : normalized
   return page === undefined ? bounded : `${bounded}, p. ${String(page)}`
 }
 
