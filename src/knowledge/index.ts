@@ -1593,18 +1593,42 @@ export class KnowledgeService extends Service {
     }
   }
 
+  /** A source error after sign-in is not a request for a new session.
+   * Keep the saved job visible and cancellable, including after restart. */
+  private showRecoveryFailure(record: ResumeRecord, exhausted: boolean): void {
+    const { jobId, baseId, sourceId, startedAt, importedBy } = record
+    const existing = this.jobs.get(jobId)
+    if (existing?.explicitCancel || existing?.done === false) return
+    this.waitingForSignIn.delete(jobId)
+    const total = record.plan?.roots.length ?? 0
+    const error = exhausted
+      ? `Recovery failed. Automatic retries exhausted. Check the source, cancel saved job ${jobId} and start a new job.`
+      : `Recovery failed. Check the source path and permissions before the next restart or cancel saved job ${jobId}.`
+    this.jobs.set(jobId, {
+      baseId, sourceId, startedAt, importedBy, recursiveTree: record.kind === 'tree',
+      kind: record.kind === 'reindex' ? 'reindex' : 'directory',
+      done: true, cancelled: false, suspended: false, partial: true, retainResumeRecord: true,
+      current: '', total, unprocessed: total, imported: 0, skipped: 0,
+      errors: [{ file: '.', error }],
+    })
+  }
+
   /**
    * A retained path/IO failure consumes one attempt too. Without this an
    * unmounted drive would retry on every boot forever instead of stopping at
    * MAX_RESUME_ATTEMPTS.
    */
   private async recordResumeFailure(record: ResumeRecord, error: unknown): Promise<void> {
+    let attempts = record.attempts
     try {
-      await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+      const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+      if (!next) return
+      attempts = next.attempts
     } catch (writeError) {
       this.ctx.logger.warn(`knowledge: could not count an import resume attempt for ${record.jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
     }
     await this.markResumeFailure(record.jobId, error)
+    this.showRecoveryFailure(record, attempts >= MAX_RESUME_ATTEMPTS)
   }
 
   /**
@@ -1761,6 +1785,7 @@ export class KnowledgeService extends Service {
       return false
     }
     if (record.attempts >= MAX_RESUME_ATTEMPTS) {
+      this.showRecoveryFailure(record, true)
       this.ctx.logger.warn(`knowledge: interrupted import resume for ${record.path} has used ${record.attempts} attempt(s); not retrying automatically (record retained for manual action)`)
       return false
     }

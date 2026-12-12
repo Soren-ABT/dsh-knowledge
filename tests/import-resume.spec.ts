@@ -928,12 +928,27 @@ describe('directory import resume', () => {
     await save('deleted', 'deleted')
     await save('exhausted', base.id, MAX_RESUME_ATTEMPTS)
     await save('eligible', base.id)
+    await save('last-attempt', base.id, MAX_RESUME_ATTEMPTS - 1)
     const internal = service as unknown as { queueResumePass(): Promise<void> }
     const check = vi.spyOn(service, 'authorizedImportPath')
     await internal.queueResumePass()
-    expect(check).toHaveBeenCalledTimes(1)
+    expect(check).toHaveBeenCalledTimes(2)
     expect(Object.fromEntries((await records().list()).map(record => [record.jobId, record.attempts])))
-      .toEqual({ disabled: 0, exhausted: MAX_RESUME_ATTEMPTS, eligible: 1 })
+      .toEqual({ disabled: 0, exhausted: MAX_RESUME_ATTEMPTS, eligible: 1, 'last-attempt': MAX_RESUME_ATTEMPTS })
+    expect(service.processingStatus().waitingForSignIn.jobs).toBe(0)
+    expect(service.directoryImportStatus('eligible')).toMatchObject({ done: true, partial: true, suspended: false })
+    for (const id of ['last-attempt', 'exhausted']) {
+      expect(service.directoryImportStatus(id)).toMatchObject({
+        done: true, partial: true, suspended: false, errors: [{ error: expect.stringContaining('retries exhausted') }],
+      })
+    }
+    await writeSourceFile(join(source, 'offline'), 'new.md', 'new file')
+    await service.login('anna', 'user-pw')
+    await service.waitForIdle()
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(service.directoryImportStatus('last-attempt')?.errors[0]?.error).toContain('retries exhausted')
+    await service.cancelDirectoryImport('last-attempt')
+    expect((await records().list()).some(row => row.jobId === 'last-attempt')).toBe(false)
   })
 
   it('cancels an AD resume before the original operator signs back in', async () => {
