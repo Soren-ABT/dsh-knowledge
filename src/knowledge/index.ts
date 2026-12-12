@@ -2264,11 +2264,12 @@ export class KnowledgeService extends Service {
     // The newly seeded account ledger already contains the interrupted row
     // including its persisted raw copy. Only reserve the increase on recovery.
     let delta = 0
+    let validateQuota: (() => void) | undefined
     if (quota) {
       const oldBytes = this.chargedBytesFor(quota, current)
       const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), next.charCount, next.chunkCount)
       delta = actual - oldBytes
-      if (delta > 0) await this.chargeStorageQuota(quota, delta, this.recoveryEnforcesQuota(previous))
+      validateQuota = await this.chargeStorageQuota(quota, delta, this.recoveryEnforcesQuota(previous))
       // A replacement that holds or reduces storage remains admissible after a ceiling reduction.
       Object.assign(next, { quotaUserId: quota.userId, quotaChargedBytes: actual })
     }
@@ -2276,7 +2277,7 @@ export class KnowledgeService extends Service {
       controller.signal.throwIfAborted()
       await this.withProcessingPublication(baseId, controller.signal, () => undefined, () => {
         this.validateRebuiltContent(previous, next)
-        return this.publishGeneration(store, next, publishedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() })
+        return this.publishGeneration(store, next, publishedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { controller.signal.throwIfAborted(); validateQuota?.() } })
       })
     } catch (error) {
       if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
@@ -3776,14 +3777,14 @@ export class KnowledgeService extends Service {
       // it, and a crash before/during parse is recoverable from the file
       // instead of being a lost upload.
       const initialBytes = storedDocumentBytes(store.raw ? sourceBytes.byteLength : undefined, 0, 0)
-      if (quota) await this.chargeStorageQuota(quota, initialBytes)
+      const validateQuota = quota ? await this.chargeStorageQuota(quota, initialBytes) : undefined
       let newRawFilePath: string | undefined
       try {
         newRawFilePath = await store.raw?.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), sourceBytes)
         const storedDoc: KnowledgeDocument = { ...placeholder, rawFilePath: newRawFilePath, processingQuotaEnforced: !!quota,
           ...(quota ? { importedBy: quota.userId, quotaUserId: quota.userId, quotaChargedBytes: initialBytes } : {}) }
         lifetime.throwIfAborted()
-        await store.putDocument(storedDoc)
+        await store.putDocument(storedDoc, undefined, validateQuota)
         if (!storedDoc.quotaUserId) await this.reconcileExemptStorage(storedDoc)
         return { stored: storedDoc }
       } catch (error) {
@@ -3980,11 +3981,11 @@ export class KnowledgeService extends Service {
           createdAt: now, updatedAt: now,
           ...(quota ? { importedBy: quota.userId, quotaUserId: quota.userId, quotaChargedBytes: actual } : {}),
         }
-        if (quota) await this.chargeStorageQuota(quota, delta, !bypassCeiling)
+        const validateQuota = quota ? await this.chargeStorageQuota(quota, delta, !bypassCeiling) : undefined
         try {
           signal.throwIfAborted()
           await this.publishGeneration(store, next, chunks, {
-            replace: { id: old.id, createdAt: old.createdAt }, expectedUpdatedAt: old.updatedAt, validate,
+            replace: { id: old.id, createdAt: old.createdAt }, expectedUpdatedAt: old.updatedAt, validate: () => { validate(); validateQuota?.() },
           })
         } catch (error) {
           if (!store.getDocument(id)) {
@@ -4732,9 +4733,9 @@ export class KnowledgeService extends Service {
       if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
       if (!sourcePath) this.assertProcessingActive()
       this.requireLocalUpload(baseId, parentDirectoryId)
-      if (quota) await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES)
+      const validateQuota = quota ? await this.chargeStorageQuota(quota, DOCUMENT_ROW_BYTES) : undefined
       try {
-        await store.putDocument(document)
+        await store.putDocument(document, undefined, validateQuota)
         if (!document.quotaUserId) await this.reconcileExemptStorage(document)
       } catch (error) {
         if (quota && !store.getDocument(document.id)) await this.creditStorageQuota(quota, DOCUMENT_ROW_BYTES)
@@ -6073,12 +6074,13 @@ export class KnowledgeService extends Service {
       // Administrator rebuilds reconcile the same owner ledger, even when
       // they bypass its admission ceiling.
       let quotaCredit = 0
+      let validateQuota: (() => void) | undefined
       if (quota !== undefined) {
         const nextRawBytes = await this.rawBytesOf(rebuilt.rawFilePath ?? document.rawFilePath)
         const nextBytes = storedDocumentBytes(nextRawBytes, rebuilt.text.length, chunks.length)
         const quotaDelta = nextBytes - this.chargedBytesFor(quota, document)
         if (quotaDelta > 0) {
-          await this.chargeStorageQuota(quota, quotaDelta, !bypassCeiling)
+          validateQuota = await this.chargeStorageQuota(quota, quotaDelta, !bypassCeiling)
           reservedBytes = quotaDelta
         } else quotaCredit = -quotaDelta
         Object.assign(next, { quotaUserId: quota.userId, quotaChargedBytes: nextBytes })
@@ -6086,7 +6088,7 @@ export class KnowledgeService extends Service {
       await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
         this.validateRebuiltContent(document, next)
-        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate() } })
+        await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: markerAt, validate: () => { signal.throwIfAborted(); grant?.validate(); validateQuota?.() } })
       }, grant?.current)
       candidateCommitted = true
       this.deferredDocuments.delete(id)
@@ -7075,10 +7077,10 @@ export class KnowledgeService extends Service {
           ...(quota ? { quotaUserId: quota.userId, quotaChargedBytes: initial } : {}),
           ...provenance, processingQuotaEnforced: !!quota,
           charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true }
-        if (quota) await this.chargeStorageQuota(quota, initial)
+        const validateQuota = quota ? await this.chargeStorageQuota(quota, initial) : undefined
         try {
           signal.throwIfAborted()
-          await store.putDocument(placeholder)
+          await store.putDocument(placeholder, undefined, validateQuota)
           if (!quota) await this.reconcileExemptStorage(placeholder)
         } catch (error) {
           if (quota && !store.getDocument(documentId)) await this.creditStorageQuota(quota, initial)
@@ -9644,17 +9646,24 @@ export class KnowledgeService extends Service {
    * actual bytes are added only when they fit, and a rejection leaves the
    * ledger untouched so the next job sees the same remaining allowance.
    */
-  private async chargeStorageQuota(quota: ImportQuota, bytes: number, enforceCeiling = true): Promise<void> {
+  private async chargeStorageQuota(quota: ImportQuota, bytes: number, enforceCeiling = true): Promise<(() => void) | undefined> {
     if (!(bytes > 0)) return
     const ledger = this.quotaLedgerOf(quota)
+    // Reservations are already included in usedBytes when the queued
+    // transaction runs. Re-read the live ceiling without charging twice.
+    const validate = (pending = 0) => {
+      const limit = quota.limit
+      if (ledger.usedBytes + pending > limit) {
+        throw new AuthError(413, 'storage_quota_exceeded',
+          `This account's storage limit does not allow ${bytes} more bytes of imported content (${ledger.usedBytes + pending - bytes} of ${limit} bytes already used)`)
+      }
+    }
     await this.withStorageQuotaLock(ledger, async () => {
       await this.seedStorageQuotaLedger(ledger, quota.userId)
-      if (enforceCeiling && ledger.usedBytes + bytes > quota.limit) {
-        throw new AuthError(413, 'storage_quota_exceeded',
-          `This account's storage limit does not allow ${bytes} more bytes of imported content (${ledger.usedBytes} of ${quota.limit} bytes already used)`)
-      }
+      if (enforceCeiling) validate(bytes)
       ledger.usedBytes += bytes
     })
+    return enforceCeiling ? validate : undefined
   }
 
   /** Return bytes freed by replacing a smaller document generation. */
@@ -10051,11 +10060,12 @@ export class KnowledgeService extends Service {
       // A retained raw file, extracted text and row are billable even if
       // parsing or embedding fails, pauses or is interrupted by shutdown.
       let textDelta = 0
+      let validateQuota: (() => void) | undefined
       if (input.quota) {
         const actual = storedDocumentBytes(await this.rawBytesOf(rawFilePath), halfDoc.charCount, 0)
         textDelta = actual - (prior ? this.chargedBytesFor(input.quota, prior) : 0)
         try {
-          await this.chargeStorageQuota(input.quota, textDelta)
+          validateQuota = await this.chargeStorageQuota(input.quota, textDelta)
         } catch (error) {
           if (prior) await this.discardQuotaRejectedImport(prior)
           if (snapshot && snapshot !== prior?.rawFilePath) await store.raw?.delete(snapshot)
@@ -10065,7 +10075,7 @@ export class KnowledgeService extends Service {
       }
       try {
         signal?.throwIfAborted()
-        await store.putDocument(halfDoc)
+        await store.putDocument(halfDoc, undefined, validateQuota)
         if (!halfDoc.quotaUserId) await this.reconcileExemptStorage(halfDoc)
         if (input.quota) {
           this.quotaLedgerOf(input.quota).baseline.delete(docId)
@@ -10074,6 +10084,7 @@ export class KnowledgeService extends Service {
       } catch (error) {
         const live = store.getDocument(docId)
         if (input.quota && textDelta > 0 && live?.updatedAt !== halfDoc.updatedAt) await this.creditStorageQuota(input.quota, textDelta)
+        if (prior && error instanceof AuthError && error.code === 'storage_quota_exceeded') await this.discardQuotaRejectedImport(prior)
         if (snapshot !== undefined && live?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
         throw error
       }
@@ -10109,6 +10120,7 @@ export class KnowledgeService extends Service {
       // atomic commit, using the same per-document formula `usageOverview`
       // reports, and charges the account's shared ledger under its commit lock.
       let publicationCharge = 0
+      let validateQuota: (() => void) | undefined
       let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
       if (input.quota !== undefined) {
         const rawBytes = await this.rawBytesOf(half.rawFilePath)
@@ -10120,7 +10132,7 @@ export class KnowledgeService extends Service {
         // prevent both jobs from fitting when there is room for one.
         const settle = async () => {
           publicationCharge = actualBytes - this.chargedBytesFor(quota, half)
-          try { await this.chargeStorageQuota(quota, publicationCharge) } catch (error) {
+          try { validateQuota = await this.chargeStorageQuota(quota, publicationCharge) } catch (error) {
             await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
             throw error
           }
@@ -10164,7 +10176,7 @@ export class KnowledgeService extends Service {
               : {}),
             updatedAt: nextPublicationTime(current.updatedAt),
           }
-          await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
+          await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.(); validateQuota?.() } })
           if (input.quota && publicationCharge < 0) await this.creditStorageQuota(input.quota, -publicationCharge)
           return next
         }, () => {
@@ -10175,6 +10187,9 @@ export class KnowledgeService extends Service {
       } catch (error) {
         if (input.quota && publicationCharge > 0 && (error as { published?: boolean } | null)?.published !== true) {
           await this.creditRemovedStorage(input.quota, publicationCharge, input.quota.userId)
+          if (error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+            await this.withBaseWriteLock(half.baseId, () => this.discardQuotaRejectedImport(half))
+          }
         }
         throw error
       }

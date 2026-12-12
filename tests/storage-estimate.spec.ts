@@ -453,7 +453,7 @@ describe('storage estimate', () => {
     } finally { measure.mockRestore() }
   })
 
-  it('rejects a changed compressed DOCX whose storage delta exceeds the limit', async () => {
+  it.each(['admission', 'commit'])('rejects a changed DOCX over the live quota at %s', async stage => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-quota-changed-docx-'))
     dirs.push(dir)
@@ -478,7 +478,19 @@ describe('storage estimate', () => {
     // characters. The estimate cannot see that; the rescan's actual-byte delta
     // must reject the change and keep the previously committed generation.
     await writeFile(file, await makeCompressedDocx('changed evidence sentence with enough words to survive extraction. '.repeat(3000)))
+    const store = (service as unknown as { store: Store }).store
+    const commit = store.commitDocumentGeneration.bind(store)
+    const spy = vi.spyOn(store, 'commitDocumentGeneration')
+    if (stage === 'commit') {
+      service.setUserControls('dave', { storageLimitBytes: null })
+      spy.mockImplementationOnce((...args) => {
+        service.setUserControls('dave', { storageLimitBytes: 100_000 })
+        return commit(...args)
+      })
+    }
     const rescan = await service.reindexDocument(rootId)
+    if (stage === 'commit') expect(spy).toHaveBeenCalledOnce()
+    spy.mockRestore()
     const failed = rescan.sync?.items.filter(item => item.action === 'failed') ?? []
     expect(failed).toHaveLength(1)
     expect(failed[0]?.error?.message).toContain('storage limit')
@@ -488,6 +500,35 @@ describe('storage estimate', () => {
     expect(afterBytes).toBe(beforeBytes)
     expect(afterBytes).toBeLessThanOrEqual(100_000)
   }, 60_000)
+
+  it.each(['placeholder', 'extraction', 'publication'])('refunds a late quota rejection at %s', async stage => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-quota-late-'))
+    dirs.push(dir)
+    const base = await service.createBase({ name: 'late-limit' })
+    const file = join(dir, 'sample.md')
+    await writeFile(file, 'sample content for the live quota check')
+    const store = (service as unknown as { store: Store }).store
+    const lower = () => service.setUserControls('dave', { storageLimitBytes: 1 })
+    const put = store.putDocument.bind(store)
+    const commit = store.commitDocumentGeneration.bind(store)
+    const row = vi.spyOn(store, 'putDocument').mockImplementation((...args) => {
+      if (args[2] && stage === (args[0].charCount ? 'extraction' : 'placeholder')) lower()
+      return put(...args)
+    })
+    const publish = vi.spyOn(store, 'commitDocumentGeneration').mockImplementation((...args) => {
+      if (stage === 'publication') lower()
+      return commit(...args)
+    })
+    try {
+      await expect(service.importFromPath(base.id, file, 'dave')).rejects.toMatchObject({ code: 'storage_quota_exceeded' })
+      expect(service.listDocuments(base.id)).toEqual([])
+      expect((await service.beginStorageQuota('dave'))?.usedBytes).toBe(0)
+    } finally {
+      row.mockRestore()
+      publish.mockRestore()
+    }
+  })
 
   it('charges 512-byte directory rows during import and rescan', async () => {
     const service = await mount()

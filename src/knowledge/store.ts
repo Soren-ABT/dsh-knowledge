@@ -314,7 +314,7 @@ export interface Store {
   listDocumentFileNames(baseId: string): string[]
   /** Omit the candidate to keep staging, pass a document to replace it,
    * or pass null to clear staging atomically with the restored row. */
-  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null): Promise<void>
+  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null, validate?: () => void): Promise<void>
   deleteDocument(id: string): Promise<void>
   /** Delete every document row of one base (chunk rows are swept separately). */
   deleteDocumentsByBase(baseId: string): Promise<void>
@@ -860,13 +860,17 @@ class DomainStore implements Store {
    * retried, and the caller sees a {@link MetadataWriteError} that means
    * "previous metadata retained".
    */
-  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument | null): Promise<void> {
-    try {
-      await this.metadata.run(() => this.chunkDb.putDocumentRow(doc, acknowledge, candidate))
-    } catch (error) {
-      if (isMetadataWriteFailure(error)) throw error
-      throw new MetadataWriteError(error)
-    }
+  private async writeDocumentRow(doc: KnowledgeDocument, acknowledge = false, candidate?: KnowledgeDocument | null, validate?: () => void): Promise<void> {
+    await this.metadata.run(async () => {
+      // Recheck admission on every queued attempt. A policy rejection
+      // must reach the caller without being wrapped as a disk failure.
+      validate?.()
+      try { await this.chunkDb.putDocumentRow(doc, acknowledge, candidate) }
+      catch (error) {
+        if (isMetadataWriteFailure(error)) throw error
+        throw new MetadataWriteError(error)
+      }
+    })
   }
 
   private async writeDocumentRowDeletion(id: string): Promise<void> {
@@ -903,13 +907,13 @@ class DomainStore implements Store {
     }
   }
 
-  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null): Promise<void> {
+  putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null, validate?: () => void): Promise<void> {
     return this.writeDocuments(async () => {
       const pending = this.chunkDb.pendingDocumentGeneration(doc.id)
       if (pending !== undefined && doc.processing?.revision !== pending.document.processing?.revision) {
         throw new Error('stale_document_generation')
       }
-      await this.writeDocumentRow(doc, pending !== undefined, candidate)
+      await this.writeDocumentRow(doc, pending !== undefined, candidate, validate)
     })
   }
 
@@ -1562,7 +1566,8 @@ class MemoryStore implements Store {
       .map(doc => doc.fileName as string)
   }
 
-  async putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null): Promise<void> {
+  async putDocument(doc: KnowledgeDocument, candidate?: KnowledgeDocument | null, validate?: () => void): Promise<void> {
+    validate?.()
     if (candidate === null) this.staged.delete(doc.id)
     else if (candidate) {
       validateRebuildTarget(doc, candidate)
