@@ -136,6 +136,8 @@ function renderer(file: string, props: Record<string, unknown>) {
   const exported = load(file, {
     react,
     '../../ollama-endpoint.js': { ollamaBase },
+    './api.js': { permanentRequestFailure: () => false },
+    './session-events.js': { watchSession: () => () => {} },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     './theme.js': { C, accentSoft, style },
     './icons.js': new Proxy({}, { get: () => () => null }),
@@ -143,11 +145,12 @@ function renderer(file: string, props: Record<string, unknown>) {
     './OcrInstallCard.js': { OcrInstallCard: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
   }, { window, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout })
-  const component = exported[file.replace('.tsx', '')] as Component
+  const local = file === 'LocalModelsSection.tsx'
+  const component = exported[local ? 'LocalModelsControls' : file.replace('.tsx', '')] as Component
   const render = (): Element => {
     stateCursor = 0
     refCursor = 0
-    const tree = component(props)
+    const tree = component(local ? { ...props, canConfigure: true, canModels: true } : props)
     if (mounting) {
       mounting = false
       for (const effect of effects) effect()

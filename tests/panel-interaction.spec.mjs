@@ -17,6 +17,7 @@ beforeAll(async () => {
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
         import { KnowledgePanel, SidebarKnowledgeAction } from './src/ui/client/KnowledgeSection'
+        import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         const store = createKnowledgePanelStore()
         const t = key => key
@@ -34,13 +35,59 @@ beforeAll(async () => {
           <SidebarKnowledgeAction store={store} wide t={t} />
           <div data-shell-overlay=""><KnowledgePanel store={store} api={api} t={t} /></div>
         </>))
-        window.unmount = () => root.unmount()
+        let models
+        window.showModels = api => {
+          models = createRoot(document.body.appendChild(document.createElement('div')))
+          flushSync(() => models.render(<LocalModelsSection api={api} t={t} close={() => {}} />))
+        }
+        window.unmount = () => { models?.unmount(); root.unmount() }
       `,
     },
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"' },
   })
   fixture = result.outputFiles[0].text
+})
+
+describe('model settings permissions', () => {
+  it('changes polling and managed controls on account changes and stops on logout', async () => {
+    page.window.HTMLDialogElement.prototype.close = vi.fn()
+    let permissions = ['read', 'settings']
+    const api = {
+      authStatus: async () => ({ mode: 'ad', signedIn: !!permissions, canConfigure: permissions?.includes('settings'), user: { permissions } }),
+      getConfig: vi.fn(async () => ({ hfEndpoint: '', localModelCacheDir: '', localWorkerIdleTimeoutMs: 60000 })),
+      listLocalModels: vi.fn(async () => []),
+      getOcrInstallStatus: vi.fn(async () => null),
+      mineruDeploymentStatus: vi.fn(async () => ({ active: false, phase: 'absent', service: 'stopped' })),
+      getModelSuggestions: vi.fn(async () => ({})),
+      listActiveOllamaPulls: vi.fn(async () => ({ pulls: [] })),
+      listOllamaModels: vi.fn(async () => ({ models: [] })),
+    }
+    const change = detail => page.window.dispatchEvent(new page.window.CustomEvent('dsh-knowledge-session', { detail }))
+    const timers = vi.spyOn(page.window, 'setInterval')
+    const clear = vi.spyOn(page.window, 'clearInterval')
+    page.window.showModels(api)
+    await vi.waitFor(() => expect(api.mineruDeploymentStatus).toHaveBeenCalled())
+    expect(api.getOcrInstallStatus).toHaveBeenCalledTimes(1)
+    expect(api.listLocalModels).not.toHaveBeenCalled()
+    expect(api.getModelSuggestions).not.toHaveBeenCalled()
+    expect(api.listActiveOllamaPulls).not.toHaveBeenCalled()
+    permissions = ['read', 'models']
+    change('refresh')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('noLocalModels'))
+    expect(api.getOcrInstallStatus).toHaveBeenCalledTimes(1)
+    expect(api.listOllamaModels).not.toHaveBeenCalled()
+    expect(api.listActiveOllamaPulls).toHaveBeenCalledTimes(1)
+    const timer = timers.mock.results[timers.mock.calls.findLastIndex(call => call[1] === 1000)].value
+    permissions = ['read']
+    change('refresh')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('modelAccessRequired'))
+    expect(clear).toHaveBeenCalledWith(timer)
+    permissions = undefined
+    change('clear')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('signIn'))
+    expect(doc.body.textContent).not.toContain('noLocalModels')
+  })
 })
 
 describe('bound directory rescan (#84)', () => {

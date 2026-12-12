@@ -514,14 +514,16 @@ function KnowledgeWorkspace(props: {
     document.addEventListener('mouseup', onUp)
   }, [sidePanelWidth])
 
+  const canModels = auth.mode === 'none' || auth.user?.permissions.includes('models') === true
   // Local embedding readiness, for the empty-state guidance.
   useEffect(() => {
     let cancelled = false
+    if (!canModels) { setLocalEmbeddingDownloaded(true); return }
     void api.listLocalModels().then(list => {
       if (!cancelled) setLocalEmbeddingDownloaded(list.some(m => m.kind === 'embedding' && m.status === 'ready'))
     }).catch(() => { if (!cancelled) setLocalEmbeddingDownloaded(true) })
     return () => { cancelled = true }
-  }, [api])
+  }, [api, canModels])
 
   // Monotonic guard for base/document navigation: a slow response from a
   // previous selection must never overwrite the current one (rapid A→B
@@ -2362,6 +2364,7 @@ function KnowledgeWorkspace(props: {
               t={t}
               busy={busy}
               canManageShared={auth.canConfigure}
+              canModels={canModels}
               onSaved={() => void saveBaseConfig()}
             />
           </SidePanel>

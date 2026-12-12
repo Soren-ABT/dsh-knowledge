@@ -38,11 +38,12 @@ interface PanelProps {
   busy: boolean
   /** True when the signed-in user may mark a base available to everyone. */
   canManageShared?: boolean
+  canModels?: boolean
   onSaved: () => void
 }
 
 export function RagConfigPanel(props: PanelProps): JSX.Element {
-  const { base, globalConfig, api, t, busy, canManageShared = false, onSaved } = props
+  const { base, globalConfig, api, t, busy, canManageShared = false, canModels = true, onSaved } = props
   // The panel edits one of two rows: this base's overrides or the global
   // defaults. The switch lives inside the panel so an existing base stays
   // selected while filling in defaults for base-less conversation searches.
@@ -84,15 +85,17 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [authEvents, setAuthEvents] = useState<KnowledgeAuthEvent[]>([])
 
   useEffect(() => {
+    if (!canModels) return
     let cancelled = false
     void api.getModelSuggestions().then(result => { if (!cancelled) setSuggestions(result) }).catch(() => {})
     return () => { cancelled = true }
-  }, [api])
+  }, [api, canModels])
 
   // Downloaded local models (Settings → Local Models): ready embedding
   // models feed the `local` embedding dropdown, ready rerankers the rerank
   // suggestions (as `local:` prefixed ids).
   useEffect(() => {
+    if (!canModels) return
     let cancelled = false
     void api.listLocalModels().then(list => {
       if (cancelled) return
@@ -101,7 +104,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setReadyLocalRerankers(ready.filter(m => m.kind === 'reranking').map(m => m.id))
     }).catch(() => {})
     return () => { cancelled = true }
-  }, [api])
+  }, [api, canModels])
 
   // Installed Ollama models, per relevant base URL: the embedding picker
   // uses the embedding base URL, the captioning picker its own.
@@ -122,6 +125,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   }
 
   useEffect(() => {
+    if (!canModels) return
     let cancelled = false
     const base = ollamaBaseFor(values.embeddingBaseUrl)
     void api.listOllamaModels(base).then(({ models }) => {
@@ -136,8 +140,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaEmbeddingUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, values.embeddingBaseUrl])
+  }, [api, canModels, values.embeddingBaseUrl])
   useEffect(() => {
+    if (!canModels) return
     let cancelled = false
     const base = ollamaBaseFor(values.imageCaptionBaseUrl)
     void api.listOllamaModels(base).then(({ models }) => {
@@ -152,7 +157,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaCaptionUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, values.imageCaptionBaseUrl])
+  }, [api, canModels, values.imageCaptionBaseUrl])
 
   useEffect(() => {
     if (!canManageShared) return
@@ -312,7 +317,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     // every embed and would refuse mid-import).
     const embeddingChangedNow = values.embeddingProvider !== initial.embeddingProvider
       || values.embeddingModel !== initial.embeddingModel
-    if (embeddingChangedNow && values.embeddingProvider !== 'none') {
+    if (canModels && embeddingChangedNow && values.embeddingProvider !== 'none') {
       setProbing(true)
       try {
         const dimensions = await api.probeEmbeddingDimensions({
@@ -469,7 +474,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6 }}>{t('mineruLocalDesc')} <a href="https://github.com/opendatalab/MinerU/blob/mineru-4.0.6-released/LICENSE.md" target="_blank" rel="noreferrer">MinerU license</a></div>
               {scope === 'base' && (
                 <>
-                  <button type="button" style={style.button} disabled={busy || processorChecking || processorDirty} onClick={() => void checkProcessor()}>{t(processorChecking ? 'processorChecking' : 'processorCheck')}</button>
+                  <button type="button" style={style.button} disabled={!canModels || busy || processorChecking || processorDirty} onClick={() => void checkProcessor()}>{t(processorChecking ? 'processorChecking' : 'processorCheck')}</button>
                   <div style={{ fontSize: 13, color: C.muted }}>{t('processorCheckSaved')}</div>
                   {!processorDirty && processorCheckResult !== null && <div role="status" style={{ fontSize: 12, color: processorCheckError ? C.danger : C.success }}>{processorCheckResult}</div>}
                 </>

@@ -9,7 +9,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ollamaBase as canonicalServer } from '../../ollama-endpoint.js'
-import { KnowledgeApi } from './api.js'
+import { permanentRequestFailure, type AuthStatus, type KnowledgeApi } from './api.js'
+import { watchSession } from './session-events.js'
 import type { LocalModelSummary } from './api.js'
 import { C, style } from './theme.js'
 import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFolderSearch, IconRefresh, IconTrash, IconX } from './icons.js'
@@ -32,7 +33,37 @@ function serverFor(input: string): string | undefined {
 }
 
 export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element {
-  const { api, t, directoryActions } = props
+  const { api, t } = props
+  const [access, setAccess] = useState<{ status: AuthStatus; epoch: number }>()
+  const [failure, setFailure] = useState('')
+  useEffect(() => {
+    let epoch = 0
+    const load = () => {
+      const request = ++epoch
+      setAccess(undefined)
+      setFailure('')
+      void api.authStatus().then(status => {
+        if (request === epoch) setAccess({ status, epoch: request })
+      }).catch(error => {
+        if (request === epoch) setFailure(error instanceof Error ? error.message : String(error))
+      })
+    }
+    const stop = watchSession(load)
+    load()
+    return () => { epoch++; stop() }
+  }, [api])
+  if (!access) return <p>{failure || t('authLoading')}</p>
+  const { status } = access
+  if (status.mode !== 'none' && !status.signedIn) return <p>{t('signIn')}</p>
+  const allowed = (permission: 'read' | 'settings' | 'models') => status.mode === 'none' || status.user?.permissions.includes(permission) === true
+  const canConfigure = allowed('read') && allowed('settings')
+  const canModels = allowed('models')
+  if (!canModels && !canConfigure) return <p>{t('modelAccessRequired')}</p>
+  return <LocalModelsControls key={access.epoch} {...props} canModels={canModels} canConfigure={canConfigure} />
+}
+
+export function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boolean; canConfigure: boolean }): JSX.Element {
+  const { api, t, directoryActions, canModels, canConfigure } = props
   const [models, setModels] = useState<LocalModelSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   /** Success/info line from the last action. Kept apart from `error` so the two
@@ -49,15 +80,15 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   const [cacheDir, setCacheDir] = useState('')
   const [workerIdleTimeoutMs, setWorkerIdleTimeoutMs] = useState(60_000)
   // Ollama: base URL + model picker + pull progress.
-  const [ollamaBase, setOllamaBase] = useState('http://127.0.0.1:11434')
+  const [ollamaBase, setOllamaBase] = useState(canConfigure ? 'http://127.0.0.1:11434' : '')
   const [ollamaModel, setOllamaModel] = useState('')
-  const endpoint = serverFor(ollamaBase)
+  const endpoint = ollamaBase.trim() || canConfigure ? serverFor(ollamaBase) : undefined
   const owner = useRef({ endpoint, list: 0 })
   const [inventory, setInventory] = useState<{ endpoint: string; models: Array<{ name: string; size?: number }> }>()
   const ollamaInstalled = inventory && inventory.endpoint === endpoint ? inventory.models : []
   const [pendingDelete, setPendingDelete] = useState<{ server: string; model: string } | null>(null)
   const changeServer = (raw: string): void => {
-    const next = serverFor(raw)
+    const next = raw.trim() || canConfigure ? serverFor(raw) : undefined
     if (owner.current.endpoint !== next) {
       owner.current = { endpoint: next, list: 0 }
       setInventory(undefined)
@@ -76,6 +107,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // Recommended Ollama models (embedding + vision), mirroring the local-model registry posture.
   const [ollamaSuggestions, setOllamaSuggestions] = useState<{ ollamaEmbedding: string[]; ollamaVision: string[] }>({ ollamaEmbedding: [], ollamaVision: [] })
 
+  const [stopPolling, setStopPolling] = useState(false)
   const refresh = useCallback(async (): Promise<void> => {
     try {
       const next = await api.listLocalModels()
@@ -86,22 +118,23 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       // failed download looked like it had silently succeeded.
       setPollError(null)
     } catch (err) {
+      if (permanentRequestFailure(err)) setStopPolling(true)
       setPollError(err instanceof Error ? err.message : String(err))
     }
   }, [api])
 
   useEffect(() => {
+    if (!canModels || stopPolling) return
     void refresh()
     const timer = window.setInterval(() => { void refresh() }, 1000)
     return () => window.clearInterval(timer)
-  }, [refresh])
+  }, [refresh, canModels, stopPolling])
 
   // Load the current mirror + cache-dir settings once.
   useEffect(() => {
+    if (!canConfigure) return
     let active = true
-    void api.authStatus().then(async auth => {
-      if (!auth.canConfigure || !active) return
-      const config = await api.getConfig()
+    void api.getConfig().then(config => {
       if (!active) return
       setMirror(config.hfEndpoint)
       setCacheDir(config.localModelCacheDir)
@@ -109,17 +142,18 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       setMirrorLoaded(true)
     }).catch(() => { if (active) setMirrorLoaded(false) })
     return () => { active = false }
-  }, [api])
+  }, [api, canConfigure])
 
   // Load the Ollama recommendations once.
   useEffect(() => {
+    if (!canModels) return
     void api.getModelSuggestions().then(suggestions => {
       setOllamaSuggestions({
         ollamaEmbedding: suggestions.ollamaEmbedding ?? [],
         ollamaVision: suggestions.ollamaVision ?? [],
       })
     }).catch(() => {})
-  }, [api])
+  }, [api, canModels])
 
   const saveMirror = useCallback(async (): Promise<void> => {
     setError(null)
@@ -258,18 +292,19 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // this the list stayed empty until the user clicked "refresh installed" —
   // or until a pull happened to finish.
   useEffect(() => {
-    void refreshOllamaTags()
-  }, [refreshOllamaTags])
+    if (canModels) void refreshOllamaTags()
+  }, [refreshOllamaTags, canModels])
 
   // Restore progress cards after a panel close/reopen: the pull lives in the
   // service (it survives the component), only the UI state was lost.
   useEffect(() => {
+    if (!canModels) return
     let mounted = true
     void api.listActiveOllamaPulls().then(({ pulls }) => {
       if (mounted && pulls.length) setPullingModels(prev => [...prev, ...pulls.filter(job => !prev.some(row => row.jobId === job.jobId))])
     }).catch(() => {})
     return () => { mounted = false }
-  }, [api])
+  }, [api, canModels])
 
   // Two-step delete: the first click arms the chip, the second executes.
   const deleteOllama = useCallback(async (model: string): Promise<void> => {
@@ -472,6 +507,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         <div style={{ ...style.error, marginBottom: 12 }}>{t('statusPollFailed')}: {pollError}</div>
       )}
 
+      {canModels && <>
       <div style={{ marginBottom: 16, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
         <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('customRerankTitle')}</label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -509,17 +545,18 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <div style={style.empty}>{t('noLocalModels')}</div>
         )}
       </div>
+      </>}
 
       {/* Managed OvisOCR3 pipeline. The card owns its install state, 2 s
           active-poll, directory setting and legacy detection. */}
-      <OcrInstallCard
+      {canConfigure && <OcrInstallCard
         api={api}
         t={t}
         pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined}
-      />
+      />}
 
       {/* Ollama — pull local models through the Ollama API (embeddings, VLMs) */}
-      <div style={{ ...cardStyle, marginTop: 16 }}>
+      {canModels && <div style={{ ...cardStyle, marginTop: 16 }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, borderRadius: 12, flexShrink: 0, background: C.surface2, color: C.muted }}>
             <IconBot size={18} />
@@ -649,7 +686,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
             )}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   )
 }

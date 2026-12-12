@@ -60,6 +60,14 @@ For AD, start with the [configuration and policy examples](authentication.md). U
 | `models` | Use permitted model and processor operations. Some installation and infrastructure actions also require administrative or loopback access. |
 | `policy` | Inspect the configured role policy. IT changes mappings in the protected policy file. |
 
+**Local Models panel.** Model inventory and Ollama controls require `models`.
+Cache, managed OCR and MinerU controls need `read` and `settings` in this
+panel. Enter a permitted public Ollama endpoint if you have only model
+management access. Explicit loopback and private endpoints also require
+`settings`. The panel refreshes permissions after sign-in changes. Without
+`models` the retrieval settings panel skips model discovery and the optional
+dimension probe. Check the configured embedding dimensions before importing.
+
 Grant the permissions each group needs. A new sign-in looks up directory membership. Editing the plugin's group-to-role mapping file requires a plugin reload or planned profile restart to read the new policy. For urgent removal, disable the account in Knowledge to revoke its sessions before waiting for normal expiry. Review authenticating accounts, group mappings, and example allow/deny cases after changes. For a migration from account names to stable AD SIDs, follow the [legacy identity mapping procedure](authentication.md#existing-domain-accounts) before opening private bases.
 
 **File access.** Set the SMB server, share, prefix and canonical local mount to the same source. Folder mode checks the containing directory. Enable `verifyFiles` for per-file access and verification of the indexed content digest. Successful checks can be cached briefly. Missing credentials, a denied path, an unavailable verifier, or an unverified source must not be treated as permission. A delegated import interrupted by logout or restart waits for the original account and verifies the source again. After Pause all, file imports and reindexes recheck the named file and its digest before sending retained content to a processor or embedding provider. A check is valid for up to one minute within a processing session. If access is denied or cannot be verified, processing stops. An already submitted provider request may finish.

@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Keep exact lexical hits in place during diversity ranking. Prepare all distinct local encoder routes after a model cache restore.
+- Show keyword-only warnings after failed embedding repairs. Respect separate model and settings permissions when displaying controls and polling.
+- Keep clause numbers as written and avoid highlighting fragments of grouped amounts and scientific notation.
+
 - Share a fixed worker limit across nested reindex files. Stop duplicate repairs at quota and credit a deleted placeholder only once.
 - Preserve uncertain MinerU submissions across automatic scans and new path document IDs. Only explicit reparse can retry an uncertain submission of the same source.
 

@@ -323,6 +323,7 @@ export type KnowledgeKey =
   | 'localModelReady'
   | 'localModelDownloading'
   | 'localModelError'
+  | 'modelAccessRequired'
   | 'localModelsNav'
   | 'localModelsTitle'
   | 'localModelsDesc'
@@ -809,6 +810,7 @@ export const zh: Record<KnowledgeKey, string> = {
   localModelReady: '本地模型就绪',
   localModelDownloading: '模型下载中',
   localModelError: '模型加载失败',
+  modelAccessRequired: '需要模型管理权限或读取和设置权限。',
   localModelsNav: '本地模型',
   localModelsTitle: '本地模型',
   localModelsDesc: '下载、验证并管理本地嵌入和重排模型；只有通过健康检查的重排模型才会出现在知识库设置中。',
@@ -1302,6 +1304,7 @@ export const en: Record<KnowledgeKey, string> = {
   localModelReady: 'Local model ready',
   localModelDownloading: 'Downloading model',
   localModelError: 'Model load failed',
+  modelAccessRequired: 'This panel requires model management permission or both read and settings permissions.',
   localModelsNav: 'Local Models',
   localModelsTitle: 'Local Models',
   localModelsDesc: 'Download, validate, and manage local embedding and rerank models. Only healthy rerankers appear in base settings.',
