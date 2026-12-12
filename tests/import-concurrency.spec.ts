@@ -415,6 +415,31 @@ describe('directory import concurrency', () => {
     expect(service.listChunks(doc.id).length).toBeGreaterThan(previous)
   })
 
+  it.each(['single', 'flat', 'tree'])('repairs a lexical generation on an unchanged %s rescan', async mode => {
+    const dir = await makeScanDir('vector-gap', { 'a.md': markdownFor(3) })
+    const { service } = await mount(2)
+    await waitForBootResumePass(service)
+    const { id: baseId } = await service.createBase({ name: 'vector-gap' })
+    const scan = async () => {
+      if (mode === 'single') await service.importFromPath(baseId, join(dir, 'a.md'))
+      else if (mode === 'tree') await service.importDirectoryTree(baseId, dir)
+      else {
+        const { jobId } = await service.importDirectory({ baseId, path: dir })
+        await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+        expect(service.directoryImportStatus(jobId)?.errors).toEqual([])
+      }
+    }
+    await scan()
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const doc = service.listDocuments(baseId).find(row => row.sourceType === 'file')!
+    const chunks = store.listChunksByDoc(doc.id)
+    expect(chunks.length).toBeGreaterThan(0)
+    await store.putChunks(chunks.map(({ embedding, ...chunk }) => chunk))
+    expect(store.vectorProgress(baseId).vectors).toBe(0)
+    await scan()
+    expect(store.vectorProgress(baseId, [doc.id])).toEqual({ chunks: chunks.length, vectors: chunks.length })
+  })
+
   it('reindexes a tree file whose bytes match but whose row is incomplete', async () => {
     const scanDir = await makeScanDir('tree-incomplete', { 'a.md': markdownFor(7) })
     const { service } = await mount(2)

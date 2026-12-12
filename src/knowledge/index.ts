@@ -3264,7 +3264,7 @@ export class KnowledgeService extends Service {
       // A Graph delta may resend an intact item whose local original was
       // lost. Repair the pointer without touching its chunks or rerunning OCR.
       const repair = store.raw && existing?.sourceHash === sourceHash && existing.fileName === input.name
-        && existing.mimeType === mimeType && hasCompleteIndex(existing)
+        && existing.mimeType === mimeType && this.hasCurrentIndex(existing)
         && await this.savedSourceDigest(existing) !== sourceHash
       if (repair) candidatePath = await store.raw!.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
       const marker = await this.withProcessingPublication(input.baseId, signal,
@@ -3275,7 +3275,7 @@ export class KnowledgeService extends Service {
           || current.sharePointDriveId !== input.driveId || current.sharePointItemId !== input.itemId))) {
           throw new Error('document_generation_target_missing')
         }
-        if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && hasCompleteIndex(current)) {
+        if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && this.hasCurrentIndex(current)) {
           if (repair || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
             await this.writeExemptRevision(current, { ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
               updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }, next => store.putDocument(next))
@@ -4356,7 +4356,7 @@ export class KnowledgeService extends Service {
                 prefetched = await this.importSnapshot(job.baseId, file)
                 const existing = this.pathHasOwnAccess(job.baseId, file) ? undefined : store.findDocumentBySourceHash(job.baseId, prefetched.sourceHash)
                 if (existing !== undefined) {
-                  if (hasCompleteIndex(existing)) {
+                  if (this.hasCurrentIndex(existing)) {
                     job.skipped += 1
                     failedByIndex[index] = undefined
                     flushErrors()
@@ -4370,7 +4370,7 @@ export class KnowledgeService extends Service {
                     if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
                     await this.processingGate.wait(job.baseId)
                     const repaired = await this.continueReindex(existing.id, { mode: 'reparse', quota: job.quota })
-                    if (!hasCompleteIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
+                    if (!this.hasCurrentIndex(repaired)) throw new Error('the incomplete document could not be reindexed')
                     job.imported += 1
                     failedByIndex[index] = undefined
                   } catch (error) {
@@ -4387,7 +4387,7 @@ export class KnowledgeService extends Service {
             try {
               const tracked = trackedId && store.getDocument(trackedId)
               if (tracked && tracked.sourceType === 'file') {
-                const action = await this.syncDirectoryFile(tracked, file, job.quota, undefined, false, prefetched)
+                const action = await this.syncDirectoryFile(tracked, file, job.quota, undefined, undefined, prefetched)
                 if (action === 'updated') job.imported += 1
                 else job.skipped += 1
                 failedByIndex[index] = undefined
@@ -4943,7 +4943,7 @@ export class KnowledgeService extends Service {
     const snapshot = await this.importSnapshot(baseId, sourcePath)
     try {
       const duplicate = this.pathHasOwnAccess(baseId, sourcePath) ? undefined : store.findDocumentBySourceHash(baseId, snapshot.sourceHash)
-      if (duplicate && hasCompleteIndex(duplicate)) return { imported: false, title: name }
+      if (duplicate && this.hasCurrentIndex(duplicate)) return { imported: false, title: name }
       const result = await this.ingestPathFile(baseId, sourcePath, name, undefined, snapshot, importedBy, quota)
       if (result.document.embeddingError) throw new Error(result.document.embeddingError)
       return { imported: result.action !== 'unchanged', title: name }
@@ -6691,7 +6691,7 @@ export class KnowledgeService extends Service {
         if (parentDirectoryId && existing.parentDirectoryId && existing.parentDirectoryId !== parentDirectoryId) {
           throw new ConflictError('This source file is already tracked in another folder of the base')
         }
-        const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, false, source, true)
+        const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, undefined, source, true)
         let current = store.getDocument(existing.id)
         if (!current) throw new NotFoundError('document no longer exists')
         if (parentDirectoryId && !current.parentDirectoryId) {
@@ -6816,7 +6816,7 @@ export class KnowledgeService extends Service {
     sourcePath: string,
     quota?: ImportQuota,
     beforeRebuild?: () => void,
-    missingVectors = false,
+    missingVectors?: boolean,
     prefetched?: PathSnapshot,
     ownsAdmission = false,
   ): Promise<'updated' | 'unchanged'> {
@@ -6826,6 +6826,7 @@ export class KnowledgeService extends Service {
       const live = this.requireStore().getDocument(document.id)
       if (!live) throw new ConflictError('Source file changed during import')
       document = live
+      missingVectors = undefined
     }
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
@@ -6848,7 +6849,7 @@ export class KnowledgeService extends Service {
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a
     // retry. Only a complete row may take the unchanged shortcut.
-    if (unchanged && !missingVectors && hasCompleteIndex(document)) {
+    if (unchanged && this.hasCurrentIndex(document, missingVectors)) {
       // Take a fresh full row. A tree scan can hold a header without rawText.
       if (document.fileSize !== info.fileSize || document.fileMtime !== info.fileMtime) {
         await this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
@@ -9450,6 +9451,16 @@ export class KnowledgeService extends Service {
     const cleanup = () => { if (this.baseWriteChains.get(baseId) === run) this.baseWriteChains.delete(baseId) }
     void run.then(cleanup, cleanup)
     return run
+  }
+
+  // A failed embedding backfill can leave a valid lexical generation on
+  // disk. Use the tree scan's coverage snapshot or the per-document index.
+  private hasCurrentIndex(doc: KnowledgeDocument, missingVectors?: boolean): boolean {
+    if (!hasCompleteIndex(doc)) return false
+    if (hasCompletedEmptyIndex(doc) || this.getConfigFor(doc.baseId).embeddingProvider === 'none') return true
+    if (missingVectors !== undefined) return !missingVectors
+    const { chunks, vectors } = this.requireStore().vectorProgress(doc.baseId, [doc.id])
+    return chunks === doc.chunkCount && vectors === chunks
   }
 
   private pathHasOwnAccess(baseId: string, sourcePath?: string): boolean {
