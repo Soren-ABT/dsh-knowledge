@@ -179,9 +179,13 @@ The chunk database is a separate SQLite file owned by the plugin:
 | `document_generation_stage` / `_chunk` / `_commit` | generation journal for crash-safe publication |
 | `chunk_meta` | migration markers |
 
-The vector lane is a brute-force scan over per-base in-memory caches of the
-BLOBs; there is no ANN index (`src/knowledge/chunkdb.ts`). This is the main
-memory-scaling caveat for large libraries.
+The SQLite vector search streams rows that do not fit its shared cache.
+The defaults allow 1 GiB across up to 128 bases. Above 400,000 vectors in
+a base, search compares compact sign bits first and normally selects 512
+candidates by Hamming distance for exact cosine scoring. A relevant passage
+can fall outside that shortlist. Test representative queries on the full
+library before relying on a large index. See [cache limits](FEATURES.md)
+and `src/knowledge/chunkdb.ts`.
 
 Downgrade caveat: after the one-time migration, documents live only in
 `knowledge-chunks.sqlite`. A build that still reads `documents` from the
@@ -1319,7 +1323,7 @@ processes at the same files.
 | `localWorkerIdleTimeoutMs` | Releases idle ONNX indexing and reranking models. Zero keeps them loaded. Use **Pause all** to release query and multi-device workers too. |
 | `autoRetrieveWeight` | Per-base injection seats; 0 excludes a base. |
 | Ingest concurrency | Five uploads per base. Directory imports and reindexes each use one to eight slots. Shared parsers and inference workers can limit throughput. |
-| Vector cache | Per-base brute-force cache; memory scales with total embedded chunks (1024 floats × 4 bytes per chunk by default). |
+| Vector cache | `KB_VECTOR_CACHE_BYTES` limits the shared cache (1 GiB by default). `KB_VECTOR_CACHE_LIMIT` controls the switch to approximate candidate selection above 400,000 vectors per base. Uncached rows stream from SQLite. |
 
 Measured numbers (from `docs/performance.md`, development machine: RTX PRO
 5000 + 20-core CPU, local models; these are measurements, not guarantees):
