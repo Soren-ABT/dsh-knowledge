@@ -8,10 +8,11 @@
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { CudaDevice } from './cuda-device.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { lockOcr3Root } from './ocr3-lock.js'
 import { ChildShutdown } from './child-shutdown.js'
 import { Capacity, untilAbort } from './shared-work.js'
 import { WorkerLines } from './worker-lines.js'
@@ -32,6 +33,16 @@ export interface OvisResult {
 }
 
 const CACHE_MS = 30_000
+let discoveryGeneration = 0
+
+// An installer in another process can replace a receipt at the same path.
+function receiptIdentity(install?: OvisInstall): string {
+  if (install?.source !== 'managed' || !install.releaseDir) return ''
+  try {
+    const stat = statSync(join(install.releaseDir, 'runtime.json'), { bigint: true })
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}`
+  } catch { return '' }
+}
 
 /**
  * Locate an OvisOCR3 install. A ready managed release (this plugin's installer)
@@ -42,8 +53,10 @@ const CACHE_MS = 30_000
 export function findOvisInstall(): OvisInstall | undefined {
   const ownerState = nativeState(OvisWorkers)
   const now = Date.now()
-  const key = (process.env.DSH_HOME ?? '') + '|' + ocr3RootGeneration()
-  if (ownerState.cached !== undefined && now - ownerState.cached.at < CACHE_MS && ownerState.cachedKey === key) return ownerState.cached.install
+  const key = (process.env.DSH_HOME ?? '') + '|' + ocr3RootGeneration() + '|' + discoveryGeneration
+  const cached = ownerState.cached
+  if (cached && now - cached.at < CACHE_MS && ownerState.cachedKey === key
+    && cached.receipt === receiptIdentity(cached.install)) return cached.install
   let install: OvisInstall | undefined
   try {
     install = findManagedOcr3Install()
@@ -52,7 +65,7 @@ export function findOvisInstall(): OvisInstall | undefined {
     install = undefined
   }
   install ??= findLegacyOcr3Install()
-  ownerState.cached = { at: now, install }
+  ownerState.cached = { at: now, install, receipt: receiptIdentity(install) }
   ownerState.cachedKey = key
   return install
 }
@@ -60,6 +73,7 @@ export function findOvisInstall(): OvisInstall | undefined {
 /** Drop the 30 s discovery cache (tests that install a fixture mid-run). */
 export function resetOvisInstallCache(): void {
   const ownerState = nativeState(OvisWorkers)
+  discoveryGeneration++
   ownerState.cached = undefined
   ownerState.cachedKey = ''
 }
@@ -311,7 +325,7 @@ type ActivityListener = (active: boolean, resident: boolean) => void
 // of VRAM. Transfer that allocation only between documents and after exit of
 // the previous mount's child. Requests from a single mount keep a warm model.
 const gpuSlot = new Capacity(1)
-let gpuEngine: { owner: OvisWorkers; release(): Promise<void> } | undefined
+let gpuEngine: { owner: OvisWorkers; identity: string; release(): Promise<void> } | undefined
 const ocrListeners = new Set<ActivityListener>()
 let gpuActive = false
 let gpuResident = false
@@ -354,15 +368,24 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
   if (install === undefined) {
     throw ocrError('ocr_unavailable', 'OvisOCR3 is not installed for this Harness')
   }
+  const unlock = install.source === 'managed' && install.releaseDir
+    ? lockOcr3Root(dirname(dirname(install.releaseDir)), 'read') : undefined
+  const receipt = ownerState.cached?.receipt
+  if (unlock && (!receipt || receiptIdentity(install) !== receipt)) {
+    unlock()
+    resetOvisInstallCache()
+    throw ocrError('ocr_busy', 'The OCR installation changed before the scan started.')
+  }
+  const identity = JSON.stringify([install.python, install.modelDir, receipt])
   clearTimeout(ownerState.idleRelease)
   ownerState.activeRequests++
   let releaseSlot: (() => void) | undefined
   try {
     releaseSlot = await gpuSlot.acquire(1, signal)
     signal.throwIfAborted()
-    if (gpuEngine && gpuEngine.owner !== ownerState) await gpuEngine.release()
+    if (gpuEngine && (gpuEngine.owner !== ownerState || gpuEngine.identity !== identity)) await gpuEngine.release()
     signal.throwIfAborted()
-    gpuEngine ??= { owner: ownerState, release: keepNativeOwner(releaseResidentEngine) }
+    gpuEngine ??= { owner: ownerState, identity, release: keepNativeOwner(releaseResidentEngine) }
     publishActivity(true, ownerState.worker?.resident === true)
     const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, () => publishActivity(true, false))
     // Keep certified blank pages until the parser checks the source page count.
@@ -376,6 +399,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
       ? error
       : ocrError('ocr_failed', error instanceof Error ? error.message : String(error))
   } finally {
+    unlock?.()
     if (releaseSlot) {
       if (gpuEngine?.owner === ownerState && !ownerState.worker && !ownerState.retiringOcr.size) gpuEngine = undefined
       // An idle child may still hold its entire model, including after a
@@ -484,7 +508,7 @@ async function recognizeOnSharedWorker(
 
 class OvisWorkers {
   lifetime = new AbortController()
-  cached: { at: number; install?: OvisInstall } | undefined
+  cached: { at: number; install?: OvisInstall; receipt: string } | undefined
   cachedKey = ''
   worker: OvisWorker | undefined
   readonly retiringOcr = new Set<OvisWorker>()

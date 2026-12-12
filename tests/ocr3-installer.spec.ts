@@ -5,12 +5,14 @@ import { lstat, mkdir, mkdtemp, readdir, rm, symlink, truncate, utimes, writeFil
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Ocr3Installer } from '../src/knowledge/ocr3-installer.js'
 import type { OcrInstallStatus } from '../src/knowledge/ocr3-installer.js'
 import { findLegacyOcr3Install, findManagedOcr3Install, legacyOcr3Root, ocr3Paths, ocr3Pin, OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from '../src/knowledge/ocr3-release.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
-import { findOvisInstall, resetOvisInstallCache } from '../src/knowledge/ovis.js'
+import { withNativeOwner } from '../src/knowledge/native-scope.js'
+import { CudaDevice } from '../src/knowledge/cuda-device.js'
+import { findOvisInstall, resetOvisInstallCache, disposeOvis, ovisOcrPdfPages } from '../src/knowledge/ovis.js'
 import { verifyPinnedAsset } from '../src/knowledge/ocr3-download.js'
 
 const directories: string[] = []
@@ -312,6 +314,40 @@ describe('managed OvisOCR3 installer state machine', () => {
     installer.install()
     expect((await settled(installer)).state).toBe('error')
     expect(existsSync(join(root, '.install.lock'))).toBe(true)
+  })
+
+  it('protects a managed scan across mounts and invalidates discovery after removal', async () => {
+    const { root, parent } = await fixture()
+    process.env.DSH_HOME = join(parent, 'home')
+    const first = new Map(), second = new Map()
+    withNativeOwner(first, () => setConfiguredOcr3Root(root))
+    withNativeOwner(second, () => setConfiguredOcr3Root(root))
+    const installer = new Ocr3Installer({ root: () => root, deps: fakeDeps(manifestFixture(), []) })
+    installer.install()
+    expect((await settled(installer)).state).toBe('ready')
+    expect(withNativeOwner(first, findOvisInstall)?.source).toBe('managed')
+    expect(withNativeOwner(second, findOvisInstall)?.source).toBe('managed')
+    const controller = new AbortController()
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    const admission = vi.spyOn(CudaDevice.prototype, 'ocrWorkerEnv').mockImplementation(async () => { await hold; return {} })
+    const scan = withNativeOwner(first, () => ovisOcrPdfPages(Buffer.from('scan'), controller.signal))
+    try {
+      await vi.waitFor(() => expect(admission).toHaveBeenCalledOnce())
+      await expect(withNativeOwner(second, () => installer.remove())).rejects.toMatchObject({ code: 'install_locked' })
+      expect(existsSync(ocr3Paths(root).receipt)).toBe(true)
+    } finally {
+      controller.abort()
+      release()
+      admission.mockRestore()
+      vi.unstubAllEnvs()
+      await expect(scan).rejects.toBeDefined()
+      await withNativeOwner(first, disposeOvis)
+    }
+    await withNativeOwner(second, () => installer.remove())
+    expect(withNativeOwner(first, findOvisInstall)).toBeUndefined()
+    expect(withNativeOwner(second, findOvisInstall)).toBeUndefined()
   })
 
   it('removes only a managed install and never the legacy install', async () => {

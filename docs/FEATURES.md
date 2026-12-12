@@ -680,10 +680,11 @@ Managed install:
   worker and inference requirements, verifies the model, runs the pipeline
   setup check, moves the staging release into `releases/<worker sha256>/`
   and publishes the `runtime.json` receipt last.
-- Install and removal serialize through an exclusive SQLite transaction in
-  a sibling `.<directory>.ocr3-lock.sqlite` file. Leave the file in place.
-  Closing the connection releases the lock, including after process exit.
-  Active scans block runtime changes. A rejected duplicate install leaves
+- Install and removal take an exclusive SQLite lock in the sibling
+  `.<directory>.ocr3-lock.sqlite` file. Each managed scan holds a shared
+  read lock from admission through completion, including across plugin
+  instances. Leave the file in place. Closing the connection or exiting
+  releases the lock. Active scans block runtime changes. A rejected duplicate install leaves
   the current worker running.
 - Readiness requires the receipt to match the pin, the interpreter and model
   paths to stay inside the managed tree, the expected files to exist, and the

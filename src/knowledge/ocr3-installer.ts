@@ -15,7 +15,7 @@
  * @module dsh-knowledge/knowledge/ocr3-installer
  */
 
-import { DatabaseSync } from 'node:sqlite'
+import { lockOcr3Root } from './ocr3-lock.js'
 import { randomUUID } from 'node:crypto'
 import { link, lstat, mkdir, readFile, readdir, rename, rm, symlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -598,15 +598,9 @@ export class Ocr3Installer {
    * owners across processes and connections. A crash releases the OS lock,
    * so no age cutoff, PID reuse or unlink race can evict a live owner. */
   private async lock(root: string): Promise<() => void> {
-    const path = join(dirname(root), '.' + basename(root) + '.ocr3-lock.sqlite')
+    const release = lockOcr3Root(root, 'write')
     const busy = () => new OcrInstallError('install_locked', 'Another process owns this OCR installation. Wait for it to finish.', 409)
-    const metadata = await lstat(path).catch(error => {
-      if (error.code !== 'ENOENT') throw error
-    })
-    if (metadata && !metadata.isFile()) throw busy()
-    const db = new DatabaseSync(path)
     try {
-      db.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE')
       // Honor locks left by older installers. An unreadable owner may still
       // be writing its receipt. Only a confirmed dead PID permits takeover.
       const old = join(root, '.install.lock')
@@ -620,9 +614,9 @@ export class Ocr3Installer {
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw busy() }
         // A stale legacy lock alone cannot prove ownership of the root.
       }
-      return () => db.close()
+      return release
     } catch {
-      db.close()
+      release()
       throw busy()
     }
   }
