@@ -1004,12 +1004,17 @@ lexical lane, so a failed query embedding or vector lane returns no hits. The
 effective mode remains `vector` even for an empty result. During a processing
 pause the service explicitly switches to lexical search.
 
-The lexical lane uses FTS5 trigram matching. Queries with no trigram-indexable
-term (symbols only, or every token shorter than three characters) use a LIKE
-scan ordered by text length with score `1024 / (1024 + length)`. Short terms
-are AND-ed as LIKE filters on top of the MATCH query; if that returns nothing,
-the query is retried without the short-term filters. The MATCH term count is
-capped at 64 distinct terms.
+The SQLite lexical lane recognizes letters, numbers and underscores.
+Queries without any such tokens (for example, `!!!`) return no matches.
+When tokens exist but none can use the trigram index, every token must
+match the text or context by substring. This LIKE scan prefers shorter text
+with score `1024 / (1024 + max(1, length))`.
+
+Otherwise FTS5 MATCH uses up to 64 distinct terms. In a mixed query,
+short tokens add required substring filters on the text, except for
+common lowercase English words such as `be` and `in`. Uppercase codes like
+`IN` keep their filters. If the combination returns no matches, SQLite
+retries without the short-token filters.
 
 ### 4.2 Candidate pools and RRF
 
