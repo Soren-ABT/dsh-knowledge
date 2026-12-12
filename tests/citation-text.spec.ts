@@ -102,6 +102,26 @@ describe('citation text offsets', () => {
       expect(locateMappedText(source, chunk, 'final', 'other', spans, parsed)).toBeUndefined()
     })
 
+  it('keeps Windows line breaks intact when the window boundary falls inside CRLF', () => {
+    const source = 'x'.repeat(65535) + '\r\n' + 'y'.repeat(65535)
+    const index = new CitationLineIndex()
+    const first = citationTextWindow(source, 'r', 'report.txt', { after: 0 }, index)
+    expect(first.end).toBe(65535)
+    expect(first.partialLast).toBe(true)
+    const next = citationTextWindow(source, 'r', 'report.txt', { after: first.end }, index)
+    expect(next.text.startsWith('\r\n')).toBe(true)
+    expect(next).toMatchObject({ line: 1, partialFirst: true })
+    const last = citationTextWindow(source, 'r', 'report.txt', { before: source.length }, index)
+    expect(last.start).toBe(65537)
+    expect(last.line).toBe(2)
+    expect(last.partialFirst).toBeUndefined()
+    const prev = citationTextWindow(source, 'r', 'report.txt', { before: last.start }, index)
+    expect(prev.text.endsWith('\r\n')).toBe(true)
+    expect(prev.partialLast).toBeUndefined()
+    expect(prev.line).toBe(1)
+    for (const part of [first, next, last, prev]) expect(part.text.length).toBeLessThanOrEqual(65536)
+  })
+
   it('preserves every character across both directions and long unbroken paragraphs', () => {
     const source = 'x' + '😀'.repeat(150_000) + '\r\ntext\n\n'
     const focus = { start: 137_001, end: 137_009 }

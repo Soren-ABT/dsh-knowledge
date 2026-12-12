@@ -85,7 +85,7 @@ import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { CitationLineIndex, citationQuote, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationQuote, citationSliceEnd, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -8363,7 +8363,7 @@ export class KnowledgeService extends Service {
       && options.revision !== this.citationHeaderRevision(doc)))) {
       throw new ConflictError('This source changed. Reload the citation.')
     }
-    if (offset !== undefined && (offset > source.length || offset !== snapSliceEnd(source, offset))) {
+    if (offset !== undefined && (offset > source.length || offset !== citationSliceEnd(source, offset))) {
       throw new ConflictError('This text window is no longer available. Reload the citation.')
     }
     const chunk = !adjacent && chunkId ? store.getChunk(chunkId, false) : undefined

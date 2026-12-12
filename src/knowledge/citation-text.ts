@@ -221,6 +221,11 @@ export class CitationLineIndex {
   }
 }
 
+export function citationSliceEnd(source: string, offset: number): number {
+  if (source[offset - 1] === '\r' && source[offset] === '\n') return offset - 1
+  return snapSliceEnd(source, offset)
+}
+
 export function citationTextWindow(
   source: string, revision: string, title: string,
   anchor: { before?: number; after?: number; focus?: TextRange },
@@ -241,7 +246,7 @@ export function citationTextWindow(
     const suffix = source.slice(end - WIDTH / 4, end)
     const gap = suffix.lastIndexOf('\n\n')
     const line = gap < 0 ? suffix.lastIndexOf('\n') : gap + 1
-    end = line < 0 ? snapSliceEnd(source, end) : end - suffix.length + line + 1
+    end = line < 0 ? citationSliceEnd(source, end) : end - suffix.length + line + 1
   }
   const { line, fence } = index.at(source, start)
   return { text: source.slice(start, end), revision, title, total, start, end, line, ...(fence ? { inFence: true, fence } : {}),
