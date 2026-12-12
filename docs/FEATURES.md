@@ -1857,8 +1857,8 @@ never as filesystem paths.
 | `GET /knowledge/imports` | `read` | none | Job list; non-settings callers see only jobs for bases they can access. |
 | `GET /knowledge/indexing-status` | `read` | none | Live and lingering indexing rows filtered by document visibility. Readers receive stable failure codes. |
 | `GET /knowledge/processing` | `settings` | none | Global pause snapshot; section 2.14. |
-| `POST /knowledge/processing/pause` | `settings` + panel header in trusted-local mode | none | Suspends existing jobs and releases inference workers. |
-| `POST /knowledge/processing/resume` | `settings` + panel header in trusted-local mode | none | Resumes the same jobs and restores the configured worker pool. |
+| `POST /knowledge/processing/pause` | `settings` + panel header in every authentication mode | none | Suspends existing jobs and releases inference workers. |
+| `POST /knowledge/processing/resume` | `settings` + panel header in every authentication mode | none | Resumes the same jobs and restores the configured worker pool. |
 | `GET /knowledge/import-directory/:jobId` | `read` + base access | none | Directory import job record only; a reindex job id answers 404 like an unknown id. A job for an inaccessible base answers 404. |
 | `POST /knowledge/import-directory/:jobId/cancel` | `sync`, plus base access | none | `{cancelled: true}`. Unknown job ids and reindex job ids are ignored; jobs from bases the caller cannot read answer 404. |
 | `GET /knowledge/reindex/:jobId` | `read` + base access | none | Reindex job record only; a directory job id answers 404. Non-`settings` callers also lose `importedBy`/`quota` (normally absent for a reindex job). |
