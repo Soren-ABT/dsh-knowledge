@@ -5,6 +5,7 @@
  * a real SQLite store. Boot-resume cases dispose the first service and mount a
  * second one, so they exercise `Service.init` rather than a private helper.
  */
+import { latch } from './helpers/latch.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { setAddressResolver } from '../src/knowledge/net.js'
 import { existsSync } from 'node:fs'
@@ -717,6 +718,44 @@ describe('directory import resume', () => {
     expect(recovered.embeddingError).toBeUndefined()
     expect(recovered.processing?.revision).not.toBe(doc.processing!.revision)
     expect(recovered.rawText).toContain('recover this')
+  })
+
+  it.each(['upload', 'replacement', 'restore'])('drains a blocked %s and removes its unpublished copy before closing SQLite', async mode => {
+    const { service, fiber } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'graceful upload' })
+    const upload = (content: string) => service.addFileDocument({
+      baseId, fileName: 'guide.md', conflict: 'replace', contentBase64: Buffer.from(content).toString('base64'),
+    })
+    if (mode !== 'upload') {
+      await upload('original')
+      await service.waitForIdle()
+    }
+    const { store, shutdown } = service as unknown as { store: import('../src/knowledge/store.js').Store; shutdown: AbortController }
+    const raw = store.raw!
+    const write = raw.write.bind(raw)
+    const blocked = latch()
+    const release = latch()
+    let copy = ''
+    vi.spyOn(raw, 'write').mockImplementationOnce(async (...args) => {
+      copy = await write(...args)
+      blocked.resolve()
+      await release.promise
+      return copy
+    })
+    const close = vi.spyOn(store, 'close')
+    const result = (mode === 'restore' ? service.restoreBase(baseId, 'copy') : upload('new content')).catch(error => error)
+    await blocked.promise
+    const stopping = fiber.dispose()
+    await waitFor(() => shutdown.signal.aborted)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const closedEarly = close.mock.calls.length
+    release.resolve()
+    await stopping
+    expect(await result).toMatchObject({ name: 'AbortError' })
+    expect(closedEarly).toBe(0)
+    expect(close).toHaveBeenCalledOnce()
+    expect(await raw.size(copy)).toBeNull()
   })
 
   it('drains a paused standalone rechunk and resumes the staged source on graceful restart', async () => {

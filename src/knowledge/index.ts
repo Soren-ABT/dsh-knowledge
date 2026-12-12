@@ -613,7 +613,7 @@ export class KnowledgeService extends Service {
   // defaultConcurrency 5 on a per-base queue). Rows are created up front and
   // flip status as the queued parse+ingest tasks run in the background.
   private readonly activeSearches = new Set<Promise<unknown>>()
-  private readonly backgroundTasks = new Set<Promise<unknown>>()
+  private readonly storageTasks = new Set<Promise<unknown>>()
   private readonly ingestQueues = new Map<string, { pending: Array<() => Promise<void>>; running: number }>()
   // Per-base write chain guarding dedup-check + first persist (read-then-write),
   // so two concurrent imports of identical content cannot both pass the check.
@@ -1343,8 +1343,8 @@ export class KnowledgeService extends Service {
       await Promise.allSettled([...this.urlTasks.values(), ...this.sharePointSyncChains.values()])
       // Finishing a queued upload can schedule the next one. Drain until no
       // writer can run against the closed SQLite connection.
-      while (this.backgroundTasks.size || this.directorySyncChains.size) {
-        await Promise.allSettled([...this.backgroundTasks, ...this.directorySyncChains.values()])
+      while (this.storageTasks.size || this.directorySyncChains.size || this.activePublications.size) {
+        await Promise.allSettled([...this.storageTasks, ...this.directorySyncChains.values(), ...this.activePublications])
       }
       await Promise.allSettled([...this.activeSearches, this.citationRuntime.drain()])
       await store?.close()
@@ -2396,10 +2396,10 @@ export class KnowledgeService extends Service {
    * another handle holds the file); such a failure must degrade to a warning.
    */
   private runBackground(label: string, task: Promise<unknown>, drain = true): void {
-    if (drain) this.backgroundTasks.add(task)
+    if (drain) this.storageTasks.add(task)
     void task.catch(error => {
       if (!this.shutdown.signal.aborted) this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
-    }).finally(() => this.backgroundTasks.delete(task))
+    }).finally(() => this.storageTasks.delete(task))
   }
 
   /**
@@ -2772,6 +2772,10 @@ export class KnowledgeService extends Service {
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
   async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig, actor?: SessionUser, request?: AbortSignal): Promise<KnowledgeBase> {
+    return this.trackStorage(() => this.runRestoreBase(sourceBaseId, name, config, actor, request))
+  }
+
+  private async runRestoreBase(sourceBaseId: string, name: string, config?: BaseConfig, actor?: SessionUser, request?: AbortSignal): Promise<KnowledgeBase> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const source = store.getBase(sourceBaseId)
@@ -3371,6 +3375,15 @@ export class KnowledgeService extends Service {
     return run
   }
 
+  /** Keep SQLite open for the whole request, including any rollback
+   * outside the publication lock. Pausing only drains active writes. */
+  private async trackStorage<T>(work: () => Promise<T>): Promise<T> {
+    this.shutdown.signal.throwIfAborted()
+    const task = work()
+    this.storageTasks.add(task)
+    try { return await task } finally { this.storageTasks.delete(task) }
+  }
+
   private readonly activePublications = new Set<Promise<unknown>>()
 
   private async trackPublication<T>(write: () => Promise<T>): Promise<T> {
@@ -3719,6 +3732,10 @@ export class KnowledgeService extends Service {
   // ── documents ─────────────────────────────────────────────────────────────
 
   async addTextDocument(request: AddTextDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument> {
+    return this.trackStorage(() => this.runAddTextDocument(request, quota))
+  }
+
+  private async runAddTextDocument(request: AddTextDocumentRequest, quota?: ImportQuota): Promise<KnowledgeDocument> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
@@ -3750,6 +3767,10 @@ export class KnowledgeService extends Service {
   }
 
   async addFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota, actor?: SessionUser): Promise<KnowledgeDocument & { skipped?: boolean }> {
+    return this.trackStorage(() => this.runAddFileDocument(request, quota, actor))
+  }
+
+  private async runAddFileDocument(request: AddFileDocumentRequest, quota?: ImportQuota, actor?: SessionUser): Promise<KnowledgeDocument & { skipped?: boolean }> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
@@ -4151,6 +4172,10 @@ export class KnowledgeService extends Service {
    * A complete batch with clear names starts importing immediately.
    */
   async addFiles(request: AddFilesRequest, quota?: ImportQuota, actor?: SessionUser): Promise<AddFilesResult> {
+    return this.trackStorage(() => this.runAddFiles(request, quota, actor))
+  }
+
+  private async runAddFiles(request: AddFilesRequest, quota?: ImportQuota, actor?: SessionUser): Promise<AddFilesResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
@@ -4206,6 +4231,10 @@ export class KnowledgeService extends Service {
    * as the default so every later bare import reuses it.
    */
   async addFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota, actor?: SessionUser): Promise<DefaultImportResult> {
+    return this.trackStorage(() => this.runAddFilesToDefault(request, quota, actor))
+  }
+
+  private async runAddFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota, actor?: SessionUser): Promise<DefaultImportResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     if (request.files.length === 0) throw new InvalidRequestError('import requires at least one file')
@@ -5852,6 +5881,10 @@ export class KnowledgeService extends Service {
   }
 
   async renameDocument(id: string, title: string): Promise<KnowledgeDocument> {
+    return this.trackStorage(() => this.runRenameDocument(id, title))
+  }
+
+  private async runRenameDocument(id: string, title: string): Promise<KnowledgeDocument> {
     // A refresh publishes the title together with its chunks. Apply a user's
     // rename after that write, including when the refresh rolled back.
     const refreshing = this.urlTasks.get(id)
@@ -5974,14 +6007,7 @@ export class KnowledgeService extends Service {
   }
 
   async reindexDocument(id: string, options: DocumentReindexOptions = {}): Promise<ReindexDocumentResult> {
-    this.shutdown.signal.throwIfAborted()
-    const task = this.runDocumentReindex(id, options)
-    this.backgroundTasks.add(task)
-    try {
-      return await task
-    } finally {
-      this.backgroundTasks.delete(task)
-    }
+    return this.trackStorage(() => this.runDocumentReindex(id, options))
   }
 
   private async runDocumentReindex(id: string, options: DocumentReindexOptions): Promise<ReindexDocumentResult> {
