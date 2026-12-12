@@ -220,6 +220,17 @@ describe('SharePoint Graph ingestion', () => {
       baseId, driveId: 'drive', itemId, name, relPath: name, bytes: Buffer.from('identical'),
       acl: [{ kind: 'user', principal, permission: 'read' }],
     })
+    // Simulate a stopped first publication from an older version. The
+    // original placeholder had a title, but no filename or content hash.
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await store.putDocument({ id: 'placeholder', baseId, sourceType: 'file', title: 'before.md', charCount: 0,
+      chunkCount: 0, createdAt: 1, sharePointDriveId: 'drive', sharePointItemId: 'C', sharePointWithheld: true, acl: [] })
+    const retry = (service as unknown as { sharePointHost(baseId: string, drive: string): SharePointSyncHost }).sharePointHost(baseId, 'drive')
+    const resumed = await retry.ingest({ baseId, driveId: 'drive', itemId: 'C', name: 'after.md', relPath: 'after.md',
+      bytes: Buffer.from('changed'), acl: [{ kind: 'user', principal: 'alice', permission: 'read' }] })
+    expect(resumed.documentId).toBe('placeholder')
+    expect(service.getDocument('placeholder')).toMatchObject({ title: 'after.md', fileName: 'after.md' })
+    expect(service.listChunks('placeholder')[0].context).toBe('after.md')
     const a = await ingest('A', 'private.md', 'alice')
     const b = await ingest('B', 'separate.md', 'bob')
     expect(a.documentId).not.toBe(b.documentId)
@@ -964,6 +975,21 @@ describe('SharePoint Graph vocabulary', () => {
     expect(outcome).toMatchObject({ failed: 1, deltaCommitted: false })
     expect(host.restrict).toHaveBeenCalledWith('d', 'a')
     expect(host.ingest).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 100])('rejects looping Graph continuations with a %i-page budget', async maxPages => {
+    const client = { get: async (path: string) => ({
+      value: [], '@odata.nextLink': path === '/a' ? '/b' : '/a',
+    }) } as unknown as GraphClient
+    const host = {} as SharePointSyncHost
+    const source = { target: 'drive', driveId: 'drive', deltaToken: 'prior' }
+    const run = async () => {
+      let result = await syncSharePoint({ baseId: 'base', source, client, host, maxPages })
+      for (let i = 0; i < 4 && result.continuation; i++) {
+        result = await syncSharePoint({ baseId: 'base', source: { ...source, continuation: result.continuation }, client, host, maxPages })
+      }
+    }
+    await expect(run()).rejects.toThrow('repeated delta page')
   })
 
   it('resumes within a page and across pages without committing a partial or failed delta', async () => {

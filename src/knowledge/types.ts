@@ -105,6 +105,8 @@ export interface SharePointSource {
     readonly path: string
     readonly offset: number
     readonly prefixHash?: string
+    /** Constant-space cycle detection across bounded sync slices. */
+    readonly cycle?: { anchor: string; distance: number; span: number }
     readonly unresolved?: Array<{ id: string; file: boolean }>
     readonly retry: boolean
     readonly directorySids: boolean

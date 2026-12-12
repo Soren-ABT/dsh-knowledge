@@ -3266,7 +3266,7 @@ export class KnowledgeService extends Service {
     if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
-    const title = existing && existing.title !== existing.fileName ? existing.title : input.name
+    const title = existing?.sourceHash && existing.title !== existing.fileName ? existing.title : input.name
     const mimeType = mimeTypeForFileName(input.name, input.mimeType)
     this.indexing.set(documentId, { baseId: input.baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let candidatePath: string | undefined
@@ -3298,7 +3298,7 @@ export class KnowledgeService extends Service {
         // replay an unfinished delta, so no private candidate needs recovery.
         const now = Math.max(Date.now(), (current?.updatedAt ?? 0) + 1)
         const guarded: KnowledgeDocument = {
-          ...(current ?? { id: documentId, baseId: input.baseId, title, sourceType: 'file', charCount: 0,
+          ...(current ?? { id: documentId, baseId: input.baseId, title, fileName: input.name, sourceType: 'file', charCount: 0,
             chunkCount: 0, createdAt: now, sharePointDriveId: input.driveId, sharePointItemId: input.itemId }),
           acl: [], sharePointWithheld: true, updatedAt: now,
         }

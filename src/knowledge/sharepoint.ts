@@ -527,6 +527,11 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   let offset = resume?.offset ?? 0
   let prefixHash = resume?.prefixHash
   if (resume) path = resume.path
+  // The set detects short loops immediately. Brent's cycle detector carries
+  // one page digest across runs, even if a loop exceeds the per-sync limit.
+  const visited = new Set<string>()
+  const pageHash = (url: string) => createHash('sha256').update(url).digest('hex')
+  let cycle = resume?.cycle ?? { anchor: pageHash(path), distance: 0, span: 1 }
   // Graph may reorder properties or rotate unrelated response annotations
   // between requests. Compare the ordered events and their stable revisions.
   const digest = (items: readonly GraphDriveItem[]) => createHash('sha256').update(JSON.stringify(items.map(item => [
@@ -540,6 +545,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       break
     }
     await options.checkpoint?.()
+    visited.add(path)
     let page: GraphDeltaPage
     enumeration.pages++
     try { page = await client.get<GraphDeltaPage>(path, signal) } catch (error) {
@@ -681,6 +687,14 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     const next: string | undefined = page.nextLink ?? page['@odata.nextLink']
     if (next !== undefined && next !== '') {
       path = /^https?:\/\//i.test(next) ? client.validateCursor(next) : next
+      const digest = pageHash(path)
+      if (visited.has(path) || cycle.anchor === digest) {
+        throw new Error('Graph returned a repeated delta page. Check drive pagination and retry sync.')
+      }
+      const distance = cycle.distance + 1
+      cycle = distance >= cycle.span
+        ? { anchor: digest, distance: 0, span: cycle.span * 2 }
+        : { ...cycle, distance }
       continue
     }
     deltaLink = page.deltaLink ?? page['@odata.deltaLink']
@@ -689,7 +703,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
 
   const { created, updated, unchanged, deleted, failed } = counts
   const retry = failed > 0
-  const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids,
+  const continuation = truncated && path ? { path, offset, prefixHash, cycle, retry, directorySids,
     ...(!unknownRetry && retry ? { unresolved: [...unresolved].map(([id, file]) => ({ id, file })) } : {}) } : undefined
   // Delta URLs are opaque. Some valid Graph cursors use an OData expression
   // without a token query parameter. Preserve the exact URL for the next run.
