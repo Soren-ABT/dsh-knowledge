@@ -252,7 +252,8 @@ function characterBoxes(page: OcrPage): TokenBox[] {
   return boxes
 }
 
-// Match amounts across word and line boundaries. Keep each source box on its own line.
+// An explicit sign, decimal or percent can wrap. Two runs of digits
+// on separate rows are never evidence for a thousands grouping.
 // Normalize each word before recording offsets since NFKC can change length.
 function normalizeExact(text: string): string {
   return normalizeCitationGlyphs(text).replace(/−/gu, '-')
@@ -262,7 +263,8 @@ function* exactSpans(normalized: string, characters: boolean) {
   // Keep comparisons, accounting parentheses and per-unit suffixes on
   // the amount. Otherwise the opposite condition can look like an exact run.
   const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±∓\p{Pd}][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±∓\p{Pd}][ \t]*|[+±∓\p{Pd}][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*(?:[⁺⁻₊₋][ \t]*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+)?(?:[ \t]*(?:[Ee]|\^|\*\*)[ \t]*(?:[({][ \t]*)?(?:[+±∓\p{Pd}][ \t]*)?\p{N}+(?:[ \t]*[)}])?)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±∓\p{Pd}][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[\p{Sm}\p{Pd}°!~*^·/⁄∕(){}\[\]]/gu
-  for (const match of normalized.matchAll(pattern)) {
+  const joined = normalized.replace(/(?<!\p{N})\n|\n(?!\p{N})/gu, ' ')
+  for (const match of joined.matchAll(pattern)) {
     // Preserve mixed fractions as distinct from an improper fraction
     // such as 51/2 while folding separators split across OCR words.
     const unit = match[0].replace(/(\p{N})[ \t]+(?=\p{N}+[ \t]*[/⁄∕][ \t]*\p{N})/gu, '$1_').replace(/[ \t]/g, '')
@@ -272,19 +274,21 @@ function* exactSpans(normalized: string, characters: boolean) {
 }
 
 function exactUnits(text: string, characters: boolean): string[] {
-  return [...exactSpans(normalizeExact(text).replace(/\s+/gu, ' '), characters)].flatMap(span => span.tokens)
+  const normalized = normalizeExact(text).replace(/\s+/gu, gap => /[\r\n\u2028\u2029]/u.test(gap) ? '\n' : ' ')
+  return [...exactSpans(normalized, characters)].flatMap(span => span.tokens)
 }
 
 function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
   const result: TokenBox[] = []
   const starts: number[] = []
   let at = 0
-  const text = page.words.map(word => {
+  const text = page.words.map((word, index) => {
     starts.push(at)
     const value = normalizeExact(word.text)
     at += value.length + 1
-    return value
-  }).join(' ')
+    const next = page.words[index + 1]
+    return next ? value + (next.line === word.line ? ' ' : '\n') : value
+  }).join('')
   let first = 0
   const geometry = ({ line, x, y, w, h }: OcrWord) => ({ line, rect: { x, y, w, h } })
   for (const span of exactSpans(text, characters)) {

@@ -274,6 +274,19 @@ describe('citation OCR boxes', () => {
     expect(page.words[0]).toMatchObject({ text: 'refunds', x: 0.1, y: 0.1, w: 0.2, h: 0.04 })
   })
 
+  it.each(['line', 'block'])('keeps adjacent numbers separate across a new OCR %s', kind => {
+    const following = (text: string) => kind === 'line'
+      ? word(text, 10, 60, 40, 15).replace(/^5\t1\t1\t1\t1/, '5\t1\t1\t1\t2')
+      : word(text, 10, 60, 40, 15).replace(/^5\t1\t1/, '5\t1\t2')
+    const pair = (a: string, b: string) => parseOcrTsv(['header', word(a, 10, 10, 40, 15), following(b)].join('\n'), 200, 100)
+    const page = pair('42', '123')
+    for (const quote of ['42123', '42 123']) expect(matchOcrCitation(page, quote, { explicit: true })).toEqual([])
+    expect(matchOcrCitation(page, '42', { explicit: true }).map(box => box.y)).toEqual([0.1])
+    expect(matchOcrCitation(page, '123', { explicit: true }).map(box => box.y)).toEqual([0.6])
+    expect(matchOcrCitation(page, '42\n123', { explicit: true })).toHaveLength(2)
+    expect(matchOcrCitation(pair('travel', 'refund'), 'travel refund', { explicit: true })).toHaveLength(2)
+  })
+
   it('keeps equal line and paragraph numbers in separate blocks distinct', () => {
     const page = parseOcrTsv(['header', word('travel', 40, 100, 80, 20), word('refund', 130, 100, 80, 20),
       word('different', 640, 100, 80, 20).replace(/^5\t1\t1/, '5\t1\t2')].join('\n'), 1000, 500)

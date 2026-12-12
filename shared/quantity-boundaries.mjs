@@ -103,7 +103,8 @@ export function splitsNumber(source, at) {
   if (/\p{N}$/u.test(before) && /^\p{N}+\s*[/⁄∕]\s*\p{N}/u.test(after)) return true
   // PDF and OCR normalization can turn thin digit-group separators into
   // ordinary spaces. A three-digit group is ambiguous, so decline the box.
-  if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)) return true
+  if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)
+    && !/[\r\n\u2028\u2029]/u.test(source.slice(left, right))) return true
   // Numeric separators may be isolated in a PDF run. Apostrophes and
   // Arabic separators and fraction slashes belong to the same amount.
   if (/\p{N}$/u.test(before) && /^['’ʼ٬٫/⁄∕]\s*\p{N}/u.test(after)) return true
