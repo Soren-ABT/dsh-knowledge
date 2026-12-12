@@ -144,6 +144,7 @@ function tokenize(text: string): string[] {
 
 interface TokenBox {
   readonly token: string
+  readonly extra?: Array<{ line: number; rect: CitationRect }>
   readonly line: number
   readonly rect: CitationRect
 }
@@ -232,7 +233,7 @@ function characterBoxes(page: OcrPage): TokenBox[] {
   return boxes
 }
 
-// Match exact amounts across Tesseract word boundaries, never line breaks.
+// Match amounts across word and line boundaries. Keep each source box on its own line.
 // Normalize each word before recording offsets since NFKC can change length.
 function normalizeExact(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/−/gu, '-')
@@ -250,38 +251,28 @@ function* exactSpans(normalized: string, characters: boolean) {
 }
 
 function exactUnits(text: string, characters: boolean): string[] {
-  return [...exactSpans(normalizeExact(text), characters)].flatMap(span => span.tokens)
+  return [...exactSpans(normalizeExact(text).replace(/\s+/gu, ' '), characters)].flatMap(span => span.tokens)
 }
 
 function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
   const result: TokenBox[] = []
-  for (let i = 0; i < page.words.length;) {
-    const line = page.words[i]!.line
-    const words: Array<{ start: number; word: OcrWord }> = []
-    const parts: string[] = []
-    let at = 0
-    while (i < page.words.length && page.words[i]!.line === line) {
-      const word = page.words[i++]!
-      const text = normalizeExact(word.text)
-      words.push({ start: at, word })
-      parts.push(text)
-      at += text.length + 1
-    }
-    let first = 0
-    for (const span of exactSpans(parts.join(' '), characters)) {
-      while (first + 1 < words.length && words[first + 1]!.start <= span.start) first++
-      const { x, y, w, h } = words[first]!.word
-      let left = x, top = y, right = x + w, bottom = y + h
-      for (let j = first + 1; j < words.length && words[j]!.start < span.end; j++) {
-        const word = words[j]!.word
-        left = Math.min(left, word.x)
-        top = Math.min(top, word.y)
-        right = Math.max(right, word.x + word.w)
-        bottom = Math.max(bottom, word.y + word.h)
-      }
-      const rect = { x: left, y: top, w: right - left, h: bottom - top }
-      for (const token of span.tokens) result.push({ token, line, rect })
-    }
+  const starts: number[] = []
+  let at = 0
+  const text = page.words.map(word => {
+    starts.push(at)
+    const value = normalizeExact(word.text)
+    at += value.length + 1
+    return value
+  }).join(' ')
+  let first = 0
+  const geometry = ({ line, x, y, w, h }: OcrWord) => ({ line, rect: { x, y, w, h } })
+  for (const span of exactSpans(text, characters)) {
+    while (first + 1 < starts.length && starts[first + 1]! <= span.start) first++
+    let end = first + 1
+    while (end < starts.length && starts[end]! < span.end) end++
+    const box = geometry(page.words[first]!)
+    const extra = end === first + 1 ? undefined : page.words.slice(first + 1, end).map(geometry)
+    for (const token of span.tokens) result.push({ token, ...box, extra })
   }
   return result
 }
@@ -327,7 +318,7 @@ function boxForRun(boxes: readonly TokenBox[], start: number, length: number, ex
   const lines = expandLines ? new Set(matched.map(item => item.line)) : undefined
   const source = lines === undefined ? matched : boxes.filter(item => lines.has(item.line))
   const byLine = new Map<number, CitationRect>()
-  for (const item of source) {
+  for (const item of source.flatMap(box => box.extra ? [box, ...box.extra] : [box])) {
     const existing = byLine.get(item.line)
     if (existing === undefined) {
       byLine.set(item.line, item.rect)
@@ -394,7 +385,8 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
   let pageText: string | undefined, starts: number[] = [], context = ''
   const select = (indices: number[], length: number) => {
     if (evidence.regions?.length) {
-      indices = indices.filter(i => boxes.slice(i, i + length).some(b => inRegion(b.rect, evidence.regions)))
+      indices = indices.filter(i => boxes.slice(i, i + length).some(b => inRegion(b.rect, evidence.regions)
+        || b.extra?.some(part => inRegion(part.rect, evidence.regions))))
     }
     if (indices.length < 2) return indices[0]
     if (pageText === undefined) {

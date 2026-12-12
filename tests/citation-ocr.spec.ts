@@ -111,6 +111,12 @@ describe('OCR cache language key', () => {
 })
 
 describe('citation OCR boxes', () => {
+  it.each([['−', '500'], ['500', '%'], ['$', '-500'], ['500', '.01']])('keeps a wrapped amount together across lines %s %s', (a, b) => {
+    const page = parseOcrTsv(['header', word(a, 20, 10, 40, 20, 1), word(b, 30, 60, 45, 20, 2)].join('\n'), 200, 100)
+    expect(matchOcrCitation(page, '500', { explicit: true })).toEqual([])
+    expect(matchOcrCitation(page, a + b, { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
+  })
+
   it.each(['Balance', '余额'])('keeps numeric meaning in explicit quotes for %s', label => {
     const scan = (...values: string[]) => parseOcrTsv(['header', ...[label, ...values].map((text, i) => word(text, i*100, 30, 60, 18))].join('\n'), 700, 100)
     const match = (amount: string, ...values: string[]) => matchOcrCitation(scan(...values), label + ' ' + amount, { explicit: true })
