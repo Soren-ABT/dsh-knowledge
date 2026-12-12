@@ -253,16 +253,29 @@ export function hasActiveLocalRerankDownload(): boolean {
   return false
 }
 
-async function validateReranker(descriptor: LocalModelDescriptor): Promise<LocalModelSummary> {
+// Clear transient state synchronously on pause. A rejected worker promise
+// can arrive after resume and must not overwrite the next worker's status.
+function clearOnPause(id: string, signal?: AbortSignal): () => void {
+  const inventory = nativeState(LocalModelInventory)
+  const clear = () => inventory.liveRerankStatus.delete(id)
+  signal?.addEventListener('abort', clear, { once: true })
+  return () => signal?.removeEventListener('abort', clear)
+}
+
+async function validateReranker(descriptor: LocalModelDescriptor, signal?: AbortSignal): Promise<LocalModelSummary> {
   const ownerState = nativeState(LocalModelInventory)
+  const detach = clearOnPause(descriptor.id, signal)
   ownerState.liveRerankStatus.set(descriptor.id, { status: 'validating', health: 'checking', progress: 100, message: '', statusChangedAt: Date.now() })
   try {
     const report = await selfTestLocalReranker(descriptor.id, localModelCacheDir(), getHfEndpoint())
+    signal?.throwIfAborted()
     const record = await writeReadiness(descriptor, report.latencyMs)
+    signal?.throwIfAborted()
     ownerState.liveRerankStatus.set(descriptor.id, { status: 'ready', health: 'healthy', progress: 100, message: '', lastCheckedAt: record.validatedAt, latencyMs: record.latencyMs, statusChangedAt: Date.now() })
   } catch (error) {
+    signal?.throwIfAborted()
     ownerState.liveRerankStatus.set(descriptor.id, { status: 'unhealthy', health: 'unhealthy', progress: 100, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
-  }
+  } finally { detach() }
   return summarize(descriptor)
 }
 
@@ -270,7 +283,7 @@ export async function selfTestLocalModel(id: string, signal?: AbortSignal): Prom
   const descriptor = await findModel(id)
   signal?.throwIfAborted()
   if (descriptor.kind !== 'reranking') throw new Error('self-test is available only for local rerankers')
-  return validateReranker(descriptor)
+  return validateReranker(descriptor, signal)
 }
 
 export async function downloadLocalModel(id: string, signal?: AbortSignal): Promise<LocalModelSummary> {
@@ -295,15 +308,17 @@ export async function downloadLocalModel(id: string, signal?: AbortSignal): Prom
     statusChangedAt: Date.now(),
   })
   ownerState.cancelledRerankers.delete(id)
+  const detach = clearOnPause(id, signal)
   void loadLocalReranker(id, localModelCacheDir(), getHfEndpoint())
     .then(() => {
       signal?.throwIfAborted()
-      return validateReranker(descriptor)
+      return validateReranker(descriptor, signal)
     })
     .catch((error: unknown) => {
-      if (ownerState.cancelledRerankers.delete(id)) return
+      if (signal?.aborted || ownerState.cancelledRerankers.delete(id)) return
       ownerState.liveRerankStatus.set(id, { status: 'error', health: 'unhealthy', progress: 0, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
     })
+    .finally(detach)
   return summarize(descriptor)
 }
 

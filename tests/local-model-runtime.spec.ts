@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLocalEmbeddingReadiness, setLocalModelCacheDir } from '../src/knowledge/embed.js'
-import { assertLocalRerankerReady } from '../src/knowledge/localModels.js'
+import { assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel } from '../src/knowledge/localModels.js'
 import { LOCAL_MODEL_RUNTIME } from '../src/knowledge/local-model-runtime.js'
 
 describe('local model runtime upgrade readiness', () => {
@@ -45,6 +45,23 @@ describe('local model runtime upgrade readiness', () => {
     }))
     return { modelId, weights: join(directory, 'onnx/model_quantized.onnx') }
   }
+
+  it.each(['self_test', 'load'])('restores persisted readiness when pause interrupts %s', async action => {
+    const { modelId } = await fixture('reranking', LOCAL_MODEL_RUNTIME)
+    const controller = new AbortController()
+    const runtime = await import('../src/knowledge/local-rerank.js')
+    const operation = vi.spyOn(runtime, action === 'load' ? 'loadLocalReranker' : 'selfTestLocalReranker')
+      .mockImplementation(async () => {
+        controller.abort(new Error('paused'))
+        throw new Error('worker disposed')
+      })
+    try {
+      if (action === 'load') await downloadLocalModel(modelId, controller.signal)
+      else await expect(selfTestLocalModel(modelId, controller.signal)).rejects.toThrow('paused')
+      expect(operation).toHaveBeenCalledOnce()
+      await expect(assertLocalRerankerReady(modelId)).resolves.toBeUndefined()
+    } finally { operation.mockRestore() }
+  })
 
   it.each(['embedding', 'reranking'] as const)('accepts %s evidence from the new runtime', async kind => {
     const { modelId } = await fixture(kind, LOCAL_MODEL_RUNTIME)
