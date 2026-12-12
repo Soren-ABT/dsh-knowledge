@@ -317,7 +317,7 @@ describe('model-facing knowledge tool contracts', () => {
       if (!turn.plan.length) return { name: 'search_library', args: { plan: ['Find Aster dependencies'], query: 'Aster' } }
       if (turn.remaining === 3) return { name: 'search_library', args: { query: 'May 2', followUps: ['mandatory', 'Aster'] } }
       return { name: 'finish_research', args: {
-        answer: turn.remaining === 2 ? 'Opening on May 3 [S99]' : 'May 9 [S1] [S2] [S3]',
+        answer: turn.remaining === 2 ? 'Opening on May 3 (S99)' : 'May 9 (S1) [S2] (S3)',
         findings: facts.map((quote, i) => ({ source: turn.evidence.find(row => row.text === quote)?.source, quote, claim: 'Fact ' + (i + 1) })),
         gaps: [],
       } }

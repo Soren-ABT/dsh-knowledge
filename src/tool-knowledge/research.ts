@@ -154,7 +154,8 @@ export async function runResearch(service: KnowledgeService, input: {
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
       }
       if (retrievalGap) gaps.push('A search or ranking method was unavailable. Results may be incomplete.')
-      const answer = text(args.answer, 1200)
+      // Accept the common parenthesized spelling, then validate every handle.
+      const answer = text(args.answer, 1200)?.replace(/\((S[0-9]+)\)/g, '[$1]')
       const refs = Array.from(answer?.matchAll(/\[(S[0-9]+)\]/g) ?? [], match => match[1])
       const supported = refs.length > 0 && refs.every(ref => findings.some(row => row.source === ref))
       if (answer && !gaps.length && !supported) {
