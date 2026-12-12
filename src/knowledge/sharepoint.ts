@@ -89,6 +89,13 @@ interface GraphDeltaPage {
   readonly '@odata.deltaLink'?: string
 }
 
+function graphId(value: unknown, kind: 'site' | 'drive'): string {
+  if (typeof value !== 'string' || !value.trim() || value !== value.trim()) {
+    throw new Error(`Graph returned an invalid ${kind} ID`)
+  }
+  return value
+}
+
 interface GraphSite {
   readonly id: string
 }
@@ -344,8 +351,8 @@ export class GraphClient {
       const drive = await this.get<GraphDrive>(`/users/${encodeURIComponent(upn)}/drive?$select=id,driveType,sharePointIds`)
       return {
         target: trimmed,
-        siteId: drive.sharePointIds?.siteId ?? `onedrive:${upn.toLowerCase()}`,
-        driveId: drive.id,
+        siteId: graphId(drive?.sharePointIds?.siteId ?? `onedrive:${upn.toLowerCase()}`, 'site'),
+        driveId: graphId(drive?.id, 'drive'),
         oneDrive: true,
       }
     }
@@ -357,11 +364,12 @@ export class GraphClient {
       const host = encodeURIComponent(url.hostname)
       const siteAddress = sitePath === '' ? `${host}:/` : `${host}:${sitePath}:/`
       const site = await this.get<GraphSite>(`/sites/${siteAddress}?$select=id`)
-      const drive = await this.get<GraphDrive>(`/sites/${encodeURIComponent(site.id)}/drive?$select=id,driveType,sharePointIds`)
+      const siteId = graphId(site?.id, 'site')
+      const drive = await this.get<GraphDrive>(`/sites/${encodeURIComponent(siteId)}/drive?$select=id,driveType,sharePointIds`)
       return {
         target: trimmed,
-        siteId: site.id,
-        driveId: drive.id,
+        siteId,
+        driveId: graphId(drive?.id, 'drive'),
         oneDrive: drive.driveType === 'business' && /-my\.sharepoint\.com$/i.test(url.hostname),
       }
     }
@@ -369,10 +377,11 @@ export class GraphClient {
     const driveId = trimmed.replace(/^drive:/i, '')
     if (driveId === '') throw new Error('Enter a SharePoint site URL, OneDrive account, or drive id')
     const drive = await this.get<GraphDrive>(`/drives/${encodeURIComponent(driveId)}?$select=id,driveType,sharePointIds`)
+    const resolved = graphId(drive?.id, 'drive')
     return {
       target: trimmed,
-      siteId: drive.sharePointIds?.siteId ?? `drive:${drive.id}`,
-      driveId: drive.id,
+      siteId: graphId(drive.sharePointIds?.siteId ?? `drive:${resolved}`, 'site'),
+      driveId: resolved,
       oneDrive: drive.driveType === 'business',
     }
   }

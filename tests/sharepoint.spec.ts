@@ -1246,6 +1246,20 @@ describe('SharePoint Graph vocabulary', () => {
     expect(sharePointAllows(undefined, document({ acl: [{ kind: 'user', principal: 'u-carol', permission: 'read' }] }))).toBe(false)
   })
 
+  it.each([{}, { id: ' ' }, { id: 12 }])('rejects an invalid Graph identity before binding a drive (%j)', async invalid => {
+    const client = new GraphClient({ tenantId: 'test', clientId: 'client', clientSecret: 'fixture' })
+    const get = vi.spyOn(client, 'get').mockResolvedValue(invalid)
+    const site = 'https://contoso.sharepoint.com/sites/example'
+    await expect(client.resolveDrive(site)).rejects.toThrow('invalid site ID')
+    expect(get).toHaveBeenCalledTimes(1)
+    get.mockResolvedValueOnce({ id: 'site' })
+    for (const target of [site, 'alice@contoso.com', 'drive:b!drive']) {
+      await expect(client.resolveDrive(target)).rejects.toThrow('invalid drive ID')
+    }
+    get.mockResolvedValue({ id: 'drive', sharePointIds: { siteId: ' ' } })
+    await expect(client.resolveDrive('alice@contoso.com')).rejects.toThrow('invalid site ID')
+  })
+
   it('resolves site, OneDrive UPN, root-site and drive-id targets', async () => {
     const { server } = startFakeGraph()
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
