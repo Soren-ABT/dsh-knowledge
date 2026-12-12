@@ -70,8 +70,12 @@ export function splitsNumber(source: string, at: number): boolean {
   // Some ledgers put the debit sign after the amount. A multiplication
   // by a power of ten is also part of the value, even in separate runs.
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[-−](?=$|[\s.,;:)\]])/u.test(after)) return true
-  if (/\p{N}$/u.test(before)
-    && /^(?:[×·⋅xX*]\s*)10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u.test(suffix)) return true
+  const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u
+  // Check both boundaries, including a quote that starts at the sign.
+  if (/\p{N}$/u.test(before) && (/^±\s*(?:[.,]\s*)?\p{N}/u.test(after)
+    || (/^[×·⋅xX*]/u.test(suffix) && scale.test(suffix.slice(1).trimStart())))) return true
+  if ((/[×·⋅xX*]$/u.test(before) && scale.test(suffix) || before.endsWith('±') && /^(?:[.,]\s*)?\p{N}/u.test(after))
+    && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
   // Keep a scientific or caret exponent attached even across PDF runs.
   if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)) return true
   if (/(?:[Ee^]|\*\*)$/u.test(before) && /^(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)
