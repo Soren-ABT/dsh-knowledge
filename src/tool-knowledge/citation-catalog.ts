@@ -178,7 +178,7 @@ export class CitationCatalog {
       if (/^(?:#{1,6} )?(?:\*\*)?(?:based on (?:the |these )?(?:evidence|documents|sources|findings|(?:scanned )?records)|evidence|findings|analysis|calculation|here(?:'s| is) (?:the |a )?breakdown)\b/i.test(start)) {
         if (!end && this.pending.length < 16384) return ''
         if (end && !/^(?: {0,3})(?:```|~~~)/m.test(start)) {
-          const matches = [...start.matchAll(/^(?:#{1,6} )?(?:\*\*)?((?:direct |final )?answer)(?:\*\*)?:(?:\*\*)?[ \t]*\S.*$/gim)]
+          const matches = [...start.matchAll(/^(?:#{1,6} )?(?:\*\*)?((?:direct |final )?answer)(?: in (?:one )?bold(?: sentence)?| \(bold\))?(?:\*\*)?:(?:\*\*)?[ \t]*\S.*$/gim)]
           const conclusion = /(?<=\btherefore:\n\n)\*\*[^\n]{10,500}[.!?]\*\*(?=\n|$)/i.exec(start)
           const lead = matches.find(m => /^direct /i.test(m[1]!)) ?? matches[0] ?? conclusion
           if (lead) {
@@ -245,7 +245,9 @@ export class CitationCatalog {
       this.bibliography = true
       return ''
     }
-    if (this.hasBody && /^\s*(?:#{1,6} )?(?:\*\*)?(?:(?:direct |final )?answer in (?:one )?bold(?: sentence)?|answer \(bold\))(?=[:*\s])/i.test(line)) return ''
+    // Formatting instructions sometimes appear as labels. Strip just
+    // the label, since the rest of the sentence may be the only answer.
+    line = line.replace(/^\s*(?:#{1,6} )?(?:\*\*)?(?:(?:direct |final )?answer in (?:one )?bold(?: sentence)?|answer \(bold\))(?:\*\*)?\s*:(?:\*\*)?\s*/i, '')
     // Drop duplicate references, not everything that follows a heading.
     // A leading citation may introduce a substantive claim or exception.
     const heading = /^\s*(?:\*\*)?(?:sources|citations|references):(?:\*\*)?\s+/i.exec(line)
@@ -274,11 +276,10 @@ export class CitationCatalog {
           }
         }
       }
-      this.bibliography = false
+      this.bibliography = !!reference
     }
     if (!this.hasBody) line = line.replace(/^\s*\*\*(?:(?:Direct |Final )?answer):(?:\*\*\s*|\s+(?=[^\n]*\*\*))/i,
       prefix => prefix.trimEnd().endsWith('**') ? '' : '**')
-    if (!this.hasBody) line = line.replace(/^\s*(?:#{1,6} )?(?:\*\*)?Answer (?:\(bold\)|in (?:one )?bold sentence):(?:\*\*)?\s*/i, '')
     if (/^Based on /i.test(line)) line = line.replace(/ \(base `[a-f0-9-]{36}`\)/gi, '')
     if (line.trim()) this.hasBody = true
 

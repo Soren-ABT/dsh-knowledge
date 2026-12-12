@@ -2118,6 +2118,10 @@ describe('KnowledgeService', () => {
       expect(service.isEnabled()).toBe(false)
       expect(service.getEnabledBaseIds()).toEqual([selected.id])
       expect((await request('search', 'POST', { query: 'notes', baseIds: {} })).status).toBe(400)
+      await service.deleteBase(selected.id)
+      const stale = await request('knowledge-toggle', 'PUT', { enabled: true })
+      expect(await stale.json()).toMatchObject({ value: { enabledBaseIds: [], hasSelection: true } })
+      expect(service.resolveInvocationScope().enabled).toEqual([])
       const valid = await request('knowledge-toggle', 'PUT', { enabled: true, enabledBaseIds: [] })
       expect(await valid.json()).toMatchObject({ ok: true, value: { enabled: true, enabledBaseIds: [] } })
     } finally {

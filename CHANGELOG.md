@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Cancelling a reranker download cleans up only its original transfer. Changing the cache during active model work is blocked. Workers refresh model identity and mirror settings before reuse.
+- The panel excludes deleted libraries from its selection count. Answers keep unique conclusions and citations, and quote checks include Chinese currency scales.
+
 - Library selection waits for saves, and an open folder that disappears during a scan returns you to the root. OCR setup respects directory edits and platform availability.
 - Ranked questions handle sentence-case function words. Citations keep distinct page references, preserve code and substantive notes, and recognize quotes following numbered Chinese clauses.
 

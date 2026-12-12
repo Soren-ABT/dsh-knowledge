@@ -253,6 +253,20 @@ describe('shared chat citations', () => {
     }
   })
 
+  it('strips formatting instructions without dropping the answer following the evidence', async () => {
+    const turns = [question, ...read(0, 'knowledge_search', link(0) + '\n' + link(1))]
+    const { streamed } = await run(turns, 'Evidence [K1].\n**Answer in one bold sentence:** Approval is still required [K2].')
+    expect(streamed.startsWith('Approval is still required ' + link(1))).toBe(true)
+    expect(streamed).not.toContain('bold sentence')
+  })
+
+  it('keeps consecutive filename notes linked until the end of a source list', async () => {
+    const turns = [question, ...read(0, 'knowledge_search', link(0) + '\n' + link(1))]
+    const { streamed } = await run(turns, 'Signed.\nSources:\n- [Handover.txt] — Signed at noon.\n- [Commissioning.txt] — Check with reception.')
+    expect(streamed).toContain('- ' + link(0) + ' — Signed at noon.\n- ' + link(1) + ' — Check with reception.')
+    expect(streamed).not.toContain('Also retrieved')
+  })
+
   it('keeps a unique quoted qualification under Sources and credits its source', async () => {
     const messages = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0) + '\n[S2] ' + link(1))]
     for (const quote of ['“Approval is still required.”', '"Approval is still required."']) {

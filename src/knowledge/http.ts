@@ -738,7 +738,7 @@ async function dispatchRoute(
   if (segments[0] === 'knowledge-toggle') {
     const visibleSettings = async () => {
       const ids = service.getEnabledBaseIds()
-      const enabledBaseIds = authModeOf(service) !== 'ad' ? ids : (await Promise.all(ids.map(async id =>
+      const enabledBaseIds = (await Promise.all(ids.map(async id =>
         await canAccessBase(service, user, id, disconnect) ? id : undefined))).filter(id => id !== undefined)
       return { enabled: service.isEnabled(), enabledBaseIds, hasSelection: ids.length > 0 }
     }
