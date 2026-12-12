@@ -1871,7 +1871,7 @@ The initial route checks come from `requiredPermission` in `src/knowledge/http.t
 | Other `local-models`, `local-ocr`, `local-ollama`, `processors`, `model-suggestions`, `probe-embedding-dimensions` route | `models` |
 | Any `ocr` route | `settings` |
 | POST `bases/:id/import-directory`, `import-directory-tree`, `import-path` | `sync` |
-| POST `bases/:id/sharepoint/sync` | `sync` + settings or base owner |
+| POST `bases/:id/sharepoint/sync` | `sync` + base access (404 if inaccessible) + either `settings` or base ownership |
 | GET `bases/:id/sharepoint/status` | `read` |
 | GET `documents/:id/rescan` | `read` |
 | POST `documents/:id/rescan` | `sync` + document access |
@@ -2000,13 +2000,13 @@ never as filesystem paths.
 | `DELETE /knowledge/bases/:id` | `read` and either ownership or `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
-| `POST /knowledge/bases/:id/documents` | `settings` | Each form accepts optional `operationId`. `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title?, content, parentDirectoryId?}` | Document or placeholder. Supply exactly one nonempty string for `url`, `contentBase64` or `content`. File uploads require a supported filename. |
-| `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?, operationId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` returns `conflicts`, `clean` or `added`. If a later file fails, `partial` includes the accepted prefix, `uncertainFile` and the count `unattempted`. Check the list before retrying. The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
+| `POST /knowledge/bases/:id/documents` | `settings` + base access (404 if inaccessible) | Each form accepts optional `operationId`. `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title?, content, parentDirectoryId?}` | Document or placeholder. Supply exactly one nonempty string for `url`, `contentBase64` or `content`. File uploads require a supported filename. |
+| `POST /knowledge/bases/:id/files-batch` | `read` + base access. Without `settings`, a non-owner receives 403. Otherwise an inaccessible base returns 404. | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?, operationId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` returns `conflicts`, `clean` or `added`. If a later file fails, `partial` includes the accepted prefix, `uncertainFile` and the count `unattempted`. Check the list before retrying. The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?, operationId?}` | Requires access to every source document. Copies files, folder structure and citation artifacts. The new base retains ownership, sharing and SMB/Graph policy. Incomplete restores fail. |
-| `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?: boolean}` | `{jobId, total, documentTotal}`. Omit the flag or send `false` for a full rebuild. Invalid values return HTTP 400. An AD administrator also needs `sync` when the job reads live paths. |
-| `POST /knowledge/bases/:id/import-directory` | `sync` | `{path}` | `{jobId, total}` flat scan job. |
-| `POST /knowledge/bases/:id/import-directory-tree` | `sync` | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
-| `POST /knowledge/bases/:id/import-path` | `sync` | `{path, operationId?}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
+| `POST /knowledge/bases/:id/reindex` | `settings` + base access (404 if inaccessible) | `{damagedOnly?: boolean}` | `{jobId, total, documentTotal}`. Omit the flag or send `false` for a full rebuild. Invalid values return HTTP 400. An AD administrator also needs `sync` when the job reads live paths. |
+| `POST /knowledge/bases/:id/import-directory` | `sync` + base access (404 if inaccessible) | `{path}` | `{jobId, total}` flat scan job. |
+| `POST /knowledge/bases/:id/import-directory-tree` | `sync` + base access (404 if inaccessible) | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
+| `POST /knowledge/bases/:id/import-path` | `sync` + base access (404 if inaccessible) | `{path, operationId?}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
 | `GET /knowledge/operations/:operationId` | Same signed-in account and grants | none | Result of a tracked upload, default import, path import, drive sync, bulk reindex or restore. See [operation receipts](it-runbook.md#operation-receipts). |
 | `GET /knowledge/maintenance/:operationId` | `settings` | Initiating account only | `running`, `completed` with `result`, `failed` with `message`, or `unknown`. See [move receipts](it-runbook.md#move-receipts). |
 | `POST /knowledge/bases/:id/source-path` | `settings` plus `sync` in AD | `{sourceId, path, operationId?}` | `{set: 1}`. Repoints one top-level source. |
@@ -2066,7 +2066,7 @@ only when it matches the cited passage. An explicit `quote` always takes precede
 | `GET /knowledge/import-directory/:jobId` | `read` + base access | none | Directory import job record only; a reindex job id answers 404 like an unknown id. A job for an inaccessible base answers 404. |
 | `POST /knowledge/import-directory/:jobId/cancel` | `sync`, plus base access | none | `{cancelled: true}`. Unknown job ids and reindex job ids are ignored; jobs from bases the caller cannot read answer 404. |
 | `GET /knowledge/reindex/:jobId` | `read` + base access | none | Reindex job record only; a directory job id answers 404. Non-`settings` callers also lose `importedBy`/`quota` (normally absent for a reindex job). |
-| `POST /knowledge/reindex/:jobId/cancel` | `settings` | none | `{cancelled: true}`. A directory job id is ignored. |
+| `POST /knowledge/reindex/:jobId/cancel` | `settings` + base access | none | `{cancelled: true}`. Unknown job IDs and directory jobs are ignored. An existing reindex job on an inaccessible base returns 404. |
 | `GET /knowledge/notifications` | `read` | none | Current user's notifications, newest first, 50 default. `authMode: none` uses the `public` bucket. |
 | `POST /knowledge/notifications/:id/read` | `read` | none | `{read: true}`. Only the owner's row is updated. |
 
