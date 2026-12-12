@@ -444,9 +444,10 @@ Interrupted import resume (`import-resume.ts`):
   record whose base is gone. Corrupt JSON is renamed to `.corrupt-<timestamp>`;
   stale temp files are removed. Writes use
   an `O_EXCL|O_NOFOLLOW` temp file, are chmodded to 0600, and are renamed into
-  place. The record directory is lstat-checked on every use: a symlink or
-  non-directory is refused, a newly created directory is chmodded 0700, and an
-  existing group/other-accessible directory logs a warning.
+  place. The store checks the directory with `lstat` before listing records,
+  reading individual records for lookup or retirement, and writing records.
+  It refuses symbolic links and non-directories, sets mode 0700 on a new
+  directory and warns if an existing directory allows group or other access.
 
 URL (`addUrlDocument`, `refreshUrlDocument`):
 

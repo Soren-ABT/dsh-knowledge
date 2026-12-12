@@ -245,7 +245,6 @@ export class DirectoryImportResumeStore {
     const attempts = input.attempts ?? 0
     if (!Number.isInteger(attempts) || attempts < 0) throw new Error(`invalid import resume attempt count: ${attempts}`)
     const now = Date.now()
-    await this.ensureDirectory()
     const existing = await this.readOne(input.jobId)
     if (existing !== undefined && !this.matchesIdentity(existing)) {
       throw new Error(`refusing to overwrite import resume record ${input.jobId}: it belongs to another store/profile`)
@@ -277,27 +276,21 @@ export class DirectoryImportResumeStore {
    */
   async forget(jobId: string, strict = false): Promise<void> {
     if (!JOB_ID.test(jobId)) return
-    const file = join(this.directory, `${jobId}.json`)
     let record: ResumeRecord | undefined
     try {
-      record = parseRecord(JSON.parse(await readFile(file, 'utf8')))
+      record = await this.readOne(jobId)
     } catch (error) {
-      if (isErrno(error, 'ENOENT')) return
-      if (strict) throw new Error('Unable to confirm removal of the interrupted import')
+      if (strict) throw new Error('Unable to confirm removal of the interrupted import', { cause: error })
       this.log(`could not read import resume record ${jobId}; retaining it: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    if (record === undefined || record.jobId !== jobId) {
-      if (strict) throw new Error('Unable to confirm removal of the interrupted import')
-      this.log(`could not parse import resume record ${jobId}; retaining it`)
-      return
-    }
+    if (!record) return
     if (!this.matchesIdentity(record)) {
       if (strict) throw new Error('Unable to confirm removal of the interrupted import')
       this.log(`refusing to delete import resume record ${jobId}: it belongs to another store/profile`)
       return
     }
-    await rm(file, { force: true })
+    await rm(join(this.directory, `${jobId}.json`), { force: true })
   }
 
   /**
@@ -585,6 +578,7 @@ export class DirectoryImportResumeStore {
   }
 
   private async readOne(jobId: string): Promise<ResumeRecord | undefined> {
+    await this.ensureDirectory()
     try {
       const record = parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
       if (record?.jobId !== jobId) throw new Error('Invalid saved job')

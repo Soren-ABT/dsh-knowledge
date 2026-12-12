@@ -254,8 +254,11 @@ describe('resume directory hardening', () => {
     const { home, store } = await fixture()
     await mkdir(join(home, 'storages'), { recursive: true })
     await writeFile(join(home, 'storages', 'knowledge-resume'), 'not a directory')
-    await expect(store.remember({ jobId: randomUUID(), kind: 'flat', baseId: 'base', path: sourcePath(home) }))
+    const jobId = randomUUID()
+    await expect(store.remember({ jobId, kind: 'flat', baseId: 'base', path: sourcePath(home) }))
       .rejects.toThrow(/not a directory/)
+    await expect(store.owned(jobId)).rejects.toThrow(/not a directory/)
+    await expect(store.forget(jobId, true)).rejects.toThrow(/Unable to confirm removal/)
   })
 
   it('warns when an existing resume directory is group/other-accessible', async () => {
