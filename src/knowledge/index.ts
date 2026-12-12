@@ -1897,7 +1897,7 @@ export class KnowledgeService extends Service {
         await this.withDirectorySyncLock(record.baseId, async () => {
           const started = await this.startFlatDirectoryImport(
             { baseId: record.baseId, path: canonical, ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}) },
-            { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt },
+            { jobId: record.jobId, attempts: next.attempts, startedAt: record.startedAt, directoryIdentity: record.directoryIdentity },
           )
           try {
             await started.done
@@ -4145,7 +4145,7 @@ export class KnowledgeService extends Service {
    */
   private async startFlatDirectoryImport(
     request: ImportDirectoryRequest,
-    resume?: { jobId: string; attempts: number; startedAt: number },
+    resume?: { jobId: string; attempts: number; startedAt: number; directoryIdentity?: string },
   ): Promise<{ jobId: string; total: number; partial?: boolean; done: Promise<void> }> {
     await this.processingGate.wait(request.baseId)
     const store = this.requireStore()
@@ -4159,8 +4159,11 @@ export class KnowledgeService extends Service {
     this.checkSourceMount(request.baseId, path)
     if (this.sourceActor.getStore()) await this.authorizedImportPath(this.sourceActor.getStore()!, request.baseId, request.path)
     if ((resume || this.sourceActor.getStore()) && !this.sameSourcePath(request.path, path)) throw new Error('Interrupted directory source changed')
+    // An unmounted share may leave an empty directory at the same path.
+    // Pin the root before enumeration and confirm it again at admission.
+    const directoryIdentity = await sourceDirectoryIdentity(path, resume?.directoryIdentity)
     const { files, limits } = await scanDirectory(path, () => this.processingGate.wait(request.baseId), this.directoryMaxFiles,
-      dir => this.sourceEntries(request.baseId, dir))
+      dir => this.sourceEntries(request.baseId, dir, undefined, dir === path ? directoryIdentity : undefined))
     const jobId = resume?.jobId ?? crypto.randomUUID()
     // One actual-storage reservation for the whole job, seeded from the
     // importer's current usage. A resumed job re-seeds from today's total, so
@@ -4171,10 +4174,12 @@ export class KnowledgeService extends Service {
     await this.withBaseWriteLock(request.baseId, async () => {
       this.requireLocalUpload(request.baseId)
       if (!store.getBase(request.baseId)) throw new NotFoundError('knowledge base no longer exists')
+      await sourceDirectoryIdentity(path, directoryIdentity)
       this.pruneJobs()
       await this.rememberResumeJob({
         jobId,
         kind: 'flat',
+        directoryIdentity,
         baseId: request.baseId,
         path,
         ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),

@@ -7,7 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -1116,6 +1116,33 @@ describe('directory import resume', () => {
     await waitFor(() => second.service.directoryImportStatus(jobId)?.done === true)
     expect(second.service.listDocuments(base.id).map(doc => doc.fileName)).toEqual(['new.md'])
     expect(await records().list()).toEqual([])
+  })
+
+  it.each([true, false])('retains a flat job across a replaced mountpoint (empty: %s)', async empty => {
+    const source = join(home, 'mountpoint')
+    await writeSourceFile(source, 'a.md', 'original volume')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'mountpoint' })
+    vi.spyOn(first.service as unknown as { runDirectoryImport(): Promise<void> }, 'runDirectoryImport').mockResolvedValue()
+    const { jobId } = await first.service.importDirectory({ baseId: base.id, path: source })
+    const saved = await records().owned(jobId)
+    expect(saved?.directoryIdentity).toMatch(/^[a-f0-9]{64}$/)
+    await first.fiber.dispose()
+    await rename(source, source + '-offline')
+    await mkdir(source)
+    if (!empty) await writeSourceFile(source, 'a.md', 'other volume')
+    const second = await mountService()
+    await waitFor(() => second.service.directoryImportStatus(jobId)?.done === true)
+    expect(second.service.listDocuments(base.id)).toEqual([])
+    expect(await records().owned(jobId)).toMatchObject({ attempts: 1, directoryIdentity: saved!.directoryIdentity })
+    await second.fiber.dispose()
+    await rm(source, { recursive: true })
+    await rename(source + '-offline', source)
+    const third = await mountService()
+    await waitFor(() => third.service.listDocuments(base.id).length === 1)
+    await waitFor(async () => !await records().owned(jobId))
+    expect(third.service.getDocument(third.service.listDocuments(base.id)[0]!.id).rawText).toBe('original volume')
   })
 
   it('resumes a flat import through a fresh service mount and removes its record', async () => {

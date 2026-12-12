@@ -49,6 +49,7 @@ export interface ResumeRecord {
   readonly path: string
   /** Tree root container id; absent for a flat job. */
   readonly sourceId?: string
+  readonly directoryIdentity?: string
   /** Parent directory supplied to the original tree import, when any. */
   readonly parentDirectoryId?: string
   /** Initiator for completion notices. Directory imports also use it for attribution. */
@@ -70,6 +71,7 @@ export interface ResumeRecordInput {
   readonly baseId: string
   readonly path: string
   readonly sourceId?: string
+  readonly directoryIdentity?: string
   readonly parentDirectoryId?: string
   readonly importedBy?: string
   readonly processingAsAdmin?: boolean
@@ -153,6 +155,8 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   const { attempts, startedAt, updatedAt } = record
   if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 0) return undefined
   if (!isFiniteNumber(startedAt) || !isFiniteNumber(updatedAt)) return undefined
+  if (record.directoryIdentity !== undefined && (record.kind !== 'flat' || typeof record.directoryIdentity !== 'string'
+    || !/^[a-f0-9]{64}$/.test(record.directoryIdentity))) return undefined
   if (record.sourceId !== undefined && typeof record.sourceId !== 'string') return undefined
   if (record.parentDirectoryId !== undefined && typeof record.parentDirectoryId !== 'string') return undefined
   if (record.requiresAD !== undefined && (typeof record.requiresAD !== 'boolean' || !record.importedBy
@@ -168,6 +172,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     kind: record.kind,
     baseId: record.baseId,
     path: record.path,
+    ...(record.directoryIdentity ? { directoryIdentity: record.directoryIdentity } : {}),
     ...(record.kind === 'reindex' ? { plan: record.plan } : {}),
     ...(record.sourceId !== undefined ? { sourceId: record.sourceId } : {}),
     ...(record.parentDirectoryId !== undefined ? { parentDirectoryId: record.parentDirectoryId } : {}),
@@ -249,6 +254,7 @@ export class DirectoryImportResumeStore {
       kind: input.kind,
       baseId: input.baseId,
       path: input.path,
+      ...(input.directoryIdentity ? { directoryIdentity: input.directoryIdentity } : {}),
       ...(input.kind === 'reindex' ? { plan: input.plan } : {}),
       ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
       ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
