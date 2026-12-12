@@ -6796,7 +6796,7 @@ export class KnowledgeService extends Service {
       if (files.length === 0) return
       let cursor = 0
       let active = 0
-      let next = 0
+      const start = items.length
       let stopped = false
       const results: DirectorySyncItem[] = []
       const worker = async (): Promise<void> => {
@@ -6814,19 +6814,21 @@ export class KnowledgeService extends Service {
               budget.pendingFiles--
               active++
               try {
-                results[index] = await syncFile(files[index]!)
-                while (results[next] !== undefined) items.push(results[next++]!)
+                const result = await syncFile(files[index]!)
+                results[index] = result
+                items.push(result)
               } finally { active-- }
             } finally { release() }
           }
         } catch (error) { stopped = true; throw error }
       }
       const settled = await Promise.allSettled(Array.from({ length: Math.min(files.length, concurrency) }, worker))
+      // Active progress follows completion order. Restore scan order once
+      // all siblings have settled, including any partial run before a failure.
+      let position = start
+      for (const result of results) if (result) items[position++] = result
       const failure = settled.find(result => result.status === 'rejected')
-      if (failure !== undefined) {
-        for (; next < results.length; next++) if (results[next]) items.push(results[next]!)
-        throw failure.reason
-      }
+      if (failure !== undefined) throw failure.reason
       files.length = 0
     }
 

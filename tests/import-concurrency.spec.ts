@@ -301,6 +301,28 @@ describe('directory import concurrency', () => {
     expect(concurrent.snapshot).toEqual(sequential.snapshot)
   })
 
+  it('shows finished siblings during a slow first rescan and restores file order in the report', async () => {
+    const scanDir = await makeScanDir('slow-rescan', {})
+    const { service } = await mount(2)
+    const base = await service.createBase({ name: 'rescan progress' })
+    const { sourceId } = await service.importDirectoryTree(base.id, scanDir)
+    await writeFile(join(scanDir, 'a.md'), markdownFor(1))
+    await writeFile(join(scanDir, 'b.md'), markdownFor(2))
+    const target = service as unknown as { ingestPathFile(...args: unknown[]): Promise<unknown> }
+    const ingest = target.ingestPathFile.bind(service)
+    let finish!: () => void
+    const hold = new Promise<void>(resolve => { finish = resolve })
+    vi.spyOn(target, 'ingestPathFile').mockImplementationOnce(async (...args) => {
+      await hold
+      return ingest(...args)
+    })
+    const pending = service.reindexDocument(sourceId)
+    try {
+      await vi.waitFor(() => expect(service.getDirectoryRescan(sourceId).active).toMatchObject({ processed: 2, lastPath: 'b.md' }))
+    } finally { finish() }
+    expect((await pending).sync?.items.filter(row => row.kind === 'file').map(row => row.relativePath)).toEqual(['a.md', 'b.md'])
+  })
+
   it('counts settled failures while an earlier file holds up the ordered details', async () => {
     const scanDir = await makeScanDir('slow-first', { 'a.md': '', 'b.md': '', 'c.md': '' })
     const { service } = await mount(2)
