@@ -607,7 +607,10 @@ export class KnowledgeService extends Service {
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
   private readonly directorySyncScheduler = new DirectorySyncScheduler(
-    id => this.recovery.run(true, () => this.continueReindex(id)),
+    (id, current) => this.recovery.run(true, async () => {
+      while (this.processingGate.paused && current()) await this.processingGate.wait(this.requireStore().getDocument(id)?.baseId)
+      if (current()) await this.reindexDocument(id, { scheduleCurrent: current })
+    }),
     (id, error) => this.ctx.logger.warn(`knowledge: scheduled directory sync ${id} failed: ${error instanceof Error ? error.message : String(error)}`),
   )
   /** Chunk ids a model explicitly dropped from its retrieval context, per agent. */
@@ -5614,7 +5617,7 @@ export class KnowledgeService extends Service {
     return this.reindexDocument(...args)
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean; scheduleCurrent?: () => boolean } = {}): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const saved = store.getDocument(id)
@@ -5651,7 +5654,7 @@ export class KnowledgeService extends Service {
           const pending = this.directoryScans.get(id)
           if (pending) await pending.result
         }
-        return this.rescanDirectory(document, undefined, options.rebuildTree).result
+        return this.rescanDirectory(document, undefined, options.rebuildTree, options.scheduleCurrent).result
       }
       // One bad leaf must not abort the rest of the subtree (Cherry's
       // reindex-subtree job keeps going; failing leaves are surfaced, not
@@ -6138,13 +6141,17 @@ export class KnowledgeService extends Service {
 
   /** Reindexing a tracked directory is the same operation as re-importing its
    * source: one source identity, one diff engine, and one truthful result. */
-  private rescanDirectory(document: KnowledgeDocument, runId: string = crypto.randomUUID(), rebuildTree = false): DirectoryScan {
+  private rescanDirectory(document: KnowledgeDocument, runId: string = crypto.randomUUID(), rebuildTree = false, scheduleCurrent?: () => boolean): DirectoryScan {
     const pending = this.directoryScans.get(document.id)
     if (pending !== undefined) return pending
     const items: DirectorySyncItem[] = []
     const result = this.withDirectorySyncLock(document.baseId, async () => {
       const source = this.requireStore().getDocument(document.id)
       if (source === undefined) throw new NotFoundError('directory source no longer exists')
+      // The timer could have fired before a pause or a queued settings edit.
+      // Validate its exact generation under the same lock as the approved interval.
+      if (scheduleCurrent && (!scheduleCurrent() || !source.syncIntervalMinutes
+        || (this.authMode !== 'none' && !source.syncApproved))) return source
       // New files discovered by a rescan keep the source root's importer so a
       // scheduled tree sync cannot move their storage back to the owner row.
       const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId,

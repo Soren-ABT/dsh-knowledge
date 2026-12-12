@@ -13,7 +13,7 @@ describe('scheduled directory sync', () => {
     await vi.advanceTimersByTimeAsync(299_999)
     expect(sync).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
-    expect(sync).toHaveBeenCalledExactlyOnceWith('wiki')
+    expect(sync).toHaveBeenCalledExactlyOnceWith('wiki', expect.any(Function))
     await vi.advanceTimersByTimeAsync(60 * 60_000)
     expect(sync).toHaveBeenCalledTimes(1)
     finish()

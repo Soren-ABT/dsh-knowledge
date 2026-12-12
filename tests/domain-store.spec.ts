@@ -1017,7 +1017,7 @@ describe('directory sync lifecycle', () => {
       const scan = vi.spyOn(current.service, 'reindexDocument').mockResolvedValue(current.service.getDocument(imported.sourceId) as KnowledgeDocument)
       await vi.advanceTimersByTimeAsync(300_000)
       expect(oldScan).not.toHaveBeenCalled()
-      expect(scan).toHaveBeenCalledExactlyOnceWith(imported.sourceId)
+      expect(scan).toHaveBeenCalledExactlyOnceWith(imported.sourceId, { scheduleCurrent: expect.any(Function) })
       if (target === 'source') {
         const store = (current.service as unknown as { store: Store }).store
         vi.spyOn(store, 'deleteDocument').mockRejectedValueOnce(new Error('row rejected'))
@@ -1214,6 +1214,34 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('drops a scheduled scan disabled while processing was paused, even after re-enabling', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir, fakeDomain())
+    try {
+      const path = join(dir, 'scheduled')
+      await mkdir(path)
+      await writeFile(join(path, 'keep.txt'), 'retained')
+      const base = await service.createBase({ name: 'scheduled' })
+      const root = await service.importDirectoryTree(base.id, path)
+      await rm(join(path, 'keep.txt'))
+      await service.pauseAllProcessing()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await service.setDirectorySyncInterval(root.sourceId, 5)
+      const scan = vi.spyOn(service, 'reindexDocument')
+      await vi.advanceTimersByTimeAsync(300_000)
+      await service.setDirectorySyncInterval(root.sourceId, 0)
+      await service.setDirectorySyncInterval(root.sourceId, 5)
+      await service.resumeAllProcessing()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(scan).not.toHaveBeenCalled()
+      expect(service.listDocuments(base.id).some(row => row.fileName === 'keep.txt')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.each(['manual', 'scheduled', 'bulk'])('checks owner quota for new files on a %s scan of a manually bound folder', async mode => {
     const dir = await tempDir()
     const service = await mount(dir, fakeDomain())
@@ -1227,7 +1255,10 @@ describe('local-path import source tracking', () => {
       service.setUserControls('alice', { storageLimitBytes: 513 })
       if (mode === 'manual') await service.reindexDocument(root.id)
       else if (mode === 'bulk') await service.reindexDocuments([root.id])
-      else await (service as unknown as { directorySyncScheduler: { sync(id: string): Promise<unknown> } }).directorySyncScheduler.sync(root.id)
+      else {
+        await service.setDirectorySyncInterval(root.id, 5)
+        await (service as unknown as { directorySyncScheduler: { sync(id: string, current: () => boolean): Promise<unknown> } }).directorySyncScheduler.sync(root.id, () => true)
+      }
       expect(service.listDocuments(base.id)).toHaveLength(1)
       expect(storeOf(service).getDocument(root.id)?.lastDirectorySync?.failed).toBe(1)
       service.setUserControls('alice', { storageLimitBytes: 100_000 })

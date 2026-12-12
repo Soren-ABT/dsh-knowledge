@@ -3,7 +3,7 @@ export class DirectorySyncScheduler {
   private readonly sources = new Map<string, { minutes: number; timer?: ReturnType<typeof setTimeout> }>()
   private disposed = false
 
-  constructor(private readonly sync: (sourceId: string) => Promise<unknown>, private readonly onError: (sourceId: string, error: unknown) => void) {}
+  constructor(private readonly sync: (sourceId: string, current: () => boolean) => Promise<unknown>, private readonly onError: (sourceId: string, error: unknown) => void) {}
 
   configure(sourceId: string, minutes: number): void {
     const previous = this.sources.get(sourceId)
@@ -12,11 +12,12 @@ export class DirectorySyncScheduler {
     if (minutes === 0) return
     const source = { minutes, timer: undefined as ReturnType<typeof setTimeout> | undefined }
     this.sources.set(sourceId, source)
+    const current = () => !this.disposed && this.sources.get(sourceId) === source
     const arm = (): void => {
-      if (this.disposed || this.sources.get(sourceId) !== source) return
+      if (!current()) return
       source.timer = setTimeout(() => {
         source.timer = undefined
-        void this.sync(sourceId).catch(error => this.onError(sourceId, error)).finally(arm)
+        if (current()) void this.sync(sourceId, current).catch(error => this.onError(sourceId, error)).finally(arm)
       }, minutes * 60_000)
       source.timer.unref?.()
     }
