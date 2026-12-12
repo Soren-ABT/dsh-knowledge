@@ -397,6 +397,7 @@ interface BackgroundJob {
   total: number
   current: string
   errors: Array<{ file: string; error: string }>
+  warnings?: string[]
   done: boolean
   startedAt: number
   /** Counters start over on each recovered attempt. */
@@ -4132,6 +4133,7 @@ export class KnowledgeService extends Service {
         etaSeconds: !this.processingGate.paused && doneCount && !entry.done && !entry.cancelled
           ? Math.round((entry.total - doneCount) * elapsed / doneCount) : null,
         errors: entry.errors.slice(0, 50),
+        ...(entry.warnings && { warnings: entry.warnings }),
       }
     }
     const active = [...progress.entries()]
@@ -7106,7 +7108,7 @@ export class KnowledgeService extends Service {
     } catch (error) {
       job.partial = true
       job.unprocessed = pending.size
-      job.errors.push({ file: '.', error: 'Reindex stopped before all roots were processed. Check profile storage and permissions.' })
+      job.warnings = ['Reindex stopped before all roots were processed. Check profile storage and permissions.']
       throw error
     } finally {
       try {
@@ -7116,7 +7118,7 @@ export class KnowledgeService extends Service {
         }
       } catch (error) {
         job.partial = true
-        job.errors.push({ file: '.', error: 'Could not update the saved processing job. The previous checkpoint is retained.' })
+        job.warnings = [...job.warnings ?? [], 'Could not update the saved processing job. The previous checkpoint is retained.']
         throw error
       } finally {
         if (!job.explicitCancel && this.store?.raw && (pending.size || job.partial)) job.retainResumeRecord = true
@@ -8954,16 +8956,17 @@ export class KnowledgeService extends Service {
       const userId = this.authMode === 'none' ? 'public' : job.importedBy || base?.config?.ownerId || 'public'
       const rebuilding = job.kind === 'reindex'
       const label = rebuilding ? 'Reindex' : 'Import'
+      const warnings = job.warnings?.length ? ' ' + job.warnings.join(' ') : ''
       if (job.suspended && !job.cancelled) {
         const remaining = Math.max(0, job.total - job.imported - job.skipped - failedItems(job))
         this.notify(userId, rebuilding ? 'reindex' : 'import', `${label} suspended · ${base?.name ?? job.baseId}`,
-          `${remaining} pending. Sign in again as the original importer to resume.`, job.baseId)
+          `${remaining} pending. Sign in again as the original importer to resume.${warnings}`, job.baseId)
         return
       }
       const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}`
         : failedItems(job) ? `${label} finished with errors` : `${label} finished`
       this.notify(userId, rebuilding ? 'reindex' : 'import', `${status} · ${base?.name ?? job.baseId}`,
-        `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${failedItems(job)} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}`,
+        `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${failedItems(job)} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}${warnings}`,
         job.baseId)
     } catch {
       // Notifications are best-effort and cannot change a job's outcome.

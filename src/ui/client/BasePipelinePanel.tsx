@@ -29,6 +29,7 @@ interface JobSnapshot {
   startedAt: number
   etaSeconds: number | null
   queuePosition: number | null
+  warnings?: string[]
   errors: Array<{ file: string; error: string }>
 }
 
@@ -299,6 +300,11 @@ export function BasePipelinePanel({ baseId, canManage = false, onPauseChange }: 
       {diagnostics.map((item, index) => (
         <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
           <strong>Scan warning</strong> · {item.error}
+        </div>
+      ))}
+      {snapshot.reindex?.warnings?.map((warning, index) => (
+        <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
+          <strong>Reindex warning</strong> · {warning}
         </div>
       ))}
       {failureCount > 0 && (

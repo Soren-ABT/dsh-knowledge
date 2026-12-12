@@ -247,9 +247,9 @@ describe('directory import resume', () => {
     const notify = vi.spyOn(service, 'notify')
     const { jobId } = await service.startReindexBase(id)
     await waitFor(() => service.reindexJobStatus(jobId)?.done === true)
-    expect(service.reindexJobStatus(jobId)?.partial).toBe(true)
+    expect(service.reindexJobStatus(jobId)).toMatchObject({ partial: true, errors: [], warnings: [expect.stringContaining('checkpoint')] })
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'reindex', 'Partial reindex · checkpoint',
-      expect.stringContaining('1 failed'), id)
+      expect.stringMatching(/1 reindexed, 0 skipped, 0 failed.*checkpoint/), id)
   })
 
   it('drains in-flight roots after a checkpoint failure and leaves only unclaimed roots cancellable', async () => {
@@ -281,6 +281,9 @@ describe('directory import resume', () => {
     await failed
     expect(reindex).toHaveBeenCalledTimes(2)
     expect(service.reindexJobStatus(jobId)).toMatchObject({ partial: true, done: true, unprocessed: 127 })
+    expect(await service.pipelineSnapshot(base.id)).toMatchObject({ reindex: {
+      total: 129, doneCount: 2, failed: 0, unprocessed: 127, warnings: [expect.stringContaining('Reindex stopped')],
+    } })
     expect((await records().list())[0]?.plan?.roots).toEqual(roots.slice(2))
     await service.cancelReindexJob(jobId)
     expect(await pendingRecords()).toEqual([])
