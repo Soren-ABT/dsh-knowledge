@@ -17,6 +17,8 @@ import type {
  * obtain lexical candidates without accidentally invoking a configured
  * reranker. */
 export interface SearchExecutionOptions {
+  /** Agent-local omissions apply before reranking, context expansion and top-K. */
+  readonly omitted?: ReadonlySet<string>
   readonly rerank?: 'configured' | 'skip'
   /** Pause keeps search available without starting an inference worker. */
   readonly lexicalOnly?: boolean
@@ -97,7 +99,7 @@ export class KnowledgeSearch {
     const tasks = [...groups.values()].flatMap(({ ids, encoder }) => variants.map(variant => () => this.searchSingle({
       ...request, query: variant, queries: undefined, mode: executionMode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
-    }, single && allowRerank, startedAt, config, encoder, execution.signal, execution.deadlineAt, execution.accepts, observed)))
+    }, single && allowRerank, startedAt, config, encoder, execution.signal, execution.deadlineAt, execution.accepts, observed, execution.omitted)))
     if (single) return report(await tasks[0]!())
     const results: SearchResult[] = []
     // Bound query/endpoint fan-out even with a large heterogeneous catalog.
@@ -106,7 +108,7 @@ export class KnowledgeSearch {
       throwIfAborted(execution.signal)
     }
     const merged = await this.finishMultiQuerySearch(config, query, executionMode, results, topK, request.threshold,
-      startedAt, allowRerank, execution.signal, execution.accepts, observed)
+      startedAt, allowRerank, execution.signal, execution.accepts, observed, execution.omitted)
     let total = 0
     for (let i = 0; i < results.length; i += variants.length) {
       total += Math.max(...results.slice(i, i + variants.length).map(value => value.total))
@@ -126,6 +128,7 @@ export class KnowledgeSearch {
     deadlineAt?: number,
     accepts?: SearchExecutionOptions['accepts'],
     observed?: string,
+    omitted?: ReadonlySet<string>,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     throwIfDeadline(deadlineAt)
@@ -269,7 +272,7 @@ export class KnowledgeSearch {
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed)
+      return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -316,7 +319,7 @@ export class KnowledgeSearch {
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
-    return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed)
+    return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
@@ -332,6 +335,7 @@ export class KnowledgeSearch {
     signal?: AbortSignal,
     accepts?: SearchExecutionOptions['accepts'],
     observed?: string,
+    omitted?: ReadonlySet<string>,
   ): Promise<SearchResult> {
     const store = this.getStore()
     throwIfAborted(signal)
@@ -343,12 +347,12 @@ export class KnowledgeSearch {
       for (const hit of result.hits) if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
     }
     let hits = [...byId.values()]
-      .filter(hit => !accepts || accepts(hit.docId))
+      .filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, Math.max(topK * 4, 20)))
-    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed)
-    hits = applied.hits.filter(publishedHits(store, observed)).filter(hit => !accepts || accepts(hit.docId))
+    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed, omitted)
+    hits = applied.hits.filter(publishedHits(store, observed)).filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
     const mode = retrieval.effectiveMode
@@ -358,7 +362,7 @@ export class KnowledgeSearch {
     // an RRF rank value, so the vector threshold must not be re-applied here —
     // only rerank relevance scores share the threshold's 0–1 semantics.
     if (applied.reranked) hits = hits.filter(hit => hit.score >= threshold)
-    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, config.siblingChunks, SEARCH_EVIDENCE_TOKENS)
+    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, config.siblingChunks, SEARCH_EVIDENCE_TOKENS, undefined, omitted)
     return {
       query,
       mode,
@@ -394,10 +398,12 @@ export class KnowledgeSearch {
     signal?: AbortSignal,
     accepts?: SearchExecutionOptions['accepts'],
     observed?: string,
+    omitted?: ReadonlySet<string>,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     const ranked = initial
     const candidates = ranked
+      .filter(hit => !omitted?.has(hit.id))
       .filter(hit => {
         if (!accepts) return true
         const chunk = byId.get(hit.id)
@@ -405,7 +411,7 @@ export class KnowledgeSearch {
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
-    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed)
+    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed, omitted)
 
     // Cherry's applyRelevanceThreshold: only 'relevance' scores are
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked
@@ -416,12 +422,12 @@ export class KnowledgeSearch {
       store,
       applied.hits
         .filter(publishedHits(store, observed))
-        .filter(hit => !accepts || accepts(hit.docId))
+        .filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
         .filter(hit => (relevanceScores ? hit.score >= threshold : true))
         .slice(0, topK),
       query,
       config.siblingChunks,
-      SEARCH_EVIDENCE_TOKENS,
+      SEARCH_EVIDENCE_TOKENS, undefined, omitted,
     )
 
     return {

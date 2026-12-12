@@ -176,6 +176,7 @@ export function registerSearchTool(ctx: Context): void {
         ...(args.extraQueries ?? []),
         ...(args.keywords ?? []),
       ].filter((variant): variant is string => typeof variant === 'string' && variant.trim() !== '')
+      const omitted = knowledge.omittedFor(exec.agent?.id)
       const deep = args.depth === 'deep'
       const value = deep
         ? await knowledge.deepResearch({
@@ -186,7 +187,7 @@ export function registerSearchTool(ctx: Context): void {
             ...(args.topK !== undefined ? { topK: args.topK } : {}),
             ...(args.mode !== undefined ? { mode: args.mode } : {}),
             ...(Object.keys(filter).length > 0 ? { filter } : {}),
-          }, { signal: exec.signal })
+          }, { signal: exec.signal, omitted })
         : await knowledge.search({
             query,
             ...(variants.length > 0 ? { queries: variants.slice(0, 3) } : {}),
@@ -195,10 +196,9 @@ export function registerSearchTool(ctx: Context): void {
             ...(args.topK !== undefined ? { topK: args.topK } : {}),
             ...(args.mode !== undefined ? { mode: args.mode } : {}),
             ...(Object.keys(filter).length > 0 ? { filter } : {}),
-          }, { signal: exec.signal })
+          }, { signal: exec.signal, omitted })
       // Traceable citations: render quote blocks + source line, one per top hit —
       // the model can quote them verbatim so answers stay grounded.
-      const omitted = knowledge.omittedFor(exec.agent?.id)
       const visible = value.hits.filter(hit => !omitted.has(hit.chunkId))
       const citationFor = (hit: SearchHit) => knowledge.citationFor(hit)
       return toolOutput({ ...value, hits: visible, citations: visible.map(hit => citationOf(hit, citationFor(hit))) })

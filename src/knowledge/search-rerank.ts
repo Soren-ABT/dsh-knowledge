@@ -33,6 +33,7 @@ export class SearchReranker {
     signal?: AbortSignal,
     accepts?: (docId: string) => boolean,
     observed?: string,
+    omitted?: ReadonlySet<string>,
   ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
     throwIfAborted(signal)
     const cap = config.rerankCandidates ?? 0
@@ -56,6 +57,7 @@ export class SearchReranker {
       config.siblingChunks,
       RERANK_EVIDENCE_TOKENS,
       hit => rerankTitleReserve(hit.documentTitle),
+      omitted,
     )
     const candidateCount = contextual.length
     const rerankStartedAt = Date.now()

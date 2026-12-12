@@ -245,6 +245,16 @@ describe('KnowledgeService', () => {
       ...hit.contextWindow!.after,
     ].map(chunk => chunk.index)).toEqual([0, 1, 2])
 
+    const request = { query: 'paragraph', baseId: base.id, mode: 'lexical' as const, topK: 1 }
+    const first = (await service.search(request)).hits[0]!
+    const omitted = new Set([first.chunkId, hit.chunkId])
+    for (const search of [service.search.bind(service), service.deepResearch.bind(service)]) {
+      const next = await search(request, { omitted })
+      expect(next.hits).toHaveLength(1)
+      expect(omitted.has(next.hits[0]!.chunkId)).toBe(false)
+      expect(JSON.stringify(next.hits)).not.toContain('revenue')
+    }
+
     // Radius 0 disables legacy siblings but still returns an anchor-only
     // ContextWindow, so every 0.3.8 search hit has one stable evidence shape.
     await service.setConfig({ siblingChunks: 0 })

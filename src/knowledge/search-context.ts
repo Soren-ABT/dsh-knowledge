@@ -45,6 +45,7 @@ export function attachContextWindows(
   radius: number,
   maxTokens: number,
   reserveTokens?: (hit: SearchHit) => number,
+  omitted?: ReadonlySet<string>,
 ): SearchHit[] {
   if (hits.length === 0) return []
   const safeRadius = clampInt(radius, 0, 10, 0)
@@ -56,6 +57,7 @@ export function attachContextWindows(
   const loaded = store.listChunksByIndexRanges(ranges)
   const byDoc = new Map<string, KnowledgeChunk[]>()
   for (const chunk of loaded) {
+    if (omitted?.has(chunk.id)) continue
     const list = byDoc.get(chunk.docId) ?? []
     list.push(chunk)
     byDoc.set(chunk.docId, list)

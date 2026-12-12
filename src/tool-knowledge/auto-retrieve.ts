@@ -251,12 +251,13 @@ export async function buildAutoRetrieveMessage(
       mode: 'lexical' as const,
       ...(namedBase ? { baseId: namedBase.id } : { baseIds: bases.map(base => base.id) }),
     }
+    const omittedAuto = knowledge.omittedFor(agent.id)
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
     let exactFallback: string | undefined
     try {
       searchResult = await awaitWithSignal(
-        knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts }),
+        knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }),
         executionSignal,
       )
       // A question word can separate a Chinese compound so none of the
@@ -265,7 +266,7 @@ export async function buildAutoRetrieveMessage(
       if (!searchResult.hits.length && compound !== currentQuery && !queryPlan.enhanced) {
         if (/^\p{Script=Han}{4,}$/u.test(compound)) exactFallback = compound
         searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, query: compound },
-          { rerank: 'skip', signal: executionSignal, deadlineAt, accepts }), executionSignal)
+          { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }), executionSignal)
       }
       clearAutoRetrieveFailure(knowledge, 'search')
       clearAutoRetrieveFailure(knowledge, 'planner')
@@ -287,19 +288,17 @@ export async function buildAutoRetrieveMessage(
     // Remove previously delivered evidence before relevance gates, rerank, and
     // seat allocation. An old top hit can no longer consume the winner slot or
     // prevent a genuinely fresh lower-ranked delta from being injected.
-    const injected = history.chunks
+    const injected = new Set([...history.chunks, ...omittedAuto])
     const relevanceQuery = queryPlan.enhanced ?? currentQuery
     const basesById = new Map(bases.map(base => [base.id, base]))
     const nameOf = (id: string): string => basesById.get(id)?.name ?? id
     // Optional so lightweight service stubs and non-web hosts keep working;
     // the real service always resolves original-file links when raw bytes exist.
     const citationOfHit = (hit: SearchHit): OriginalSourceCitation | undefined => knowledge.citationFor?.(hit)
-    const omittedAuto = knowledge.omittedFor(agent.id)
     const scored = searchResult.hits
       .filter(hit => basesById.has(hit.baseId) && accepts(hit.docId))
       .map(hit => pruneInjectedEvidence(hit, injected))
       .filter((hit): hit is SearchHit => hit !== undefined)
-      .filter(hit => !omittedAuto.has(hit.chunkId))
       .map(hit => ({
         hit,
         // BM25 IDF approaches zero in a one-document library. For this
@@ -475,7 +474,8 @@ function pruneInjectedEvidence(hit: SearchHit, injected: ReadonlySet<string>): S
     hasMoreAfter: window.hasMoreAfter || removedAfter,
   }
   next.estimatedTokens = estimateContextTokens(serializeContextWindow(next))
-  return { ...hit, contextWindow: next }
+  const { siblingContext: _legacy, ...anchor } = hit
+  return { ...anchor, contextWindow: next }
 }
 
 function rerankSettingsForBase(
