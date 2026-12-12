@@ -320,8 +320,9 @@ Single file path (`importFromPath` with a file, `importFileFromPath`):
 - Stores the resolved real path as `sourcePath` and as the document's live
   source.
 - Persists a placeholder with `incomplete: true` before parsing.
-- Records `fileSize` and floor(mtime) after success so the flat directory job
-  can fast-skip unchanged files later.
+- Records `fileSize` and modification time as estimation hints. Flat import
+  still reads the source and checks the saved original by digest even when
+  both metadata fields match.
 - HTTP document list/detail and base-summary source lines omit `sourcePath`
   unless the caller holds the `settings` permission; model-facing tool output is
   unchanged. The absolute path is server layout, not reader information.

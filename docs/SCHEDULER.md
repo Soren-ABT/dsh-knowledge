@@ -2,8 +2,11 @@
 
 Choose the [local embedding configuration](local-embeddings.md) and check
 the worker counters in the pipeline panel. The service creates one pool per
-plugin instance. Jobs share it across bases. Changing the Python interpreter,
-model directory or lane layout requires a restart of the isolated profile.
+plugin instance. Jobs share it across bases. Set the Python interpreter (`ovPython`)
+in the trusted host profile and restart that profile to change it. Save
+compatible model directory and lane layout changes when indexing is idle.
+They take effect on save or on resume if processing is paused. A change
+that would invalidate published vectors requires a separate rebuild.
 
 ## Who takes the next passage
 
