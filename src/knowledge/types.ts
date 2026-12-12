@@ -473,6 +473,7 @@ export interface KnowledgeDocument {
    * re-reads and re-parses this source instead of only reusing rawText.
    */
   readonly rawFilePath?: string
+  readonly externalOriginal?: boolean
   /** Original source text, retained so the document can be re-chunked. */
   readonly rawText?: string
   /** Raw character count of the source text (before chunking). */
@@ -873,6 +874,7 @@ export interface DocumentDetail {
   readonly acl?: readonly SharePointAclEntry[]
   /** Base-relative path of the persisted original source bytes (file docs). */
   readonly rawFilePath?: string
+  readonly externalOriginal?: boolean
   readonly rawText?: string
   /** True when `rawText` was capped to `rawTextLimit` to keep the payload bounded. */
   readonly rawTextTruncated?: boolean

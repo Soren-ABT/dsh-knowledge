@@ -216,6 +216,7 @@ const documentSchema = z.object({
   quotaUserId: z.string().optional(),
   quotaChargedBytes: z.number().int().gte(0).optional(),
   rawFilePath: z.string().optional(),
+  externalOriginal: z.boolean().optional(),
   rawText: z.string().optional(),
   processing: documentProcessingInfoSchema.optional(),
   charCount: z.number().int().gte(0),

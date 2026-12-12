@@ -3570,7 +3570,8 @@ export class KnowledgeService extends Service {
     try {
       // A Graph delta may resend an intact item whose local original was
       // lost. Repair the pointer without touching its chunks or rerunning OCR.
-      const repair = store.raw && existing?.sourceHash === sourceHash && existing.fileName === input.name
+      const external = existing?.externalOriginal ?? (!existing?.rawFilePath && this.baseConfig.externalOriginals === true)
+      const repair = !external && store.raw && existing?.sourceHash === sourceHash && existing.fileName === input.name
         && existing.mimeType === mimeType && this.hasCurrentIndex(existing)
         && await this.savedSourceDigest(existing) !== sourceHash
       if (repair) candidatePath = await store.raw!.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
@@ -3614,7 +3615,7 @@ export class KnowledgeService extends Service {
       signal.throwIfAborted()
       // A versioned path lets the database pointer change atomically with
       // the ACL and chunks. Never overwrite a file held by an older reader.
-      candidatePath ??= await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
+      if (!external) candidatePath ??= await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
       const extracted = await this.extractDocumentText({
         baseId: input.baseId, documentId, fileName: input.name, mimeType, bytes: input.bytes, signal, reuseCompleted: true,
       })
@@ -3632,7 +3633,7 @@ export class KnowledgeService extends Service {
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
         const updatedAt = nextPublicationTime(marker.updatedAt)
         await this.writeExemptRevision(marker, {
-          ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, fileSize, rawFilePath: candidatePath,
+          ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, fileSize, rawFilePath: candidatePath, externalOriginal: external || undefined,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, ...stamp,
@@ -6590,7 +6591,7 @@ export class KnowledgeService extends Service {
             failedLiveSourceWasPdf = extensionOf(fileName) === 'pdf'
             throw error
           }
-          if (store.raw !== undefined) {
+          if (store.raw !== undefined && !document.externalOriginal) {
             // Always stage to a fresh path. The caller switches the document
             // reference only after chunks and metadata commit successfully.
             const nextRaw = await store.raw.write(document.baseId, crypto.randomUUID(), safeRawExtension(fileName), buffer)
@@ -7393,7 +7394,10 @@ export class KnowledgeService extends Service {
       this.indexing.set(documentId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal, grant })
       source.release()
-      return await this.ingestDocument({
+      // Keep the durable staging copy until the parsed publication owns
+      // recovery. A crash after commit leaves an ordinary orphan for cleanup.
+      const external = this.baseConfig.externalOriginals === true
+      const published = await this.ingestDocument({
         baseId, authorize: grant?.authorize, validate: grant?.validate, current: grant?.current,
         title,
         sourceType: 'file',
@@ -7402,13 +7406,16 @@ export class KnowledgeService extends Service {
         parentDirectoryId,
         placeholderId: documentId,
         processed,
-        rawFilePath,
+        rawFilePath: external ? undefined : rawFilePath,
+        externalOriginal: external || undefined,
         sourceHash, fileSize, fileMtime,
         sourcePath,
         ...(importedBy !== undefined ? { importedBy } : {}),
         text: processed.text,
         ...(quota !== undefined ? { quota } : {}),
       }, signal)
+      if (external && rawFilePath && !published.rawFilePath) await store.raw?.delete(rawFilePath).catch(() => {})
+      return published
     } catch (error) {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
@@ -7437,7 +7444,7 @@ export class KnowledgeService extends Service {
   private savedSourceDigest(document: KnowledgeDocument): Promise<string | null> {
     const store = this.requireStore()
     return this.processingGate.parse(document.baseId, undefined, async attempt => {
-      if (!store.raw) return document.sourceHash ?? null
+      if (!store.raw || document.externalOriginal) return document.sourceHash ?? null
       if (!document.rawFilePath) return null
       if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)
       const bytes = await store.raw.read(document.rawFilePath, attempt)
@@ -8740,14 +8747,15 @@ export class KnowledgeService extends Service {
         owner.throwIfAborted()
         this.assertCitationRevision(id, revision)
         prune()
-        const cached = this.recentCitationSources.get(key)
-        if (cached) { cached.at = Date.now(); return { value: cached, release } }
         const store = this.requireStore(), header = documentHeaderById(store, id)
+        const cached = header?.externalOriginal ? undefined : this.recentCitationSources.get(key)
+        if (cached) { cached.at = Date.now(); return { value: cached, release } }
         const prefix = header?.rawFilePath && store.raw ? await store.raw.prefix(header.rawFilePath, owner) : undefined
-        if (!prefix || !isPdfBytes(prefix.bytes) || prefix.size > this.citationReadBytes.limit) return { value: undefined, release }
-        releaseBytes = await this.citationReadBytes.acquire(prefix.size, owner)
+        const size = header?.externalOriginal ? header.fileSize : prefix && isPdfBytes(prefix.bytes) ? prefix.size : undefined
+        if (!size || size > this.citationReadBytes.limit) return { value: undefined, release }
+        releaseBytes = await this.citationReadBytes.acquire(size, owner)
         this.assertCitationRevision(id, revision)
-        const raw = await this.getRawFile(id, owner, prefix.size)
+        const raw = await this.getRawFile(id, owner, size)
         owner.throwIfAborted()
         if (!raw || !isPdfBytes(raw.bytes)) return { value: undefined, release }
         let pageCount: number
@@ -8761,7 +8769,7 @@ export class KnowledgeService extends Service {
         owner.throwIfAborted()
         this.assertCitationRevision(id, revision)
         const source = { at: Date.now(), bytes: raw.bytes, pageCount }
-        if (source.bytes.byteLength <= 32 * 1024 * 1024) { this.recentCitationSources.set(key, source); prune() }
+        if (!header?.externalOriginal && source.bytes.byteLength <= 32 * 1024 * 1024) { this.recentCitationSources.set(key, source); prune() }
         return { value: source, release }
       } catch (error) { release(); throw error }
     }, use)
@@ -8910,7 +8918,7 @@ export class KnowledgeService extends Service {
     const earlyKey = `${documentId}:${revision}:${pageIndex}`
     signal?.throwIfAborted()
     this.pruneCitationImages()
-    const early = this.citationPageImages.get(earlyKey)
+    const early = document.externalOriginal ? undefined : this.citationPageImages.get(earlyKey)
     if (early !== undefined) { early.at = Date.now(); return early.image }
     const image = await this.citationImagePending.run(earlyKey, signal, async owner =>
       this.withCitationPdf(documentId, revision, owner, async source => {
@@ -8925,7 +8933,7 @@ export class KnowledgeService extends Service {
         }
         owner.throwIfAborted()
         this.assertCitationRevision(documentId, revision)
-        this.citationPageImages.set(earlyKey, { at: Date.now(), image: page })
+        if (!document.externalOriginal) this.citationPageImages.set(earlyKey, { at: Date.now(), image: page })
         this.pruneCitationImages()
         return page
       }))
@@ -9214,9 +9222,9 @@ export class KnowledgeService extends Service {
     try {
       const store = this.requireStore(), doc = documentHeaderById(store, id)
       if (doc && publication !== undefined && documentRevision(doc) !== publication) throw new DocumentChangedError()
-      if (!doc?.rawFilePath) return undefined
-      const size = await store.raw?.size(doc.rawFilePath) ?? null
-      const large = size !== null && size > 2 * 1024 * 1024 && !!store.raw?.openDownload
+      if (!doc || (!doc.rawFilePath && !doc.externalOriginal)) return undefined
+      const size = doc.externalOriginal ? doc.fileSize ?? null : await store.raw?.size(doc.rawFilePath!) ?? null
+      const large = !!doc.rawFilePath && !doc.externalOriginal && size !== null && size > 2 * 1024 * 1024 && !!store.raw?.openDownload
       const cost = large ? downloadStreamCost(size!) : size ?? doc.charCount * 5
       if (cost > this.downloadBytes.limit || !Number.isSafeInteger(cost) || cost < 0)
         throw new AuthError(413, 'original_too_large', 'The original exceeds the available download buffer')
@@ -9226,7 +9234,7 @@ export class KnowledgeService extends Service {
       const fileName = doc.fileName ?? doc.title
       const mimeType = mimeTypeForFileName(fileName, doc.mimeType)
       if (large) {
-        const opened = await store.raw!.openDownload!(doc.rawFilePath, size!, doc.sourceHash ?? doc.processing?.sourceHash, mimeType ?? 'application/octet-stream', signal)
+        const opened = await store.raw!.openDownload!(doc.rawFilePath!, size!, doc.sourceHash ?? doc.processing?.sourceHash, mimeType ?? 'application/octet-stream', signal)
         if (!opened) return undefined
         close = opened.release
         signal?.throwIfAborted()
@@ -9245,8 +9253,36 @@ export class KnowledgeService extends Service {
   async getRawFile(id: string, signal?: AbortSignal, expectedSize?: number | null): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
-    if (doc === undefined || doc.rawFilePath === undefined) return undefined
+    if (!doc) return undefined
     const fileName = doc.fileName ?? doc.title
+    if (doc.externalOriginal) {
+      if (doc.incomplete || doc.sharePointWithheld || !doc.sourceHash || !doc.fileSize ||
+          (expectedSize !== undefined && expectedSize !== doc.fileSize)) return undefined
+      const active = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(120_000), ...(signal ? [signal] : [])])
+      let bytes: Uint8Array
+      try {
+        if (doc.sharePointDriveId && doc.sharePointItemId) {
+          const drive = store.getBase(doc.baseId)?.config?.sharepoint
+          if (drive?.driveId !== doc.sharePointDriveId) return undefined
+          bytes = await new GraphClient(this.graphConfig()).downloadItem(doc.sharePointDriveId, doc.sharePointItemId, active, doc.fileSize)
+        } else if (doc.sourcePath && !doc.sharePointItemId && !doc.sharePointDriveId) {
+          const snapshot = await readPathSnapshot(doc.sourcePath, active)
+          try {
+            if (snapshot.sourceHash !== doc.sourceHash) throw new DocumentChangedError(true)
+            bytes = snapshot.bytes
+          } finally { snapshot.release() }
+        } else return undefined
+      } catch (error) {
+        active.throwIfAborted()
+        if (error instanceof DocumentChangedError) throw error
+        throw new ConflictError('Original unavailable. Check the source connection and permissions, then sync again.')
+      }
+      active.throwIfAborted()
+      if (bytes.byteLength !== doc.fileSize || sha256Bytes(bytes) !== doc.sourceHash ||
+          !samePublication(doc, documentHeaderById(store, id))) throw new DocumentChangedError(true)
+      return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
+    }
+    if (!doc.rawFilePath) return undefined
     const bytes = expectedSize === null ? null : await store.raw?.read(doc.rawFilePath, signal, expectedSize)
     signal?.throwIfAborted()
     if (!samePublication(doc, documentHeaderById(store, id))) return undefined
@@ -10341,6 +10377,7 @@ export class KnowledgeService extends Service {
     processed?: ProcessedFile
     /** Base-relative path of the persisted original source bytes (file docs). */
     rawFilePath?: string
+    externalOriginal?: boolean
     /** SHA-256 of the original uploaded bytes (re-drop idempotency). */
     sourceHash?: string
     /** Absolute source path the item was imported from (file/path imports). */
@@ -10414,6 +10451,7 @@ export class KnowledgeService extends Service {
         ...(input.urlTitleOverride ? { urlTitleOverride: true } : {}),
         ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+        ...(input.externalOriginal ? { externalOriginal: true } : {}),
         ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
         ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
         ...((input.importedBy ?? prior?.importedBy ?? input.quota?.userId) !== undefined

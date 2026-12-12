@@ -47,7 +47,7 @@ export function samePublication(before: KnowledgeDocument, after: KnowledgeDocum
     && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
     && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource && before.directoryIdentity === after.directoryIdentity
     && (before.relocationRoots === after.relocationRoots || JSON.stringify(before.relocationRoots) === JSON.stringify(after.relocationRoots))
-    && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
+    && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.externalOriginal === after.externalOriginal && before.sharePointPath === after.sharePointPath
     && before.sharePointWithheld === after.sharePointWithheld && before.sharePointReconciliation === after.sharePointReconciliation
     && before.sharePointETag === after.sharePointETag
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId

@@ -38,6 +38,9 @@
         # local (scrypt admin password), or ad (Kerberos + Samba LDAP groups).
         # See docs/authentication.md.
         authMode: none
+        # New path and drive imports can retain only the processed data.
+        # Originals must then be reachable and unchanged when viewed.
+        externalOriginals: false
         # AD settings file (realm/domainController/groupPolicyFile/sessionMinutes).
         adConfigPath: ''
         # samba (production) or mock (JSON test backend).

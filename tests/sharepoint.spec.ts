@@ -197,6 +197,54 @@ const toUser = (id: string, groups: string[] = []): SessionUser => ({
 })
 
 describe('SharePoint Graph ingestion', () => {
+  it('fetches an external original by drive and item and rejects changed or unavailable bytes', async () => {
+    const service = await mountService({ adMockFile: await adUserFile(), externalOriginals: true,
+      sharepointTenantId: 'tenant', sharepointClientId: 'client', sharepointClientSecret: 'fixture' })
+    const { id: baseId } = await service.createBase({ name: 'source' })
+    await service.renameBase(baseId, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
+    const host = (service as unknown as { sharePointHost(baseId: string, drive: string): SharePointSyncHost }).sharePointHost(baseId, 'drive')
+    const bytes = Buffer.from('Original drive item.')
+    const { documentId } = await host.ingest({
+      reconciliation: 'scan', eTag: 'one', baseId, driveId: 'drive', itemId: 'item',
+      name: 'notice.txt', relPath: 'notice.txt', bytes, acl: [{ kind: 'user', principal: 'alice', permission: 'read' }],
+    })
+    const doc = service.getDocumentHeader(documentId)
+    expect(doc.externalOriginal).toBe(true)
+    expect(doc.rawFilePath).toBeUndefined()
+    const fetch = vi.spyOn(GraphClient.prototype, 'downloadItem')
+    try {
+      fetch.mockResolvedValueOnce(bytes)
+      expect((await service.getRawFile(documentId))?.bytes).toEqual(bytes)
+      expect(fetch.mock.calls[0]?.slice(0, 2)).toEqual(['drive', 'item'])
+      fetch.mockResolvedValueOnce(Buffer.from('Modified drive item.'))
+      await expect(service.getRawFile(documentId)).rejects.toThrow(/changed/)
+      fetch.mockRejectedValueOnce(new Error('offline'))
+      await expect(service.getRawFile(documentId)).rejects.toThrow(/unavailable/)
+    } finally { fetch.mockRestore() }
+  })
+
+  it('revalidates the original of a local path while keeping uploads managed', async () => {
+    const service = await mountService({ authMode: 'none', externalOriginals: true })
+    const { id: baseId } = await service.createBase({ name: 'mounted files' })
+    const dir = await mkdtemp(join(tmpdir(), 'kb-mounted-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const file = join(dir, 'notice.txt')
+    await writeFile(file, 'Keep this reference at source.')
+    await service.importFileFromPath(baseId, file)
+    await service.waitForIdle()
+    const doc = service.listDocuments(baseId)[0]!
+    const header = service.getDocumentHeader(doc.id)
+    expect(header.externalOriginal).toBe(true)
+    expect(header.rawFilePath).toBeUndefined()
+    const raw = await service.openRawDownload(doc.id)
+    try { expect(raw?.fileName).toBe('notice.txt') } finally { await raw?.release() }
+    await writeFile(file, 'Keep this reference in error.')
+    await expect(service.openRawDownload(doc.id)).rejects.toThrow(/changed/)
+    await rm(file)
+    await expect(service.getRawFile(doc.id)).rejects.toThrow(/unavailable/)
+    const saved = await service.addFileDocument({ baseId, fileName: 'copy.txt', contentBase64: Buffer.from('Manual copy.').toString('base64') })
+    expect(service.getDocumentHeader(saved.id).externalOriginal).toBeFalsy()
+  })
   it('does not attach a drive over a local file or an empty directory', async () => {
     const service = await mountService({})
     const config = { sharepoint: { target: 'drive', driveId: 'drive' } }

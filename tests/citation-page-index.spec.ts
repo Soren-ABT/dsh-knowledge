@@ -121,7 +121,7 @@ input.on('line', line => {
 }
 
 describe('OCR page boundaries -> citation page', () => {
-  it('resolves a page-2 citation to page index 1 without Prev/Next', async () => {
+  it.each([false, true])('resolves a page-2 citation without Prev/Next (external originals %s)', async externalOriginals => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-ocr-page-index-'))
     dirs.push(dir)
     // Keep tesseract out of this test: the PDF has no text layer, and the
@@ -137,13 +137,18 @@ describe('OCR page boundaries -> citation page', () => {
     const ctx = new Context()
     ctx.provide('webServer', { routes: [], register: () => () => {}, getOrigin: () => 'http://127.0.0.1:3097' })
     ctx.provide('storageDomain', { open: async () => fakeDomain() })
-    const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+    const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, externalOriginals, chunkStorePath: join(dir, 'chunks.sqlite') })
     fibers.push(fiber)
     const knowledge = ctx.get('knowledge') as KnowledgeService
 
     const bytes = makeTwoPageScan()
     const base = await knowledge.createBase({ name: 'scans' })
-    const doc = await knowledge.addFileDocument({
+    const file = join(dir, 'scan.pdf')
+    if (externalOriginals) {
+      await writeFile(file, bytes)
+      await knowledge.importFileFromPath(base.id, file)
+    }
+    const doc = externalOriginals ? knowledge.listDocuments(base.id)[0]! : await knowledge.addFileDocument({
       baseId: base.id,
       fileName: 'scan.pdf',
       mimeType: 'application/pdf',
@@ -167,5 +172,17 @@ describe('OCR page boundaries -> citation page', () => {
     expect(view.page).toBe(1)
     expect(view.pageCount).toBe(2)
     expect(view.kind).toBe('scan')
+    if (externalOriginals) {
+      expect(knowledge.getDocumentHeader(doc.id).rawFilePath).toBeUndefined()
+      expect(await knowledge.getDocumentPageImage(doc.id, 1, view.revision)).toBeDefined()
+      const other = Buffer.from(bytes)
+      other[other.length - 1] ^= 1
+      await writeFile(file, other)
+      // The same image was just rendered. A cached image must not hide a replacement.
+      await expect(knowledge.getDocumentPageImage(doc.id, 1, view.revision)).rejects.toThrow(/changed/)
+      await expect(knowledge.getCitationView(doc.id, pageTwo!.id)).rejects.toThrow(/changed/)
+      await rm(file)
+      await expect(knowledge.getDocumentPageImage(doc.id, 1)).rejects.toThrow(/unavailable/)
+    }
   }, 30_000)
 })

@@ -130,6 +130,8 @@ export interface Config {
    * source labels" instruction from the injected header.
    */
   autoRetrieveCitation?: boolean
+  /** Keep newly indexed paths and drive originals at source after publication. */
+  externalOriginals?: boolean
   researchPlacement?: 'indexer' | 'harness'
   researchDisconnectSeconds?: number
   /** Include the short available-base list in the system prompt. */
@@ -244,6 +246,7 @@ export const Config: Schema<Config> = Schema.object({
   acknowledgeFirst: Schema.boolean().default(false),
   notificationWebhookUrl: Schema.string().default(''),
   autoRetrieveCitation: Schema.boolean().default(true),
+  externalOriginals: Schema.boolean().default(false),
   researchPlacement: Schema.union(['indexer', 'harness']).default('indexer'),
   researchDisconnectSeconds: Schema.number().min(0).max(300).step(1).default(15),
   injectUsagePrompt: Schema.boolean().default(true),

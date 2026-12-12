@@ -34,6 +34,7 @@ export interface CitationDocument {
   readonly fileName?: string
   readonly mimeType?: string
   readonly rawFilePath?: string
+  readonly externalOriginal?: boolean
   readonly processing?: Pick<DocumentProcessingInfo, 'revision'>
 }
 
@@ -285,7 +286,7 @@ export function originalCitationPathFor(
   document: CitationDocument | undefined,
 ): OriginalSourceCitation | undefined {
   if (document === undefined) return undefined
-  if (document.sourceType !== 'file' || document.rawFilePath === undefined) return undefined
+  if (document.sourceType !== 'file' || (document.rawFilePath === undefined && !document.externalOriginal)) return undefined
   const revision = document.processing?.revision
   if (hit.docId !== document.id || (hit.processingRevision !== undefined && hit.processingRevision !== revision)) return undefined
   const pageIndex = isPdf(document) ? citationPageIndex(hit, revision) : undefined
