@@ -49,7 +49,7 @@ if affinity and len(sys.argv) > 2 and sys.argv[2].lower() == 'cpu' and hasattr(o
 import numpy as np
 import openvino as ov
 from transformers import AutoTokenizer
-from ov_adapter import verified_integrated, verified_main
+from ov_adapter import EMBEDDING_WIDTH, validate_embedding_output, verified_integrated, verified_main
 
 MODEL_DIR = sys.argv[1]
 REQUESTED = (sys.argv[2] if len(sys.argv) > 2 else 'auto').strip().lower()
@@ -90,6 +90,7 @@ class Backend:
     def __init__(self, device: str):
         self.device = device
         model = core.read_model(MODEL_DIR + '/openvino_model.xml')
+        validate_embedding_output(model)
         if device == 'NPU':
             model.reshape({'input_ids': [1, NPU_LENGTH], 'attention_mask': [1, NPU_LENGTH]})
         config = {'INFERENCE_NUM_THREADS': CPU_THREADS} if device == 'CPU' and CPU_THREADS > 0 else {}
@@ -100,7 +101,7 @@ class Backend:
     def embed(self, texts):
         items = [str(text) for text in texts]
         if not items:
-            return np.zeros((0, 1024), dtype='float32')
+            return np.zeros((0, EMBEDDING_WIDTH), dtype='float32')
         if self.device == 'NPU':
             rows = np.concatenate([self._one(text) for text in items], axis=0)
             return normalize(rows)
@@ -204,6 +205,8 @@ for line in sys.stdin:
         texts = request.get('texts') or []
         name, backend = pick(len(texts))
         vectors = backend.embed(texts)
+        if vectors.shape != (len(texts), EMBEDDING_WIDTH):
+            raise ValueError(f'Unexpected embedding shape {vectors.shape}')
         reply = {'id': request.get('id'), 'dims': int(vectors.shape[1]), 'device': backend.device}
         if name in benchmark_runtimes:
             reply['runtime'] = benchmark_runtimes.pop(name)

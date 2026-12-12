@@ -1,8 +1,18 @@
-"""Match the OpenVINO adapter to the visible CUDA device without allocating a context."""
+"""Validate the embedding graph and match OpenVINO devices without a CUDA context."""
 import ctypes
 import re
 import sys
 import uuid
+
+
+EMBEDDING_WIDTH = 1024
+
+
+def validate_embedding_output(model):
+    shape = model.output(0).get_partial_shape()
+    if (not shape.rank.is_static or shape.rank.get_length() != 3
+            or not shape[-1].is_static or shape[-1].get_length() != EMBEDDING_WIDTH):
+        raise ValueError(f'Expected [batch, tokens, {EMBEDDING_WIDTH}] embedding output, got {shape}')
 
 
 def cuda_identity():

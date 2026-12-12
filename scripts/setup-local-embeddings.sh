@@ -51,17 +51,20 @@ fi
 "$venv/bin/python" -m pip check
 
 validate_model() {
-  "$venv/bin/python" - "$1" <<'MODEL_CHECK'
+  "$venv/bin/python" -B - "$1" "$root" <<'MODEL_CHECK'
 import pathlib, sys
 from openvino import Core
 from transformers import AutoTokenizer
+package = pathlib.Path(sys.argv[2])
+sys.path[:0] = [str(package / tree / 'runtime/embed') for tree in ('src', 'lib')]
+from ov_adapter import validate_embedding_output
 root = pathlib.Path(sys.argv[1])
 for name in ('openvino_model.xml', 'openvino_model.bin', 'tokenizer_config.json'):
     if not (root / name).is_file() or not (root / name).stat().st_size:
         sys.exit(1)
 if not ((root / 'tokenizer.json').is_file() or all((root / n).is_file() for n in ('vocab.json', 'merges.txt'))):
     sys.exit(1)
-Core().read_model(str(root / 'openvino_model.xml'))
+validate_embedding_output(Core().read_model(str(root / 'openvino_model.xml')))
 AutoTokenizer.from_pretrained(str(root), local_files_only=True, trust_remote_code=False)
 MODEL_CHECK
 }

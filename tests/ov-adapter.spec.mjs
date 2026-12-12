@@ -36,3 +36,25 @@ assert not ok("NVIDIA RTX")
 `], { encoding: 'utf8' })
   expect(result.status, result.stderr).toBe(0)
 })
+
+it.skipIf(spawnSync('python3', ['-V']).status !== 0)('rejects incompatible OpenVINO outputs before compilation', () => {
+  const result = spawnSync('python3', ['-B', '-c', `
+import sys
+sys.path.insert(0, 'src/runtime/embed')
+from ov_adapter import validate_embedding_output
+class Dimension:
+    def __init__(self, n): self.n, self.is_static = n, n is not None
+    def get_length(self): return self.n
+class Graph:
+    def __init__(self, *dims): self.dims, self.rank = dims, Dimension(len(dims))
+    def output(self, index): return self
+    def get_partial_shape(self): return self
+    def __getitem__(self, index): return Dimension(self.dims[index])
+validate_embedding_output(Graph(None, None, 1024))
+for graph in [Graph(None, None, 768), Graph(1, 1024), Graph(1, 512, None)]:
+    try: validate_embedding_output(graph)
+    except ValueError: continue
+    raise AssertionError('accepted an incompatible graph')
+`], { encoding: 'utf8' })
+  expect(result.status, result.stderr).toBe(0)
+})

@@ -41,7 +41,12 @@ whole import slower on the measured host.
 ## Quality and recovery
 
 All workers use the same embedding contract, with a 512-token limit,
-last-token pooling and 1,024-dimensional normalized output. Alternate weights
+last-token pooling and 1,024-dimensional normalized output. Setup and the
+OpenVINO worker check that the model returns 1,024 values per token before
+compiling it. The CPU ONNX cache requires the selected q8 weights in
+`onnx/model_quantized.onnx`, `config.json`, `tokenizer.json` and
+`tokenizer_config.json`. Use **Download** to repair missing or empty files.
+Alternate weights
 require CPU calibration at cosine 0.99 or better. Packed CUDA inference checks
 passage isolation against the padded model. Short NPU routing uses actual token
 counts. The 128-token graph never shortens an input. If all CPU and iGPU
