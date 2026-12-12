@@ -117,7 +117,7 @@ export function adaptiveEvidenceCount(ranked: readonly { score: number }[]): num
   return Math.min(AUTO_RETRIEVE_TOP_K, ranked.length)
 }
 /**
- * Minimum gap between injections for one agent: injected background rides a
+ * Follow-up window for one agent: injected background rides a
  * user-role message that persists in the session log, so without a throttle a
  * long conversation accumulates one background dump per turn and inflates the
  * context for every later step. The gate is topic-aware: a NEW topic injects
@@ -132,7 +132,7 @@ const AUTO_RETRIEVE_MIN_INTERVAL_MS = 5 * 60_000
 const AUTO_RETRIEVE_RERANK_TIMEOUT_MS = 4000
 /** Candidate pool fetched from the store (multi-base coverage before per-base voting). */
 const AUTO_RETRIEVE_CANDIDATE_POOL = 12
-/** Chunk-id memory cap for injection dedup; over it the memory resets. */
+/** Chunk-id memory cap for injection dedup; oldest entries expire first. */
 const AUTO_RETRIEVE_MAX_MEMORY = 50
 
 interface RetrievalHistory {
@@ -251,7 +251,7 @@ export async function buildAutoRetrieveMessage(
       mode: 'lexical' as const,
       ...(namedBase ? { baseId: namedBase.id } : { baseIds: bases.map(base => base.id) }),
     }
-    const omittedAuto = knowledge.omittedFor(agent.id)
+    const omittedAuto = new Set([...knowledge.omittedFor(agent.id), ...history.chunks])
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
     let exactFallback: string | undefined
@@ -305,7 +305,7 @@ export async function buildAutoRetrieveMessage(
         // retry, the complete compound in the actual passage is direct
         // evidence. Preserve the BM25 order among exact matches.
         score: exactFallback && hit.text.includes(exactFallback) ? (1 + hit.score) / 2 : hit.score,
-        evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)),
+        evidence: renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery, undefined, citationOfHit(hit)).text,
       }))
       .filter(candidate => sharesKeywords(relevanceQuery, candidate.evidence))
       .filter(candidate => identifiers.every(identifier => containsStrictIdentifier(candidate.evidence, identifier)))
@@ -411,9 +411,7 @@ export async function buildAutoRetrieveMessage(
         history.firstInjected = true
         history.keywords = topicSignal
         const nextInjected = history.chunks
-        for (const hit of rendered.delivered) {
-          for (const chunkId of evidenceChunkIds(hit)) nextInjected.add(chunkId)
-        }
+        for (const chunkId of rendered.chunkIds) nextInjected.add(chunkId)
         while (nextInjected.size > AUTO_RETRIEVE_MAX_MEMORY) {
           const oldest = nextInjected.values().next().value as string | undefined
           if (oldest === undefined) break
@@ -442,15 +440,6 @@ export async function autoRetrieveBackground(
     agent.inject(background.message)
     background.commit()
   }
-}
-
-function evidenceChunkIds(hit: SearchHit): string[] {
-  if (hit.contextWindow === undefined) return [hit.chunkId]
-  return [
-    ...hit.contextWindow.before.map(excerpt => excerpt.chunkId),
-    hit.contextWindow.anchor.chunkId,
-    ...hit.contextWindow.after.map(excerpt => excerpt.chunkId),
-  ]
 }
 
 /** Keep a fresh anchor while removing neighbour excerpts already shown in an

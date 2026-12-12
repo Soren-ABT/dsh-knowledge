@@ -464,7 +464,7 @@ The automatic path is deliberately cheaper than an explicit search:
 - it fetches 12 candidates;
 - it may run a reranker with a 4-second budget;
 - it injects 1 passage for a clear winner, up to 3 normally, and up to 6 when several scores are close;
-- it throttles injections to one every 5 minutes per agent, with a one-chunk delta for a same-topic follow-up.
+- for five minutes after a result, each follow-up on the same topic can add one new passage. A new topic uses the normal limits.
 
 Use automatic retrieval for ordinary factual questions where the library is likely to contain the answer. Turn it off, or set it to `manual`, when you want the model to search only on request, when a task is a file edit or conversion that should not query the library, or when the injected background is competing with other context.
 

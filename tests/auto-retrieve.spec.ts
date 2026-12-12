@@ -49,7 +49,7 @@ function stubKnowledge(overrides: Partial<{
   warn: (message: string) => void
   search: (
     request?: { query: string; queries?: string[]; topK?: number; mode?: string; baseId?: string; baseIds?: string[] },
-    execution?: { rerank?: 'configured' | 'skip'; signal?: AbortSignal },
+    execution?: { rerank?: 'configured' | 'skip'; signal?: AbortSignal; omitted?: ReadonlySet<string> },
   ) => Promise<SearchResult>
 }>): KnowledgeService {
   const listBases = () => Array.from({ length: overrides.baseCount ?? 1 }, (_, i) => {
@@ -246,6 +246,38 @@ describe('autoRetrieveBackground', () => {
     const fromHead = clipAroundQuery(source, 'missing-term', 20)
     expect(fromHead.startsWith('prefix')).toBe(true)
     expect(estimateContextTokens(fromHead)).toBeLessThanOrEqual(20)
+  })
+
+  it('omits visible evidence before search while retaining a fully clipped neighbour for the next turn', async () => {
+    const agent = stubAgent()
+    const first = withWindow(hit('anchor', .9, '手册', undefined, 'b0', 'anchor'),
+      [], '报销流程需要提交发票' + '规则'.repeat(300), ['审批额度上限五千元'])
+    const hidden = first.contextWindow!.after[0]!
+    const omitted: ReadonlySet<string>[] = []
+    const knowledge = stubKnowledge({
+      search: async (_, options) => {
+        omitted.push(options!.omitted!)
+        const hits = omitted.length === 1 ? [first] : [hit(hidden.text, .9, '手册', undefined, 'b0', hidden.chunkId)]
+        return { query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits }
+      },
+    })
+    await autoRetrieveBackground(knowledge, agent as never, '报销流程怎么走')
+    expect(JSON.stringify(agent.injected)).not.toContain('五千元')
+    await autoRetrieveBackground(knowledge, agent as never, '审批额度是多少')
+    expect(omitted[1]!.has(first.chunkId)).toBe(true)
+    expect(omitted[1]!.has(hidden.chunkId)).toBe(false)
+    expect(JSON.stringify(agent.injected[1])).toContain('五千元')
+  })
+
+  it('prioritizes a passage when the source link would exhaust the budget', async () => {
+    const agent = stubAgent()
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+        hits: [hit('报销流程需要提交发票', .9, '文档'.repeat(200))] }),
+    })
+    Object.assign(knowledge, { citationFor: () => ({ label: '手册'.repeat(160), href: '/knowledge/documents/' + 'a'.repeat(88) }) })
+    await autoRetrieveBackground(knowledge, agent as never, '报销流程怎么走')
+    expect(JSON.stringify(agent.injected)).toContain('提交发票')
   })
 
   it('uses contextWindow as ordered model-visible auto evidence', async () => {
