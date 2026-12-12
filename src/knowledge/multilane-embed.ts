@@ -593,6 +593,7 @@ export class MultiLaneEmbedder {
   private interruptedStartup = false
   private startingCalls = 0
   private startingQueries = 0
+  private startupQueryEpoch = new AbortController()
   private liveFailure: Error | undefined
   private disposed = false
   private stopping?: Promise<void>
@@ -698,7 +699,8 @@ export class MultiLaneEmbedder {
   // The interactive turn holding the GPU may itself be awaiting search.
   // Bulk work can wait for release, but those queries must settle now.
   private queryBlockedByMainHold(): boolean {
-    return this.mainParked() && !this.lanes.some(lane => lane.enabled && lane.kind !== 'main')
+    return this.mainParked() && this.lanes.some(lane => lane.enabled && lane.kind === 'main')
+      && !this.lanes.some(lane => lane.enabled && lane.kind !== 'main')
   }
 
   /** Park (false) or resume (true) the GPU.1 lane; its unfinished jobs return to the queue. */
@@ -964,7 +966,11 @@ export class MultiLaneEmbedder {
 
   private async awaitStartup(priority: 'bulk' | 'query', signal?: AbortSignal): Promise<void> {
     this.startingCalls++
-    if (priority === 'query') this.startingQueries++
+    if (priority === 'query') {
+      this.startingQueries++
+      const hold = this.startupQueryEpoch.signal
+      signal = signal ? AbortSignal.any([signal, hold]) : hold
+    }
     this.notify()
     let abort: (() => void) | undefined
     try {
@@ -980,13 +986,18 @@ export class MultiLaneEmbedder {
       if (abort) signal?.removeEventListener('abort', abort)
       this.startingCalls--
       if (priority === 'query') this.startingQueries--
-      if (!this.startingCalls || (!this.startingQueries && (this.cpuPaused || this.searchPaused))) this.stopStartup()
+      if (this.startupBlocked()) this.stopStartup()
     }
+  }
+
+  private startupBlocked(): boolean {
+    return !this.startingCalls || this.queryBlockedByMainHold()
+      || (!this.startingQueries && (this.cpuPaused || this.searchPaused))
   }
 
   private async initialize(): Promise<void> {
     while (!this.disposed) {
-      if (!this.startingCalls || (!this.startingQueries && (this.cpuPaused || this.searchPaused))) {
+      if (this.startupBlocked()) {
         await this.waitForWork()
         continue
       }
@@ -1558,8 +1569,15 @@ export class MultiLaneEmbedder {
    * main lane is a separate fast worker and must win some wakes.
    */
   private notify(): void {
-    if (this.queryQueue.length && this.queryBlockedByMainHold()) {
+    if ((this.startingCalls || this.queryQueue.length) && this.queryBlockedByMainHold()) {
       const error = parkedQueryError()
+      // Cold queries have no job in the queue yet. Release them without
+      // rejecting the shared startup promise that parked bulk calls await.
+      if (this.startingQueries) {
+        this.startupQueryEpoch.abort(error)
+        this.startupQueryEpoch = new AbortController()
+      }
+      this.stopStartup()
       for (const job of this.queryQueue.splice(0)) this.fail(job.call, error)
     }
     const waiters = this.waiters.splice(0)

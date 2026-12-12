@@ -995,6 +995,40 @@ echo "${id}, 8192"
     expect(pool.status().mainGpuAllowed).toBe(true)
   })
 
+  it.each(['operator', 'interactive', 'ocr'])('releases cold queries during a %s hold while preserving bulk startup', async hold => {
+    const { pool, log } = await poolFor('main', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      env: { FAKE_EMBED_HOLD_DEVICE: 'cpu' }, freeMainGpuMemory: async () => 16000,
+    })
+    const embed = IgpuEmbedder.prototype.embed
+    let stall = true
+    const spy = vi.spyOn(IgpuEmbedder.prototype, 'embed').mockImplementation(function (this: IgpuEmbedder, texts, signal) {
+      if (stall && this.status().device === 'cpu') {
+        stall = false
+        return embed.call(this, ['__hold__ calibration'], signal)
+      }
+      return embed.call(this, texts, signal)
+    })
+    const park = (active: boolean) => {
+      if (hold === 'operator') pool.setMainGpuAllowed(!active)
+      else if (hold === 'ocr') pool.setOcrActive(active)
+      else if (active) pool.preemptForInteractive()
+      else pool.resumeAfterInteractive()
+    }
+    try {
+      const bulk = pool.embed(['text-6'])
+      const results = [1, 2].map(n => pool.embed(['cold-' + n], 'query').catch(error => error))
+      await vi.waitFor(() => expect(batches(log).some(item => item.texts.includes('__hold__ calibration'))).toBe(true))
+      park(true)
+      const rejected = await Promise.race([Promise.all(results), new Promise(resolve => setTimeout(resolve, 700))])
+      expect(rejected).toMatchObject([{ code: 'main_gpu_parked' }, { code: 'main_gpu_parked' }])
+      expect(recordedTexts(log)).toEqual([])
+      park(false)
+      await expect(bulk).resolves.toHaveLength(1)
+      await expect(pool.embed(['resumed'], 'query')).resolves.toHaveLength(1)
+    } finally { spy.mockRestore() }
+  })
+
   it('settles cold and in-flight queries on a main-only interactive hold and resumes bulk', async () => {
     const { pool, log } = await poolFor('main', {
       env: { FAKE_EMBED_HOLD_DEVICE: 'main' }, mainGpuMinFreeMiB: 0, timeoutMs: 10_000,
