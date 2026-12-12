@@ -4402,8 +4402,7 @@ export class KnowledgeService extends Service {
     const entries = [...this.jobSnapshots()].filter(([, job]) => {
       if (!user) return true
       const base = this.requireStore().getBase(job.baseId)
-      const owner = base?.config?.ownerId
-      return !!base && (this.authMode === 'none' || owner === undefined || owner === user.id)
+      return !!base && this.ownerAllows(user, base)
     })
     const active = entries.filter(([, job]) => !job.done && !job.cancelled)
       .sort((a, b) => a[1].startedAt - b[1].startedAt)

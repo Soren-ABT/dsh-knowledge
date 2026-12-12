@@ -1830,10 +1830,23 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((carolSearch.body.value as { hits: unknown[] }).hits.length).toBeGreaterThan(0)
     await service.waitForIdle()
 
+    const listJobs = async () => (await call(root, 'GET', '/imports', { cookie: bob })).body.value
+    const pipeline = () => call(root, 'GET', `/pipeline?baseId=${privateBaseId}`, { cookie: bob })
+    const started = await call(root, 'POST', `/bases/${privateBaseId}/reindex`, { cookie: bob, body: {} })
+    expect(started.status, JSON.stringify(started.body)).toBe(200)
+    const { jobId } = started.body.value as { jobId: string }
+    expect(jobId).toBeTruthy()
+    expect(await listJobs()).toContainEqual(expect.objectContaining({ jobId, baseId: privateBaseId }))
+    expect((await pipeline()).body.value).toMatchObject({ reindex: { jobId } })
+    expect((await call(root, 'GET', `/pipeline?baseId=${privateBaseId}`, { cookie: carol })).body.value).toMatchObject({ reindex: null })
+    await service.waitForIdle()
+
     // Only private ownership confers editing rights. Publishing the base
     // suspended those rights until the administrator makes it private again.
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: carol, body: { name: 'not-mine' } })).status).toBe(404)
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: bob, body: { config: { shared: false } } })).status).toBe(200)
+    expect(await listJobs()).not.toContainEqual(expect.objectContaining({ jobId }))
+    expect((await pipeline()).status).toBe(404)
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { config: { shared: true } } })).status).toBe(403)
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { name: 'alice-renamed' } })).status).toBe(200)
     expect((await call(root, 'DELETE', `/bases/${privateBaseId}`, { cookie: alice })).status).toBe(200)
