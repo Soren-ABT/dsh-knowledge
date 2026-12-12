@@ -7548,7 +7548,7 @@ export class KnowledgeService extends Service {
           if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
-      } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote)
+      } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
     }
     const key = documentId + ':' + revision
     const index = this.citationLines.get(key) ?? new CitationLineIndex()

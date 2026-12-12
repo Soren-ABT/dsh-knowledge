@@ -21,7 +21,7 @@ const folded = (value: string): string => value.replace(/\s+/g, ' ')
 /** Recover the cited occurrence for old and new documents, including repeated
  * paragraphs and overlapping chunks. Never materialize sibling embeddings. */
 export function locateCitationText(
-  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string,
+  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string,
 ): TextRange | undefined {
   const needle = folded(chunk).trim()
   if (!needle) return undefined
@@ -44,6 +44,20 @@ export function locateCitationText(
     }
     at = nextStart(needle)
     if (at < 0) return undefined
+    // A smart chunk belongs to the body below its heading. Use the first
+    // matching heading as a lower bound, never as proof of an occurrence.
+    if (heading && source.indexOf(needle, at + 1) >= 0) {
+      for (const line of text.matchAll(/^ {0,3}#{1,6}[ \t]+(\S.*)$/gm)) {
+        const title = line[1]!.trim()
+        if (heading !== title && !heading.endsWith(' > ' + title)) continue
+        const afterHeading = folded(text.slice(0, line.index + line[0].length)).length
+        at = source.indexOf(needle, Math.max(at, afterHeading))
+        break
+      }
+    }
+    // Greedily matching the preceding windows proves only an earliest
+    // possible offset. Repeated overlapping runs may have another valid one.
+    if (at < 0 || source.indexOf(needle, at + 1) >= 0) return undefined
   }
   const exact = folded(quote ?? '').trim()
   const sub = exact ? needle.indexOf(exact) : -1

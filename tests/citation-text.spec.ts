@@ -18,6 +18,7 @@ describe('citation text offsets', () => {
     const excerpt = locateCitationText(text, 'tea tea', () => ['tea tea', 'tea tea', 'tea and'])
     expect(excerpt).toEqual({ start: text.indexOf('tea     tea'), end: text.length })
     expect(locateCitationText('aa aa aa', 'aa aa', () => ['aa aa'])).toEqual({ start: 3, end: 8 })
+    expect(locateCitationText('aaaaaaa', 'aaaa', () => ['aaaa'])).toBeUndefined()
     const repeated = 'lead repeat tail\n\nrepeat'
     expect(locateCitationText(repeated, 'repeat', () => ['lead repeat tail']))
       .toEqual({ start: repeated.lastIndexOf('repeat'), end: repeated.length })

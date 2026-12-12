@@ -122,6 +122,16 @@ describe('bounded citation text', () => {
     expect(reads).toHaveBeenCalledTimes(1)
   })
 
+  it('focuses the body when the same words occur in the heading', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'heading' })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'Manual', content: '# Total\n\nTotal' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const chunk = store.listChunksByDoc(doc.id)[0]!
+    expect(chunk).toMatchObject({ heading: 'Total', text: 'Total' })
+    expect((await service.getCitationText(doc.id, { chunkId: chunk.id })).focus).toEqual({ start: 9, end: 14 })
+  })
+
   it('opens the second copy beyond five million characters without reading all sibling embeddings', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'text' })
