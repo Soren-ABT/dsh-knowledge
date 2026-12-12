@@ -190,6 +190,15 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
       query: 'both encoders', queries: ['another phrasing'], baseIds: [first.id, second.id], mode: 'vector',
     })
     expect(variants.hits.map(hit => hit.score)).toEqual([1, 1])
+    const words = await service.createBase({ name: 'no encoder', config: { embeddingProvider: 'none' } })
+    await add(words.id)
+    for (const mode of ['hybrid', 'vector'] as const) {
+      const mixed = await service.search({ query: 'identical bytes', baseIds: [first.id, words.id], mode })
+      expect(mixed.retrieval?.vector).toMatchObject({ succeeded: true, errorCode: 'embedding_unconfigured' })
+      embedTextsMock.mockRejectedValueOnce(new Error('provider offline'))
+      const degraded = await service.search({ query: 'identical ' + mode, baseIds: [first.id, second.id], mode })
+      expect(degraded.retrieval?.vector).toMatchObject({ succeeded: true, errorCode: 'embedding_unavailable' })
+    }
   })
 
   it.each([false, true])('rebuilds markup-only documents without embedding discarded text (semantic=%s)', async semanticChunk => {

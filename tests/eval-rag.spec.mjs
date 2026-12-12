@@ -26,9 +26,13 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     }
     await writeFile(join(scripts, 'eval-client.mjs'), `
       export const request = async () => []
-      export const search = async (query, baseId, topK) => {
+      export const search = async (query, baseId, topK, mode) => {
         console.log('sent', topK)
-        return { mode: 'lexical', hits: [{ documentTitle: query }] }
+        const partial = baseId === 'mixed'
+        const actual = partial ? mode : 'lexical'
+        const lexical = { attempted: actual !== 'vector', succeeded: actual !== 'vector' }
+        const vector = { attempted: partial, succeeded: partial, ...(partial && { errorCode: 'embedding_unavailable' }) }
+        return { mode: actual, retrieval: { effectiveMode: actual, lexical, vector }, hits: [{ documentTitle: query }] }
       }
     `)
     await writeFile(join(root, 'eval', 'eval-questions.json'), JSON.stringify({
@@ -41,6 +45,9 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     expect(() => run(cli, '--mode', 'vector')).toThrow('Requested vector retrieval but got lexical')
     expect(() => run(cli, '--mode', 'hybrid')).toThrow('Requested hybrid retrieval but got lexical')
     expect(() => run(cli, '--mode', '')).toThrow('mode must be')
+    for (const mode of ['hybrid', 'vector']) {
+      expect(() => run(cli, '--base', 'mixed', '--mode', mode)).toThrow('Incomplete vector retrieval')
+    }
     for (const command of [cli, join(scripts, 'eval-rag.mjs')]) {
       const file = join(root, 'questions.json')
       const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))

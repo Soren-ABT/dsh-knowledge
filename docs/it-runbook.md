@@ -292,7 +292,8 @@ one library. Both accept `--topK` from 1 to 50. It overrides the numeric
 `topK` in the file, which defaults to 5. Both report the actual search mode
 for each question. To compare modes, run the retrieval script with
 `--mode lexical`, `--mode vector` or `--mode hybrid`. It stops without
-comparison scores if a search falls back or neither lane runs. Use `--mode auto`
+comparison scores if a requested lane fails, skips an encoder group or lacks
+execution details. A provider can fail even when another provider returns hits. Use `--mode auto`
 to allow the service to choose. The RAG script also checks each reference
 sentence against each passage and its neighboring text. A line wrap counts
 as a space. A blank line starts a separate passage. Case, signs and decimals

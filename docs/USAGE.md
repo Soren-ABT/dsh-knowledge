@@ -1687,6 +1687,8 @@ Request fields:
 | `filter.sourceTypes` | `file`, `text`, `url`, `directory` |
 | `filter.updatedAfter`, `filter.updatedBefore` | Inclusive epoch milliseconds. For Graph files these track when different bytes were published locally, so refreshing permissions alone leaves the date unchanged. |
 
+A search across libraries can report `succeeded: true` and an `errorCode` for the same lane. Some libraries returned results while another group failed or lacked an encoder. Check both fields before comparing search settings.
+
 The response carries `query`, `mode`, `scoreKind`, `retrieval` (requested and effective mode, per-lane attempted/succeeded/returned counts), `total`, `reranked`, optional `rerank` diagnostics, optional `acl` diagnostics, `elapsedMs`, and `hits`. A hit has `chunkId`, `docId`, `baseId`, `documentTitle`, `heading`, `index`, `text`, `score`, optional lane scores, `sourceSpans`, and an optional `contextWindow`.
 
 A live lexical query in this environment returned `result.ok: true`, a top hit, and `reranked: true` because a local reranker was configured. That is a useful reminder that the retrieval mode and the reranking stage are separate.

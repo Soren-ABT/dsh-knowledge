@@ -69,11 +69,16 @@ export class KnowledgeSearch {
     const requestedMode = request.mode ?? config.searchMode
     const executionMode = execution.lexicalOnly ? 'lexical' : requestedMode
     let unavailableLocal = false
+    let skippedEncoder = false
     const report = (result: SearchResult): SearchResult => {
-      if (!result.retrieval || (executionMode === requestedMode && !unavailableLocal)) return result
+      if (!result.retrieval) return result
       const { vector } = result.retrieval
-      return { ...result, retrieval: { ...result.retrieval, requestedMode, vector: unavailableLocal
-        ? { ...vector, attempted: true, errorCode: vector.errorCode ?? 'embedding_unavailable' }
+      // A successful encoder cannot speak for other nonempty groups. Expose
+      // partial coverage without discarding results from responsive providers.
+      const partial = skippedEncoder && vector.succeeded
+      if (executionMode === requestedMode && !unavailableLocal && !partial) return result
+      return { ...result, retrieval: { ...result.retrieval, requestedMode, vector: unavailableLocal || partial
+        ? { ...vector, attempted: true, errorCode: vector.errorCode ?? (unavailableLocal ? 'embedding_unavailable' : 'embedding_unconfigured') }
         : vector } }
     }
     if (!query.length) return report(emptySearchResult(query, executionMode, 0))
@@ -118,7 +123,10 @@ export class KnowledgeSearch {
           inspected.set(selected, key)
         } else key = inspected.get(selected)
       } else if (executionMode !== 'lexical') key = this.queryKey(encoder)
-      if (executionMode === 'vector' && !key) continue
+      if (!key && executionMode !== 'lexical') {
+        skippedEncoder = true
+        if (executionMode === 'vector') continue
+      }
       const group = groups.get(key) ?? { ids: [], encoder }
       group.ids.push(id)
       groups.set(key, group)

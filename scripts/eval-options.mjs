@@ -18,7 +18,17 @@ export function evaluatedMode(result, requested) {
   if (requested && requested !== 'auto' && requested !== actual) {
     throw new Error(`Requested ${requested} retrieval but got ${actual}. No comparison scores produced.`)
   }
-  return actual
+  // Successful aggregate lanes can still contain a failed encoder group.
+  const lanes = requested === 'hybrid' ? ['lexical', 'vector'] : [requested]
+  if (requested && requested !== 'auto') {
+    for (const lane of lanes) {
+      const detail = status?.[lane]
+      if (!detail?.attempted || !detail.succeeded || detail.errorCode !== undefined) {
+        throw new Error(`Incomplete ${lane} retrieval. No comparison scores produced.`)
+      }
+    }
+  }
+  return status?.vector?.errorCode || status?.lexical?.errorCode ? actual + ' (degraded)' : actual
 }
 
 export function evaluationTopK(args, set) {
