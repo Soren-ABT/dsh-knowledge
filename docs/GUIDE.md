@@ -1262,7 +1262,9 @@ populated base's embedding model is rejected until the base is rebuilt.
   skipped and any older indexed copy is withdrawn. Reduce the file size
   and update the source to include it in a later sync.
 - Per-item permissions are fetched before ingest and stored on the document.
-  Roles map read/write/owner/full to read/write/full; every role grants read.
+  The plugin stores Graph `read` and `write` as received and maps `owner`
+  and `fullControl` to `full`. All three stored permissions allow reading.
+  Unrecognized roles grant no access.
   The mock directory compares account and group IDs case-insensitively.
   Samba resolves supported directory grants to SIDs and compares them with
   the reader's directory SIDs. An empty snapshot grants no access on a restricted base.
