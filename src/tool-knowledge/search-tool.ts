@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { assertSearchScope } from '../knowledge/search.js'
+import { assertSearchScope } from '../knowledge/search-scope.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import { CITATION_GUIDANCE, citationOf, renderKnowledgeSearchResult } from './render.js'
 import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'

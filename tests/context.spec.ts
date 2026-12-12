@@ -361,5 +361,6 @@ describe('context protocol boundary', () => {
     expect(inputs).toContain('src/knowledge/context-protocol.ts')
     expect(inputs).not.toContain('src/knowledge/context.ts')
     expect(inputs).not.toContain('src/knowledge/index.ts')
+    expect(inputs).not.toContain('src/knowledge/search.ts')
   })
 })

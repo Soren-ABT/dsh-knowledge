@@ -3,7 +3,7 @@ import { documentHeaderById, documentHeaders, documentHeadersByIds, type Documen
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
-import { InvalidRequestError } from './service-errors.js'
+import { assertSearchScope } from './search-scope.js'
 import { throwIfAborted } from './net.js'
 import { maximalMarginalRelevance, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
@@ -12,12 +12,6 @@ import type { Store } from './store.js'
 import type {
   KnowledgeChunk, KnowledgeConfig, RetrievalStatus, SearchHit, SearchMode, SearchRequest, SearchResult, SearchScoreKind,
 } from './types.js'
-
-export function assertSearchScope(baseId: unknown, baseIds: unknown): void {
-  if (baseId === undefined) return
-  if (baseIds !== undefined) throw new InvalidRequestError('use either baseId or baseIds')
-  if (typeof baseId !== 'string' || !baseId.trim()) throw new InvalidRequestError('baseId must be a non-empty string')
-}
 
 /** Per-call execution controls that are deliberately kept out of the public
  * search request/HTTP contract. Proactive retrieval uses these controls to
