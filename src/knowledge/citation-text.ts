@@ -47,7 +47,10 @@ export function normalizeCitationGlyphs(text: string): string {
 function splitsUncertainty(source: string, left: number, after: string): boolean {
   const prefix = source.slice(Math.max(0, left - 24), left).normalize('NFKC').replace(/\s/g, '')
   const value = prefix + after.replace(/\s/g, '')
-  for (const match of value.matchAll(/\p{N}(?:±|∓|\+[/⁄∕][−-]|[−-][/⁄∕]\+)(?=[.,]?\p{N})/gu)) {
+  // Include a unit on the central value and an optional currency prefix
+  // on the tolerance. A partial amount can be misleading on either side.
+  const uncertainty = /\p{N}(?:[%‰‱٪\p{Sc}]|°?\p{L}{1,8}|°)?(?:±|∓|\+[/⁄∕][−-]|[−-][/⁄∕]\+)\p{Sc}?(?=[.,]?\p{N})/gu
+  for (const match of value.matchAll(uncertainty)) {
     if (match.index! < prefix.length && match.index! + match[0].length >= prefix.length) return true
   }
   return false
@@ -67,7 +70,9 @@ export function splitsNumber(source: string, at: number): boolean {
   const after = suffix.normalize('NFKC')
   // Parentheses can mark negative amounts. Comparisons and unit signs
   // change the meaning even when a PDF puts them in separate text runs.
-  if (/[!<>≤≥≠≈=~(]$/u.test(before) && /^(?:[+±−-]|\p{Sc}|(?:[.,]\s*)?\p{N}|[=<>])/u.test(after)) return true
+  // Unicode has several families of comparison, equality and approximation
+  // operators. NFKC leaves both single-bar and double-bar variants intact.
+  if (/[!<>=~(∼-≿⩦-⪯]$/u.test(before) && /^(?:[+±∓−-]|\p{Sc}|(?:[.,]\s*)?\p{N}|[=<>∼-≿⩦-⪯])/u.test(after)) return true
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^\)/u.test(after)) return true
   // A mixed fraction can span distinct words, lines or PDF runs.
   if (/\p{N}$/u.test(before) && /^\p{N}+\s*[/⁄∕]\s*\p{N}/u.test(after)) return true
@@ -84,7 +89,7 @@ export function splitsNumber(source: string, at: number): boolean {
   if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[-−](?=$|[\s.,;:)\]])/u.test(after)) return true
   const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u
   // Check both boundaries, including a quote that starts at the sign.
-  if ((/[±∓+/⁄∕−-]$/u.test(before) || /^[±∓+/⁄∕−-]/u.test(after)) && splitsUncertainty(source, left, after)) return true
+  if ((/[±∓+/⁄∕−-]$/u.test(before) || /[±∓+−-]/u.test(after)) && splitsUncertainty(source, left, after)) return true
   if (/\p{N}$/u.test(before) && /^[×·⋅•xX*]/u.test(suffix) && scale.test(suffix.slice(1).trimStart())) return true
   if (/[×·⋅•xX*]$/u.test(before) && scale.test(suffix)
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
