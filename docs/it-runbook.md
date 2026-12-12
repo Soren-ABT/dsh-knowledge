@@ -100,10 +100,16 @@ partial move, verify all child mounts before confirming again.
 
 ### Operation receipts
 
-For a slow upload or drive sync, include a new `operationId` in the JSON
-body of `POST /knowledge/import` or `POST /knowledge/bases/{baseId}/`
-followed by `files-batch`, `documents`, `directories` or `sharepoint/sync`. Use the same ID
-format as for moves below. If the response is lost, keep the same account
+For uploads and drive syncs, include a new `operationId` in the JSON body
+of any of these requests.
+
+- `POST /knowledge/import`
+- `POST /knowledge/bases/{baseId}/files-batch`
+- `POST /knowledge/bases/{baseId}/documents`
+- `POST /knowledge/bases/{baseId}/directories`
+- `POST /knowledge/bases/{baseId}/sharepoint/sync`
+
+Use the same ID format as for moves below. If the response is lost, keep the same account
 and grants and query `GET /knowledge/operations/{operationId}`. The status
 and retention rules below apply. A single document receipt includes only
 its ID, title, chunk count and any skip flag. A completed upload can still
