@@ -346,7 +346,7 @@ The client bundle is built as a `window.__ModuleLoader__.load({...})` factory
 | Node.js | The plugin supports `^22.19.0` or `>=24.0.0`. Use Node 24.9.0 or newer for the tested host. |
 | DSH | A DSH version that provides `webServer`, `storageDomain`, `tools`, `systemPrompt`, and the client slots used here. The tested DSH version is `0.2.2-rc.5`. |
 | Profile build permissions | `allowBuilds` in the profile's `pnpm-workspace.yaml` with the five required entries below. |
-| Disk | Chunk DB + raw + artifacts + local models (Qwen3-Embedding-0.6B ~585 MB, bge-reranker-base ~280 MB) + optional Ovis/MinerU. |
+| Disk | Chunk DB + raw + artifacts + local models (Qwen3-Embedding-0.6B quantized ONNX about 585 MB or managed OpenVINO FP16 about 1.21 GB before the environment, download cache and backups, bge-reranker-base about 280 MB) + optional Ovis/MinerU. |
 | Network | Hugging Face (or `hfEndpoint` mirror) for local models; Graph for SharePoint; SMB/LDAP/KDC for AD; OpenAI/Ollama/rerank endpoints if configured. |
 
 Merge the entries below into the shared profile and preserve the other plugins'
