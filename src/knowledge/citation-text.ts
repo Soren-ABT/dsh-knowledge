@@ -77,21 +77,27 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
   return false
 }
 
-// Units are case-sensitive tokens. At a tight boundary, keep their suffix,
-// power or denominator attached (5 mWh, 5 m², 5 mg/kg). A space before
-// ordinary prose still ends the unit even after an OCR or PDF line break.
+// A compound unit may span several OCR words. Match the whole expression
+// around a proposed boundary, including powers in the numerator or denominator.
+// Whitespace between ordinary words still separates units from nearby prose.
+const unitFactor = /[°\p{L}][°\p{L}\p{M}]*(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
+const unitExpression = new RegExp('\\p{N}\\s*' + unitFactor + '(?:\\s*[/⁄∕·⋅×*]\\s*' + unitFactor + ')*', 'gu')
+
 function splitsUnit(source: string, left: number, right: number, before: string, suffix: string): boolean {
   if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
-  if (!/[\p{L}\p{M}°/⁄∕·⋅×*^]$/u.test(before)) return false
-  const next = normalizeCitationGlyphs(suffix)
-  const insideToken = left === right && /^[\p{L}\p{M}\p{N}]/u.test(next)
-  const continuation = /^(?:[/⁄∕·⋅×*]\s*[\p{L}°(]|(?:\^|\*\*)\s*[({]?\s*[+±\p{Pd}−]?\s*\p{N}|[⁺⁻]?\s*[⁰¹²³⁴⁵⁶⁷⁸⁹])/u.test(next)
-  if (!insideToken && !continuation) return false
-  // OCR can split "m / s²" into several runs. Fold operator spacing
-  // in this bounded copy only, keeping offsets in the original text.
-  const unit = normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left))
-    .replace(/\s*([/⁄∕·⋅×*^])\s*/gu, '$1')
-  return /\p{N}\s*[°\p{L}][\p{L}\p{M}°/⁄∕·⋅×*^]*$/u.test(unit)
+  if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}-]$/u.test(before)) return false
+  const next = boundarySigns(normalizeCitationGlyphs(suffix))
+  if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}-]/u.test(next)) return false
+  const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
+  // Keep indices in this bounded copy. Never move the actual source offsets.
+  const end = prefix.length + Number(left !== right)
+  const sample = prefix + (left === right ? '' : ' ') + next
+  for (const match of sample.matchAll(unitExpression)) {
+    // Require part of the unit before the break. A number followed by a
+    // separate line of prose (e.g. "Revenue 42\nPage 1") is still complete.
+    if (match.index! + 1 < prefix.length && match.index! + match[0].length > end) return true
+  }
+  return false
 }
 
 // A literal substring can reverse the meaning of a number. Check both
