@@ -224,10 +224,13 @@ describe('shared OvisOCR3 worker lifecycle', () => {
       page_results: [{ page: 1, text: 'result', method: kind === 'native' ? 'native_pdf' : 'ovisocr3', finish_reason: 'stop' }],
     }))
     const probe = vi.spyOn(CudaDevice.prototype, 'freeMiB').mockResolvedValueOnce(8192).mockRejectedValue(new Error('unavailable'))
+    const activity = vi.fn()
+    const stop = setOcrActivityListener(activity)
     try {
       const first = ovisOcrPdfPages(Buffer.from('first'))
       if (kind === 'error') await expect(first).rejects.toThrow(/bad document/)
       else await first
+      expect(activity).toHaveBeenLastCalledWith(false, kind !== 'native')
       const second = ovisOcrPdfPages(Buffer.from('second'))
       if (kind === 'resident') {
         await expect(second).resolves.toHaveLength(1)
@@ -236,7 +239,7 @@ describe('shared OvisOCR3 worker lifecycle', () => {
         await expect(second).rejects.toMatchObject({ code: 'ocr_gpu_busy' })
         expect(probe.mock.contexts[1]).toBe(probe.mock.contexts[0])
       }
-    } finally { probe.mockRestore() }
+    } finally { stop(); probe.mockRestore() }
   })
 
   it.runIf(process.platform !== 'win32')('releases an unverified engine after a failed admission even with queued scans', async () => {

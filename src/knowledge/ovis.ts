@@ -124,7 +124,7 @@ class OvisWorker {
   private failed: Error | undefined
   private stopping?: Promise<void>
   private readonly shutdown = new ChildShutdown('OvisOCR3')
-  private warm = false
+  private allocation: 'cold' | 'unknown' | 'resident' = 'cold'
   private readonly rpcDirectory?: string
 
   constructor(install: OvisInstall, workerEnv: NodeJS.ProcessEnv, readonly device: CudaDevice) {
@@ -171,7 +171,11 @@ class OvisWorker {
   }
 
   get resident(): boolean {
-    return this.warm && !this.isDead
+    return this.allocation === 'resident' && !this.isDead
+  }
+
+  get mayHoldModel(): boolean {
+    return this.allocation !== 'cold'
   }
 
   recognize(bytes: Uint8Array, required: ReadonlySet<number>, force: boolean, signal?: AbortSignal): Promise<OvisResult> {
@@ -189,7 +193,11 @@ class OvisWorker {
         const input = slot.data
         slot.data = undefined
         try { resolve(await this.request(input, required, force, signal)) }
-        catch (error) { reject(error) }
+        catch (error) {
+          // A document error can occur after the engine started allocating.
+          if (this.allocation === 'cold') this.allocation = 'unknown'
+          reject(error)
+        }
       })
     })
   }
@@ -275,7 +283,9 @@ class OvisWorker {
       throw new Error('OCR returned incomplete or invalid page results')
     }
     this.pending.delete(message.id)
-    if (message.native_pages !== undefined && message.native_pages < rows.length) this.warm = true
+    if (message.native_pages !== undefined && message.native_pages < rows.length) this.allocation = 'resident'
+    else if (this.allocation === 'cold' && (message.native_pages !== rows.length ||
+      rows.some(row => row.method !== 'native_pdf'))) this.allocation = 'unknown'
     pending.resolve({ pages: rows.map(row => ({ page: row.page!, text: row.text! })), reviewPages: [] })
   }
 
@@ -402,9 +412,11 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     unlock?.()
     if (releaseSlot) {
       if (gpuEngine?.owner === ownerState && !ownerState.worker && !ownerState.retiringOcr.size) gpuEngine = undefined
-      // An idle child may still hold its entire model, including after a
-      // document error. Keep sharing restrictions until shutdown is confirmed.
-      try { publishActivity(false, gpuEngine !== undefined) } finally { releaseSlot() }
+      // A native-only child can stay alive without occupying the GPU. Failed
+      // loads and unconfirmed exits still need conservative scheduling.
+      const owner = gpuEngine?.owner
+      const reserved = !!owner && (owner.retiringOcr.size > 0 || owner.worker?.mayHoldModel === true)
+      try { publishActivity(false, reserved) } finally { releaseSlot() }
     }
     ownerState.activeRequests--
     if (ownerState.activeRequests === 0 && ownerState.worker) {
