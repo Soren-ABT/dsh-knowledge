@@ -1057,9 +1057,10 @@ A reranker is configured when `rerankModel` is non-empty:
 - Candidate cap: `cap = rerankCandidates ?? 0`; `limit = cap > 0 ?
   max(topK, cap) : input.length`. Zero means every candidate in the pool. A
   per-base cap below Top K therefore cannot shrink the pass below Top K.
-- Default is 0, so the default install reranks up to the full candidate pool
-  (20 candidates for the default patch Top K of 4, up to 200 for a large
-  Top K). The repository documentation that says 12 is stale.
+- At the default setting of 0, each search lane can contribute up to
+  `min(200, max(20, 4 × topK))` candidates. Hybrid search merges both lists
+  by passage ID. With no overlap or diversity reduction it can send up to
+  40 passages at Top K 4 or 400 at Top K 50 in one search round.
 - A reranked hit is re-sorted by rerank score with original order as the
   tie-breaker. If the reranker returns no scored candidates, the original
   order is retained and the status is `degraded`.
