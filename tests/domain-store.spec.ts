@@ -1078,6 +1078,28 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it('keeps the path placeholder charge when extracted metadata fails to persist', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const base = await service.createBase({ name: 'retained' })
+      const ledger = (await service.beginStorageQuota('alice'))!
+      const source = join(dir, 'notes.txt'), bytes = Buffer.from('Retained source bytes.')
+      await writeFile(source, bytes)
+      const store = storeOf(service), put = store.putDocument.bind(store)
+      vi.spyOn(store, 'putDocument').mockImplementation(async row => {
+        if (row.rawText !== undefined) throw new MetadataWriteError(new Error('disk busy'))
+        await put(row)
+      })
+      await expect(service.importFileFromPath(base.id, source, 'alice')).rejects.toMatchObject({ name: 'MetadataWriteError' })
+      const [doc] = store.listDocuments(base.id)
+      expect(doc).toMatchObject({ incomplete: true, quotaUserId: 'alice', quotaChargedBytes: 512 + bytes.length })
+      expect(ledger.usedBytes).toBe(512 + bytes.length)
+      await service.deleteDocument(doc!.id)
+      expect(ledger.usedBytes).toBe(0)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('restores converged paths and retains the owner charge through another importer and restart', async () => {
     const dir = await tempDir(), domain = fakeDomain()
     let service = await mount(dir, domain)

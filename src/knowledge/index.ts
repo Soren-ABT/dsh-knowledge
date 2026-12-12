@@ -6411,12 +6411,23 @@ export class KnowledgeService extends Service {
         this.assertSourceSession()
         this.requireUploadParent(baseId, parentDirectoryId)
         if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
-        await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
+        const initial = storedDocumentBytes(rawFilePath ? fileSize : undefined, 0, 0)
+        const placeholder: KnowledgeDocument = { id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
           ...(mimeType !== undefined ? { mimeType } : {}),
           sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
           ...(importedBy !== undefined ? { importedBy } : {}),
+          ...(quota ? { quotaUserId: quota.userId, quotaChargedBytes: initial } : {}),
           ...(account ? { processingAccountId: account } : {}),
-          charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+          charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true }
+        if (quota) await this.chargeStorageQuota(quota, initial)
+        try {
+          signal.throwIfAborted()
+          await store.putDocument(placeholder)
+          if (!quota) await this.reconcileExemptStorage(placeholder)
+        } catch (error) {
+          if (quota && !store.getDocument(documentId)) await this.creditStorageQuota(quota, initial)
+          throw error
+        }
       }, grant?.current)
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal, grant })
