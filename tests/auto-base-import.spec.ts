@@ -364,6 +364,14 @@ describe('ready only after embeddings commit', () => {
 })
 
 describe('default base management', () => {
+  it('recognizes a blank local model and the explicit local default as the same encoder', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'default local', config: { embeddingProvider: 'local', embeddingModel: '' } })
+    await service.createDirectory(base.id, 'existing')
+    await service.renameBase(base.id, { config: { embeddingModel: 'onnx-community/Qwen3-Embedding-0.6B-ONNX ' } })
+    await service.renameBase(base.id, { config: { embeddingModel: '' } })
+  })
+
   it('reserves the default for local uploads even when the first base is a connected drive', async () => {
     const service = await mountService()
     const config = { sharepoint: { target: 'drive', driveId: 'drive' } }

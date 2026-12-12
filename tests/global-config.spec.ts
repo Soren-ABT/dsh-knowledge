@@ -66,6 +66,20 @@ describe('global embedding configuration', () => {
     },
   )
 
+  it('uses the same trimmed model for settings, stored vectors and requests', async () => {
+    const { service, store, fetchMock } = await mount()
+    await service.setConfig(EMBEDDING)
+    const base = await service.createBase({ name: 'same model' })
+    await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
+    const chunks = store.listChunks(base.id)
+    fetchMock.mockClear()
+    await service.setConfig({ embeddingModel: ' old-model ' })
+    expect(store.listChunks(base.id)).toEqual(chunks)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await service.addTextDocument({ baseId: base.id, title: 'beta', content: 'beta evidence' })
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).model).toBe('old-model')
+  })
+
   it('detects model changes when only the provider is overridden per base', async () => {
     const { service } = await mount()
     await service.setConfig(EMBEDDING)

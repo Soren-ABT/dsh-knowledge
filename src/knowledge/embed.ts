@@ -94,6 +94,7 @@ export async function embedTexts(
   throwIfAborted(signal)
   if (texts.length === 0) return []
   if (provider === 'none') throw new Error('embedding provider is "none" — configure an endpoint or a local model, or keep lexical search')
+  model = model.trim()
   const safeTexts = texts.map(ensureWellFormed)
   if (provider === 'local') {
     if (runtime) {
@@ -102,9 +103,9 @@ export async function embedTexts(
     }
     // The owning search can stop waiting immediately while the isolated child
     // finishes its current job; only a hard fault terminates that child.
-    return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts, signal), signal)
+    return await withAbortSignal(embedLocal(model || DEFAULT_LOCAL_MODEL, safeTexts, signal), signal)
   }
-  if (model.trim() === '') throw new Error('embedding model is empty')
+  if (!model) throw new Error('embedding model is empty')
   if (provider === 'openai') {
     if (baseUrl.trim() === '') throw new Error('embedding base URL is empty')
     return embedOpenAI(baseUrl, model, apiKey, safeTexts, signal, redirect, beforeSend)

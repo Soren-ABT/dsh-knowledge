@@ -10,7 +10,7 @@ import { withSourceRequestGuard } from './net.js'
  */
 
 import { resolveModelCacheDir } from './model-cache.js'
-import { EmbeddingChangedError, cpuModelLocation, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { EmbeddingChangedError, cpuModelLocation, effectiveEmbeddingModel, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -2378,7 +2378,7 @@ export class KnowledgeService extends Service {
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
     if (!hasEncoder(before) && !hasEncoder(after)) return false
-    if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel
+    if (before.embeddingProvider === after.embeddingProvider && effectiveEmbeddingModel(before) === effectiveEmbeddingModel(after)
       && (before.embeddingProvider === 'local' || encoderEndpoint(before) === encoderEndpoint(after))) return false
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false

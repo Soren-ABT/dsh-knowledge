@@ -15,9 +15,13 @@ export interface EmbeddingRuntime {
   readonly embed: (texts: readonly string[], priority: 'query' | 'bulk', signal?: AbortSignal) => Promise<number[][]>
 }
 
+export function effectiveEmbeddingModel(config: Pick<KnowledgeConfig, 'embeddingProvider' | 'embeddingModel'>): string {
+  return config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? DEFAULT_LOCAL_MODEL : '')
+}
+
 export function runtimeSettings(config: KnowledgeConfig): string {
   return JSON.stringify([
-    config.embeddingProvider, config.embeddingModel.trim(), config.localEmbeddingDevice,
+    config.embeddingProvider, effectiveEmbeddingModel(config), config.localEmbeddingDevice,
     config.localEmbeddingLanes, config.localEmbeddingCpuInstances, config.localEmbeddingCpuThreads,
     config.localEmbeddingCpuReserve, config.localEmbeddingMainGpu, config.localEmbeddingMainGpuMinFreeMiB,
     config.ovModelDir, config.ovPython,
@@ -109,7 +113,7 @@ export class EmbeddingChangedError extends Error {
 /** The tag is shared by checkpoint reuse, query routing and publication. */
 export function embeddingKey(config: KnowledgeConfig, runtime?: EmbeddingRuntime): string | undefined {
   if (config.embeddingProvider === 'none') return undefined
-  const model = config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? DEFAULT_LOCAL_MODEL : '')
+  const model = effectiveEmbeddingModel(config)
   if (!model) return undefined
   if (config.embeddingProvider !== 'local') return `${config.embeddingProvider}:${model}@${encoderEndpoint(config)}`
   if (runtime && !runtime.unchanged()) throw new EmbeddingChangedError()
