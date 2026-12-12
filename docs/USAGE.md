@@ -6,6 +6,13 @@ This guide describes the unreleased `ovis-integration` changes on top of
 `dsh-knowledge` 0.9.21. Use the tarball from the reviewed checkout to try them.
 The registry version alone does not identify these changes.
 
+## Resuming a long SharePoint scan
+
+After a long pause, resume processing as usual. The plugin renews an expired
+application token before the next Graph request. If sign-in fails, ask the
+administrator to check the connection and application settings, then retry
+the sync.
+
 ## When a folder goes offline
 
 A changed mount can look like an empty folder. If a scan stops, reconnect

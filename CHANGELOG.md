@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Publish recovery locks only after the full record is ready. Refresh expired SharePoint sign-in after a pause and use the recorded charge when a rescan restores a missing original.
+
 - Recover administrator SMB imports with their original access mode. Preserve accepted MinerU jobs across shutdown and uncertain submission outcomes during automatic recovery.
 - Exclude omitted passages before candidate limits and skip unrelated lexical results. Verify numeric citations against complete amounts and reject invalid page links.
 - Use a temporary CPU reference to calibrate CUDA-only layouts. Report unavailable main GPU controls accurately.

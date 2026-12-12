@@ -378,7 +378,9 @@ Interrupted import resume (`import-resume.ts`):
   base, is a directory, and has the recorded canonical path; a stale identity
   drops the record instead of importing into the wrong tree.
 - Boot waits for interrupted-document recovery to settle, then acquires a
-  per-store resume lock. A lock is reclaimed when its owner PID is dead, when
+  per-store resume lock. The plugin writes and flushes the complete lock
+  record before creating the public name with an exclusive hard link.
+  A lock is reclaimed when its owner PID is dead, when
   the live PID's process start identity no longer matches the one recorded in
   the lock (Linux `/proc/<pid>/stat` starttime, so a recycled PID cannot hold a
   crashed owner's lease forever), or when it is older than a day on another

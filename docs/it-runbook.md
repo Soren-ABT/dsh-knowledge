@@ -4,6 +4,8 @@ The [architecture map](architecture.md) identifies the owner and contract of eac
 
 ## Protect local data and verify restores
 
+Use one writer per store. Keep the profile and local database on filesystems that support hard links within a directory. The plugin uses them to publish ownership and recovery records.
+
 Use a private service account. Restrict access to the whole profile, backup location, model cache and custom storage paths. New SQLite files, originals and parsed artifacts on POSIX systems are created with owner-only access. The plugin leaves existing permissions and administrator-owned parent directories unchanged. Check older files separately. Use equivalent account permissions on Windows.
 
 If startup reports a missing base or mismatched database, stop that profile and restore the catalog, database, ownership records, jobs and originals from the same snapshot. A partial catalog can have valid entries and still omit an entire library. Keep the original filename and verify document counts and a known citation in an isolated profile before reopening access. Never delete an ownership record to bypass a mismatch.
