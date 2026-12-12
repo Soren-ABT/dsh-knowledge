@@ -118,7 +118,7 @@ function throwIfDeadlineExpired(deadlineAt: number | undefined): void {
  * Cap on MATCH terms per query. Bounds the term *count* a long CJK question can
  * contribute (each character past the second adds a trigram), not the size of
  * any one term. Whole words rank ahead of trigram windows in
- * {@link extractMatchTerms}, so the cap sheds the tail of a long clause rather
+ * {@link lexicalTerms}, so the cap sheds the tail of a long clause rather
  * than a rare word sitting at the end of the question (Cherry's ftsQuery.ts).
  */
 const MAX_MATCH_TERMS = 64
@@ -129,7 +129,7 @@ function extractFtsTokens(query: string): string[] {
 }
 
 /** Tokens a trigram index can MATCH: whole words (≥3 chars) and CJK trigram windows. */
-function extractMatchTerms(query: string): string[] {
+function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string[] } {
   const trigrams: string[] = []
   const words: string[] = []
   for (const token of extractFtsTokens(query)) {
@@ -152,7 +152,9 @@ function extractMatchTerms(query: string): string[] {
   if (distinct.length > MAX_MATCH_TERMS) {
     console.warn(`[dsh-knowledge] BM25 query exceeds the MATCH term cap; shedding the tail (${distinct.length} terms)`)
   }
-  return distinct.slice(0, MAX_MATCH_TERMS)
+  // Use the same script boundaries for both filters, including e.g. IN报销条款.
+  const shortTerms = [...new Set(words.filter(word => [...word].length < 3 && !SHORT_FUNCTION_WORDS.has(word)))]
+  return { matchTerms: distinct.slice(0, MAX_MATCH_TERMS), shortTerms }
 }
 
 // In a ranked query, English function words must not become mandatory
@@ -163,9 +165,6 @@ const SHORT_FUNCTION_WORDS = new Set([
   'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'if', 'in', 'is', 'it',
   'of', 'on', 'or', 'so', 'to', 'we',
 ])
-function extractShortTerms(query: string): string[] {
-  return [...new Set(extractFtsTokens(query).filter(token => [...token].length < 3 && !SHORT_FUNCTION_WORDS.has(token)))]
-}
 
 /**
  * SQL fragment + params narrowing a chunk query to a document subset, or
@@ -198,16 +197,6 @@ const UNSEGMENTED_SCRIPT = /[\p{Script_Extensions=Han}\p{Script_Extensions=Hirag
 /** `%`-wrapped LIKE pattern matching `token` as a literal substring. */
 function toLikePattern(token: string): string {
   return `%${token.replace(/[\\%_]/g, ch => `\\${ch}`)}%`
-}
-
-/**
- * True when the query yields no trigram-indexable term (symbols-only input
- * like `!!!`, or every token is 1–2 chars). A MATCH with no terms would be
- * `MATCH ''`, which FTS5 rejects with a syntax error — route to the safe
- * LIKE scan instead (which simply matches nothing for symbol-only input).
- */
-function needsLikeFallback(query: string): boolean {
-  return extractMatchTerms(query).length === 0
 }
 
 // ── embedding BLOB codec (little-endian float32) ─────────────────────────────
@@ -1911,9 +1900,9 @@ export class ChunkDatabase implements RetrievalLane {
       count.params = [...countParams, JSON.stringify(filter.excludeChunkIds), ...countParams]
     }
 
-    const shortTerms = extractShortTerms(query)
+    const { shortTerms, matchTerms } = lexicalTerms(query)
     const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
-    if (needsLikeFallback(query)) {
+    if (!matchTerms.length) {
       // Cherry's bm25LikeSearch: nothing trigram-indexable (e.g. a bare
       // two-character CJK term) — a pure LIKE scan with one AND-ed filter per
       // token (a single whole-query pattern would demand a verbatim contiguous
@@ -1945,7 +1934,6 @@ export class ChunkDatabase implements RetrievalLane {
         })),
       }
     }
-    const matchTerms = extractMatchTerms(query)
     const matchQuery = matchTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
     const baseSql = `
       SELECT ${ChunkDatabase.SELECT_COLUMNS}, bm25(chunk_fts) AS fts_score

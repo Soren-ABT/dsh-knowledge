@@ -64,6 +64,20 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('keeps short codes and numbers beside unspaced CJK terms', async () => {
+    const db = open()
+    try {
+      const codes = ['IN', 'US', '21', '42']
+      db.putChunks(codes.map(id => ({ id, docId: id, baseId: 'b', index: 0, text: id + '报销条款' })))
+      for (const code of codes) {
+        for (const space of ['', ' ']) {
+          const result = await db.lexical(code + space + '报销条款', ['b'], 10)
+          expect(result.hits.map(hit => hit.id)).toEqual([code])
+        }
+      }
+    } finally { db.close() }
+  })
+
   it('does not crash on symbol-only queries (FTS5 would reject MATCH "")', async () => {
     const db = openSeeded()
     for (const query of ['!!!', '###', '中文!!!测试', '（（（']) {
