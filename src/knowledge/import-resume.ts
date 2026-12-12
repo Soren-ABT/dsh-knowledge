@@ -52,6 +52,7 @@ export interface ResumeRecord {
   readonly parentDirectoryId?: string
   /** Initiator for completion notices. Directory imports also use it for attribution. */
   readonly importedBy?: string
+  readonly processingAsAdmin?: boolean
   readonly attempts: number
   readonly startedAt: number
   readonly updatedAt: number
@@ -69,6 +70,7 @@ export interface ResumeRecordInput {
   readonly sourceId?: string
   readonly parentDirectoryId?: string
   readonly importedBy?: string
+  readonly processingAsAdmin?: boolean
   readonly attempts?: number
   readonly startedAt?: number
 }
@@ -150,6 +152,8 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   if (!isFiniteNumber(startedAt) || !isFiniteNumber(updatedAt)) return undefined
   if (record.sourceId !== undefined && typeof record.sourceId !== 'string') return undefined
   if (record.parentDirectoryId !== undefined && typeof record.parentDirectoryId !== 'string') return undefined
+  if (record.processingAsAdmin !== undefined &&
+    (typeof record.processingAsAdmin !== 'boolean' || !record.importedBy || record.kind === 'reindex')) return undefined
   if (record.importedBy !== undefined && (typeof record.importedBy !== 'string' || record.importedBy === '')) return undefined
   if (record.lastAttemptAt !== undefined && !isFiniteNumber(record.lastAttemptAt)) return undefined
   if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
@@ -163,6 +167,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     ...(record.sourceId !== undefined ? { sourceId: record.sourceId } : {}),
     ...(record.parentDirectoryId !== undefined ? { parentDirectoryId: record.parentDirectoryId } : {}),
     ...(record.importedBy !== undefined ? { importedBy: record.importedBy } : {}),
+    ...(record.processingAsAdmin !== undefined ? { processingAsAdmin: record.processingAsAdmin } : {}),
     attempts,
     startedAt,
     updatedAt,
@@ -242,6 +247,7 @@ export class DirectoryImportResumeStore {
       ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
       ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
       ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : {}),
+      ...(input.processingAsAdmin !== undefined ? { processingAsAdmin: input.processingAsAdmin } : {}),
       attempts,
       startedAt: input.startedAt ?? now,
       updatedAt: now,

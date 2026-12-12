@@ -1214,6 +1214,38 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(completed.processingAsAdmin).toBeUndefined()
   })
 
+  it('retains the original path admission mode across AD role changes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-directory-ad-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    vi.stubEnv('DSH_HOME', dir)
+    try {
+      const { root, service, engineeringBaseId: baseId } = await adFixture(dir)
+      const internal = service as unknown as {
+        resumeStore: import('../src/knowledge/import-resume.js').DirectoryImportResumeStore
+        queueResumePass(): Promise<void>; resumePass: Promise<void>; resumeDirectoryImport(): Promise<void>
+        sourceActor: { getStore(): { id: string } | undefined }
+      }
+      await internal.resumePass
+      const dispatched: Array<string | undefined> = []
+      vi.spyOn(internal, 'resumeDirectoryImport').mockImplementation(async () => {
+        dispatched.push(internal.sourceActor.getStore()?.id)
+      })
+      for (const [account, admin] of [['dave', true], ['bob', false]] as const) {
+        await internal.resumeStore.remember({ jobId: account, kind: 'flat', baseId, path: dir,
+          importedBy: account, processingAsAdmin: admin })
+      }
+      await internal.queueResumePass()
+      await login(root, 'dave', 'dave-pw')
+      await internal.resumePass
+      expect(dispatched).toEqual([])
+      expect(await internal.resumeStore.owned('dave')).toMatchObject({ processingAsAdmin: true, attempts: 0 })
+      await login(root, 'bob', 'bob-pw')
+      await internal.resumePass
+      expect(dispatched).toEqual(['bob'])
+      expect(service.processingStatus().waitingForSignIn?.jobs).toBe(1)
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('keeps the reindex plan until the original AD sign-in and counts the recovered revision once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-reindex-ad-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

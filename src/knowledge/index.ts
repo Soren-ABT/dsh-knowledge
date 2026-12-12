@@ -1659,11 +1659,14 @@ export class KnowledgeService extends Service {
             await this.withSourceAccess(actor, () => this.resumeDirectoryImport(record, recovered))
             continue
           }
-          if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
-            const actor = this.authService.activeUser(record.importedBy)
+          if ((this.authMode === 'ad' || record.processingAsAdmin !== undefined) && record.importedBy && record.kind !== 'reindex') {
+            const actor = this.authMode === 'ad' ? this.authService.activeUser(record.importedBy) : undefined
             this.rememberSignInWait(record.jobId, record.importedBy, record.baseId, record)
-            if (!actor || !actor.permissions.includes('sync') || !await this.canAccessBase(actor, record.baseId)) continue
-            await this.withSourceAccess(actor, async () => {
+            if (!actor || !actor.permissions.includes('sync') || (record.processingAsAdmin && !actor.permissions.includes('settings'))
+              || !await this.canAccessBase(actor, record.baseId)) continue
+            // Only legacy records lack the original admission mode.
+            const admission = (record.processingAsAdmin ?? actor.permissions.includes('settings')) ? this.sourceAdmin : this.sourceActor
+            await admission.run(actor, async () => {
               try {
                 await this.authorizedImportPath(actor, record.baseId, record.path)
               } catch (error) {
@@ -4008,6 +4011,7 @@ export class KnowledgeService extends Service {
         baseId: request.baseId,
         path,
         ...(request.importedBy !== undefined ? { importedBy: request.importedBy } : {}),
+        ...(this.authMode === 'ad' && request.importedBy ? { processingAsAdmin: !!this.sourceAdmin.getStore() } : {}),
         attempts: resume?.attempts ?? 0,
         ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
       })
@@ -4552,6 +4556,7 @@ export class KnowledgeService extends Service {
         sourceId: prepared.root.id,
         ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
         ...(importedBy !== undefined ? { importedBy } : {}),
+        ...(this.authMode === 'ad' && importedBy ? { processingAsAdmin: !!this.sourceAdmin.getStore() } : {}),
         attempts: resume?.attempts ?? 0,
         ...(resume !== undefined ? { startedAt: resume.startedAt } : {}),
       })
@@ -4876,7 +4881,7 @@ export class KnowledgeService extends Service {
    * base. Resolve once before quota scans and use only the approved spelling. */
   async authorizedImportPath(user: SessionUser, baseId: string, path: string, caller?: AbortSignal): Promise<string> {
     if (this.requireStore().getBase(baseId)?.config?.sharepoint) throw new ConflictError('Graph sources must be updated by Graph sync')
-    if (user.permissions.includes('settings')) return path
+    if (user.permissions.includes('settings') && !this.sourceActor.getStore()) return path
     const lifetime = this.authService.sessionSignal(user)
     return this.processingGate.parse(baseId, caller ? AbortSignal.any([caller, lifetime]) : lifetime,
       attempt => this.checkImportPath(user, baseId, path, attempt))

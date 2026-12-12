@@ -105,7 +105,9 @@ rescans require access to the bound source. After an interrupted path import,
 sign back in with the original account. An administrator’s host-path import
 requires that account to retain both settings and sync permissions. This also
 works with a root derived from a directory container. Delegated work still
-requires the configured mount and a renewed file check.
+requires the configured mount and a renewed file check, even if the operator
+has since gained settings permission. Older directory jobs without a saved
+access mode use the original account’s current role on their first restart.
 
 ## Per-user document ACLs
 
