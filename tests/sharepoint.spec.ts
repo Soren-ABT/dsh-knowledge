@@ -1151,6 +1151,27 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(client.downloadItem('drive', 'item')).rejects.toThrow(/download failed/)
   })
 
+  it.each([[' ', 2], ['prefix', 2], ['prefix', 3]] as const)('holds a short response %j when size first appears at check %d', async (body, check) => {
+    const file = { id: 'item', name: 'manual.md', eTag: 'v1', file: {} }
+    let reads = 0
+    const client = { validateCursor, get: async (url: string) => url.includes('/items/')
+      ? { ...file, ...(++reads >= check ? { size: 100 } : {}) }
+      : { value: [file], deltaLink: 'https://graph.test/v1.0/delta?token=new' },
+      downloadItem: async () => Buffer.from(body), permissions: async () => [] } as unknown as GraphClient
+    const host: SharePointSyncHost = { findDocument: async () => ({ id: 'old' }), remove: vi.fn(), restrict: vi.fn(),
+      ingest: vi.fn(async input => {
+        input.releaseBytes()
+        await input.refreshGrant()
+        return { documentId: 'old', action: 'updated' as const }
+      }) }
+    const result = await syncSharePoint({ baseId: 'b', source: { target: 'drive', driveId: 'd' }, client, host })
+    expect(result).toMatchObject({ failed: 1, deltaCommitted: false })
+    expect(host.restrict).toHaveBeenCalledWith('d', 'item')
+    expect(host.remove).not.toHaveBeenCalled()
+    expect(host.ingest).toHaveBeenCalledTimes(check - 2)
+    expect(reads).toBe(check)
+  })
+
   it('withholds a truncated download and leaves its delta replayable', async () => {
     const file = { id: 'item', name: 'sample.md', eTag: 'same', file: {}, size: 30 }
     const client = { validateCursor, get: async (url: string) => url.includes('/items/') ? file :

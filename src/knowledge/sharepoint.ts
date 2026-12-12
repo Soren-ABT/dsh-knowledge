@@ -131,6 +131,7 @@ export interface SharePointSyncHost {
   reconciledFiles?(epoch: string): Array<{
     id: string
     path: string | undefined
+    size?: number
     acl: readonly SharePointAclEntry[] | undefined
   }>
   findDocument(
@@ -669,6 +670,9 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         itemPath = relPath
         // Only the authoritative current size can establish an empty file.
         // Missing metadata or an unexpectedly short download is retryable.
+        if (current.size !== undefined && (!Number.isSafeInteger(current.size) || current.size < 0)) {
+          throw new Error('SharePoint returned an invalid file size')
+        }
         if (current.size === 0) {
           await withdraw('Empty file')
           continue
@@ -677,6 +681,12 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           await withdraw(!isSupportedSharePointFile(current.name) ? 'Unsupported file type' : `File exceeds the ${maxFileBytes} byte sync limit`)
           continue
         }
+        // Preserve the observed length after the parser releases the buffer.
+        // A metadata response can first supply size during a later grant check.
+        let downloaded: number
+        const checkLength = (size: number | undefined) => {
+          if (size !== undefined && size !== downloaded) throw new Error('SharePoint download length does not match the current file')
+        }
         let grantEpoch: AbortSignal | undefined
         const refreshGrant = async () => {
           const { checked, acl, epoch } = await readGrant(item.id)
@@ -684,12 +694,13 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
             || !graphFacet(checked.file) || sharePointRelPath(checked) !== sharePointRelPath(current)) {
             throw new Error('SharePoint item changed during synchronization')
           }
+          checkLength(checked.size)
           grantEpoch = epoch
           return acl
         }
         await options.checkpoint?.()
         const budget = options.sourceBudget ?? sourceBufferBudget
-        const known = Number.isSafeInteger(current.size) && current.size! >= 0 ? current.size : undefined
+        const known = current.size
         if (known !== undefined && known > budget.limit) throw new Error('SharePoint source exceeds DSH_KNOWLEDGE_SOURCE_BUFFER_MIB')
         const maximum = Math.min(maxFileBytes, budget.limit, SHAREPOINT_MAX_FILE_BYTES, known ?? Infinity)
         const release = await budget.acquire(Math.max(1, maximum), signal)
@@ -700,7 +711,8 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           await options.checkpoint?.()
           body = await client.downloadItem(source.driveId, item.id, signal, maximum, true)
           if (body.byteLength > maximum) throw new Error('SharePoint download exceeded its reservation')
-          if (known !== undefined && body.byteLength !== known) throw new Error('SharePoint download length does not match the current file')
+          downloaded = body.byteLength
+          checkLength(known)
           const acl = await refreshGrant()
           if (blankTextSource(current.name, body, current.file.mimeType)) {
             await withdraw('Blank text file')
@@ -772,6 +784,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
       enumeration.items++
       const { checked, acl } = await readGrant(file.id)
       if (checked.id !== file.id || !graphFacet(checked.file) || !file.path
+        || (checked.size !== undefined && file.size !== undefined && checked.size !== file.size)
         || sharePointRelPath(checked) !== file.path || !sameAcl(file.acl, acl)) {
         throw new GraphDeltaExpired('A staged file changed after a folder event. Restart synchronization.')
       }

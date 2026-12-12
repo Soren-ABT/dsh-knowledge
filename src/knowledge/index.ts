@@ -3372,7 +3372,7 @@ export class KnowledgeService extends Service {
     return {
       reconciledFiles: epoch => documentHeaders(store, baseId).flatMap(doc =>
         doc.sharePointDriveId === driveId && doc.sharePointReconciliation === epoch && doc.sharePointItemId
-          ? [{ id: doc.sharePointItemId, path: doc.sharePointPath, acl: doc.acl }] : []),
+          ? [{ id: doc.sharePointItemId, path: doc.sharePointPath, size: doc.fileSize, acl: doc.acl }] : []),
       findDocument: async (_base, _drive, item, path) => {
         const doc = lookup(item, path)
         return doc === undefined ? undefined : { id: doc.id, sourceHash: doc.sourceHash }
@@ -3410,6 +3410,7 @@ export class KnowledgeService extends Service {
     if (store.getBase(input.baseId) === undefined) {
       throw new Error('knowledge base no longer exists (deleted while syncing)')
     }
+    const fileSize = input.bytes.byteLength
     const sourceHash = sharePointItemDigest(input.bytes)
     if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
     const controller = new AbortController()
@@ -3435,8 +3436,8 @@ export class KnowledgeService extends Service {
           throw new Error('document_generation_target_missing')
         }
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && this.hasCurrentIndex(current)) {
-          if (repair || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
-            await this.writeExemptRevision(current, { ...current, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
+          if (repair || current.fileSize !== fileSize || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath || (input.reconciliation && current.sharePointReconciliation !== input.reconciliation)) {
+            await this.writeExemptRevision(current, { ...current, fileSize, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, sharePointReconciliation: input.reconciliation,
               updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) }, next => store.putDocument(next))
           }
           return undefined
@@ -3481,7 +3482,7 @@ export class KnowledgeService extends Service {
         // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
         await this.writeExemptRevision(marker, {
-          ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, rawFilePath: candidatePath,
+          ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, fileSize, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, sharePointReconciliation: input.reconciliation,
