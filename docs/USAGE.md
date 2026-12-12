@@ -1293,7 +1293,7 @@ When the viewer says **Saved passages**, the original text and a matching parsed
 
 1. Read the startup log for `resuming`, `marked ... failed`, or `exceed autoRepairMaxDocuments`.
 2. Open the base and check the pipeline panel for active work and `Index incomplete`.
-3. If the document reports that its import was interrupted by a shutdown and that reindexing resumes it, click Reindex.
+3. For a local document marked interrupted while automatic recovery was off, choose **Reindex**. Re-enabling recovery alone leaves this settled error in place. For an interrupted path import tied to an AD account, enable `resumeInterruptedOnStartup` for the base, restart the profile, then sign in as the original importer with Sync permission. The live source must still be accessible. An administrator signing in as a different user cannot take over that import. Explicitly cancelled work stays stopped.
 4. If the log says the document-recovery ceiling was exceeded, reindex the document or base manually, or raise `autoRepairMaxDocuments` and restart. This ceiling does not apply to directory-import resume.
 5. If the log says `raw source missing ... dropping it`, the source bytes were never persisted. Re-import the file.
 6. If an import fails with `document_generation_target_missing`, the target base or document row disappeared or changed during ingest. Confirm the base still exists, then retry the import. Do not delete a base or document while its import is running.
@@ -1344,7 +1344,7 @@ Use the HTTP envelope to tell an application error from a transport error. Every
 | `busy` | Processor queue or MinerU deployment has an operation in flight | `/knowledge/processors/managed/status`, active imports | Wait for the operation, then retry |
 | `model_not_downloaded` or local model load error | Model files absent or runtime failed | Local Models status and message | Download the model; if files are present, restart or check the runtime |
 | `embedding dimension mismatch` | Base vectors were built with a different model | Base stats and embedding model | Rebuild the base with the current model |
-| `Import was interrupted by a shutdown` | `resumeInterruptedOnStartup` was off or recovery was skipped | Startup log | Reindex the document, or enable resume and restart |
+| `Import was interrupted by a shutdown` | `resumeInterruptedOnStartup` was off or recovery was skipped | Startup log | Reindex local documents. For delegated AD imports, follow [the recovery steps](#77-recovery-from-an-interrupted-import) |
 | `Index incomplete` | The plugin found documents eligible for automatic repair | Pipeline panel and import state | Wait for the import to finish; then Rebuild missing chunks |
 | Setup banner stays on | A required step is not ready | `GET /knowledge/setup-status` | Download the model, install OCR, or fix the step that reports `error` |
 | SharePoint sync `truncated: true` | 100-page or 2,000-item ceiling | Sync result | Run Sync again; the cursor was not committed |

@@ -41,6 +41,12 @@ export function completedChunkState(chunkCount: number): Pick<KnowledgeDocument,
   return chunkCount === 0 ? { chunkCount, incomplete: false } : { chunkCount }
 }
 
+/** Older opt-out writes removed the incomplete flag but retained the
+ * delegated actor. Explicit cancellation clears the actor and sets false. */
+export function resumableGeneration(doc: KnowledgeDocument | DocumentHeader): boolean {
+  return doc.incomplete === true || (doc.incomplete === undefined && doc.errorCode === 'interrupted' && !!doc.processingAccountId)
+}
+
 export function hasCompletedEmptyIndex(doc: KnowledgeDocument | DocumentHeader): boolean {
   return doc.chunkCount === 0 && doc.incomplete === false && ('hasRawText' in doc ? doc.hasRawText : doc.rawText !== undefined)
     && doc.embeddingError === undefined && doc.errorCode === undefined
@@ -1106,14 +1112,14 @@ class DomainStore implements Store {
       // A settled failure (embedding provider down, dimension mismatch,
       // interrupted recovery) is terminal until the user retries explicitly:
       // resuming it on every boot would re-run the failing work forever.
-      if (doc.incomplete !== true && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
+      if (!resumableGeneration(doc) && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
       // An `incomplete` document holds persisted rawText and (probably) some
       // embedded batches — a crash mid-ingest. Recovery re-runs the embed:
       // hash reuse (decision A4) re-embeds only the missing batches, so the
       // resume is cheap. Distinguish it from a stale metadata count: the
       // reconciliation pass that runs after this one would otherwise make the
       // chunk count agree and hide the interrupted document forever.
-      if (doc.incomplete === true) {
+      if (resumableGeneration(doc)) {
         if (doc.hasRawText || doc.rawFilePath !== undefined) resume.push(id)
         continue
       }
@@ -1720,8 +1726,8 @@ class MemoryStore implements Store {
       // Older builds kept the terminal code during an explicit retry. Only
       // resume one if the successful parse was already checkpointed.
       if (doc.errorCode === 'parse_failed' && !(doc.incomplete && this.getStagedHeader(id)?.revision)) continue
-      if (doc.incomplete !== true && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
-      if (doc.incomplete === true) {
+      if (!resumableGeneration(doc) && (doc.embeddingError !== undefined || doc.errorCode !== undefined)) continue
+      if (resumableGeneration(doc)) {
         if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
         continue
       }

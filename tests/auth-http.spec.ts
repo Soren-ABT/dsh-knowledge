@@ -1129,7 +1129,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(probe.mock.calls.some(([, files]) => files.some(file => file.digest === liveDigest))).toBe(true)
   }, 15_000)
 
-  it('waits for the delegated account at startup and re-verifies the live source before recovery', async () => {
+  it.each(['enabled', 'opt-out', 'legacy'])('waits for the delegated account and re-verifies the source after startup (%s)', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(path, 'The newly verified source.')
@@ -1138,7 +1138,17 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       recoverStartupDocuments(ids: string[]): Promise<void>; resumePass: Promise<void> }
     const old = internal.store.getDocument(id)!
     await internal.store.putDocument({ ...old, sourcePath: path, processingAccountId: 'dave', importedBy: 'dave', incomplete: true })
-    await internal.recoverStartupDocuments([id])
+    if (mode !== 'enabled') {
+      await service.setConfig({ resumeInterruptedOnStartup: false })
+      await internal.recoverStartupDocuments([id])
+      const parked = internal.store.getDocument(id)!
+      expect(parked).toMatchObject({ processingAccountId: 'dave', incomplete: true, errorCode: 'interrupted' })
+      if (mode === 'legacy') await internal.store.putDocument({ ...parked, incomplete: undefined })
+      await service.setConfig({ resumeInterruptedOnStartup: true })
+    }
+    const recovered = await internal.store.recoverInterruptedImports(Date.now() + 1)
+    expect(recovered.resume).toContain(id)
+    await internal.recoverStartupDocuments(recovered.resume)
     await login(root, 'bob', 'bob-pw')
     await internal.resumePass
     expect(internal.store.getDocument(id)?.rawText).toBe(old.rawText)

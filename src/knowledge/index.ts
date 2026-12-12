@@ -110,7 +110,7 @@ import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
 import { documentHeader, documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
-import { completedChunkState, DocumentGenerationCommitError, hasCompleteIndex, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
+import { completedChunkState, DocumentGenerationCommitError, hasCompleteIndex, hasCompletedEmptyIndex, openStore, resumableGeneration, StorageUnavailableError } from './store.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure, MetadataWriteError } from './metadata-write.js'
 import { runEmbeddingWindow } from './embedding-window.js'
@@ -1123,9 +1123,14 @@ export class KnowledgeService extends Service {
           try {
             const doc = store.getDocument(id)
             if (doc === undefined || doc.baseId !== baseId || this.indexing.has(id) || !this.needsRecovery(store, doc)) continue
+            const account = this.interruptedAccount(doc)
             const { incomplete: _resumableMarker, ...rest } = doc
             await store.putDocument({
-              ...rest, embeddingError: 'import was interrupted by a shutdown; reindex to resume',
+              ...rest,
+              ...(account ? { processingAccountId: account, incomplete: true } : {}),
+              embeddingError: account
+                ? 'Import interrupted. Enable startup recovery, restart and sign in as the original importer.'
+                : 'import was interrupted by a shutdown; reindex to resume',
               errorCode: 'interrupted', updatedAt: Date.now(),
             })
             marked++
@@ -1762,7 +1767,7 @@ export class KnowledgeService extends Service {
   private needsRecovery(store: Store, doc: KnowledgeDocument): boolean {
     if (doc.sourceType === 'directory' || (doc.rawText === undefined && doc.rawFilePath === undefined)) return false
     if (doc.errorCode === 'parse_failed') return !!doc.incomplete && !!store.getStagedHeader(doc.id)?.revision
-    if (doc.incomplete) return true
+    if (resumableGeneration(doc)) return true
     if (doc.errorCode !== undefined || doc.embeddingError !== undefined || hasCompletedEmptyIndex(doc)) return false
     // Counts normally reconcile at open. Also support a retry after that
     // pass was interrupted, without loading all the embedding vectors.
