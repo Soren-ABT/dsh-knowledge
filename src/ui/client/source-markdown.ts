@@ -18,11 +18,27 @@ export function inlineMarkdown(value: string): string {
   }).join('')
 }
 
-const cells = (row: string): string[] => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+function cells(row: string): string[] {
+  const text = row.trim()
+  const result: string[] = []
+  let value = ''
+  for (let i = text.startsWith('|') ? 1 : 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '\\' && text[i + 1] === '|') {
+      value += '|'
+      i++
+    } else if (ch === '|') {
+      result.push(value.trim())
+      value = ''
+    } else value += ch
+  }
+  if (value || result.length === 0) result.push(value.trim())
+  return result
+}
 
 export function renderMarkdown(text: string, inFence = false,
   edges: { partialFirst?: boolean; partialLast?: boolean } = {}): MarkdownBlock[] {
-  const lines = text.split('\n')
+  const lines = text.split(/\r?\n/)
   // A split physical line is literal source. Formatting an arbitrary suffix
   // could consume it as a fence delimiter and hide the cited passage.
   if (edges.partialFirst || edges.partialLast) {

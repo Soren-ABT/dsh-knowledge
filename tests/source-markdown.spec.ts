@@ -1,7 +1,26 @@
+import JSZip from 'jszip'
+import { normalizeMineruArchive } from '../src/knowledge/parsed-document.js'
 import { describe, expect, it } from 'vitest'
 import { escapeHtml, inlineMarkdown, renderMarkdown } from '../src/ui/client/source-markdown.js'
 
 describe('source markdown rendering', () => {
+  it('keeps the values in a projected MinerU table beneath their original headers', async () => {
+    const archive = new JSZip()
+    const content = '<table><tr><th>Part</th><th>Cost</th></tr><tr><td>A|B</td><td>50</td></tr></table>'
+    archive.file('middle_json.json', JSON.stringify({ schema: 'docvortex.middle', schema_version: '2.0', is_full_document: true,
+      pages: [{ page_idx: 0, blocks: [{ type: 'table', content: [{ type: 'table_body', content }] }] }] }))
+    const result = await normalizeMineruArchive(await archive.generateAsync({ type: 'uint8array' }), new Uint8Array([1]), { tier: 'basic' })
+    const html = renderMarkdown(result.document.text).map(block => block.html).join('')
+    expect([...html.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(match => match[1])).toEqual(['A|B', '50'])
+  })
+
+  it('formats Windows headings without changing source line numbers', () => {
+    const blocks = renderMarkdown('# Title\r\nBody\r\n\r\n## Next\r\n')
+    expect(blocks.map(({ start, end }) => [start, end])).toEqual([[1, 1], [2, 2], [4, 4]])
+    expect(blocks[0]!.html).toContain('<h1')
+    expect(blocks[2]!.html).toContain('<h2')
+  })
+
   it('renders headings, paragraphs and lists with line ranges', () => {
     const blocks = renderMarkdown('# Title\n\nFirst line\ncontinues here.\n\n- one\n- two')
     expect(blocks).toHaveLength(3)
