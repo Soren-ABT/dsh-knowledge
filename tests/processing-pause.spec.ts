@@ -183,6 +183,22 @@ describe('processing pause (service)', () => {
     } finally { budget.dispose(); vi.useRealTimers() }
   })
 
+  it('reports the same rank across bases in the job list and pipeline', async () => {
+    const service = await mountService()
+    const a = await service.createBase({ name: 'earlier' })
+    const b = await service.createBase({ name: 'later' })
+    const { jobs } = service as unknown as { jobs: Map<string, object> }
+    const job = { kind: 'directory', done: false, cancelled: false, errors: [], skipped: 0, imported: 0, total: 2, current: '' }
+    jobs.set('first', { ...job, baseId: a.id, startedAt: 1 })
+    jobs.set('second', { ...job, baseId: b.id, startedAt: 2 })
+    try {
+      expect(service.importJobs().map(entry => entry.queuePosition)).toEqual([1, 2])
+      expect(await service.pipelineSnapshot(b.id)).toMatchObject({ import: { jobId: 'second', queuePosition: 2 } })
+      jobs.delete('first')
+      expect(await service.pipelineSnapshot(b.id)).toMatchObject({ import: { queuePosition: 1 } })
+    } finally { jobs.clear() }
+  })
+
   it('rejects folder upload containers while paused without mutating the base', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'paused' })

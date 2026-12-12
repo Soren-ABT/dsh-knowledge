@@ -858,17 +858,7 @@ async function dispatchRoute(
 
   // /imports — progress of background imports/reindexes (queue position + ETA input).
   if (segments[0] === 'imports' && segments.length === 1 && method === 'GET') {
-    const all = service.importJobs()
-    const bases = service.listBases()
-    const live = new Map(bases.map(base => [base.id, base]))
-    // A private base's job belongs to its owner, even when the caller is an
-    // administrator. Global settings must not turn into a cross-user watcher.
-    const jobs = all.filter(job => {
-      const base = live.get(job.baseId)
-      if (!base) return false
-      const owner = base.config?.ownerId
-      return owner === undefined || authModeOf(service) === 'none' || owner === user.id
-    })
+    const jobs = service.importJobs(user)
     if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return jobs
     const visible = new Set<string>()
     for (const baseId of new Set(jobs.map(job => job.baseId))) {

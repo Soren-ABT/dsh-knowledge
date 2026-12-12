@@ -716,7 +716,7 @@ page comments in source files remain ordinary content.
 | Surface | Data |
 |---|---|
 | `GET /knowledge/pipeline?baseId=` | Processing state, scanning, import, reindex, active work, published chunk and vector counts, and repairable documents. |
-| `GET /knowledge/imports` | All live and recent background jobs with base, kind, imported, skipped, total, current, error count, done, cancelled, start time, and `queuePosition` (1-based among active jobs by start time, null when finished). |
+| `GET /knowledge/imports` | All live and recent background jobs with base, kind, imported, skipped, total, current, error count, done, cancelled, start time, and `queuePosition` (1-based among visible active jobs across bases by start time, null when finished). |
 | `GET /knowledge/indexing-status` | Live per-document phase (`parsing` or `embedding`), progress, current processing stage, lingering final progress for 60 s, and terminal failures for 10 minutes. |
 | `GET /knowledge/import-directory/:jobId` | One import job record. |
 | `GET /knowledge/reindex/:jobId` | One reindex job record. |

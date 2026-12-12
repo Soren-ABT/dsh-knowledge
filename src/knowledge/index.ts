@@ -4155,7 +4155,8 @@ export class KnowledgeService extends Service {
       }).length
     const canRepair = privileged && (!protectedMode || !user || user.permissions.includes('sync')
       || !allDocs.some(doc => isDamageCandidate(doc) && reindexNeedsSync(doc)))
-    const jobs = [...this.jobSnapshots()].filter(([, candidate]) => candidate.baseId === baseId)
+    const { entries, positions } = privileged ? this.rankedJobs(user) : { entries: [], positions: new Map<string, number>() }
+    const jobs = entries.filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
     // completed import must not hide a reindex that is still running.
     const latest = (kind: 'directory' | 'reindex'): [string, (typeof jobs)[number][1]] | undefined => jobs
@@ -4164,15 +4165,6 @@ export class KnowledgeService extends Service {
         if (a[1].done !== b[1].done) return a[1].done ? 1 : -1
         return b[1].startedAt - a[1].startedAt
       })[0]
-    const queued = jobs
-      .filter(([, candidate]) => !candidate.done && !candidate.cancelled)
-      .sort((a, b) => a[1].startedAt - b[1].startedAt)
-      .map(([jobId]) => jobId)
-    const queuePosition = (jobId: string | undefined): number | null => {
-      if (jobId === undefined) return null
-      const index = queued.indexOf(jobId)
-      return index < 0 ? null : index + 1
-    }
     // A job's filesystem-derived counts and current name are not an ACL
     // projection. Readers get progress only for documents visible to them.
     const importEntry = privileged ? latest('directory') : undefined
@@ -4187,7 +4179,7 @@ export class KnowledgeService extends Service {
         jobId: id, imported: entry.imported, skipped: entry.skipped, failed, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
         partial: entry.partial ?? false, suspended: entry.suspended ?? false, unprocessed: entry.unprocessed ?? 0,
-        startedAt: entry.startedAt, queuePosition: queuePosition(id),
+        startedAt: entry.startedAt, queuePosition: id ? positions.get(id) ?? null : null,
         etaSeconds: !this.processingGate.paused && doneCount && !entry.done && !entry.cancelled
           ? Math.round((entry.total - doneCount) * elapsed / doneCount) : null,
         errors: entry.errors.slice(0, 50),
@@ -4266,13 +4258,25 @@ export class KnowledgeService extends Service {
     return snapshot
   }
 
-  /** Active, suspended and recently finished background imports/reindexes. */
-  importJobs(): Array<{ jobId: string; baseId: string; sourceId?: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
-    const active = [...this.jobs.entries()]
-      .filter(([, job]) => !job.done && !job.cancelled)
+  /** Both progress surfaces rank the same visible jobs. Filtering first
+   * keeps a private owner's jobs from leaving gaps in another user's list. */
+  private rankedJobs(user?: SessionUser) {
+    const entries = [...this.jobSnapshots()].filter(([, job]) => {
+      if (!user) return true
+      const base = this.requireStore().getBase(job.baseId)
+      const owner = base?.config?.ownerId
+      return !!base && (this.authMode === 'none' || owner === undefined || owner === user.id)
+    })
+    const active = entries.filter(([, job]) => !job.done && !job.cancelled)
       .sort((a, b) => a[1].startedAt - b[1].startedAt)
-      .map(([jobId]) => jobId)
-    return [...this.jobSnapshots()].map(([jobId, job]) => ({
+    const positions = new Map(active.map(([id], index) => [id, index + 1]))
+    return { entries, positions }
+  }
+
+  /** Active, suspended and recently finished background imports/reindexes. */
+  importJobs(user?: SessionUser): Array<{ jobId: string; baseId: string; sourceId?: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
+    const { entries, positions } = this.rankedJobs(user)
+    return entries.map(([jobId, job]) => ({
       jobId,
       baseId: job.baseId,
       ...(job.sourceId ? { sourceId: job.sourceId } : {}),
@@ -4286,7 +4290,7 @@ export class KnowledgeService extends Service {
       done: job.done,
       cancelled: job.cancelled,
       startedAt: job.startedAt,
-      queuePosition: job.done || job.cancelled ? null : active.indexOf(jobId) + 1,
+      queuePosition: positions.get(jobId) ?? null,
     }))
   }
 
