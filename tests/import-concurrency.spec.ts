@@ -376,6 +376,7 @@ describe('directory import concurrency', () => {
     expect(started).toMatchObject({ total: 1, partial: true })
     await waitFor(() => service.directoryImportStatus(started.jobId)?.done === true)
     expect(service.directoryImportStatus(started.jobId)?.errors[0]?.error).toMatch(/partial import/i)
+    expect(service.importJobs().find(job => job.jobId === started.jobId)).toMatchObject({ imported: 1, errors: 0, total: 1, partial: true })
   })
 
   it('stops scheduling new files when the job is cancelled', async () => {

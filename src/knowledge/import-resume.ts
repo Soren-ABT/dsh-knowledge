@@ -345,13 +345,14 @@ export class DirectoryImportResumeStore {
   }
 
   /** Remember the last failure without consuming another attempt. */
-  async markFailed(jobId: string, message: string): Promise<void> {
+  async markFailed(jobId: string, message: string, terminal = false): Promise<void> {
     const current = await this.readOne(jobId)
     if (current === undefined || !this.matchesIdentity(current)) return
     await this.writeRecord({
       ...current,
       updatedAt: Date.now(),
       lastError: message.slice(0, 2_000),
+      ...(terminal ? { attempts: MAX_RESUME_ATTEMPTS } : {}),
     })
   }
 

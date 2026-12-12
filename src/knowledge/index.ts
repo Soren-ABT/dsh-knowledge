@@ -358,6 +358,12 @@ interface PendingQuotaCredit {
 // used for shutdown, deletion and temporary worker preemption.
 const userCancellation = new DOMException('Processing aborted by user', 'AbortError')
 
+// Root diagnostics describe the scan, not an attempted file. Retain the
+// existing error detail wire format without counting warnings toward ETA.
+function failedItems(job: BackgroundJob): number {
+  return job.kind === 'directory' ? job.errors.reduce((n, item) => n + Number(item.file !== '.'), 0) : job.errors.length
+}
+
 interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
@@ -1472,6 +1478,28 @@ export class KnowledgeService extends Service {
       await this.resumeStore.forget(jobId)
     } catch (error) {
       this.ctx.logger.warn(`knowledge: could not remove the import resume record ${jobId}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** A completed scan must never silently authorize a different scan on
+   * reboot. If unlink fails, try to disable replay and keep cleanup visible. */
+  private async retireDirectoryJob(jobId: string, job: BackgroundJob): Promise<boolean> {
+    if (!this.store?.raw || job.explicitCancel) return true
+    try {
+      await this.updateResume(jobId, () => this.resumeStore.forget(jobId, true))
+      return true
+    } catch {
+      const error = 'Could not retire the saved import. Check profile storage and cancel the saved job before restarting.'
+      job.partial = true
+      job.retainResumeRecord = true
+      job.errors.push({ file: '.', error })
+      this.jobs.set(jobId, job)
+      if (!job.explicitCancel) {
+        await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error, true)).catch(() => {
+          this.ctx.logger.warn(`knowledge: saved import ${jobId} may replay on restart`)
+        })
+      }
+      return false
     }
   }
 
@@ -3909,10 +3937,11 @@ export class KnowledgeService extends Service {
     const reindexEntry = privileged ? latest('reindex') : undefined
     const reindexJob = reindexEntry?.[1]
     const jobSummary = (entry: BackgroundJob, id?: string) => {
-      const doneCount = Math.min(entry.total, entry.imported + entry.skipped + entry.errors.length)
+      const failed = failedItems(entry)
+      const doneCount = Math.min(entry.total, entry.imported + entry.skipped + failed)
       const elapsed = Math.max(1, (Date.now() - entry.startedAt - (entry.pausedMs ?? 0)) / 1000)
       return {
-        imported: entry.imported, skipped: entry.skipped, failed: entry.errors.length, doneCount,
+        imported: entry.imported, skipped: entry.skipped, failed, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
         partial: entry.partial ?? false, unprocessed: entry.unprocessed ?? 0,
         startedAt: entry.startedAt, queuePosition: queuePosition(id),
@@ -3993,7 +4022,7 @@ export class KnowledgeService extends Service {
       skipped: job.skipped,
       total: job.total,
       current: job.current,
-      errors: job.errors.length,
+      errors: failedItems(job),
       partial: job.partial ?? false, unprocessed: job.unprocessed ?? 0,
       done: job.done,
       cancelled: job.cancelled,
@@ -4221,21 +4250,21 @@ export class KnowledgeService extends Service {
         if (job.unprocessed && job.errors.length) job.errors[job.errors.length - 1]!.error +=
           `. ${job.unprocessed} files were not started. Free space or raise the limit, then retry the import.`
       }
-      this.notifyJobCompletion(job)
     } finally {
-      job.done = true
-      job.current = ''
       // A graceful host stop is not a completion: the same files must be
       // resumed on the next boot. Keep the record on shutdown, on a non-explicit
       // cancellation (delete/cancelWorkForBase may race the delete) and when a
       // repair failed; remove it only for real completion or an operator cancel.
       const retainRecord = job.explicitCancel !== true
         && (this.shutdown.signal.aborted || job.cancelled || job.retainResumeRecord === true)
-      if (!retainRecord) await this.forgetResumeJob(jobId)
+      if (!retainRecord) await this.retireDirectoryJob(jobId, job)
       else {
         const expired = this.expiredSourceActor()
         if (expired && !job.cancelled) this.deferSourceJob(jobId, expired)
       }
+      job.done = true
+      job.current = ''
+      this.notifyJobCompletion(job)
     }
   }
 
@@ -4351,7 +4380,7 @@ export class KnowledgeService extends Service {
     }
     try {
       if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
-      const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
+      let sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
       this.shutdown.signal.throwIfAborted()
       this.assertSourceSession()
       const errors = sync.items
@@ -4359,7 +4388,15 @@ export class KnowledgeService extends Service {
         .map(item => ({ file: item.relativePath, error: item.error!.message }))
       if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
-      } else await this.forgetResumeJob(jobId)
+      } else {
+        const job = this.jobs.get(jobId) ?? { baseId, importedBy, kind: 'directory' as const, startedAt: Date.now(),
+          done: true, cancelled: false, current: '', total: sync.items.length,
+          errors: [...errors], skipped: sync.unchanged + sync.deleted, imported: sync.created + sync.updated }
+        if (!await this.retireDirectoryJob(jobId, job)) {
+          errors.push({ file: '.', error: job.errors.at(-1)!.error })
+          sync = { ...sync, status: 'partial' }
+        }
+      }
       return {
         // `imported`/`directories` keep their pre-4.0 meaning of "items this call
         // wrote", i.e. created PLUS updated. Counting only `created` made a
@@ -8530,7 +8567,7 @@ export class KnowledgeService extends Service {
       const label = rebuilding ? 'Reindex' : 'Import'
       const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}` : `${label} finished`
       this.notify(userId, rebuilding ? 'reindex' : 'import', `${status} · ${base?.name ?? job.baseId}`,
-        `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${job.errors.length} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}`,
+        `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${failedItems(job)} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}`,
         job.baseId)
     } catch {
       // Notifications are best-effort and cannot change a job's outcome.

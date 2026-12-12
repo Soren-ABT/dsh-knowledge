@@ -212,6 +212,30 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toEqual([])
   })
 
+  it.each(['flat', 'tree'])('keeps a %s import cancellable when checkpoint removal fails', async kind => {
+    const path = join(home, 'retained')
+    await writeSourceFile(path, 'one.md', 'text')
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id } = await service.createBase({ name: 'checkpoint' })
+    const checkpoint = (service as unknown as { resumeStore: DirectoryImportResumeStore }).resumeStore
+    vi.spyOn(checkpoint, 'forget').mockRejectedValueOnce(new Error('disk busy'))
+    const notify = vi.spyOn(service, 'notify')
+    if (kind === 'flat') {
+      const { jobId } = await service.importDirectory({ baseId: id, path })
+      await waitFor(() => service.directoryImportStatus(jobId)?.done === true)
+      expect(notify).toHaveBeenCalledWith(expect.any(String), 'import', 'Partial import · checkpoint', expect.stringContaining('0 failed'), id)
+    } else {
+      const result = await service.importDirectoryTree(id, path)
+      expect(result.sync?.status).toBe('partial')
+    }
+    const job = service.importJobs().find(item => item.baseId === id)!
+    expect(job).toMatchObject({ partial: true, done: true, errors: 0 })
+    expect(await recordAttempts(job.jobId)).toBe(MAX_RESUME_ATTEMPTS)
+    await service.cancelDirectoryImport(job.jobId)
+    expect(await pendingRecords()).not.toContain(job.jobId + '.json')
+  })
+
   it('reports a partial reindex if the final durable checkpoint cannot be retired', async () => {
     const { service } = await mountService()
     await waitForBootResumePass()
