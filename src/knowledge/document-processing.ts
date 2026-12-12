@@ -102,9 +102,11 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const pdf = extensionOf(input.fileName) === 'pdf'
   const remote = pdf && ['mineru', 'mineru-local'].includes(config.documentProcessorProvider ?? '')
   const target = remote ? input.replacementTarget : undefined
-  const slot = target ? sourceHash : undefined
-  const saved = input.resume || remote ? await artifacts.getJob(baseId, target ?? documentId, slot) : undefined
-  const checkpoint = (record: ProcessingJobRecord) => artifacts.saveJob(target ? { ...record, documentId: target } : record, slot)
+  const saved = target ? await artifacts.getJob(baseId, target, sourceHash)
+    : input.resume || remote ? await artifacts.getJob(baseId, documentId) : undefined
+  const checkpoint = (record: ProcessingJobRecord) => target
+    ? artifacts.saveJob({ ...record, documentId: target }, sourceHash)
+    : artifacts.saveJob(record)
   const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
   const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
   const pending = prior?.errorCode === 'result_not_saved' || prior?.errorCode === 'poll_interrupted'
