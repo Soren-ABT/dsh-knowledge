@@ -1565,6 +1565,39 @@ describe('KnowledgeService', () => {
     } finally { await rm(parent, { recursive: true, force: true }) }
   })
 
+  it('preserves an independently bound child through reapproval and an interrupted parent move', async () => {
+    const service = await mountService()
+    const { id } = await service.createBase({ name: 'independent mounts' })
+    const root = await mkdtemp(join(tmpdir(), 'kb-distinct-'))
+    const a = join(root, 'A'), b = join(root, 'B'), moved = join(root, 'moved')
+    try {
+      for (const path of [a, b, moved]) await mkdir(path)
+      await writeFile(join(a, 'note.md'), 'old parent evidence')
+      await writeFile(join(b, 'other.md'), 'independent evidence')
+      await writeFile(join(moved, 'note.md'), 'new parent evidence')
+      const parent = await service.importDirectoryTree(id, a)
+      const child = await service.importDirectoryTree(id, b, parent.sourceId)
+      const independentRoot = await realpath(b)
+      const { store } = service as unknown as { store: Store }
+      const file = store.listDocuments(id).find(row => row.fileName === 'other.md')!
+      const verify = () => {
+        expect(store.getDocument(child.sourceId)?.sourcePath).toBe(independentRoot)
+        expect(store.getDocument(file.id)?.rawText).toContain('independent evidence')
+        expect(service.listChunks(file.id).length).toBeGreaterThan(0)
+      }
+      await service.setBaseSourcePath(id, parent.sourceId, a)
+      verify()
+      const interrupt = vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('test interruption'))
+      await expect(service.setBaseSourcePath(id, parent.sourceId, moved)).rejects.toThrow(/unresolved/)
+      interrupt.mockRestore()
+      verify()
+      await service.setBaseSourcePath(id, parent.sourceId, moved)
+      verify()
+      expect(store.getDocument(parent.sourceId)?.relocationRoots).toBeUndefined()
+      expect(store.listDocuments(id).find(row => row.fileName === 'note.md')?.rawText).toContain('new parent evidence')
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
   it('does not carry permission to replace a child mount across an interrupted move', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'nested tree' })

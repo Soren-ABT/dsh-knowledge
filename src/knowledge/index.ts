@@ -6362,11 +6362,21 @@ export class KnowledgeService extends Service {
         throw new Error('directory source changed during scan')
       }
       if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
-      const next = { ...current, sourcePath, directoryIdentity, updatedAt: Date.now(),
-        ...(current.sourcePath ? { relocatingSource: true } : {}) }
+      const roots = new Set(current.relocatingSource ? current.relocationRoots : undefined)
+      if (current.sourcePath && !this.sameSourcePath(sourcePath, current.sourcePath)) roots.add(current.sourcePath)
+      const next = { ...current, sourcePath, directoryIdentity, updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
+        ...(current.sourcePath ? { relocatingSource: true, relocationRoots: [...roots] } : {}) }
       await this.requireStore().putDocument(next)
       return next
     })
+  }
+
+  // A logical child may be a separate mount. Only a direct child of
+  // this physical parent (or a prior root in a partial move) travels with it.
+  private tracksDiskChild(parent: KnowledgeDocument, path: string): boolean {
+    const folder = dirname(path)
+    return !!parent.sourcePath && (this.sameSourcePath(folder, parent.sourcePath)
+      || (!!parent.relocatingSource && !!parent.relocationRoots?.some(root => this.sameSourcePath(folder, root))))
   }
 
   private directoryItemError(error: unknown): { code: string; message: string } {
@@ -6470,7 +6480,7 @@ export class KnowledgeService extends Service {
     // A move is resumable. Match tracked descendants by their original
     // basenames within this parent, without changing a file's published ACL.
     const childPath = (child: KnowledgeDocument) => child.sourcePath && directory.relocatingSource
-      ? join(diskPath, basename(child.sourcePath)) : child.sourcePath
+      && this.tracksDiskChild(directory, child.sourcePath) ? join(diskPath, basename(child.sourcePath)) : child.sourcePath
 
     // Remove only direct, path-bound children whose source really disappeared
     // or changed kind. User-created/legacy children with no source path are
@@ -6678,7 +6688,7 @@ export class KnowledgeService extends Service {
       await this.withProcessingPublication(directory.baseId, this.shutdown.signal, () => undefined, async () => {
         const live = this.requireStore().getDocument(directory.id)
         if (live?.sourcePath === diskPath) {
-          const { relocatingSource: _done, ...rest } = live
+          const { relocatingSource: _done, relocationRoots: _roots, ...rest } = live
           await this.requireStore().putDocument(rest)
         }
       })
@@ -6938,7 +6948,7 @@ export class KnowledgeService extends Service {
         const child = documentHeaderById(store, id)
         if (!child || child.baseId !== base || child.parentDirectoryId !== node.id) continue
         if ((child.sourceType === 'directory' || child.sourceType === 'file') && child.sourcePath && node.sourcePath
-          && this.sourcePathKey(dirname(child.sourcePath)) === this.sourcePathKey(node.sourcePath)) pending.push(child)
+          && this.tracksDiskChild(node, child.sourcePath)) pending.push(child)
         else moved.push(child)
       }
     }
@@ -7363,7 +7373,7 @@ export class KnowledgeService extends Service {
         // own work item. Deletion still follows the complete logical tree.
         if (operation !== 'delete' && parent.sourcePath !== undefined &&
           (!(child.sourceType === 'file' || child.sourceType === 'directory') || !child.sourcePath ||
-            (!parent.relocatingSource && !this.sameSourcePath(dirname(child.sourcePath), parent.sourcePath)))) break
+            !this.tracksDiskChild(parent, child.sourcePath))) break
         if (selected.has(parentId) && (operation !== 'background' || parent.sourcePath !== undefined)) return false
         child = parent
         parentId = parent.parentDirectoryId
@@ -10418,6 +10428,7 @@ function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | u
     && before.sourceHash === after.sourceHash && before.contentHash === after.contentHash
     && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
     && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource && before.directoryIdentity === after.directoryIdentity
+    && (before.relocationRoots === after.relocationRoots || JSON.stringify(before.relocationRoots) === JSON.stringify(after.relocationRoots))
     && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
     && before.sharePointWithheld === after.sharePointWithheld && before.sharePointReconciliation === after.sharePointReconciliation
     && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId

@@ -410,6 +410,8 @@ export interface KnowledgeDocument {
   readonly sourcePath?: string
   /** Persisted until a moved directory has reconciled all tracked children. */
   readonly relocatingSource?: boolean
+  /** Previous physical roots still owning unmoved children during a rescan. */
+  readonly relocationRoots?: readonly string[]
   /** Opaque filesystem identity for a bound directory, independent of its path. */
   readonly directoryIdentity?: string
   readonly fileSize?: number
