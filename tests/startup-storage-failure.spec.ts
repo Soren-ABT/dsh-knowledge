@@ -149,6 +149,29 @@ describe('startup recovery with unavailable metadata storage (#55)', () => {
     expect(unhandled).toEqual([])
   })
 
+  it('skips a queued document repaired manually while the first recovery was running', async () => {
+    const { store, first, next } = await library('First text.')
+    const { service } = await mount(store)
+    await expectRecovered(store, next.id)
+    await expectRecovered(store, first.id)
+    for (const { id } of [first, next]) await store.putDocument({ ...store.getDocument(id)!, incomplete: true })
+    const internal = service as unknown as { resumeInterruptedDocuments(ids: string[], concurrency: number): Promise<void> }
+    const reindex = service.reindexDocument.bind(service)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const calls = vi.spyOn(service, 'reindexDocument').mockImplementationOnce(async (id, options) => {
+      await gate
+      return reindex(id, options)
+    })
+    const recovery = internal.resumeInterruptedDocuments([first.id, next.id], 1)
+    try {
+      await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce())
+      await service.reindexDocument(next.id)
+    } finally { release(); await recovery }
+    expect(calls.mock.calls.map(([id]) => id)).toEqual([first.id, next.id])
+    expect(store.getDocument(next.id)?.errorCode).toBeUndefined()
+  })
+
   it('keeps a published generation authoritative when its metadata acknowledgement failed', async () => {
     const { store, first, next } = await library('Published first document content.')
     const commit = store.commitDocumentGeneration.bind(store)

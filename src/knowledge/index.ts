@@ -1110,7 +1110,7 @@ export class KnowledgeService extends Service {
           if (this.shutdown.signal.aborted) return
           try {
             const doc = store.getDocument(id)
-            if (doc === undefined || doc.baseId !== baseId || this.indexing.has(id)) continue
+            if (doc === undefined || doc.baseId !== baseId || this.indexing.has(id) || !this.needsRecovery(store, doc)) continue
             const { incomplete: _resumableMarker, ...rest } = doc
             await store.putDocument({
               ...rest, embeddingError: 'import was interrupted by a shutdown; reindex to resume',
@@ -1746,13 +1746,25 @@ export class KnowledgeService extends Service {
     await Promise.all(Array.from({ length: Math.min(ids.length, clampInt(concurrency, 1, 8, 1)) }, recover))
   }
 
+  private needsRecovery(store: Store, doc: KnowledgeDocument): boolean {
+    if (doc.sourceType === 'directory' || (doc.rawText === undefined && doc.rawFilePath === undefined)) return false
+    if (doc.errorCode === 'parse_failed') return !!doc.incomplete && !!store.getStagedHeader(doc.id)?.revision
+    if (doc.incomplete) return true
+    if (doc.errorCode !== undefined || doc.embeddingError !== undefined || hasCompletedEmptyIndex(doc)) return false
+    // Counts normally reconcile at open. Also support a retry after that
+    // pass was interrupted, without loading all the embedding vectors.
+    return doc.chunkCount === 0 || !store.listChunksByDoc(doc.id, 1, doc.chunkCount - 1, false).length
+  }
+
   private async resumeInterruptedDocument(id: string): Promise<void> {
+    let claimed: KnowledgeDocument | undefined
     let reserved = false
     try {
       const store = this.requireStore()
       await this.processingGate.wait()
       const doc = store.getDocument(id)
-      if (doc === undefined || doc.sourceType === 'directory') { this.deferredDocuments.delete(id); return }
+      if (!doc || !this.needsRecovery(store, doc)) { this.deferredDocuments.delete(id); return }
+      claimed = doc
       // A live reindex/import already owns this document; recovery must not
       // start a second generation for it.
       if (this.indexing.has(id)) return
@@ -1866,11 +1878,14 @@ export class KnowledgeService extends Service {
       // failure cannot escape the per-document recovery loop.
       try {
         const store = this.requireStore()
-        const current = store.getDocument(id)
-        if (current !== undefined) {
+        const owner = claimed
+        if (owner) await this.withBaseWriteLock(owner.baseId, async () => {
+          const current = store.getDocument(id)
+          if (!current || !samePublication(owner, current) || !this.needsRecovery(store, current)
+            || (!reserved && this.indexing.has(id))) return
           await store.putDocument({ ...current, incomplete: false, embeddingError: processorErrorMessage(error),
             errorCode: current.rawText === undefined ? 'parse_failed' : 'embedding_provider', updatedAt: Date.now() })
-        }
+        })
       } catch (writeError) {
         this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id}; previous metadata retained: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
       }
