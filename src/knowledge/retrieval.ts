@@ -127,6 +127,10 @@ export function reciprocalRankFusion(
   return fused
 }
 
+// Diversify for the requested result count, independently of the larger
+// shortlist retained for optional reranking.
+export const mmrTarget = (topK: number): number => Math.max(topK * 3, 12)
+
 /** Re-rank hits for diversity using Maximal Marginal Relevance. */
 export function maximalMarginalRelevance(
   hits: readonly RankedHit[],
@@ -211,8 +215,7 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
 
 /** Report whether vectors participated before the top-K cut. A query
  * embedding alone does not establish that any document used the encoder. */
-export function rankWithLanes(query: string, candidates: readonly RankableChunk[], options: RankOptions) {
-  const queryTokens = tokenize(query)
+export function rankWithLanes(query: string, candidates: readonly RankableChunk[], options: RankOptions, poolSize = options.topK) {
   const vectorAvailable = options.queryVector !== undefined
     && candidates.some(candidate => candidate.embedding !== undefined && candidate.embedding.length === options.queryVector!.length)
 
@@ -225,6 +228,7 @@ export function rankWithLanes(query: string, candidates: readonly RankableChunk[
 
   const lexical = new Map<string, number>()
   if (mode !== 'vector') {
+    const queryTokens = tokenize(query)
     const scorer = buildBm25(candidates)
     for (const candidate of candidates) {
       const score = normalizeBm25(scorer.score(candidate.id, queryTokens))
@@ -264,8 +268,8 @@ export function rankWithLanes(query: string, candidates: readonly RankableChunk[
 
   if (options.mmr && options.mmrLambda > 0 && options.queryVector !== undefined) {
     const byId = new Map(candidates.map(candidate => [candidate.id, candidate]))
-    ranked = maximalMarginalRelevance(ranked, byId, options.queryVector, options.mmrLambda, Math.max(options.topK * 3, 12))
+    ranked = maximalMarginalRelevance(ranked, byId, options.queryVector, options.mmrLambda, mmrTarget(options.topK))
   }
 
-  return { hits: ranked.filter(hit => hit.score >= options.threshold).slice(0, options.topK), usedVectors: mode !== 'lexical' }
+  return { hits: ranked.filter(hit => hit.score >= options.threshold).slice(0, poolSize), usedVectors: mode !== 'lexical' }
 }

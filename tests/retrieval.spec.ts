@@ -5,6 +5,7 @@ import {
   normalizeBm25,
   maximalMarginalRelevance,
   rank,
+  rankWithLanes,
   reciprocalRankFusion,
   tokenize,
 } from '../src/knowledge/retrieval.js'
@@ -108,6 +109,18 @@ describe('reciprocalRankFusion', () => {
     expect((weighted.get('a') ?? 0) - (weighted.get('b') ?? 0))
       .toBeGreaterThan((balanced.get('a') ?? 0) - (balanced.get('b') ?? 0))
   })
+})
+
+it('diversifies the same positions when a larger memory shortlist is kept for reranking', () => {
+  const candidates = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), text: '', embedding: normalize([1, Math.sin(i), Math.cos(i)]),
+  }))
+  const options = { mode: 'vector' as const, topK: 5, threshold: 0, mmr: true, mmrLambda: 0.2, queryVector: [1, 0, 0] }
+  const raw = rank('', candidates, { ...options, topK: 100, mmr: false })
+  const byId = new Map(candidates.map(row => [row.id, row]))
+  const expected = (target: number) => maximalMarginalRelevance(raw, byId, options.queryVector, options.mmrLambda, target).slice(0, 20)
+  expect(expected(15)).not.toEqual(expected(60))
+  expect(rankWithLanes('', candidates, options, 20).hits).toEqual(expected(15))
 })
 
 it('penalizes duplicates more at lower positive MMR relevance weights', () => {

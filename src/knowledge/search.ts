@@ -5,7 +5,7 @@ import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
 import { assertSearchScope } from './search-scope.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { maximalMarginalRelevance, mmrTarget, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
 import { SearchReranker } from './search-rerank.js'
 import type { Store } from './store.js'
@@ -304,7 +304,7 @@ export class KnowledgeSearch {
       ranked.sort((a, b) => b.score - a.score)
       if (request.mmr ?? config.mmrDiversity > 0) {
         if (config.mmrDiversity > 0 && queryVector !== undefined) {
-          ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, Math.max(topK * 3, 12), key)
+          ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, mmrTarget(topK), key)
         }
       }
       throwIfAborted(signal)
@@ -338,13 +338,13 @@ export class KnowledgeSearch {
     const poolSize = Math.min(chunks.length, Math.max(topK * 4, 20))
     const { hits: ranked, usedVectors } = rankWithLanes(query, candidates, {
       mode: requestedMode,
-      topK: poolSize,
+      topK,
       threshold: 0,
       mmr: request.mmr ?? config.mmrDiversity > 0,
       mmrLambda: config.mmrDiversity,
       rrfVectorWeight: config.rrfVectorWeight,
       queryVector,
-    })
+    }, poolSize)
     throwIfAborted(signal)
     const retrieval = retrievalStatus(
       requestedMode,
