@@ -18,15 +18,32 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     await mkdir(scripts)
     await mkdir(join(root, 'eval'))
     const cli = join(scripts, 'eval-retrieval.mjs')
-    await copyFile(new URL('../scripts/eval-retrieval.mjs', import.meta.url), cli)
+    for (const script of ['eval-retrieval', 'eval-rag', 'eval-options', 'evidence-recall', 'cli-entry']) {
+      const name = script + '.mjs'
+      await copyFile(new URL('../scripts/' + name, import.meta.url), join(scripts, name))
+    }
     await writeFile(join(scripts, 'eval-client.mjs'), `
       export const request = async () => []
-      export const search = async query => ({ hits: [{ documentTitle: query }] })
+      export const search = async (query, baseId, topK) => {
+        console.log('sent', topK)
+        return { hits: [{ documentTitle: query }] }
+      }
     `)
     await writeFile(join(root, 'eval', 'eval-questions.json'), JSON.stringify({
       questions: [{ query: 'example', expect: ['example'] }],
     }))
-    expect(execFileSync(process.execPath, [cli], { cwd: scripts, encoding: 'utf8' })).toContain('1/1 questions')
+    const run = (...args) => execFileSync(process.execPath, args, { cwd: scripts, stdio: 'pipe', encoding: 'utf8' })
+    expect(run(cli)).toContain('1/1 questions')
+    for (const command of [cli, join(scripts, 'eval-rag.mjs')]) {
+      const file = join(root, 'questions.json')
+      const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))
+      await write(1)
+      expect(run(command, '--file', file)).toContain('sent 1')
+      expect(run(command, '--file', file, '--topK', '50')).toContain('sent 50')
+      expect(() => run(command, '--file', file, '--topK', '100')).toThrow('topK must be an integer')
+      await write(0)
+      expect(() => run(command, '--file', file)).toThrow('topK must be an integer')
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

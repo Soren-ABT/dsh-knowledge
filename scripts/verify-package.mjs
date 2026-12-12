@@ -32,6 +32,7 @@ const REQUIRED_FILES = [
   'scripts/check-guides.mjs',
   'scripts/cli-entry.mjs',
   'scripts/evidence-recall.mjs',
+  'scripts/eval-options.mjs',
   'docs/mineru-self-hosted.md',
   'docs/architecture.md',
   'docs/it-runbook.md',

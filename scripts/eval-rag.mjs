@@ -33,6 +33,7 @@
  * }
  */
 import { readFileSync, existsSync } from 'node:fs'
+import { evaluationArgs, evaluationTopK } from './eval-options.mjs'
 import { resolve } from 'node:path'
 import { isCliEntry } from './cli-entry.mjs'
 
@@ -40,14 +41,9 @@ import { search } from './eval-client.mjs'
 import { contextRecall } from './evidence-recall.mjs'
 export { contextRecall }
 
-function arg(name, fallback) {
-  const i = process.argv.indexOf(`--${name}`)
-  return i !== -1 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : fallback
-}
-
-
 async function main() {
-  const input = arg('file')
+  const args = evaluationArgs()
+  const input = args.file
   if (!input) throw new Error('Usage: node scripts/eval-rag.mjs --file rag-set.json [--base <baseId>]')
   const setPath = resolve(input)
   if (!existsSync(setPath)) {
@@ -55,8 +51,8 @@ async function main() {
     process.exit(1)
   }
   const set = JSON.parse(readFileSync(setPath, 'utf8'))
-  const defaultTopK = Number(arg('topK', String(set.topK ?? 5)))
-  const forceBase = arg('base', undefined)
+  const defaultTopK = evaluationTopK(args, set)
+  const forceBase = args.base
 
   const rows = []
   for (const question of set.questions) {

@@ -101,6 +101,7 @@
     "scripts/compare-hardware.py",
     "scripts/cli-entry.mjs",
     "scripts/eval-client.mjs",
+    "scripts/eval-options.mjs",
     "scripts/evidence-recall.mjs",
     "scripts/eval-questions.example.json",
     "scripts/eval-rag.example.json",

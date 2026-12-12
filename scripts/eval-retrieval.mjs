@@ -22,6 +22,7 @@
  * `expect` entries are matched against hit document titles by substring.
  */
 import { readFileSync, existsSync } from 'node:fs'
+import { evaluationArgs, evaluationTopK } from './eval-options.mjs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,22 +35,17 @@ const EVAL_SET_CANDIDATES = [
   new URL('./eval-questions.json', import.meta.url),
 ].map(url => fileURLToPath(url))
 
-function arg(name, fallback) {
-  const i = process.argv.indexOf(`--${name}`)
-  return i !== -1 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : fallback
-}
-
-
+const args = evaluationArgs(true)
 const discovered = EVAL_SET_CANDIDATES.find(candidate => existsSync(candidate))
-const setPath = resolve(arg('file', discovered ?? EVAL_SET_CANDIDATES[0]))
+const setPath = resolve(args.file ?? discovered ?? EVAL_SET_CANDIDATES[0])
 if (!existsSync(setPath)) {
   console.error(`eval set not found: ${setPath}\nCopy scripts/eval-questions.example.json to eval/eval-questions.json and fill in real questions (eval/ is git-ignored and never published).`)
   process.exit(1)
 }
 const set = JSON.parse(readFileSync(setPath, 'utf8'))
-const defaultTopK = arg('topK', String(set.topK ?? 5))
-const forceBase = arg('base', undefined)
-const forceMode = arg('mode', undefined) // auto | hybrid | vector | lexical — compare modes on the same set
+const defaultTopK = evaluationTopK(args, set)
+const forceBase = args.base
+const forceMode = args.mode // auto | hybrid | vector | lexical — compare modes on the same set
 
 const bases = await request('/bases')
 console.log(`knowledge bases: ${bases.map(b => `${b.name} (${b.id.slice(0, 8)}, ${b.chunkCount} chunks)`).join(' | ')}\n`)
@@ -61,8 +57,7 @@ let recallDenominator = 0
 let mrrSum = 0
 
 for (const question of set.questions) {
-  const topK = Number(defaultTopK)
-  const result = await search(question.query, forceBase ?? question.baseId, topK, forceMode)
+  const result = await search(question.query, forceBase ?? question.baseId, defaultTopK, forceMode)
   const titles = result.hits.map(hit => hit.documentTitle)
   const expected = question.expect ?? []
   const found = expected.filter(exp => titles.some(title => title.includes(exp)))
