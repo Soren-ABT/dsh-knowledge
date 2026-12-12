@@ -5023,6 +5023,14 @@ export class KnowledgeService extends Service {
     }
     const size = baseId ? this.getConfigFor(baseId).chunkSize : undefined
     const baseOwner = baseId ? this.store?.getBase(baseId)?.config?.ownerId : undefined
+    // Existing path rows retain their payer on refresh. They still use
+    // a scan slot, but neither the new cost nor the old credit belongs to
+    // another operator who happens to initiate this sync.
+    const paidElsewhere = (file: string): boolean => {
+      const doc = existing.get(this.sourcePathKey(file))
+      return !!userId && doc?.sourceType === 'file'
+        && (doc.quotaUserId || doc.importedBy || baseOwner || 'public') !== userId
+    }
     const replacementCredit = async (file: string, bytes: number): Promise<number> => {
       const doc = existing.get(this.sourcePathKey(file))
       if (!userId || !doc || doc.sourceType !== 'file' || !hasCompleteIndex(doc)
@@ -5039,6 +5047,7 @@ export class KnowledgeService extends Service {
       let bytes = 0
       let credit = 0
       let enumerated = 0
+      let changed = 0
       let exhausted = false
       const fileBytes: number[] = []
       const atFlatLimit = () => mode === 'flat' && enumerated >= this.directoryMaxFiles
@@ -5064,12 +5073,14 @@ export class KnowledgeService extends Service {
             try { info = actor ? await sourceFileStat(file) : await lstat(file) }
             catch { return undefined } // A removed or inaccessible leaf cannot be imported.
             if (!info.isFile() || unchanged(file, info.size, Math.floor(info.mtimeMs))) return undefined
-            return { size: info.size, credit: await replacementCredit(file, info.size) }
+            return paidElsewhere(file) ? { billedElsewhere: true } as const : { size: info.size, credit: await replacementCredit(file, info.size) }
           }))
           await check()
           for (const record of records) {
             if (!record) continue
-            if (files >= this.directoryMaxFiles) { exhausted = true; break }
+            if (changed >= this.directoryMaxFiles) { exhausted = true; break }
+            changed++
+            if ('billedElsewhere' in record) continue
             files++
             bytes += record.size
             fileBytes.push(record.size)
@@ -5104,6 +5115,7 @@ export class KnowledgeService extends Service {
       if (unchanged(sourcePath, info.size, Math.floor(info.mtimeMs))) {
         return { kind: 'file', files: 0, directories: 0, bytes: 0, fileBytes: [] }
       }
+      if (paidElsewhere(sourcePath)) return { kind: 'file', files: 0, directories: 0, bytes: 0, fileBytes: [], replacementCredit: 0 }
       const credit = await replacementCredit(sourcePath, info.size)
       await check()
       return { kind: 'file', files: 1, directories: 0, bytes: info.size, fileBytes: [info.size], replacementCredit: credit }
@@ -6800,15 +6812,17 @@ export class KnowledgeService extends Service {
       prefetched ?? this.importDigest(document.baseId, sourcePath),
       this.savedSourceDigest(document),
     ])
+    const publishedHash = document.sourceHash ?? document.processing?.sourceHash
+    const matchesPublication = !publishedHash || publishedHash === storedHash
     const adopting = document.sourcePath === undefined
     const verifyAdoption = (digest: string) => {
-      if (adopting && (!storedHash || digest !== storedHash)) {
+      if (adopting && (!storedHash || !matchesPublication || digest !== storedHash)) {
         throw new DirectorySourceError('source_path_conflict', 'A manual upload has the same name but its original bytes could not be matched. Rename one file and sync again.')
       }
     }
     verifyAdoption(info.sourceHash)
     const moved = document.sourcePath !== sourcePath
-    const unchanged = !moved && info.fileSize > 0 && info.sourceHash === storedHash
+    const unchanged = !moved && info.fileSize > 0 && matchesPublication && info.sourceHash === storedHash
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a

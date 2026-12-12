@@ -249,7 +249,42 @@ describe('storage estimate', () => {
     const estimate = await service.estimatePathImport(path, base.id, 'dave')
     expect(estimate.files).toBe(1)
     expect(estimate.replacementCredit).toBeGreaterThanOrEqual(estimateFileStorageBytes(10, service.getConfigFor(base.id).chunkSize))
-    expect((await service.estimatePathImport(path, base.id, 'other')).replacementCredit).toBe(0)
+    expect(await service.estimatePathImport(path, base.id, 'other')).toMatchObject({ files: 0, bytes: 0, replacementCredit: 0 })
+  })
+
+  it('counts only the initiating operator’s new files during a cross-account rescan', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-estimate-owner-'))
+    dirs.push(dir)
+    const base = await service.createBase({ name: 'Two operators' })
+    const path = join(dir, 'original.md')
+    await writeFile(path, 'Longer original')
+    await service.importDirectoryTree(base.id, dir, undefined, 'dave')
+    await writeFile(path, 'smaller')
+    expect(await service.estimatePathImport(dir, base.id, 'other')).toMatchObject({ files: 0, directories: 0, bytes: 0 })
+    await writeFile(join(dir, 'new.md'), 'extra')
+    for (const mode of ['tree', 'flat'] as const) {
+      expect(await service.estimatePathImport(dir, base.id, 'other', mode)).toMatchObject({ files: 1, directories: 0, bytes: 5, fileBytes: [5] })
+    }
+  })
+
+  it('repairs an index from an older publication when the restored raw copy already matches the source', async () => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-restore-digest-'))
+    dirs.push(dir)
+    const base = await service.createBase({ name: 'Mixed restore' })
+    const path = join(dir, 'policy.md')
+    await writeFile(path, 'old policy')
+    await service.importFileFromPath(base.id, path)
+    const store = (service as unknown as { store: Store }).store
+    const doc = store.getDocument(service.listDocuments(base.id)[0]!.id)!
+    const fresh = Buffer.from('new policy')
+    await writeFile(path, fresh)
+    await store.raw!.writeRel(base.id, doc.rawFilePath!.slice(base.id.length + 1), fresh)
+    expect((await service.importFileFromPath(base.id, path)).imported).toBe(true)
+    expect(store.getDocument(doc.id)?.rawText).toBe('new policy')
+    expect(store.listChunks(base.id)[0]?.text).toContain('new policy')
+    expect((await service.importFileFromPath(base.id, path)).imported).toBe(false)
   })
 
   it('reconciles an administrator rechunk with the charged owner and credits deletion even when sidecar cleanup fails', async () => {
