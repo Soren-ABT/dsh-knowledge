@@ -1568,6 +1568,40 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toContain(`${jobId}.json`)
   }, 15_000)
 
+  it('retains unclaimed flat files when a same-base deletion interrupts a parked recovery', async () => {
+    const { service } = await mountService({ importConcurrency: 1 })
+    await waitForBootResumePass()
+    const base = await service.createBase({ name: 'yield' })
+    const unrelated = await service.addTextDocument({ baseId: base.id, title: 'other', content: 'unrelated text' })
+    const source = join(home, 'yield-source')
+    await writeSourceFile(source, 'first.md', 'first file')
+    await writeSourceFile(source, 'second.md', 'second file')
+    const jobId = 'yield-flat'
+    await records().remember({ kind: 'flat', jobId, baseId: base.id, path: source })
+    const internal = service as unknown as {
+      queueResumePass(): Promise<void>
+      rememberResumeJob(input: unknown): Promise<void>
+    }
+    const remember = internal.rememberResumeJob.bind(service)
+    vi.spyOn(internal, 'rememberResumeJob').mockImplementationOnce(async input => {
+      await remember(input)
+      await service.pauseAllProcessing()
+    })
+    const pending = internal.queueResumePass()
+    try {
+      await waitFor(() => service.directoryImportStatus(jobId)?.total === 2)
+      await service.deleteDocument(unrelated.id)
+      await pending
+      expect(service.directoryImportStatus(jobId)).toMatchObject({
+        done: true, partial: true, cancelled: false, imported: 0, unprocessed: 2,
+      })
+      expect(await pendingRecords()).toContain(`${jobId}.json`)
+    } finally { await service.resumeAllProcessing() }
+    await internal.queueResumePass()
+    expect(service.listDocuments(base.id)).toHaveLength(2)
+    expect(await pendingRecords()).not.toContain(`${jobId}.json`)
+  })
+
   it('keeps the record when a graceful teardown interrupts a running flat import', async () => {
     const source = join(home, 'teardown-source')
     await mkdir(source, { recursive: true })

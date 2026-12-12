@@ -1955,7 +1955,7 @@ export class KnowledgeService extends Service {
           try {
             await started.done
           } catch (error) {
-            // runDirectoryImport's finally already removed this job's record.
+            // The partial job retains its durable intent until recovery or cancellation.
             this.ctx.logger.warn(`knowledge: the resumed flat import of ${canonical} failed: ${error instanceof Error ? error.message : String(error)}`)
           }
         })
@@ -4691,7 +4691,9 @@ export class KnowledgeService extends Service {
           } finally { prefetched?.release() }
         }
       }
-      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => this.processingGate.withJob(job, worker)))
+      const results = await Promise.allSettled(Array.from({ length: Math.min(concurrency, files.length) },
+        () => this.processingGate.withJob(job, worker)))
+      for (const result of results) if (result.status === 'rejected') throw result.reason
       const expired = this.expiredSourceActor()
       if (expired && !job.cancelled) {
         flushErrors()
@@ -4705,11 +4707,15 @@ export class KnowledgeService extends Service {
       // Files cancelled before they were claimed stay holes; every claimed file
       // has settled, so this appends any failure still waiting on an earlier one.
       flushErrors()
-      if (binding?.changed) {
+      // A same-base deletion or a change in delegated access can wake a
+      // parked worker without cancelling the job. Never retire unclaimed files.
+      if (binding?.changed || (!job.cancelled && !job.quotaExhausted && cursor < files.length)) {
         job.partial = true
         job.retainResumeRecord = true
         job.unprocessed = Math.max(0, files.length - cursor)
-        const error = 'The source directory changed. Restore the original mount before restarting or cancel the saved import.'
+        const error = binding?.changed
+          ? 'The source directory changed. Restore the original mount before restarting or cancel the saved import.'
+          : 'Import interrupted before all files started. The saved job can resume on restart.'
         job.errors.push({ file: '.', error })
         await this.markResumeFailure(jobId, error)
         return
@@ -4726,6 +4732,13 @@ export class KnowledgeService extends Service {
         && (job.quotaExhausted || (!job.partial && !job.errors.length && !job.retainResumeRecord))) {
         if (!await this.retireQuotaPredecessors(options.previous ?? [], job.baseId, job.errors)) job.partial = true
       }
+    } catch (error) {
+      job.partial = true
+      job.retainResumeRecord = true
+      job.unprocessed = Math.max(0, files.length - job.imported - job.skipped - failedItems(job))
+      job.errors.push({ file: '.', error: 'Import stopped unexpectedly. Check the source and restart to resume.' })
+      await this.markResumeFailure(jobId, error)
+      throw error
     } finally {
       // A graceful host stop is not a completion: the same files must be
       // resumed on the next boot. Keep the record on shutdown, on a non-explicit
