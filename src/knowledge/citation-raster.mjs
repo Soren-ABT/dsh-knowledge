@@ -9,4 +9,3 @@ export function citationRasterScale(w, h) {
   while ((Math.ceil(w * scale) + 1) * (Math.ceil(h * scale) + 1) > MAX_PAGE_PIXELS) scale *= 0.999
   return scale
 }
-
