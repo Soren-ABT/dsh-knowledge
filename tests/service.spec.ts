@@ -1766,6 +1766,23 @@ describe('KnowledgeService', () => {
     expect(outline.nodes.find(n => n.docId === doc.id)?.depth).toBe(1)
   })
 
+  it.each(['vector', 'hybrid'] as const)('rechecks title filters when a rename overlaps %s query embedding', async mode => {
+    const service = await mountService()
+    const answer = () => Response.json({ data: [{ embedding: [1, 0] }] })
+    const send = vi.fn(async () => answer())
+    vi.stubGlobal('fetch', send)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const { id: baseId } = await service.createBase({ name: 'review', config: { embeddingProvider: 'openai',
+      embeddingBaseUrl: 'https://rename.test', embeddingModel: 'fixture' } })
+    const { id } = await service.addTextDocument({ baseId, title: 'Approved', content: 'Policy body' })
+    let release!: (response: Response) => void
+    send.mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve }))
+    const result = service.search({ baseId, mode, query: 'Approved', filter: { titleIncludes: 'Approved' } })
+    await vi.waitFor(() => expect(release).toBeDefined())
+    try { await service.renameDocument(id, 'Draft') } finally { release(answer()) }
+    expect((await result).hits).toEqual([])
+  })
+
   it('publishes renamed contexts and vectors atomically without invalidating existing citations', async () => {
     const service = await mountService()
     const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))

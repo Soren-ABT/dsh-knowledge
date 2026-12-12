@@ -1,5 +1,5 @@
 import { embeddingKey, EmbeddingChangedError, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
-import { documentHeaders, documentHeadersByIds } from './document-header.js'
+import { documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
 import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
@@ -79,7 +79,14 @@ export class KnowledgeSearch {
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     // Resolve once across variants and encoders, before any worker starts.
     const observed = store.headerGeneration?.()
-    const documents = resolveSearchFilter(store, request)
+    const { matches, documents } = resolveSearchFilter(store, request)
+    // IDs remain stable across a rename. Recheck live metadata for the
+    // bounded candidates before a reranker sees them and before returning.
+    const accepts = matches ? (id: string) => {
+      if (execution.accepts && !execution.accepts(id)) return false
+      const current = documentHeaderById(store, id)
+      return !!current && matches(current)
+    } : execution.accepts
     const documentFilter = execution.omitted?.size ? { ...documents, excludeChunkIds: [...execution.omitted] } : documents
     if (documentFilter?.docIds?.length === 0) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
     // Even two same-width encoders can represent unrelated vector spaces.
@@ -120,7 +127,7 @@ export class KnowledgeSearch {
     const tasks = [...groups].flatMap(([key, { ids, encoder }]) => variants.map(variant => () => this.searchSingle({
       ...request, query: variant, queries: undefined, mode: executionMode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
-    }, single && allowRerank, startedAt, config, encoder, key, documentFilter, execution.signal, execution.deadlineAt, execution.accepts, observed, execution.omitted)))
+    }, single && allowRerank, startedAt, config, encoder, key, documentFilter, execution.signal, execution.deadlineAt, accepts, observed, execution.omitted)))
     if (single) return report(await tasks[0]!())
     const results: SearchResult[] = []
     // Bound query/endpoint fan-out even with a large heterogeneous catalog.
@@ -129,7 +136,7 @@ export class KnowledgeSearch {
       throwIfAborted(execution.signal)
     }
     const merged = await this.finishMultiQuerySearch(config, query, executionMode, results, variants.length, topK, request.threshold,
-      startedAt, allowRerank, execution.signal, execution.accepts, observed, execution.omitted)
+      startedAt, allowRerank, execution.signal, accepts, observed, execution.omitted)
     let total = 0
     for (let i = 0; i < results.length; i += variants.length) {
       total += Math.max(...results.slice(i, i + variants.length).map(value => value.total))
@@ -237,7 +244,14 @@ export class KnowledgeSearch {
           lexicalSucceeded = true
           lexicalReturned = lex.hits.length
           total = Math.max(total, lex.total)
-          for (const hit of lex.hits) if (!byId.has(hit.id)) byId.set(hit.id, hit)
+          // A rename can finish between lexical and vector scoring. Never
+          // combine the old title's BM25 score with the new title's vector.
+          lex = { ...lex, hits: lex.hits.filter(hit => {
+            const vector = byId.get(hit.id)
+            if (vector) return vector.context === hit.context
+            byId.set(hit.id, hit)
+            return true
+          }) }
         } else {
           lexicalError = retrievalErrorCode(settled.error)
           this.warn(`lexical retrieval failed: ${safeErrorMessage(settled.error)}`)
@@ -425,12 +439,13 @@ export class KnowledgeSearch {
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     const ranked = initial
+    const changed = observed === undefined || observed !== store.headerGeneration?.()
     const candidates = ranked
       .filter(hit => !omitted?.has(hit.id))
       .filter(hit => {
-        if (!accepts) return true
         const chunk = byId.get(hit.id)
-        return chunk !== undefined && accepts(chunk.docId)
+        if (!chunk || (accepts && !accepts(chunk.docId))) return false
+        return !changed || store.getChunk(chunk.id, false)?.context === chunk.context
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
@@ -524,14 +539,17 @@ export class KnowledgeSearch {
  * scope. Exclusion-only requests leave docIds absent rather than enumerating
  * every remaining document. An empty docIds array matches no documents.
  */
-function resolveSearchFilter(store: Store, request: SearchRequest): RetrievalDocumentFilter | undefined {
+function resolveSearchFilter(store: Store, request: SearchRequest): {
+  documents?: RetrievalDocumentFilter
+  matches?: (doc: DocumentHeader) => boolean
+} {
   const filter = request.filter
-  if (filter === undefined) return undefined
+  if (filter === undefined) return {}
   const { docIds, excludeDocIds, titleIncludes, titleExcludes, sourceTypes, updatedAfter, updatedBefore } = filter
   // Presence is semantically distinct from absence: callers use an empty
   // allow-list to mean "match no documents", never "remove the filter".
-  if (docIds !== undefined && docIds.length === 0) return { docIds: [] }
-  if (sourceTypes !== undefined && sourceTypes.length === 0) return { docIds: [] }
+  if (docIds !== undefined && docIds.length === 0) return { documents: { docIds: [] } }
+  if (sourceTypes !== undefined && sourceTypes.length === 0) return { documents: { docIds: [] } }
   const hasDocIds = docIds !== undefined
   const title = titleIncludes?.trim().toLowerCase()
   const hasTitle = title !== undefined && title.length > 0
@@ -540,8 +558,8 @@ function resolveSearchFilter(store: Store, request: SearchRequest): RetrievalDoc
   const hasInclusion = hasDocIds || hasTitle || hasTypes || hasTime
   const excludedTitles = [...new Set((titleExcludes ?? []).map(term => term.trim().toLowerCase()).filter(term => term.length > 0))]
   const excluded = new Set(excludeDocIds)
-  if (!hasInclusion && excluded.size === 0 && excludedTitles.length === 0) return undefined
-  if (!hasInclusion && excludedTitles.length === 0) return { excludeDocIds: [...excluded] }
+  if (!hasInclusion && excluded.size === 0 && excludedTitles.length === 0) return {}
+  if (!hasInclusion && excludedTitles.length === 0) return { documents: { excludeDocIds: [...excluded] } }
 
   const scope = request.baseId !== undefined
     ? [request.baseId]
@@ -551,20 +569,25 @@ function resolveSearchFilter(store: Store, request: SearchRequest): RetrievalDoc
   const bases = new Set(scope)
   const allowed = hasInclusion ? new Set<string>() : undefined
   const candidates = docIds ? documentHeadersByIds(store, docIds.filter(id => !excluded.has(id))) : scope.flatMap(baseId => documentHeaders(store, baseId))
-  for (const doc of candidates) {
-    if (!bases.has(doc.baseId)) continue
+  const matches = (doc: DocumentHeader) => {
     const normalizedTitle = doc.title.toLowerCase()
-    if (excludedTitles.some(term => normalizedTitle.includes(term))) excluded.add(doc.id)
-    if (allowed === undefined || excluded.has(doc.id)) continue
-    if (hasTitle && !normalizedTitle.includes(title!)) continue
-    if (hasTypes && !sourceTypes!.includes(doc.sourceType)) continue
-    if (updatedAfter !== undefined && (doc.updatedAt ?? doc.createdAt) < updatedAfter) continue
-    if (updatedBefore !== undefined && (doc.updatedAt ?? doc.createdAt) > updatedBefore) continue
-    allowed.add(doc.id)
+    return bases.has(doc.baseId) && !excludedTitles.some(term => normalizedTitle.includes(term))
+      && (!hasTitle || normalizedTitle.includes(title!))
+      && (!hasTypes || sourceTypes!.includes(doc.sourceType))
+      && (updatedAfter === undefined || (doc.updatedAt ?? doc.createdAt) >= updatedAfter)
+      && (updatedBefore === undefined || (doc.updatedAt ?? doc.createdAt) <= updatedBefore)
+  }
+  for (const doc of candidates) {
+    if (excluded.has(doc.id)) continue
+    if (matches(doc)) allowed?.add(doc.id)
+    else if (!allowed) excluded.add(doc.id)
   }
   return {
-    ...(allowed !== undefined ? { docIds: [...allowed] } : {}),
-    ...(excluded.size > 0 ? { excludeDocIds: [...excluded] } : {}),
+    matches: hasTitle || hasTypes || hasTime || excludedTitles.length ? matches : undefined,
+    documents: {
+      ...(allowed !== undefined ? { docIds: [...allowed] } : {}),
+      ...(excluded.size > 0 ? { excludeDocIds: [...excluded] } : {}),
+    },
   }
 }
 
