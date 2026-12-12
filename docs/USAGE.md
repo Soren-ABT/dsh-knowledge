@@ -895,7 +895,9 @@ The plugin reads local files in blocks and hashes unchanged sources while scanni
 
 When a running directory import reaches its storage quota, the service stops assigning new files and keeps its recovery record. Flat imports report how many files never started. Tree imports report a lower bound covering only folders already reached. After a rescan stops at the quota, administrators can also see this lower bound in the last sync result. A rejection before a job is created leaves no recovery record. Raise the limit or free space before retrying. If a newly extracted file
 was too large to store, the plugin records its digest and measured space
-requirement. At startup it defers that job while the file is unchanged
+requirement. For a tracked file that grew, it checks only the extra bytes
+against the original storage account, even when another operator started
+the import. At startup it defers that job while the file is unchanged
 and space is insufficient. This avoids another paid extraction without
 consuming a recovery attempt. A manual retry starts a new attempt.
 

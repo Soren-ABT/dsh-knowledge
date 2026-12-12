@@ -630,7 +630,9 @@ export class KnowledgeService extends Service {
   /** Resolve a reservation handle back to its ledger (including callers that
    *  hand-build an {@link ImportQuota}); WeakMap keeps handles off the entry. */
   private readonly storageQuotaHandles = new WeakMap<ImportQuota, StorageQuotaLedger>()
-  private readonly quotaBlocks = new WeakMap<ImportQuota, NonNullable<ResumeRecord['quotaBlock']>>()
+  // Each scan has one retry checkpoint, even when a changed document
+  // belongs to a different storage account from the operator.
+  private readonly quotaRecovery = new AsyncLocalStorage<{ block?: ResumeRecord['quotaBlock'] }>()
   private readonly localEmbeddingBatchLimits = new Map<string, number>()
   private readonly directorySyncChains = new Map<string, Promise<unknown>>()
   /** Serialize manual/scheduled SharePoint delta runs per base. */
@@ -1646,9 +1648,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async markResumeFailure(jobId: string, error: unknown, reason: 'retry' | 'quota' = 'retry', quota?: ImportQuota): Promise<void> {
+  private async markResumeFailure(jobId: string, error: unknown, reason: 'retry' | 'quota' = 'retry', block?: ResumeRecord['quotaBlock']): Promise<void> {
     try {
-      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error), reason, quota && this.quotaBlocks.get(quota)))
+      await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error instanceof Error ? error.message : String(error), reason, block))
     } catch (writeError) {
       this.ctx.logger.warn(`knowledge: could not update the import resume record ${jobId}: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
     }
@@ -1964,8 +1966,11 @@ export class KnowledgeService extends Service {
     // Check a rejected extraction after authorization and root validation,
     // before claiming a retry or sending unchanged bytes to a provider.
     const block = record.quotaBlock
-    if (block && record.importedBy && withinLocalRoot(canonical, block.path)) {
-      const quota = await this.beginStorageQuota(record.importedBy)
+    if (block && withinLocalRoot(canonical, block.path)) {
+      const prior = block.documentId ? documentHeaderById(store, block.documentId) : undefined
+      const payer = !block.documentId ? record.importedBy : prior?.baseId === record.baseId &&
+        prior.sourceHash !== block.sourceHash ? this.storagePayer(prior) : undefined
+      const quota = await this.beginStorageQuota(payer)
       if (quota && quota.limit - quota.usedBytes < block.requiredBytes) {
         const path = await realpath(block.path).catch(() => undefined)
         const identity = record.directoryIdentity ?? (record.sourceId
@@ -4378,8 +4383,8 @@ export class KnowledgeService extends Service {
         ...(quota !== undefined ? { quota } : {}),
       })
     })
-    const done = this.directoryBinding.run(new DirectoryBinding(path, directoryIdentity),
-      () => this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, attempts: resume?.attempts, previous }))
+    const done = this.directoryBinding.run(new DirectoryBinding(path, directoryIdentity), () =>
+      this.quotaRecovery.run({}, () => this.runDirectoryImport(jobId, files, { resumed: resume !== undefined, attempts: resume?.attempts, previous })))
       .finally(() => { this.flatCompletions.delete(jobId) })
     this.flatCompletions.set(jobId, done)
     return { jobId, total: files.length, partial: limits.length > 0, done }
@@ -4827,7 +4832,7 @@ export class KnowledgeService extends Service {
         job.partial = true
         job.unprocessed = Math.max(0, files.length - cursor)
         job.retainResumeRecord = true
-        await this.markResumeFailure(jobId, 'Storage quota stopped this import.', 'quota', job.quota)
+        await this.markResumeFailure(jobId, 'Storage quota stopped this import.', 'quota', this.quotaRecovery.getStore()?.block)
         if (job.unprocessed && job.errors.length) job.errors[job.errors.length - 1]!.error +=
           `. ${job.unprocessed} files were not started. Free space or raise the limit, then retry the import.`
       }
@@ -5012,7 +5017,9 @@ export class KnowledgeService extends Service {
     }
     try {
       if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
-      let sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota)
+      const recovery: { block?: ResumeRecord['quotaBlock'] } = {}
+      let sync = await this.quotaRecovery.run(recovery, () =>
+        this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota))
       this.shutdown.signal.throwIfAborted()
       this.assertSourceSession()
       const errors = sync.items
@@ -5029,7 +5036,7 @@ export class KnowledgeService extends Service {
             recursiveTree: true, ...treeJobCounts(sync), current: '', errors: [...errors],
             partial: true, retainResumeRecord: true })
         }
-        await this.markResumeFailure(jobId, new Error(diagnostic), changed ? 'retry' : 'quota', quota)
+        await this.markResumeFailure(jobId, new Error(diagnostic), changed ? 'retry' : 'quota', recovery.block)
       } else if (resume && sync.failed > 0) {
         await this.markResumeFailure(jobId, new Error('The directory scan was partial. Failed items will be retried within the recovery limit.'))
       } else {
@@ -6239,6 +6246,7 @@ export class KnowledgeService extends Service {
     let generationStarted = false
     let candidateCommitted = false
     let reservedBytes = 0
+    let requiredGrowth = 0
     let markerAt: number | undefined
     try {
       const grant = rebuilt.grant ?? this.namedSource(document.baseId, rebuilt.replacementPath ?? document.sourcePath,
@@ -6329,6 +6337,7 @@ export class KnowledgeService extends Service {
         const nextBytes = storedDocumentBytes(nextRawBytes, rebuilt.text.length, chunks.length)
         const quotaDelta = nextBytes - this.chargedBytesFor(quota, document)
         if (quotaDelta > 0) {
+          requiredGrowth = quotaDelta
           validateQuota = await this.chargeStorageQuota(quota, quotaDelta, !bypassCeiling)
           reservedBytes = quotaDelta
         } else quotaCredit = -quotaDelta
@@ -6365,6 +6374,12 @@ export class KnowledgeService extends Service {
       }, grant?.current)
       return next
     } catch (error) {
+      const recovery = this.quotaRecovery.getStore()
+      const path = rebuilt.replacementPath ?? document.sourcePath
+      const sourceHash = rebuilt.processed?.processing.sourceHash
+      if (recovery && path && sourceHash && requiredGrowth > 0 && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+        recovery.block = { path, sourceHash, requiredBytes: requiredGrowth, documentId: id }
+      }
       // A rejected optimistic write must not consume the next retry's quota.
       // Once published, the row and journal own the charge even if ack failed.
       if (quota && reservedBytes > 0 && !candidateCommitted && (error as { published?: boolean } | null)?.published !== true) {
@@ -10307,8 +10322,9 @@ export class KnowledgeService extends Service {
     const config = this.getConfigFor(input.baseId)
     const contentHash = sha256(input.text)
     const rememberQuotaBlock = (error: unknown, requiredBytes: number) => {
-      if (input.quota && input.sourcePath && input.sourceHash && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
-        this.quotaBlocks.set(input.quota, { path: input.sourcePath, sourceHash: input.sourceHash, requiredBytes })
+      const recovery = this.quotaRecovery.getStore()
+      if (recovery && input.sourcePath && input.sourceHash && error instanceof AuthError && error.code === 'storage_quota_exceeded') {
+        recovery.block = { path: input.sourcePath, sourceHash: input.sourceHash, requiredBytes }
       }
     }
     // Dedup check + first persist run under the per-base write lock: concurrent

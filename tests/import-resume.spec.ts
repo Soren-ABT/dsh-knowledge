@@ -1856,6 +1856,39 @@ describe('directory import resume', () => {
     } finally { denied.mockRestore() }
   })
 
+  it.each(['flat', 'tree'])('checks the original payer before rebuilding a quota-blocked %s update', async kind => {
+    const source = join(home, 'tracked-' + kind)
+    const file = await writeSourceFile(source, 'entry.md', 'original')
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'tracked quota' })
+    const run = async (user: string) => {
+      const { jobId } = kind === 'tree' ? await first.service.importDirectoryTree(base.id, source, undefined, user)
+        : await first.service.importDirectory({ baseId: base.id, path: source, importedBy: user })
+      if (kind === 'flat') await waitFor(() => first.service.directoryImportStatus(jobId!)?.done === true)
+      return jobId
+    }
+    await run('owner')
+    const row = first.service.listDocuments(base.id).find(doc => doc.sourceType === 'file')!
+    const used = (await first.service.beginStorageQuota('owner'))!.usedBytes
+    first.service.setUserControls('owner', { storageLimitBytes: used + 1 })
+    await writeFile(file, 'updated document contents')
+    const jobId = await run('operator')
+    expect(await records().owned(jobId!)).toMatchObject({ quotaStopped: true })
+    await first.fiber.dispose()
+    const second = await mountService()
+    await waitForBootResumePass()
+    const record = await records().owned(jobId!)
+    expect(record).toMatchObject({ attempts: 0, quotaStopped: true })
+    expect(second.service.getDocument(row.id).rawText).toBe('original')
+    // Only the growth needs funding, not a second copy of the original.
+    second.service.setUserControls('owner', { storageLimitBytes: used + 256 })
+    await second.fiber.dispose()
+    const third = await mountService()
+    await waitFor(() => third.service.getDocument(row.id).rawText === 'updated document contents')
+    await waitFor(async () => !await records().owned(jobId!))
+  })
+
   it.each(['flat', 'tree'])('defers an unchanged %s PDF after quota rejection without buying another extraction', async kind => {
     const source = join(home, 'quota-' + kind)
     await writeSourceFile(source, 'entry.pdf', '%PDF-1.7 original')

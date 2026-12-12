@@ -64,7 +64,7 @@ export interface ResumeRecord {
   readonly lastError?: string
   readonly quotaStopped?: true
   /** Last rejected file, including the minimum space its measured output needs. */
-  readonly quotaBlock?: { path: string; sourceHash: string; requiredBytes: number }
+  readonly quotaBlock?: { path: string; sourceHash: string; requiredBytes: number; documentId?: string }
   /** Work finished but removal failed. This record only permits cleanup. */
   readonly retired?: true
   readonly store: ResumeStoreIdentity
@@ -175,6 +175,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
   if (record.quotaStopped !== undefined && (record.quotaStopped !== true || record.kind === 'reindex')) return undefined
   const block = record.quotaBlock
   if (block !== undefined && (!record.quotaStopped || !block || typeof block.path !== 'string'
+    || (block.documentId !== undefined && (typeof block.documentId !== 'string' || !JOB_ID.test(block.documentId)))
     || typeof block.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(block.sourceHash)
     || !Number.isSafeInteger(block.requiredBytes) || block.requiredBytes <= 0)) return undefined
   if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
