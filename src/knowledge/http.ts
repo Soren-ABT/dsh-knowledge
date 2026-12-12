@@ -12,7 +12,12 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
-import { ConflictError, DirectorySourceError, NotFoundError, ProcessingPausedError, StorageUnavailableError, displayUrl, redactBaseConfig, type ImportQuota, type KnowledgeService } from './index.js'
+import type { ImportQuota, KnowledgeService } from './index.js'
+import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ProcessingPausedError } from './processing-gate.js'
+import { StorageUnavailableError } from './store.js'
+import { displayUrl, redactBaseConfig } from './base-summary.js'
+export { InvalidRequestError } from './service-errors.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { originalContentType } from './text-encoding.js'
 import { mimeTypeForFileName } from './parse.js'
@@ -1605,17 +1610,6 @@ function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse): void
     'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'",
   })
   res.end(body)
-}
-
-/** A client mistake: a malformed body, a bad content type, an id-less batch. It
- *  is mapped to 400 so a caller's error is not reported as a server fault (and
- *  does not count as a 5xx in monitoring). */
-export class InvalidRequestError extends Error {
-  readonly code = 'invalid_request'
-  constructor(message: string) {
-    super(message)
-    this.name = 'InvalidRequestError'
-  }
 }
 
 function optionalStringList(value: unknown, name: string): string[] | undefined {

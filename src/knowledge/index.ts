@@ -12,7 +12,7 @@ import { withSourceRequestGuard } from './net.js'
 import { resolveModelCacheDir } from './model-cache.js'
 import { EmbeddingChangedError, cpuModelLocation, effectiveEmbeddingModel, embeddingKey, encoderEndpoint, fingerprintRuntime, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { createHash } from 'node:crypto'
+import { accessPolicy, currentGrantedRows, documentRevision, sameAcl, samePublication, sha256, sha256Bytes } from './publication.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { documentGrep } from './document-grep.js'
 import { MaintenanceReceipts } from './maintenance-receipts.js'
@@ -73,7 +73,9 @@ import { disposeOcrWorker, type OcrModelStatus } from './ocr.js'
 import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
-import { InvalidRequestError, knowledgeRoute } from './http.js'
+import { knowledgeRoute } from './http.js'
+import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { summarizeBase } from './base-summary.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
@@ -97,7 +99,9 @@ import {
   type PdfPageImage,
   type PdfPageText,
 } from './citation-pdf.js'
-import { SUPPORTED_DOCUMENT_EXTENSIONS, disposePdfParseWorker, extensionOf, mimeTypeForFileName } from './parse.js'
+import { DIRECTORY_EXTENSIONS, DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, scanDirectory } from './directory-scan.js'
+import { decodeBase64, encodeUtf8, safeRawExtension, SUPPORTED_DOCUMENT_EXTENSION_SET, validateUploadBatch } from './upload.js'
+import { disposePdfParseWorker, extensionOf, mimeTypeForFileName } from './parse.js'
 import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener } from './ovis.js'
 import {
   GraphClient,
@@ -132,7 +136,6 @@ import type {
   AddTextDocumentRequest,
   AuthMode,
   BaseConfig,
-  BaseSourceInfo,
   BaseStats,
   BaseSummary,
   CreateBaseRequest,
@@ -174,6 +177,8 @@ import type {
 } from './types.js'
 
 export type * from './types.js'
+export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+export { displayUrl, redactBaseConfig } from './base-summary.js'
 export { Config } from './config.js'
 export { openStore, StorageUnavailableError } from './store.js'
 export { knowledgeDomainSpec } from './domain.js'
@@ -499,102 +504,11 @@ function needsDownload(model: LocalModelSummary): boolean {
   return model.status !== 'ready' && model.status !== 'downloading' && model.status !== 'validating'
 }
 
-/** Raised by same-name conflict detection (`conflict: 'detect'`); the HTTP
- *  layer maps it to 409 Conflict so callers can re-submit with a strategy. */
-export class ConflictError extends Error {
-  readonly code = 'conflict'
-}
-
-/** Raised when a caller names a base that does not exist; the HTTP layer maps
- *  it to 404 so a typo answers "not found" instead of a plausible empty
- *  summary that hides the mistake. */
-export class NotFoundError extends Error {
-  readonly code = 'not_found'
-}
-
-/** A deterministic source-identity failure. Unlike a parse or provider
- * failure, retrying without resolving the identified tree would be unsafe. */
-export class DirectorySourceError extends Error {
-  constructor(
-    readonly code: 'ambiguous_source' | 'source_path_conflict' | 'recursive_confirmation_required' | 'invalid_sync_source',
-    message: string,
-    readonly details?: Record<string, unknown>,
-  ) {
-    super(message)
-  }
-}
-
 /** A tree-sync pass used every file slot this pass may create/update. Kept
  *  separate from {@link DirectorySourceError}: it is a per-item budget result,
  *  not a stable source-identity conflict the HTTP layer should map. */
 class DirectoryFileLimitError extends Error {
   readonly code = 'max_files'
-}
-
-/** Blank provider secrets before a base summary leaves the service in an HTTP
- * response; the original values stay in storage and are used server-side. */
-/** URL for display: no credentials, query string, or fragment. */
-export function displayUrl(value: string): string {
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
-    url.username = ''
-    url.password = ''
-    url.search = ''
-    url.hash = ''
-    return url.toString()
-  } catch {
-    return ''
-  }
-}
-
-/** Only these user-facing settings may leave the service in a reader summary. */
-const readerBaseKeys = [
-  'embeddingProvider', 'embeddingModel', 'rerankModel', 'rerankCandidates', 'localEmbeddingDevice',
-  'localEmbeddingLanes', 'localEmbeddingCpuInstances', 'localEmbeddingCpuThreads', 'localEmbeddingCpuReserve',
-  'localEmbeddingMainGpu', 'localEmbeddingMainGpuMinFreeMiB', 'localRerankTimeoutMs',
-  'smartChunk', 'chunkSeparator', 'chunkSize', 'chunkOverlap', 'topK', 'searchMode', 'similarityThreshold',
-  'mmrDiversity', 'rrfVectorWeight', 'embeddingBatchSize', 'siblingChunks', 'documentProcessorProvider',
-  'mineruTier', 'documentProcessingTimeoutMs', 'structuredChunking', 'semanticChunk', 'semanticChunkThreshold',
-  'chunkTokenLimit', 'conflictStrategy', 'importConcurrency', 'urlRefreshHours', 'imageCaptionProvider',
-  'imageCaptionModel', 'autoRetrieve', 'autoRetrieveMode', 'acknowledgeFirst', 'injectUsagePrompt',
-  'autoRetrieveWeight', 'resumeInterruptedOnStartup', 'autoRepairMaxDocuments', 'shared', 'ownerId',
-] as const satisfies readonly (keyof BaseConfig)[]
-
-export function redactBaseConfig(config: BaseConfig, reader = true): BaseConfig {
-  if (reader) return {
-    ...Object.fromEntries(readerBaseKeys.filter(key => config[key] !== undefined).map(key => [key, config[key]])),
-    embeddingApiKey: '', rerankApiKey: '', mineruApiKey: '', mineruLocalApiKey: '', imageCaptionApiKey: '', notificationWebhookUrl: '',
-  }
-  const { sharepoint: drive, smb: mount, ...settings } = config
-  let smb: BaseConfig['smb']
-  if (mount) {
-    const { localRoot: _localRoot, ...rest } = mount
-    smb = rest
-  }
-  let sharepoint: BaseConfig['sharepoint']
-  if (drive) {
-    const { deltaToken: _deltaToken, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = drive
-    sharepoint = rest
-  }
-  return {
-    ...settings,
-    embeddingApiKey: '',
-    rerankApiKey: '',
-    mineruApiKey: '',
-    mineruLocalApiKey: '',
-    imageCaptionApiKey: '',
-    notificationWebhookUrl: '',
-    ...(config.embeddingBaseUrl !== undefined ? { embeddingBaseUrl: displayUrl(config.embeddingBaseUrl) } : {}),
-    ...(config.rerankBaseUrl !== undefined ? { rerankBaseUrl: displayUrl(config.rerankBaseUrl) } : {}),
-    ...(config.mineruApiHost !== undefined ? { mineruApiHost: displayUrl(config.mineruApiHost) } : {}),
-    ...(config.mineruLocalUrl !== undefined ? { mineruLocalUrl: displayUrl(config.mineruLocalUrl) } : {}),
-    ...(config.imageCaptionBaseUrl !== undefined ? { imageCaptionBaseUrl: displayUrl(config.imageCaptionBaseUrl) } : {}),
-    ovModelDir: '',
-    ovPython: '',
-    ...(smb !== undefined ? { smb } : {}),
-    ...(sharepoint !== undefined ? { sharepoint } : {}),
-  }
 }
 
 /** A chunkless document worth reindexing: interrupted work, not a completed empty index or a terminal parse failure. */
@@ -1292,7 +1206,7 @@ export class KnowledgeService extends Service {
     if (store?.raw && nonce && /^[0-9a-f]{64}$/.test(nonce)) {
       const database = await realpath(resolveChunkStorePath(this.baseConfig.chunkStorePath))
       const info = await stat(database, { bigint: true })
-      this.benchmarkProof = createHash('sha256').update(JSON.stringify([nonce, database, String(info.dev), String(info.ino)])).digest('hex')
+      this.benchmarkProof = sha256(JSON.stringify([nonce, database, String(info.dev), String(info.ino)]))
     }
     // Teardown is registered unconditionally: without a store the plugin still
     // answers status/model calls, so a local model worker it started must not
@@ -2699,7 +2613,7 @@ export class KnowledgeService extends Service {
           const restoredSourcePath = doc.sourcePath
           if (store.raw !== undefined && doc.rawFilePath !== undefined) {
             const storage = store.raw
-            const ext = rawExtensionOf(doc.rawFilePath)
+            const ext = safeRawExtension(doc.rawFilePath)
             rawFilePath = await this.withStoredSource(base.id, doc.rawFilePath, undefined, signal, async bytes => {
               await authorize([header])
               restoredHash ??= sha256Bytes(bytes)
@@ -6936,7 +6850,7 @@ export class KnowledgeService extends Service {
       if (!document.rawFilePath) return null
       if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)
       const bytes = await store.raw.read(document.rawFilePath, attempt)
-      return bytes ? createHash('sha256').update(bytes).digest('hex') : null
+      return bytes ? sha256Bytes(bytes) : null
     })
   }
 
@@ -10414,138 +10328,6 @@ function safeIndexingErrorMessage(message: string): string {
   return normalized.slice(0, snapSliceEnd(normalized, 300))
 }
 
-/** Bounded list of a base's top-level sources (directory roots / files / URLs /
- *  text nodes), for the detail header. Nested children are covered by their
- *  root, so only `parentDirectoryId === undefined` items are listed. */
-function summarizeBase(base: KnowledgeBase, documents: KnowledgeDocument[], defaultBaseId: string | undefined, reader = false): BaseSummary {
-  const chunkCount = documents.reduce((sum, doc) => sum + doc.chunkCount, 0)
-  const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
-  const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
-  const storedDocCount = documents.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0)
-  let sourceInfo = reader && base.config?.sharepoint ? [] : baseSourceLines(base, documents)
-  const config = base.config && redactBaseConfig(base.config, reader)
-  if (reader) {
-    sourceInfo = sourceInfo.map(line => ({ ...line, text: basename(line.text),
-      ...(line.sourcePath === undefined ? {} : { sourcePath: undefined, sourceBound: true }) }))
-  }
-  return {
-    id: base.id,
-    name: base.name,
-    description: base.description,
-    ...(base.group !== undefined ? { group: base.group } : {}),
-    documentCount: documents.length,
-    storedDocCount,
-    chunkCount,
-    charCount,
-    tokenCount,
-    ...(config !== undefined ? { config } : {}),
-    ...(sourceInfo.length > 0 ? { sourceInfo } : {}),
-    ...(defaultBaseId === base.id ? { isDefault: true } : {}),
-    createdAt: base.createdAt,
-    updatedAt: base.updatedAt,
-  }
-}
-
-function baseSourceLines(base: KnowledgeBase, documents: KnowledgeDocument[]): BaseSourceInfo[] {
-  const MAX = 4
-  // A graph-backed base is one origin, not a list of its first files: the
-  // panel shows the drive target (and sync state) instead of four filenames.
-  if (base.config?.sharepoint) {
-    return [{
-      sourceId: base.id,
-      kind: 'sharepoint',
-      text: base.config.sharepoint.target,
-    }]
-  }
-  const lines: BaseSourceInfo[] = []
-  for (const doc of documents) {
-    if (doc.parentDirectoryId !== undefined) continue
-    let kind: DocumentSourceType
-    let text: string
-    if (doc.sourceType === 'directory') {
-      kind = 'directory'
-      text = doc.sourcePath ?? doc.title
-    } else if (doc.sourceType === 'url') {
-      kind = 'url'
-      text = doc.url === undefined ? doc.title : displayUrl(doc.url)
-    } else if (doc.sourceType === 'file') {
-      kind = 'file'
-      text = doc.sourcePath ?? doc.fileName ?? doc.title
-    } else {
-      kind = 'text'
-      text = 'node'
-    }
-    lines.push({
-      sourceId: doc.id,
-      kind,
-      text,
-      ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-      ...(doc.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: doc.syncIntervalMinutes } : {}),
-      ...(doc.lastDirectorySync !== undefined ? { lastDirectorySync: doc.lastDirectorySync } : {}),
-    })
-    if (lines.length >= MAX) break
-  }
-  return lines
-}
-
-// Bind all page, OCR and text windows to one publication. Legacy uploads may
-// lack a processing revision, and multiple replacements can share a timestamp.
-function documentRevision(doc: KnowledgeDocument): string {
-  return sha256(JSON.stringify([doc.id, doc.createdAt, doc.updatedAt, doc.rawFilePath, doc.sourceHash,
-    doc.processing?.revision, doc.contentHash ?? (doc.rawText === undefined ? null : sha256(doc.rawText))]))
-}
-
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex')
-}
-
-function sha256Bytes(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex')
-}
-
-/** Permission snapshots are equal when every entry (and order) matches. */
-function accessPolicy(base: KnowledgeBase | undefined): string | undefined {
-  if (!base) return undefined
-  const config = base.config
-  return JSON.stringify([base.id, config?.ownerId, config?.shared, config?.smb, config?.sharepoint?.driveId, config?.sharepoint?.target, config?.sharepoint?.reconciliation])
-}
-
-/** ID reuse is intentional for a new revision of a Graph item. A prior
- * authorization is valid for exactly the same bytes, location and grants. */
-function currentGrantedRows(store: Store, rows: DocumentHeader[], grants: ReadonlySet<string> | undefined, version?: string): DocumentHeader[] {
-  const permitted = grants ? rows.filter(doc => grants.has(doc.id)) : rows
-  if (version !== undefined && store.headerGeneration?.() === version) return permitted
-  const live = new Map(documentHeadersByIds(store, permitted.map(doc => doc.id)).map(doc => [doc.id, doc]))
-  return permitted.filter(doc => samePublication(doc, live.get(doc.id)))
-}
-
-function samePublication(before: KnowledgeDocument, after: KnowledgeDocument | undefined): boolean {
-  return after !== undefined && before.baseId === after.baseId && before.id === after.id
-    && before.createdAt === after.createdAt && before.updatedAt === after.updatedAt
-    && before.sourceHash === after.sourceHash && before.contentHash === after.contentHash
-    && before.title === after.title && before.fileName === after.fileName && before.mimeType === after.mimeType
-    && before.sourceType === after.sourceType && before.parentDirectoryId === after.parentDirectoryId && before.relocatingSource === after.relocatingSource && before.directoryIdentity === after.directoryIdentity
-    && (before.relocationRoots === after.relocationRoots || JSON.stringify(before.relocationRoots) === JSON.stringify(after.relocationRoots))
-    && before.sourcePath === after.sourcePath && before.rawFilePath === after.rawFilePath && before.sharePointPath === after.sharePointPath
-    && before.sharePointWithheld === after.sharePointWithheld && before.sharePointReconciliation === after.sharePointReconciliation
-    && before.sharePointDriveId === after.sharePointDriveId && before.sharePointItemId === after.sharePointItemId
-    && before.processing?.revision === after.processing?.revision && sameAcl(before.acl, after.acl)
-}
-
-function sameAcl(
-  left: readonly SharePointAclEntry[] | undefined,
-  right: readonly SharePointAclEntry[] | undefined,
-): boolean {
-  if (left === right) return true
-  if (left === undefined || right === undefined || left.length !== right.length) return false
-  return left.every((entry, index) => {
-    const other = right[index]!
-    return entry.kind === other.kind
-      && entry.principal === other.principal
-      && entry.permission === other.permission
-  })
-}
-
 /** A friendly base name from the first dropped file, or the generic fallback. */
 function autoBaseName(fileName?: string): string {
   if (fileName === undefined || fileName.trim() === '') return AUTO_BASE_NAME
@@ -10658,106 +10440,6 @@ function withoutBaseOwnership(config: BaseConfig | undefined): BaseConfig | unde
   if (config === undefined || !('ownerId' in config)) return config
   const { ownerId: _ownerId, ...rest } = config
   return rest
-}
-
-// Node silently accepts complete prefixes before interior padding. Check
-// the whole payload before publishing any member of a batch. Avoid a
-// repeated-group regexp or a second full-size buffer for large uploads.
-function validateUploadEncoding(value: string): void {
-  const firstPad = value.indexOf('=')
-  const length = firstPad < 0 ? value.length : firstPad
-  const tail = length % 4
-  if (tail === 1 || /[^A-Za-z0-9+/=]/.test(value)
-    || (firstPad >= 0 && (value.length % 4 !== 0 || value.length - length > 2 ||
-      (value.length - length === 2 && !value.endsWith('=='))))
-    || (tail === 2 && !/[AQgw]/.test(value[length - 1]!))
-    || (tail === 3 && !/[AEIMQUYcgkosw048]/.test(value[length - 1]!))) {
-    throw new InvalidRequestError('contentBase64 must contain one complete Base64 payload')
-  }
-}
-
-function decodeBase64(value: string): Uint8Array {
-  validateUploadEncoding(value)
-  if (typeof Buffer !== 'undefined') return Buffer.from(value, 'base64')
-  const binary = atob(value)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-  return bytes
-}
-
-function encodeUtf8(text: string): Uint8Array {
-  return new TextEncoder().encode(text)
-}
-
-/** A safe file extension (leading dot, alphanumeric) for the raw store, from an upload name. */
-function safeRawExtension(fileName: string): string {
-  const ext = extname(fileName).toLowerCase()
-  return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '.bin'
-}
-
-/** The extension of a stored raw file path (`.../<docId><ext>`). */
-function rawExtensionOf(relativePath: string): string {
-  const ext = extname(relativePath).toLowerCase()
-  return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '.bin'
-}
-
-/** Lowercased extensions accepted by addFileDocument (defensive gate; the UI filters first). */
-const SUPPORTED_DOCUMENT_EXTENSION_SET = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
-
-function validateUploadBatch(request: Pick<AddFilesRequest, 'files' | 'conflict'>): void {
-  for (const file of request.files) {
-    if (typeof file.fileName !== 'string' || !SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
-      throw new InvalidRequestError(`Unsupported knowledge file type: ${file.fileName}`)
-    }
-    if (request.conflict !== 'detect' && typeof file.contentBase64 !== 'string') {
-      throw new InvalidRequestError('An upload requires contentBase64 outside conflict detection')
-    }
-    if (file.contentBase64 !== undefined) validateUploadEncoding(file.contentBase64)
-  }
-}
-
-/** Dot-prefixed forms for the host-side directory scan (Cherry's directory import has no cap). */
-const DIRECTORY_EXTENSIONS = new Set(SUPPORTED_DOCUMENT_EXTENSIONS.map(ext => `.${ext}`))
-
-/** Safety cap for one directory scan; raised for bulk imports (e.g. Wikipedia). */
-const DIRECTORY_MAX_FILES = 60_000
-const DIRECTORY_MAX_DEPTH = 8
-
-/** Recursively collect supported files under a directory (bounded). */
-async function scanDirectory(root: string, checkpoint: () => Promise<void>, maximum: number, list: typeof sourceDirectory) {
-  const files: string[] = []
-  const limits = new Set<string>()
-  let full = false
-  async function walk(dir: string, depth: number): Promise<void> {
-    await checkpoint()
-    if (depth > DIRECTORY_MAX_DEPTH) {
-      limits.add(`Partial import. Directory depth exceeds ${DIRECTORY_MAX_DEPTH} levels.`)
-      return
-    }
-    let entries
-    try {
-      entries = await list(dir)
-    } catch (error) {
-      if (error instanceof AuthError) throw error
-      throw new Error(`cannot read directory ${root}: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    for (const entry of entries) {
-      if (full) return
-      const path = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        await walk(path, depth + 1)
-      } else if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
-        if (files.length >= maximum) {
-          full = true
-          limits.add(`Partial import. Directory contains more than ${maximum} supported files.`)
-          return
-        }
-        files.push(path)
-      }
-    }
-  }
-  await walk(root, 0)
-  return { files, limits: [...limits] }
 }
 
 scopeNativeMethods(KnowledgeService.prototype)

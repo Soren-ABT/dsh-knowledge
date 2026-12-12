@@ -4,8 +4,8 @@ This is the engineering map for the [search guide](search-guide.md) and [IT runb
 
 | Stage | Owner | Contract |
 | --- | --- | --- |
-| Request and admission | `src/knowledge/http.ts`, `src/knowledge/acl.ts`, `src/knowledge/index.ts` | Authenticate the caller, select permitted bases and documents, and apply source and storage limits. A model tool has its own identity and scope. |
-| Capture | `src/knowledge/index.ts` and `src/knowledge/store.ts` | An upload or authorized path read supplies stable source bytes. The digest identifies the captured bytes. Original bytes and extracted text serve different purposes. |
+| Request and admission | `src/knowledge/http.ts`, `src/knowledge/acl.ts`, `src/knowledge/upload.ts` | Authenticate the caller, select permitted bases and documents, and apply source and storage limits. A model tool has its own identity and scope. |
+| Capture | `src/knowledge/directory-scan.ts`, `src/knowledge/source-files.ts`, `src/knowledge/store.ts` | An upload or authorized path read supplies stable source bytes. The digest identifies the captured bytes. Original bytes and extracted text serve different purposes. |
 | Parse or OCR | `src/knowledge/document-processing.ts`, `src/knowledge/artifacts.ts` | Use the configured parser, preserve source order and record the processing revision. When available, blocks record coordinates and positions in extracted text. Release the input reservation when the attempt ends. |
 | Chunk and embed | `src/knowledge/chunk.ts`, `src/knowledge/structured-chunk.ts`, `src/knowledge/embed.ts` | Divide text into passages, preserve source spans, and reuse compatible completed embeddings. Hardware scheduling changes where work runs. It cannot mix incompatible encoders or renumber source offsets. |
 | Publish | `src/knowledge/store.ts`, `src/knowledge/chunkdb.ts` | Stage recoverable work. Publish a document and its passages, including any completed vectors, in one SQLite transaction. Preserve the old generation when a replacement fails. |
@@ -27,6 +27,11 @@ The domain holds base definitions and profile settings. SQLite holds searchable 
 An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. A delegated file import binds the captured bytes to the account, path and digest. Before processing resumes or a check ages past one minute, the plugin renews the file evidence before dispatching work. It checks the evidence again when publishing. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
 
 ### How competing operations stay consistent
+
+The HTTP layer imports only types from the main service. `service-errors.ts`
+defines shared errors. `base-summary.ts` decides which settings and source
+details may appear in a response. `publication.ts` compares document revisions
+and permission snapshots so the service can check that a grant still applies.
 
 The panel uses a single pause observer per selected base, including while reading
 a document. A move can outlast a browser request. `maintenance-receipts.ts`
