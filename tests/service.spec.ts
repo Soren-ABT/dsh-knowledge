@@ -807,6 +807,18 @@ describe('KnowledgeService', () => {
     expect(() => service.getDocumentContext(doc.id, { anchorChunkId: otherChunk.id })).toThrow(/does not belong/)
   })
 
+  it('uses the renamed filename when the supplied title is blank', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'titles' })
+    const upload = (value: string, title?: string) => service.addFileDocument({
+      baseId, fileName: 'x.md', conflict: 'rename', title, contentBase64: Buffer.from(value).toString('base64'),
+    })
+    await upload('original')
+    expect(await upload('second', '   ')).toMatchObject({ fileName: 'x_1.md', title: 'x_1.md' })
+    expect(await upload('third', '  Notes ')).toMatchObject({ fileName: 'x_2.md', title: 'Notes_2' })
+    await service.waitForIdle()
+  })
+
   it('scopes upload collisions and replacement to a single destination', async () => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'siblings' })

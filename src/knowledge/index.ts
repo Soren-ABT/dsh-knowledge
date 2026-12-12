@@ -3740,23 +3740,20 @@ export class KnowledgeService extends Service {
           throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
         }
       }
+      const title = request.title?.trim()
       let resolvedFileName = request.fileName
-      let resolvedTitle = request.title?.trim() || request.fileName
+      let suffix = ''
       if (existing && conflictStrategyNow === 'rename') {
-        let candidate = resolvedFileName
-        let counter = 1
+        const dot = request.fileName.lastIndexOf('.')
+        const base = dot > 0 ? request.fileName.slice(0, dot) : request.fileName
+        const ext = dot > 0 ? request.fileName.slice(dot) : ''
+        let counter = 0
         do {
-          const dot = resolvedFileName.lastIndexOf('.')
-          const base = dot > 0 ? resolvedFileName.slice(0, dot) : resolvedFileName
-          const ext = dot > 0 ? resolvedFileName.slice(dot) : ''
-          candidate = `${base}_${counter}${ext}`
-          counter += 1
-        } while (store.findDocumentByFileName(request.baseId, candidate, request.parentDirectoryId))
-        if (candidate !== resolvedFileName) {
-          resolvedFileName = candidate
-          resolvedTitle = request.title !== undefined ? `${request.title.trim()}_${counter - 1}` : candidate
-        }
+          suffix = `_${++counter}`
+          resolvedFileName = base + suffix + ext
+        } while (store.findDocumentByFileName(request.baseId, resolvedFileName, request.parentDirectoryId))
       }
+      const resolvedTitle = title ? title + suffix : resolvedFileName
       const newDocId = crypto.randomUUID()
       const placeholder: KnowledgeDocument = {
         id: newDocId,
