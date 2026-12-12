@@ -28,6 +28,13 @@ describe('source markdown rendering', () => {
     expect(blocks[0]!.html).toContain('const x = 1 &lt; 2')
   })
 
+  it.each(['--- Important exception', '--- | --- More', '--- | --- | ---'])('preserves a nonmatching table delimiter %s', line => {
+    const html = renderMarkdown(['A | B', line, 'Keep this.'].join('\n')).map(row => row.html).join('')
+    expect(html).not.toContain('<table')
+    expect(html).toContain(line)
+    expect(html).toContain('Keep this.')
+  })
+
   it('renders blockquotes and tables', () => {
     const quote = renderMarkdown('> quoted **text**')
     expect(quote[0]!.html).toContain('<blockquote')

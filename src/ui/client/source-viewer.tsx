@@ -627,11 +627,18 @@ export function installKnowledgeSource(ctx: Context): void {
             // one carries our class. Reuse whatever original link is already
             // there and upgrade it with the quote; never add a third link.
             if (next?.classList.contains('kb-original-link') === true) {
-              if (next instanceof HTMLAnchorElement) next.href = expected
+              // A later streaming frame can append the model's link after ours.
+              const supplied = next.nextElementSibling
+              if (supplied instanceof HTMLAnchorElement && (supplied.href === plain || supplied.href === expected)) {
+                supplied.href = expected
+                next.remove()
+              } else if (next instanceof HTMLAnchorElement) next.href = expected
               continue
             }
             if (next instanceof HTMLAnchorElement && (next.href === plain || next.href === expected)) {
               next.href = expected
+              const synthetic = next.nextElementSibling
+              if (synthetic?.classList.contains('kb-original-link')) synthetic.remove()
               continue
             }
             const link = document.createElement('a')

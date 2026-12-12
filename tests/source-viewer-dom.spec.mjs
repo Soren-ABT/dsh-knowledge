@@ -58,6 +58,24 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('retains exactly the supplied original when it streams in after a citation', async () => {
+    const { window, doc, close } = browser(() => ({ ready: true }))
+    try {
+      const row = doc.createElement('p')
+      row.innerHTML = '<a href="/knowledge/documents/doc/raw?chunk=c1#page=2">chunk</a>'
+      doc.body.append(row)
+      window.setup()
+      await vi.waitFor(() => expect(row.querySelector('.kb-original-link')).toBeTruthy())
+      const supplied = doc.createElement('a')
+      supplied.href = '/knowledge/documents/doc/raw#page=2'
+      supplied.textContent = 'Original'
+      row.append(supplied)
+      await vi.waitFor(() => expect(row.querySelector('.kb-original-link')).toBeNull())
+      expect(row.children).toHaveLength(2)
+      expect(row.lastElementChild).toBe(supplied)
+    } finally { close() }
+  })
+
   it('starts onboarding after sign-in, retries temporary failures and clears pending renders on logout', async () => {
     const { window, doc, close } = browser(() => {})
     let tick

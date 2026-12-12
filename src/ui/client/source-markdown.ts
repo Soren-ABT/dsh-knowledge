@@ -18,6 +18,8 @@ export function inlineMarkdown(value: string): string {
   }).join('')
 }
 
+const cells = (row: string): string[] => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+
 export function renderMarkdown(text: string, inFence = false,
   edges: { partialFirst?: boolean; partialLast?: boolean } = {}): MarkdownBlock[] {
   const lines = text.split('\n')
@@ -70,9 +72,9 @@ export function renderMarkdown(text: string, inFence = false,
       push(`<blockquote style="margin:12px 0;padding:8px 14px;border-left:3px solid #ce9b13;background:#ce9b1310;color:#333">${quoted.map(q => `<p style="margin:4px 0">${inlineMarkdown(q)}</p>`).join('')}</blockquote>`, start, index)
       continue
     }
-    if (line.includes('|') && index + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1]!)) {
-      const cells = (row: string): string[] => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
-      const header = cells(line)
+    const header = line.includes('|') && index + 1 < lines.length ? cells(line) : undefined
+    const divider = header ? cells(lines[index + 1]!) : undefined
+    if (header && divider?.length === header.length && divider.every(cell => /^:?-{3,}:?$/.test(cell))) {
       index += 2
       const rows: string[][] = []
       while (index < lines.length && lines[index]!.includes('|') && lines[index]!.trim() !== '') { rows.push(cells(lines[index]!)); index += 1 }
