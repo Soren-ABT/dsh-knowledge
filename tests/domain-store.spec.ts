@@ -1212,6 +1212,24 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it.each([true, false])('preserves simultaneous folder edits (rename first %s)', async renameFirst => {
+    const dir = await tempDir()
+    const service = await mount(dir, fakeDomain())
+    try {
+      const path = join(dir, 'schedule-rename')
+      await mkdir(path)
+      const base = await service.createBase({ name: 'scheduled' })
+      const { sourceId } = await service.importDirectoryTree(base.id, path)
+      const rename = () => service.renameDocument(sourceId, 'Changed')
+      const schedule = () => service.setDirectorySyncInterval(sourceId, 5)
+      await Promise.all(renameFirst ? [rename(), schedule()] : [schedule(), rename()])
+      expect(storeOf(service).getDocument(sourceId)).toMatchObject({ title: 'Changed', syncIntervalMinutes: 5, syncApproved: true })
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('rejects a schedule edit during a paused scan without applying it on resume', async () => {
     const dir = await tempDir()
     const service = await mount(dir, fakeDomain())

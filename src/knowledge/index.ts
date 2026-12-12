@@ -5573,8 +5573,12 @@ export class KnowledgeService extends Service {
     if (!existing.chunkCount || next.title === existing.title || existing.sourceType === 'directory') {
       return this.withBaseWriteLock(baseId, async () => {
         check()
-        await store.putDocument(next)
-        return next
+        // A scan summary can change without invalidating the publication.
+        // Rename only the fields we own, preserving that latest summary.
+        const saved = { ...store.getDocument(id)!, title: next.title, updatedAt: next.updatedAt,
+          ...(next.urlTitleOverride ? { urlTitleOverride: true } : {}) }
+        await store.putDocument(saved)
+        return saved
       })
     }
     this.assertProcessingActive()
@@ -6311,16 +6315,17 @@ export class KnowledgeService extends Service {
     if (this.directorySyncChains.has(source.baseId)) {
       throw new ConflictError('A folder operation is in progress. Finish or resume it before changing the schedule.')
     }
-    return this.withDirectorySyncLock(source.baseId, async () => {
+    return this.withDirectorySyncLock(source.baseId, () => this.withBaseWriteLock(source.baseId, async () => {
       const current = store.getDocument(sourceId)
       if (current === undefined) throw new NotFoundError('directory source no longer exists')
       if (current.sourceType !== 'directory' || current.sourcePath === undefined || current.parentDirectoryId !== undefined) {
         throw new DirectorySourceError('invalid_sync_source', 'scheduled sync requires a top-level directory bound to a server path')
       }
-      await store.putDocument({ ...current, syncApproved: intervalMinutes > 0, syncIntervalMinutes: intervalMinutes, updatedAt: Date.now() })
+      await store.putDocument({ ...current, syncApproved: intervalMinutes > 0, syncIntervalMinutes: intervalMinutes,
+        updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1) })
       this.directorySyncScheduler.configure(sourceId, intervalMinutes)
       return { intervalMinutes }
-    })
+    }))
   }
 
   /** Synchronize a single source-root against disk. Root validation happens
@@ -6345,10 +6350,10 @@ export class KnowledgeService extends Service {
     const payer = importedBy || root.directorySyncUserId || root.importedBy
       || this.requireStore().getBase(root.baseId)?.config?.ownerId || 'public'
     const jobQuota = quota ?? await this.beginStorageQuota(payer)
-    const record = async (run: DirectorySyncRun): Promise<void> => {
+    const record = (run: DirectorySyncRun): Promise<void> => this.withBaseWriteLock(root.baseId, async () => {
       const current = this.requireStore().getDocument(root.id)
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
-    }
+    })
     try {
       const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, rebuildTree)
       const { items: _items, sourceId: _sourceId, unprocessed: _unstarted, ...summary } = result
