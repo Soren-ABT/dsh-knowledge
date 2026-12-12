@@ -19,6 +19,10 @@ beforeAll(async () => {
         import { KnowledgePanel, SidebarKnowledgeAction } from './src/ui/client/KnowledgeSection'
         import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
+        import { installWorkingCollapse } from './src/ui/client/working-collapse'
+        window.installWorking = () => installWorkingCollapse({
+          effect: callback => { window.removeWorking = callback() }, inject: () => {},
+        })
         const store = createKnowledgePanelStore()
         const t = key => key === 'conflictDialogMessage' ? 'conflict count {count}'
           : key === 'bulkReindexSkipped' ? 'skipped {count} in progress'
@@ -49,6 +53,37 @@ beforeAll(async () => {
     define: { 'process.env.NODE_ENV': '"production"' },
   })
   fixture = result.outputFiles[0].text
+})
+
+it('keeps working details until enabled and ignores a late config read after a newer save', async () => {
+  let resolveConfig
+  page.window.fetch = () => new Promise(resolve => { resolveConfig = resolve })
+  const flow = doc.createElement('section')
+  flow.setAttribute('data-chat-flow', '')
+  doc.body.append(flow)
+  const rows = ['one', 'two'].map(id => {
+    const row = doc.createElement('div')
+    row.setAttribute('data-chat-turn', id)
+    row.setAttribute('data-tool', 'search')
+    row.getClientRects = () => [{ width: 20 }]
+    flow.append(row)
+    return row
+  })
+  const start = 'data-kb-working-start'
+  const hidden = 'data-kb-working-hidden'
+  page.window.installWorking()
+  try {
+    await new Promise(resolve => setTimeout(resolve, 180))
+    expect(rows[0].hasAttribute(start)).toBe(false)
+    page.window.dispatchEvent(new page.window.CustomEvent('dsh-knowledge:config-changed', { detail: { collapseWorking: true } }))
+    resolveConfig({ status: 200, ok: true, json: async () => ({ ok: true, value: { collapseWorking: false } }) })
+    await vi.waitFor(() => expect(rows[0].hasAttribute(start)).toBe(true))
+    expect(rows[1].hasAttribute(hidden)).toBe(true)
+    rows[0].remove()
+    await vi.waitFor(() => expect(rows[1].hasAttribute(start)).toBe(true))
+  } finally { page.window.removeWorking() }
+  expect(rows[1].hasAttribute(start)).toBe(false)
+  expect(rows[1].hasAttribute(hidden)).toBe(false)
 })
 
 describe('model settings permissions', () => {

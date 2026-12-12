@@ -81,27 +81,6 @@ const WORKING_CSS = `
 }
 [${START_ATTR}] > * { display: none !important; }
 [${START_ATTR}]::before { content: 'Working'; display: block; }
-[${ROW_ATTR}] {
-  display: flex;
-  align-items: center;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 20px;
-  margin: 2px 0;
-  padding: 0;
-  color: var(--dsw-alias-label-tertiary, #8a8a8a);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 20px;
-  text-align: left;
-  user-select: none;
-  pointer-events: none;
-  cursor: default;
-}
-@media (prefers-reduced-motion: reduce) {
-  [${ROW_ATTR}] { transition: none !important; animation: none !important; }
-}
 `
 
 interface ContextMenuAction {
@@ -204,11 +183,11 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
   const markedHidden = new Set<HTMLElement>()
   const markedStart = new Set<HTMLElement>()
   const threadMemory = new Map<string, boolean>()
-  let globalEnabled = true
+  let globalEnabled = false
+  let configRevision = 0
   let pageShowWorking = false
   let disposed = false
   let scheduled = false
-  let frame: number | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let style: HTMLStyleElement | undefined
   let observer: MutationObserver | undefined
@@ -273,7 +252,13 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
       if (!enabled) continue
       for (const row of collectCandidates(flow)) rows.push(row)
     }
-    const firstVisible = rows.find(isVisible)
+    // If the label scrolled out of the DOM, previously hidden rows must be
+    // measurable again before choosing its successor.
+    let firstVisible = rows.find(isVisible)
+    if (!firstVisible && markedHidden.size) {
+      for (const row of markedHidden) row.removeAttribute(HIDDEN_ATTR)
+      firstVisible = rows.find(isVisible)
+    }
     if (firstVisible !== undefined) {
       for (const row of rows) {
         if (row === firstVisible) {
@@ -308,7 +293,6 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
     scheduled = true
     const run = (): void => {
       scheduled = false
-      frame = undefined
       timer = undefined
       reconcile()
     }
@@ -325,9 +309,10 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
   const refreshGlobalConfig = async (): Promise<void> => {
     if (disposed || refreshing) return
     refreshing = true
+    const revision = configRevision
     try {
       const config = await new KnowledgeApi().getConfig()
-      if (!disposed) setGlobalEnabled(config.collapseWorking === true)
+      if (!disposed && revision === configRevision) setGlobalEnabled(config.collapseWorking === true)
     } catch {
       // The panel may be unavailable during sign-in; keep the default/last value.
     } finally {
@@ -342,9 +327,9 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
 
   const onConfigEvent = (event: Event): void => {
     const detail = (event as CustomEvent<WorkingConfigEventDetail>).detail
-    if (detail !== undefined && typeof detail.collapseWorking === 'boolean') {
-      globalEnabled = detail.collapseWorking
-      schedule()
+    if (typeof detail?.collapseWorking === 'boolean') {
+      configRevision++
+      setGlobalEnabled(detail.collapseWorking)
       return
     }
     void refreshGlobalConfig()
@@ -377,9 +362,7 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
     void refreshGlobalConfig()
     return () => {
       disposed = true
-      if (frame !== undefined) cancelAnimationFrame(frame)
       if (timer !== undefined) clearTimeout(timer)
-      frame = undefined
       timer = undefined
       scheduled = false
       observer?.disconnect()
@@ -390,6 +373,8 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
       document.removeEventListener('visibilitychange', onVisibility)
       for (const element of markedHidden) element.removeAttribute(HIDDEN_ATTR)
       markedHidden.clear()
+      for (const element of markedStart) element.removeAttribute(START_ATTR)
+      markedStart.clear()
       removeRows()
       if (style !== undefined && document.getElementById(STYLE_ID) === style) style.remove()
       style = undefined
