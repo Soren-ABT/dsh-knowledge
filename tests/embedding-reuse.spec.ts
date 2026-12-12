@@ -226,6 +226,22 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect(embedTextsMock.mock.calls.every(call => call[4].length <= 2)).toBe(true)
   })
 
+  it('reports an incomplete local cache even alongside a healthy remote encoder', async () => {
+    const service = await mountService()
+    const local = await service.createBase({ name: 'local', config: { embeddingProvider: 'local', embeddingModel: 'test/unavailable' } })
+    const remote = await service.createBase({ name: 'remote', config: { embeddingProvider: 'openai', embeddingModel: 'active', embeddingBaseUrl: 'http://x' } })
+    for (const base of [local, remote]) await service.addTextDocument({ baseId: base.id, title: base.name, content: 'mountain ridge' })
+    await rm(join(service.getConfig().localModelCacheDir!, 'test/unavailable/onnx/model_quantized.onnx'))
+    const vector = await service.search({ query: 'mountain', baseId: local.id, mode: 'vector' })
+    expect(vector.hits).toHaveLength(0)
+    expect(vector.retrieval?.vector).toMatchObject({ attempted: true, succeeded: false, errorCode: 'embedding_unavailable' })
+    const hybrid = await service.search({ query: 'mountain', baseIds: [local.id, remote.id], threshold: 0, mode: 'hybrid' })
+    expect(new Set(hybrid.hits.map(hit => hit.baseId))).toEqual(new Set([local.id, remote.id]))
+    expect(hybrid.retrieval?.vector).toMatchObject({ succeeded: true, errorCode: 'embedding_unavailable' })
+    const words = await service.search({ query: 'mountain', baseId: local.id, mode: 'lexical' })
+    expect(words.retrieval?.vector.errorCode).toBeUndefined()
+  })
+
   it('preserves lexical and healthy remote matches when a local model becomes unavailable', async () => {
     const service = await mountService()
     const local = await service.createBase({ name: 'local', config: { embeddingProvider: 'local', embeddingModel: 'test/unavailable' } })

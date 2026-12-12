@@ -66,8 +66,14 @@ export class KnowledgeSearch {
     const config = this.getConfigFor(scope.length === 1 ? scope[0] : request.baseId)
     const requestedMode = request.mode ?? config.searchMode
     const executionMode = execution.lexicalOnly ? 'lexical' : requestedMode
-    const report = (result: SearchResult): SearchResult => executionMode !== requestedMode && result.retrieval
-      ? { ...result, retrieval: { ...result.retrieval, requestedMode } } : result
+    let unavailableLocal = false
+    const report = (result: SearchResult): SearchResult => {
+      if (!result.retrieval || (executionMode === requestedMode && !unavailableLocal)) return result
+      const { vector } = result.retrieval
+      return { ...result, retrieval: { ...result.retrieval, requestedMode, vector: unavailableLocal
+        ? { ...vector, attempted: true, errorCode: vector.errorCode ?? 'embedding_unavailable' }
+        : vector } }
+    }
     if (!query.length) return report(emptySearchResult(query, executionMode, 0))
     if (!scope.length) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
@@ -75,18 +81,28 @@ export class KnowledgeSearch {
     // Resolve the effective provider per base, embed once per encoder/query
     // and fuse rankings only after scoring within the appropriate space.
     const groups = new Map<string | undefined, { ids: string[]; encoder: KnowledgeConfig }>()
-    const inspected = new Set<string>()
+    const inspected = new Map<string, string | undefined>()
     for (const id of scope) {
       if (!store.getBase(id)) continue
       const encoder = executionMode === 'lexical' ? config : this.getConfigFor(id)
-      if (executionMode !== 'lexical' && encoder.embeddingProvider === 'local' && this.prepareEncoder) {
+      let key: string | undefined
+      if (executionMode !== 'lexical' && encoder.embeddingProvider === 'local') {
         const selected = JSON.stringify([runtimeSettings(encoder), encoder.localModelCacheDir])
         if (!inspected.has(selected)) {
-          inspected.add(selected)
-          try { await this.prepareEncoder(encoder, execution.signal) } catch { throwIfAborted(execution.signal) }
-        }
-      }
-      const key = executionMode === 'lexical' ? undefined : this.queryKey(encoder)
+          try {
+            await this.prepareEncoder?.(encoder, execution.signal)
+            key = this.queryKey(encoder)
+            if (!key) throw new Error('No complete local encoder is available')
+          } catch (error) {
+            throwIfAborted(execution.signal)
+            unavailableLocal = true
+            const model = encoder.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
+            const onDisk = await isLocalModelDownloaded(model).catch(() => false)
+            this.warn(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))
+          }
+          inspected.set(selected, key)
+        } else key = inspected.get(selected)
+      } else if (executionMode !== 'lexical') key = this.queryKey(encoder)
       if (executionMode === 'vector' && !key) continue
       const group = groups.get(key) ?? { ids: [], encoder }
       group.ids.push(id)
@@ -96,10 +112,10 @@ export class KnowledgeSearch {
     const observed = store.headerGeneration?.()
     const single = variants.length === 1 && groups.size === 1
     const groupTopK = single ? topK : Math.min(50, Math.max(topK * 2, 12))
-    const tasks = [...groups.values()].flatMap(({ ids, encoder }) => variants.map(variant => () => this.searchSingle({
+    const tasks = [...groups].flatMap(([key, { ids, encoder }]) => variants.map(variant => () => this.searchSingle({
       ...request, query: variant, queries: undefined, mode: executionMode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
-    }, single && allowRerank, startedAt, config, encoder, execution.signal, execution.deadlineAt, execution.accepts, observed, execution.omitted)))
+    }, single && allowRerank, startedAt, config, encoder, key, execution.signal, execution.deadlineAt, execution.accepts, observed, execution.omitted)))
     if (single) return report(await tasks[0]!())
     const results: SearchResult[] = []
     // Bound query/endpoint fan-out even with a large heterogeneous catalog.
@@ -124,6 +140,7 @@ export class KnowledgeSearch {
     startedAt: number,
     config: KnowledgeConfig,
     encoder: KnowledgeConfig,
+    key: string | undefined,
     signal?: AbortSignal,
     deadlineAt?: number,
     accepts?: SearchExecutionOptions['accepts'],
@@ -147,7 +164,6 @@ export class KnowledgeSearch {
     }
 
     const threshold = request.threshold ?? config.similarityThreshold
-    const key = requestedMode === 'lexical' ? undefined : this.queryKey(encoder)
 
     // Both retrieval paths apply the same document selection before their
     // candidate limits, so excluded rows cannot consume retrieval seats.
