@@ -1435,7 +1435,7 @@ describe('KnowledgeService', () => {
     expect(restored.config?.ownerId).toBeUndefined()
   }, 30_000)
 
-  it('restores SMB source identity only when the path is inside localRoot', async () => {
+  it('preserves SMB source identity and file metadata inside localRoot', async () => {
     const service = await mountService()
     const dir = await mkdtemp(join(tmpdir(), 'kb-restore-smb-'))
     try {
