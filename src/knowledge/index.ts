@@ -1275,6 +1275,10 @@ export class KnowledgeService extends Service {
     events.on('agent/status', ((payload: { agent?: { id?: string }; status?: string }) => {
       if (payload.status === 'idle') this.endInteractiveEmbedding(payload.agent?.id ?? 'service')
     }) as never)
+    this.ctx.on('agent/disposed', ({ agent }) => {
+      this.omittedChunks.delete(agent.id)
+      this.endInteractiveEmbedding(agent.id)
+    })
     this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeLocalRerankProcess), 'knowledge: dispose local rerank process')
     this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeOcrWorker), 'knowledge: dispose OCR worker')
     // OvisOCR3 runs as a managed Python worker and pdf-parse as a Worker
@@ -2865,19 +2869,19 @@ export class KnowledgeService extends Service {
 
   /** Record chunks the model marked irrelevant; future searches skip them. */
   omitChunks(agentId: string | undefined, chunkIds: readonly string[]): number {
-    const key = agentId ?? 'anonymous'
-    const set = this.omittedChunks.get(key) ?? new Set<string>()
+    if (!agentId) throw new InvalidRequestError('Omitting results requires an active conversation')
+    const set = this.omittedChunks.get(agentId) ?? new Set<string>()
     let added = 0
     for (const id of chunkIds) {
       if (typeof id === 'string' && id.length > 0 && !set.has(id)) { set.add(id); added += 1 }
     }
-    this.omittedChunks.set(key, set)
+    if (added) this.omittedChunks.set(agentId, set)
     return added
   }
 
   /** Chunk ids already dropped for this agent. */
   omittedFor(agentId: string | undefined): ReadonlySet<string> {
-    return this.omittedChunks.get(agentId ?? 'anonymous') ?? new Set<string>()
+    return (agentId && this.omittedChunks.get(agentId)) || new Set<string>()
   }
 
   /** Base ids a caller may see: unowned/shared bases plus their own private bases. */

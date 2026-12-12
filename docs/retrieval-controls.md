@@ -42,7 +42,8 @@ follow-ups still inject at most one new delta.
 After a search the model may call `knowledge_omit_results` with the `chunkIds`
 it judged irrelevant (or `confirmNone: true` to keep everything). Omitted
 chunks are excluded from future `knowledge_search` results and auto-retrieval
-for that agent.
+for that agent. Omitting passages requires an active agent ID. Closing the
+agent clears its exclusions, even if a later conversation reuses the ID.
 
 Cost and limits:
 

@@ -358,6 +358,25 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ acknowledgeFirst: true })
   })
 
+  it('forgets omissions and releases interactive work when an agent is disposed', () => {
+    const { knowledge, ctx } = harness
+    expect(() => knowledge.omitChunks(undefined, ['passage'])).toThrow('active conversation')
+    knowledge.omitChunks('first-chat', ['passage'])
+    knowledge.omitChunks('second-chat', ['other'])
+    knowledge.beginInteractiveEmbedding('first-chat')
+    const end = vi.spyOn(knowledge, 'endInteractiveEmbedding')
+    try {
+      ctx.emit('agent/disposed', { agent: { id: 'first-chat' } } as never)
+      expect(end).toHaveBeenCalledWith('first-chat')
+      expect(knowledge.omittedFor('first-chat').size).toBe(0)
+      expect(knowledge.omittedFor('second-chat').has('other')).toBe(true)
+      expect(knowledge.omitChunks('first-chat', ['passage'])).toBe(1)
+    } finally {
+      end.mockRestore()
+      for (const id of ['first-chat', 'second-chat']) ctx.emit('agent/disposed', { agent: { id } } as never)
+    }
+  })
+
   it('honors acknowledgement overrides only for bases in the prompt', async () => {
     const { ctx, knowledge, primaryBase, foreignBase } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())

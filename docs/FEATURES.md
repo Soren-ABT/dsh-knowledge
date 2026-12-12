@@ -1204,8 +1204,9 @@ applies before search and again before any hit goes to a reranker.
   auto-retrieval for that agent.
 - Already-rendered text stays in the conversation until normal compaction;
   DSH has no API for the plugin to rewrite rendered context.
-- The set is unbounded, not validated against a prior search, and lost on
-  restart or service teardown.
+- Omission requires an active agent ID. The plugin forgets its set when the
+  conversation is disposed or the service restarts. The set can grow throughout
+  a conversation. IDs are not validated against a prior search.
 - `confirmNone: true` keeps everything and still costs the tool round-trip.
 
 ### 4.10 Deadlines and caches
