@@ -709,8 +709,9 @@ async function route(
 
   if (segments[0] === 'setup-status' && method === 'GET') {
     const status = await service.setupStatus()
-    if (user.permissions.includes('models') || user.permissions.includes('settings')) return status
-    return { ready: status.ready, steps: status.steps.map(({ id, label, state, progress, optional }) =>
+    const canStart = user.permissions.includes('settings')
+    if (user.permissions.includes('models') || canStart) return { ...status, canStart }
+    return { ready: status.ready, canStart, steps: status.steps.map(({ id, label, state, progress, optional }) =>
       ({ id, label, state, progress, optional, detail: '', ...(state === 'error' ? { reason: 'setup_failed' } : {}) })) }
   }
   // Explicitly start missing first-run downloads; admin-only via the default map.

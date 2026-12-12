@@ -1523,6 +1523,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   it('restricts first-run setup to administrators', async () => {
     const { root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
+    const bob = await login(root, 'bob', 'bob-pw')
+    expect((await call(root, 'GET', '/setup-status', { cookie: alice })).body.value).toMatchObject({ canStart: false })
+    expect((await call(root, 'GET', '/setup-status', { cookie: bob })).body.value).toMatchObject({ canStart: true })
     const response = await call(root, 'POST', '/setup-ensure', { cookie: alice })
     expect(response.status).toBe(403)
   }, 30_000)

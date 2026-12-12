@@ -649,7 +649,9 @@ export function installKnowledgeSource(ctx: Context): void {
       const stopPolling = (): void => {
         if (timer !== undefined) { clearInterval(timer); timer = undefined }
       }
-      const renderSetup = (value: { ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean }> }): void => {
+      let starting: AbortController | undefined
+      let feedback = ''
+      const renderSetup = (value: { canStart?: boolean; ready: boolean; steps: Array<{ label: string; state: string; progress: number; optional?: boolean }> }): void => {
         if (disposed) return
         const required = value.steps.filter(step => step.optional !== true)
         if (value.ready || required.length === 0) {
@@ -672,21 +674,48 @@ export function installKnowledgeSource(ctx: Context): void {
             `${step.state === 'ready' ? '✓' : step.state === 'downloading' ? `${step.progress}%` : step.state === 'error' ? '!' : '…'} ${step.label}`,
           ))
         }
+        if (!value.canStart) {
+          feedback = ''
+          return
+        }
         const action = document.createElement('button')
         action.type = 'button'
-        action.textContent = 'Set up missing models'
-        action.addEventListener('click', () => {
-          action.disabled = true
-          action.textContent = 'Starting…'
-          void fetch('/knowledge/setup-ensure', { method: 'POST', credentials: 'same-origin', headers: { 'x-dsh-knowledge-management': '1' } })
-            .then(response => { if (!response.ok) action.textContent = 'Administrator sign-in required' })
-            .catch(() => { action.disabled = false; action.textContent = 'Set up missing models' })
+        action.disabled = !!starting
+        action.textContent = starting ? 'Starting…' : 'Set up missing models'
+        action.addEventListener('click', async () => {
+          if (starting || disposed) return
+          const owner = starting = new AbortController()
+          feedback = ''
+          renderSetup(value)
+          try {
+            const response = await fetch('/knowledge/setup-ensure', {
+              method: 'POST', credentials: 'same-origin', signal: owner.signal,
+              headers: { 'x-dsh-knowledge-management': '1' },
+            })
+            if (owner.signal.aborted) return
+            if (response.status === 401 || response.status === 403) feedback = 'Sign in with settings permission.'
+            else if (response.status === 409) feedback = 'Processing is paused. Resume processing and try again.'
+            else if (!response.ok) feedback = 'Could not start setup. Please retry.'
+          } catch {
+            if (!owner.signal.aborted) feedback = 'Could not start setup. Please retry.'
+          } finally {
+            if (starting === owner) {
+              starting = undefined
+              if (latest && banner) renderSetup(latest)
+            }
+          }
         })
         banner.append(document.createElement('br'), action)
+        if (feedback) banner.append(document.createElement('br'), document.createTextNode(feedback))
       }
+      let latest: Parameters<typeof renderSetup>[0] | undefined
       let poll: AbortController | undefined
       const resetSetup = (): void => {
         stopPolling()
+        starting?.abort()
+        starting = undefined
+        feedback = ''
+        latest = undefined
         poll?.abort()
         poll = undefined
         banner?.remove()
@@ -705,7 +734,7 @@ export function installKnowledgeSource(ctx: Context): void {
           }
           if (!response.ok) return
           const body = await response.json() as { ok?: boolean; value?: Parameters<typeof renderSetup>[0] }
-          if (!owner.signal.aborted && body.ok === true && body.value !== undefined) renderSetup(body.value)
+          if (!owner.signal.aborted && body.ok === true && body.value !== undefined) renderSetup(latest = body.value)
         } catch {
           // Keep polling through temporary service interruptions.
         } finally {

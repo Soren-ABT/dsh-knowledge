@@ -181,7 +181,7 @@ The browser client polls `GET /knowledge/setup-status` every 3 seconds. While a 
 - an error marker for an error state;
 - `…` for pending.
 
-The banner disappears when every required step is ready. Before that it offers **Set up missing models**, which calls `POST /knowledge/setup-ensure` to start the configured model downloads and the managed OCR install; progress continues to update on the banner. A 401 or 403 stops the poll so the sign-in screen does not retry forever.
+The banner disappears when every required step is ready. While steps are pending, users with settings permission see **Set up missing models**, which calls `POST /knowledge/setup-ensure` to start the configured model downloads and the managed OCR install; progress continues to update on the banner. A 401 or 403 stops the poll so the sign-in screen does not retry forever.
 
 `setupStatus()` currently emits these steps:
 
