@@ -14,6 +14,8 @@
 - Account limits above 9,007,199,254,740,991 bytes now return HTTP 400. Previously stored oversized limits remain editable and are displayed at the maximum.
 - Folder scans and storage estimates include supported host filenames such as `.xlsx`. Browser folder selection continues to skip hidden paths.
 
+- Continue a suspended AD directory import when its owner signs back in, even if automatic recovery on startup is disabled.
+
 ### Reading and search
 
 - Show the actual search mode for each evaluation question and stop forced comparisons on fallback.

@@ -1761,7 +1761,7 @@ export class KnowledgeService extends Service {
         if (account && this.waitingForSignIn.get(record.jobId)?.account !== account) continue
         try {
           this.recoveringJobs.add(record.jobId)
-          if (!await this.eligibleResume(record)) {
+          if (!await this.eligibleResume(record, account ? 'sign-in' : 'startup')) {
             this.waitingForSignIn.delete(record.jobId)
             continue
           }
@@ -1837,7 +1837,7 @@ export class KnowledgeService extends Service {
   }
 
   /** Apply the journal policy before checking a directory identity or probing a mount. */
-  private async eligibleResume(record: ResumeRecord): Promise<boolean> {
+  private async eligibleResume(record: ResumeRecord, trigger: 'startup' | 'sign-in'): Promise<boolean> {
     if (this.jobs.get(record.jobId)?.explicitCancel) return false
     if (!this.resumeStore.matchesIdentity(record)) {
       this.ctx.logger.info(`knowledge: leaving import resume record ${record.jobId} for another store/profile`)
@@ -1861,7 +1861,9 @@ export class KnowledgeService extends Service {
       await this.forgetResumeJob(record.jobId)
       return false
     }
-    if (!config.resumeInterruptedOnStartup) {
+    // A sign-in can only continue a job already admitted to waitingForSignIn.
+    // The boot policy applies when discovering saved work, not on renewal.
+    if (trigger === 'startup' && !config.resumeInterruptedOnStartup) {
       this.ctx.logger.info(`knowledge: skipping interrupted import resume for ${record.path}: auto-resume is disabled for this base (record retained)`)
       return false
     }

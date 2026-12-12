@@ -1258,7 +1258,9 @@ describe('directory import resume', () => {
     expect(service.listDocuments(base.id)).toEqual([])
   })
 
-  it.each(['tree', 'flat'])('defers %s SMB work on logout and resumes only with the original account', async kind => {
+  it.each(['tree', 'flat'].flatMap(kind => [true, false].map(resumeInterruptedOnStartup => ({ kind, resumeInterruptedOnStartup }))))(
+    'defers $kind SMB work until the original account returns (startup recovery $resumeInterruptedOnStartup)',
+    async ({ kind, resumeInterruptedOnStartup }) => {
     const source = join(home, 'share')
     await writeSourceFile(source, 'first.md', 'first article')
     await writeSourceFile(source, 'second.md', 'second article')
@@ -1268,6 +1270,7 @@ describe('directory import resume', () => {
     const adGroupPolicyFile = await writeSourceFile(home, 'policy.json', JSON.stringify({ sync: ['Sync'] }))
     const { service } = await mountService({ authMode: 'ad', adBackend: 'mock', adMockFile, adGroupPolicyFile, importConcurrency: 1 })
     await waitForBootResumePass()
+    await service.setConfig({ resumeInterruptedOnStartup })
     const base = await service.createBase({ name: 'share', config: {
       smb: { server: 'server.example', share: 'data', prefix: 'Engineering', localRoot: source, verifyFiles: true },
     } })
@@ -1326,6 +1329,7 @@ describe('directory import resume', () => {
     await service.login('anna', 'user-pw')
     await waitFor(async () => (await records().list()).length === 0)
     expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
+    expect(service.processingStatus().waitingForSignIn.jobs).toBe(0)
     if (kind === 'flat') await waitFor(() => notify.mock.calls.some(call => call[2] === 'Import finished · share'))
   })
 
