@@ -17,7 +17,7 @@ const turn = session.extend({ run: z.string().regex(/^[a-f0-9]{64}$/) })
 const request = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('usage'), origin: z.string().max(512) }),
   session.extend({ kind: z.literal('watch'), origin: z.string().max(512), message: id, rpc: id.optional() }),
-  turn.extend({ kind: z.literal('context'), text: z.string().max(16000) }),
+  turn.extend({ kind: z.literal('context'), lifetime: z.string().uuid().optional(), text: z.string().max(16000) }),
   turn.extend({ kind: z.literal('bases') }),
   turn.extend({ kind: z.literal('search'), query: z.string().trim().min(1).max(2000), baseIds: scope,
     topK: z.number().int().min(1).max(8).optional() }),
@@ -143,7 +143,7 @@ export function indexHandler(ctx: Context) {
       return send(text)
     }
     if (req.kind === 'context') {
-      const context = await retrieveForTurn(service, { id: req.session, inject() {} }, req.text, signal, true)
+      const context = await retrieveForTurn(service, { id: req.session, historyId: req.lifetime && JSON.stringify([req.session, req.lifetime]), inject() {} }, req.text, signal, true)
       check()
       if (!context?.current()) return send(null)
       send(context.message)

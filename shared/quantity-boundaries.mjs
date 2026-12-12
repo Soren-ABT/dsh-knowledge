@@ -45,6 +45,9 @@ const unitPower = /(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(
 const unsegmented = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.source
 const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|克|公吨|吨|噸|斤|磅|毫升|公升|升|小时|小時|分钟|分鐘|毫秒|秒|天|日|月|年|周|週|摄氏度|華氏度|攝氏度|华氏度|度|千瓦时|千瓦|瓦|毫安|安培|伏特|元|万元|亿元|美元|人民币|倍|件|人|ミリ|キロ/u.source
 const recognizedUnit = new RegExp('^(?:' + unitName + ')', 'u')
+// Separated symbols must be complete tokens. Do not consume the first
+// letter of ordinary prose such as "Page", "secondsLater" or "Section".
+const spacedUnit = /^(?:°|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
@@ -85,7 +88,8 @@ function splitsUnit(source, left, right, before, suffix) {
   if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
   // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
-  if (left === right && /\p{N}$/u.test(before) && (/^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next) || recognizedUnit.test(next))) return true
+  if (/\p{N}$/u.test(before) && (recognizedUnit.test(next) || spacedUnit.test(next)
+    || (left === right && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next)))) return true
   if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
   // Keep indices in this bounded copy. Never move the actual source offsets.

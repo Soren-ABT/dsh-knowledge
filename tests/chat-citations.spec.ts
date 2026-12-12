@@ -314,6 +314,14 @@ describe('shared chat citations', () => {
     expect(streamed.split('\n')[0]).toBe('Conflicting reports [S1].')
   })
 
+  it('keeps source-only responses and external editions with the same title', async () => {
+    const turns = [question, ...read(3, 'knowledge_search', [0, 1].map(link).join('\n'))]
+    const { streamed } = await run(turns, 'Sources:\n- [K1]')
+    expect(streamed).toBe('**Sources**\n\n**Cited**\n\n- ' + link(0) + '\n\n**Also retrieved**\n\n- ' + link(1))
+    const external = '[Handover.txt](https://example.org/Handover.txt)'
+    expect((await run(turns, 'Signed [K1].\nSources:\n- ' + external)).streamed).toContain(external)
+  })
+
   it('replaces a model bibliography with one catalogue distinguishing unused hits', async () => {
     const evidence = [0, 1, 2].map(link).join('\n')
     const { streamed } = await run([question, ...read(3, 'knowledge_search', evidence)],

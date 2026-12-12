@@ -53,7 +53,7 @@ export async function* citeChat(options: GenerateOptions, stream: AsyncIterable<
         continue
       }
     }
-    if (chunk.type === 'finish' && chunk.reason.kind === 'stop' && answer && !calls) {
+    if (chunk.type === 'finish' && chunk.reason.kind === 'stop' && (answer || citations.hasReferences) && !calls) {
       const text = citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!)))
       if (text) {
         yield { type: 'block-start', index, blockType: 'text' }

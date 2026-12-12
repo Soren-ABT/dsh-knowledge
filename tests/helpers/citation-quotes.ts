@@ -1,5 +1,6 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['销售额5 亿元', '销售额5'], ['Weight 5 kg', 'Weight 5'], ['Load 5 kW', 'Load 5'],
   ['销售额5亿元', '销售额5'], ['预算为50万元', '预算为50'], ['净重为500克', '净重为500'],
   ['净重为500克±10克', '净重为500克'], ['净重为500克±10克', '10克'],
   ['返利为10%至20%', '返利为10%'], ['返利为10%至20%', '20%'],

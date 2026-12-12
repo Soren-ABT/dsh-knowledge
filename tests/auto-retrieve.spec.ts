@@ -166,6 +166,14 @@ describe('autoRetrieveBackground', () => {
     }
   })
 
+  it.each(['휴가 신청', 'キャンセルポリシー', 'おしらせ'])('retrieves %s without requiring Han or Latin text', async query => {
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query, mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [hit(query, 0.95)],
+    }))
+    expect(await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), query)).toBeDefined()
+    expect(search).toHaveBeenCalled()
+  })
+
   it('isolates injection history when two service instances see the same agent id', async () => {
     const search = async (): Promise<SearchResult> => ({
       query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,

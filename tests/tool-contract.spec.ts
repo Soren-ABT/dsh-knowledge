@@ -199,6 +199,17 @@ describe('model-facing knowledge tool contracts', () => {
       expect(blocked).not.toHaveBeenCalled()
       client.end('off')
       await knowledge.setEnabled(true)
+      await knowledge.setConfig({ autoRetrieve: true, autoRetrieveMode: 'first' })
+      const context = async (lifetime: string, message: string) => {
+        await client.watch('reuse', message, undefined, vi.fn())
+        const result = await client.request('reuse', signal, { kind: 'context', text: 'needle invoice policy', lifetime })
+        client.end('reuse')
+        return result
+      }
+      const first = '32100000-0000-4000-8000-000000000001'
+      expect(await context(first, 'm1')).toBeTruthy()
+      expect(await context(first, 'm2')).toBeNull()
+      expect(await context('32100000-0000-4000-8000-000000000002', 'm3')).toBeTruthy()
       for (const placement of ['harness', 'indexer'] as const) {
         const name = 'chat-' + placement
         await knowledge.setConfig({ researchPlacement: placement, researchDisconnectSeconds: 1 })
@@ -551,7 +562,7 @@ describe('model-facing knowledge tool contracts', () => {
     expect(links).toEqual([expect.stringContaining('excerpt=0-' + quote.length)])
   })
 
-  it.each([['销售额5', '亿元'], ['净重为500克', '±10克'], ['返利为10%', '至20%']])('requires the entire qualified amount after %s', async (quote, rest) => {
+  it.each([['销售额5', ' 亿元'], ['Weight 5', ' kg'], ['销售额5', '亿元'], ['净重为500克', '±10克'], ['返利为10%', '至20%']])('requires the entire qualified amount after %s', async (quote, rest) => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'terms' })
     onTestFinished(() => knowledge.deleteBase(base.id))

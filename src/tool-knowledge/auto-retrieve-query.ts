@@ -18,6 +18,10 @@ const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|�
 // alphabetic words and all adjacent digits inside the same identifier.
 const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}))[\p{L}\p{M}\p{N}_]/u
 
+const cjkCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]/u
+const cjkRuns = new RegExp(cjkCharacter.source + '+', 'gu')
+const querySegments = new RegExp('(?:[a-z0-9]|' + cjkCharacter.source + ')+', 'giu')
+
 /** Current-turn-first query planning. A second history-enhanced variant is
  * created only for short/deictic turns; KnowledgeService performs RRF over the
  * primary and enhanced lexical rankings. */
@@ -31,7 +35,7 @@ export function planAutoRetrieveQueries(
   // primary so history can augment it without replacing the user's message.
   const primary = cleaned.length > 0
     ? cleaned
-    : boundQueryChars((text.match(/[a-z0-9\u4e00-\u9fff]+/gi) ?? []).join(' '), 200)
+    : boundQueryChars((text.match(querySegments) ?? []).join(' '), 200)
   const topicCount = topicKeywords(retrieveKeywords(primary)).length
   // The 40-character gate applies to the actual current message, not its
   // punctuation/stopword-stripped search form. A long turn must never become
@@ -157,18 +161,17 @@ const RETRIEVE_STOPWORDS = new Set([
  *  a segmenter. */
 function retrieveKeywords(text: string): string[] {
   const out: string[] = []
-  for (const segment of text.split(/[^a-z0-9\u4e00-\u9fff]+/i)) {
+  for (const segment of text.match(querySegments) ?? []) {
     if (segment.length === 0) continue
     if (/^[a-z0-9]+$/i.test(segment)) {
       const lower = segment.toLowerCase()
       if (lower.length >= 2 && !RETRIEVE_STOPWORDS.has(lower)) out.push(lower)
       continue
     }
-    const runs = segment.match(/[\u4e00-\u9fff]+/g) ?? []
+    const runs = segment.match(cjkRuns) ?? []
     for (const run of runs) {
-      if (run.length === 1) continue
-      if (run.length === 2) out.push(run)
-      else for (let i = 0; i < run.length - 1; i += 1) out.push(run.slice(i, i + 2))
+      const chars = Array.from(run)
+      for (let i = 1; i < chars.length; i++) out.push(chars[i - 1]! + chars[i]!)
     }
   }
   return [...new Set(out)]
@@ -213,7 +216,7 @@ function isRepetitiveRun(run: string): boolean {
  *  the query implausibly strict. */
 export function cleanRetrieveQuery(text: string): string {
   const parts: string[] = []
-  for (const segment of text.split(/[^a-z0-9\u4e00-\u9fff]+/i)) {
+  for (const segment of text.match(querySegments) ?? []) {
     if (segment.length === 0) continue
     if (/^[a-z0-9]+$/i.test(segment)) {
       const lower = segment.toLowerCase()
@@ -303,12 +306,12 @@ export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) 
   const gateTopicSignal = queryPlan.enhanced !== undefined && FOLLOW_UP_SIGNAL.test(text)
     ? topicSignal
     : currentTopicSignal
-  const hasCjkSignal = gateTopicSignal.some(keyword => /[\u4e00-\u9fff]/.test(keyword))
+  const hasCjkSignal = gateTopicSignal.some(keyword => cjkCharacter.test(keyword))
   const hasWordSignal = gateTopicSignal.some(keyword => /^[a-z]{3,}$/i.test(keyword))
   const identifiers = extractStrictIdentifiers(text)
   // Repetitive filler (好的好的好的, 哈哈哈哈哈) has no retrieval intent even
   // though its cross-boundary bigrams would pass the CJK-signal check above.
-  const runs = currentQuery.match(/[\u4e00-\u9fff]+/g) ?? []
+  const runs = currentQuery.match(cjkRuns) ?? []
   const repetitiveHan = runs.length > 0 && runs.every(isRepetitiveRun)
   if (!hasWordSignal && identifiers.length === 0 && (!hasCjkSignal || repetitiveHan)) return undefined
   return { topicSignal, identifiers }

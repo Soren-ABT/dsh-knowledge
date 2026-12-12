@@ -26,6 +26,7 @@ export class CitationCatalog {
   private readonly citedClaims = new Set<string>()
   private fence = ''
   private hasBody = false
+  get hasReferences(): boolean { return this.used.size > 0 }
   private blockquote = ''
 
   constructor(turn: readonly Message[], private readonly origin: string, private readonly read?: PassageReader) {
@@ -259,14 +260,22 @@ export class CitationCatalog {
         const label = reference[1]!.replace(/,?\s+p\.\s*\d+$/i, '')
         const ref = label.toUpperCase()
         const index = /^K\d+$/.test(ref) ? Number(ref.slice(1)) - 1 : this.researchHandles.get(ref)
-        const matches = index != null ? this.sources.slice(index, index + 1)
+        const candidates = index != null ? this.sources.slice(index, index + 1)
           : this.sources.filter(s => s.label.replace(/, p\. \d+$/, '') === label)
+        // A filename alone is not proof that an external edition is our copy.
+        const destination = /^\(([^)\n]+)\)/.exec(reference[2]!)?.[1]
+        const matches = !destination ? candidates : candidates.filter(s => s.href === destination ||
+          /^https?:\/\/(?:\.{3}|…)\//i.test(destination) && destination.endsWith('/' + s.doc))
+        if (destination && !matches.length) return line
         const rest = reference[2]!.replace(/^\(https?:\/\/[^\s)]+\)(?: \(chunk \d+\))?/i, '')
           .replace(/^,?\s*p\.\s*\d+/i, '').replace(/^\s*K\d+\b/i, '').trim()
         if (matches.length) {
           const note = rest.replace(/^[—–]\s+/, '').replace(/\s*\(\[source:[^\]]+\]\)$/, '')
-          if (!note || /^https?:\/\/\S+(?: \(p\. \d+\))?$/iu.test(note)) return ''
           const only = matches.length === 1 ? matches[0] : undefined
+          if (only && (!note || note === only.href || /^https?:\/\/(?:\.{3}|…)\/\S+(?: \(p\. \d+\))?$/iu.test(note))) {
+            if (!this.hasBody) this.used.set(only.href, only)
+            return ''
+          }
           if (only && this.citedClaims.has(only.href + '\n' + note.replace(/[.]$/, ''))) return ''
           // A naked filename is ambiguous in regular prose. Here the model
           // explicitly supplied it as the citation on a source-list row.
@@ -442,6 +451,7 @@ export class CitationCatalog {
       if (other.size) lines.push('**' + title + '**')
       lines.push([...group.values()].map(s => '- ' + markdown(s)).join('\n'))
     }
+    if (!answer) return lines.join('\n\n')
     return '\n'.repeat(Math.max(0, 2 - (answer.match(/\n+$/)?.[0].length ?? 0))) + lines.join('\n\n')
   }
 }

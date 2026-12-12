@@ -1,4 +1,5 @@
 /** Harness-only role. No knowledge store, file handling or model installer. */
+import { randomUUID } from 'node:crypto'
 import { SEARCH_RESPONSE_MS } from './knowledge/search-timeout.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -152,7 +153,12 @@ export function apply(ctx: Context) {
   registerResearchTool(ctx, client)
   ctx.on('llm/stream', (options, next) => citeChat(options, next(), origin))
   ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') client.end(agent.id) })
-  ctx.on('agent/disposed', ({ agent }) => client.end(agent.id))
+  // Idle closes the watch, but only disposal ends the retrieval lifetime.
+  const lifetimes = new Map<string, string>()
+  ctx.on('agent/disposed', ({ agent }) => {
+    lifetimes.delete(agent.id)
+    client.end(agent.id)
+  })
   ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
     const decision = await next()
     if (decision.kind !== 'enter' || signal.aborted) return decision
@@ -161,12 +167,14 @@ export function apply(ctx: Context) {
     const source = prompt.source
     const rpc = source && 'rpcId' in source && typeof source.rpcId === 'string' ? source.rpcId : undefined
     try {
+      const lifetime = lifetimes.get(agent.id) ?? randomUUID()
+      lifetimes.set(agent.id, lifetime)
       await client.watch(agent.id, prompt.id, rpc, () => {
         if (agent.status === 'running') agent.cancel({ kind: 'user' }, { keepInbox: true })
       })
       const text = userTextOf(messages)
       if (!text || text.length > 16000) return decision
-      const message: AutoRetrieveBackground['message'] | null = await client.request(agent.id, signal, { kind: 'context', text })
+      const message: AutoRetrieveBackground['message'] | null = await client.request(agent.id, signal, { kind: 'context', text, lifetime })
       if (message && !signal.aborted) return { ...decision, messages: foldBackground(decision.messages, messages, message as never) }
     } catch {
       signal.throwIfAborted()

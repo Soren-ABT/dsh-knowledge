@@ -37,11 +37,11 @@ export function registerAutoRetrieve(ctx: Context): void {
 // so a short follow-up can refer to the previous subject.
 export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRetrieveAgent,
   text: string, signal: AbortSignal, portable = false): Promise<AutoRetrieveBackground | undefined> {
-  const prior = retrievalHistories.get(knowledge)?.get(agent.id)?.recent ?? []
+  const prior = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)?.recent ?? []
   const remembered = cleanRetrieveQuery(text)
   const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
   const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable)
-  const history = retrievalHistories.get(knowledge)?.get(agent.id)
+  const history = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)
   if (!history || signal.aborted) return
   if (!result) {
     history.recent = recent
@@ -93,6 +93,7 @@ export function foldBackground<T>(
 
 /** Minimal structural view of an agent the auto-retriever folds into. */
 interface AutoRetrieveAgent {
+  readonly historyId?: string
   readonly id: string
   inject(message: unknown): void
 }
@@ -203,7 +204,7 @@ export async function buildAutoRetrieveMessage(
     if (signal?.aborted) return undefined
     const retrievalMode = knowledge.getConfig().autoRetrieveMode ?? 'every'
     if (!knowledge.isEnabled() || !knowledge.getConfig().autoRetrieve || retrievalMode === 'manual') {
-      retrievalHistories.get(knowledge)?.delete(agent.id)
+      retrievalHistories.get(knowledge)?.delete(agent.historyId ?? agent.id)
       return undefined
     }
 
@@ -212,7 +213,7 @@ export async function buildAutoRetrieveMessage(
     // opted-out base must fail closed instead of searching other bases.
     const scope = knowledge.resolveInvocationScope()
     const namedBase = findNamedBase(scope.all, text)
-    const history = retrievalHistory(knowledge, agent.id)
+    const history = retrievalHistory(knowledge, agent.historyId ?? agent.id)
     const eligible = (id: string) => {
       if (namedBase && id !== namedBase.id || knowledge.baseVisibleToService?.(id) === false) return false
       const config = knowledge.getConfigFor(id)
