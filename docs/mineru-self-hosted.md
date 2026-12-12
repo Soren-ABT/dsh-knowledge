@@ -136,6 +136,16 @@ remains visible with its original bytes and storage charge. Check the
 provider, then explicitly reparse that file if a retry is appropriate.
 After `poll_interrupted`, check service availability and retry the document to fetch the same accepted job.
 
+**Replacing an upload.** The old document stays published until the new one
+is ready. If polling is interrupted, upload the same new bytes again with the
+same name and destination and choose **Replace**. The plugin looks up the
+accepted job by base, original document and replacement digest. It resumes
+polling without sending a second parse request. Retrying or reparsing the old
+document processes the old bytes. If submission is uncertain or the provider
+lost the job, check with the provider before starting a new upload under a
+different name. Keep the original until the replacement is verified. Removing
+the original also removes the replacement checkpoints.
+
 MinerU may lose job IDs on restart. After `job_lost`, check the processor and explicitly reparse to authorize another submission. Routine sync keeps the same source on hold. A caption settings change can reuse an accepted extraction job. When changing the extraction service or tier, restore the previous settings to finish polling, or explicitly reparse after checking the prior job. To avoid another remote call, select built-in parsing.
 
 Artifacts live beside the chunk database in `knowledge-artifacts`. Live, staged,

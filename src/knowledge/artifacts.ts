@@ -234,13 +234,21 @@ export class ArtifactRepository {
     return async () => { await rm(file, { force: true }) }
   }
 
-  async getJob(baseId: string, documentId: string): Promise<ProcessingJobRecord | undefined> {
+  // Keep replacement attempts with their published target. Candidate IDs
+  // are temporary and change on retry. Target deletion clears every slot.
+  private jobPath(key: string, replacementHash?: string): string {
+    return replacementHash ? `${key}/replace-${component(replacementHash)}.json` : `${key}/job.json`
+  }
+
+  async getJob(baseId: string, documentId: string, replacementHash?: string): Promise<ProcessingJobRecord | undefined> {
     const key = this.key(baseId, documentId)
+    const path = this.jobPath(key, replacementHash)
     await this.jobWrites.get(key)
-    if (this.root === undefined) return this.memoryJobs.get(key)
+    if (this.root === undefined) return this.memoryJobs.get(path)
     try {
-      const job = JSON.parse((await this.boundedRead(this.path(`${key}/job.json`), 1024 * 1024)).toString()) as ProcessingJobRecord
-      if (job.version !== 1 || job.baseId !== baseId || job.documentId !== documentId) throw new Error('invalid processing job')
+      const job = JSON.parse((await this.boundedRead(this.path(path), 1024 * 1024)).toString()) as ProcessingJobRecord
+      if (job.version !== 1 || job.baseId !== baseId || job.documentId !== documentId
+        || (replacementHash && job.sourceHash !== replacementHash)) throw new Error('invalid processing job')
       return job
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
@@ -248,15 +256,16 @@ export class ArtifactRepository {
     }
   }
 
-  saveJob(job: ProcessingJobRecord): Promise<void> {
+  saveJob(job: ProcessingJobRecord, replacementHash?: string): Promise<void> {
     const key = this.key(job.baseId, job.documentId)
+    const path = this.jobPath(key, replacementHash)
     if (this.unavailable(job.baseId, key)) return Promise.reject(new Error('artifact target deleted'))
     const write = (this.jobWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
-      if (this.root === undefined) { this.memoryJobs.set(key, job); return }
+      if (this.root === undefined) { this.memoryJobs.set(path, job); return }
       await mkdir(this.path(key), { recursive: true })
       const candidate = this.path(`${key}/job-${randomUUID()}.tmp`)
       await writeFile(candidate, JSON.stringify(job), { flag: 'wx', mode: 0o600 })
-      await rename(candidate, this.path(`${key}/job.json`))
+      await rename(candidate, this.path(path))
     })
     this.jobWrites.set(key, write)
     void write.finally(() => { if (this.jobWrites.get(key) === write) this.jobWrites.delete(key) }).catch(() => {})
@@ -268,7 +277,7 @@ export class ArtifactRepository {
     await this.removing(key, async () => {
       await Promise.allSettled([...(this.saves.get(key) ?? [])])
       await this.jobWrites.get(key)?.catch(() => {})
-      this.memoryJobs.delete(key)
+      for (const entry of this.memoryJobs.keys()) if (entry.startsWith(`${key}/`)) this.memoryJobs.delete(entry)
       for (const entry of this.memory.keys()) if (entry.startsWith(`${key}/`)) this.memory.delete(entry)
       if (this.root !== undefined) await rm(this.path(key), { recursive: true, force: true })
     })

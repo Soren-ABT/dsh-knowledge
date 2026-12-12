@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ArtifactRepository } from '../src/knowledge/artifacts.js'
 import { processDocumentFile, processorFingerprint } from '../src/knowledge/document-processing.js'
 import type { KnowledgeConfig } from '../src/knowledge/types.js'
@@ -41,7 +44,25 @@ describe('bounded automatic startup recovery (#37)', () => {
     try {
       await expect(processDocumentFile(args)).rejects.toMatchObject({ code: 'submission_unknown' })
       await expect(processDocumentFile({ ...args, documentId: 'rescan' })).rejects.toMatchObject({ code: 'submission_unknown' })
-      expect(accepted).toEqual([provider === 'mineru' ? '/api/v4/file-urls/batch' : '/v1/parse/jobs'])
+      const endpoint = provider === 'mineru' ? '/api/v4/file-urls/batch' : '/v1/parse/jobs'
+      expect(accepted).toEqual([endpoint])
+
+      // A replacement has a new candidate ID after a restart. Its target
+      // and digest still identify the uncertain submission on disk.
+      const dir = await mkdtemp(join(tmpdir(), 'kb-replacement-'))
+      onTestFinished(() => rm(dir, { recursive: true, force: true }))
+      const replace = (documentId: string) => processDocumentFile({ ...input, config, documentId,
+        artifacts: new ArtifactRepository(dir), replacementTarget: 'original' })
+      await expect(replace('candidate1')).rejects.toMatchObject({ code: 'submission_unknown' })
+      const reopened = new ArtifactRepository(dir)
+      await reopened.deleteDocument(input.baseId, 'candidate1')
+      await expect(replace('candidate2')).rejects.toMatchObject({ code: 'submission_unknown' })
+      expect(accepted).toEqual([endpoint, endpoint])
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      expect(await reopened.getJob(input.baseId, 'original', digest)).toMatchObject({ errorCode: 'submission_unknown' })
+      expect(await reopened.getJob(input.baseId, 'original')).toBeUndefined()
+      await reopened.deleteDocument(input.baseId, 'original')
+      expect(await reopened.getJob(input.baseId, 'original', digest)).toBeUndefined()
       expect(parse).not.toHaveBeenCalled()
     } finally { post.mockRestore() }
   })

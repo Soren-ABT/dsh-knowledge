@@ -608,6 +608,7 @@ export class KnowledgeService extends Service {
    * import starts. Never adopt a live job as a crashed one on this boot. */
   private newJobsDuringRecovery: Set<string> | undefined = new Set()
   private readonly rebuildingBases = new Set<KnowledgeBase>()
+  private readonly replacing = new Set<string>()
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: IndexingPhase; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
@@ -3985,6 +3986,8 @@ export class KnowledgeService extends Service {
     const controller = new AbortController()
     const session = actor && this.authMode !== 'none' ? this.authService.sessionSignal(actor) : undefined
     const signal = AbortSignal.any([this.shutdown.signal, controller.signal, ...(session ? [session] : [])])
+    if (this.replacing.has(previous.id)) throw new ConflictError('Another replacement of this document is in progress')
+    this.replacing.add(previous.id)
     this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let rawFilePath: string | undefined
     try {
@@ -3992,7 +3995,7 @@ export class KnowledgeService extends Service {
       // embeddings. A replacement has no placeholder to read back from yet.
       const file = await this.withStoredSource(baseId, undefined, request.contentBase64, signal, async bytes => {
         rawFilePath = await store.raw?.write(baseId, id, safeRawExtension(request.fileName), bytes)
-        return this.extractDocumentText({ baseId, documentId: id, bytes, fileName: request.fileName, mimeType, signal })
+        return this.extractDocumentText({ baseId, documentId: id, replacementTarget: previous.id, bytes, fileName: request.fileName, mimeType, signal })
       }, sourceHash)
       if (!file.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(baseId)
@@ -4071,6 +4074,7 @@ export class KnowledgeService extends Service {
       }
       throw error
     } finally {
+      this.replacing.delete(previous.id)
       this.indexing.delete(id)
       this.processingProgress.delete(id)
     }
@@ -6322,6 +6326,7 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal
     grant?: SourceGrant
     resume?: boolean
+    replacementTarget?: string
     sourcePath?: string
     retrySubmission?: boolean
   }): Promise<ProcessedFile> {

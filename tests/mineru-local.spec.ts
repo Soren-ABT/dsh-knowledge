@@ -140,6 +140,25 @@ describe('self-hosted MinerU V1', () => {
       expect(service.listDocuments(anotherBase.id)[0]!.processing?.provider).toBe('mineru-local')
       const pathDoc = service.listDocuments(anotherBase.id)[0]!
       expect(service.getDocument(pathDoc.id).rawText).toBe(before.rawText)
+
+      const revised = Buffer.from(source)
+      revised[0] = 65
+      const replace = () => service.addFileDocument({ baseId: base.id, fileName: 'test.pdf',
+        conflict: 'replace', contentBase64: revised.toString('base64') })
+      const prior = service.getDocument(doc.id)
+      outage.interrupted = outage.running = true
+      await expect(replace()).rejects.toMatchObject({ code: 'poll_interrupted' })
+      expect(service.getDocument(doc.id).processing).toEqual(prior.processing)
+      expect(posts()).toBe(4)
+      outage.running = false
+      await expect(replace()).rejects.toMatchObject({ code: 'poll_interrupted' })
+      expect(posts()).toBe(4)
+      outage.interrupted = false
+      const replaced = await replace()
+      expect(replaced.id).not.toBe(doc.id)
+      expect(replaced.processing?.provider).toBe('mineru-local')
+      expect(service.listDocuments(base.id).map(row => row.id)).toEqual([replaced.id])
+      expect(posts()).toBe(4)
     } finally { await store.close(); await rm(dir, { recursive: true, force: true }) }
   })
 

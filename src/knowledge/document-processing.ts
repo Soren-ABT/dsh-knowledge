@@ -82,6 +82,7 @@ export interface ProcessFileInput {
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
   readonly sourceIdentity?: string
+  readonly replacementTarget?: string
   /** Only the operator's explicit Reparse action may replace a lost receipt. */
   readonly retrySubmission?: boolean
 }
@@ -89,7 +90,7 @@ export interface ProcessFileInput {
 /** All file entry points use this function. Cloud is only contacted when the
  * user explicitly selected the legacy cloud provider (never as local fallback). */
 export function processDocumentFile(input: ProcessFileInput): Promise<ProcessedFile> {
-  return input.artifacts.withWriter(input.baseId, input.documentId, () => processWithWriter(input))
+  return input.artifacts.withWriter(input.baseId, input.replacementTarget ?? input.documentId, () => processWithWriter(input))
 }
 
 async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile> {
@@ -100,7 +101,10 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const fingerprint = processorFingerprint(config)
   const pdf = extensionOf(input.fileName) === 'pdf'
   const remote = pdf && ['mineru', 'mineru-local'].includes(config.documentProcessorProvider ?? '')
-  const saved = input.resume || remote ? await artifacts.getJob(baseId, documentId) : undefined
+  const target = remote ? input.replacementTarget : undefined
+  const slot = target ? sourceHash : undefined
+  const saved = input.resume || remote ? await artifacts.getJob(baseId, target ?? documentId, slot) : undefined
+  const checkpoint = (record: ProcessingJobRecord) => artifacts.saveJob(target ? { ...record, documentId: target } : record, slot)
   const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
   const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
   const pending = prior?.errorCode === 'result_not_saved' || prior?.errorCode === 'poll_interrupted'
@@ -122,7 +126,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     }
   }
   if (input.resume && matching !== undefined && (matching.startupAttempts ?? 0) >= 3) {
-    await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { ...matching.progress, stage: 'failed' }, updatedAt: Date.now() })
+    await checkpoint({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { ...matching.progress, stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
   }
   const resumeJobId = matching?.state !== 'completed' ? matching?.progress.jobId : undefined
@@ -131,7 +135,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     progress: { stage: 'checking', ...(resumeJobId === undefined ? {} : { jobId: resumeJobId }) }, updatedAt: Date.now(),
     startupAttempts: input.resume ? (matching?.startupAttempts ?? 0) + 1 : 0,
   }
-  await artifacts.saveJob(job)
+  await checkpoint(job)
   // Keep the source receipt through polling. A lost provider job must
   // stay blocked even if the local document is later recreated with a new ID.
   let receipt = resumeJobId && input.sourceIdentity
@@ -147,7 +151,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     job = { ...job, ...(retainedId ? { errorCode: undefined } : {}), progress: { ...value, ...(retainedId !== undefined ? { jobId: retainedId } : {}) }, updatedAt: Date.now() }
     // Keep the external id even after download/normalization stage events.
     const snapshot = job
-    progressWrite = progressWrite.then(() => artifacts.saveJob(snapshot))
+    progressWrite = progressWrite.then(() => checkpoint(snapshot))
     void progressWrite.catch(() => {})
     input.onProgress?.(value)
   }
@@ -158,7 +162,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     job = { ...job, errorCode: 'submission_unknown', updatedAt: Date.now() }
     try {
       if (input.sourceIdentity) receipt = await artifacts.reserveSubmission(baseId, input.sourceIdentity, sourceHash, input.retrySubmission === true)
-      await artifacts.saveJob(job)
+      await checkpoint(job)
     } catch {
       throw Object.assign(new Error('Could not confirm a unique MinerU submission. Check the processor before explicit reparse.'), { code: 'submission_unknown' })
     }
@@ -276,17 +280,17 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     if (canceled && input.shutdown?.aborted && (job.progress.jobId || job.errorCode === 'submission_unknown')) {
       // Keep the known job (or unknown submission barrier) even if the last
       // progress write raced teardown. Only an operator can authorize a retry.
-      await artifacts.saveJob({ ...job, state: 'running', progress: { ...job.progress, stage: 'parsing' }, updatedAt: Date.now() })
+      await checkpoint({ ...job, state: 'running', progress: { ...job.progress, stage: 'parsing' }, updatedAt: Date.now() })
       throw error
     }
     if (receivedResult) {
       // A known local ID can be polled again. Cloud results have no
       // recoverable ID, so an operator must authorize a fresh submission.
-      await artifacts.saveJob({ ...job, state: 'failed', errorCode: 'result_not_saved',
+      await checkpoint({ ...job, state: 'failed', errorCode: 'result_not_saved',
         progress: { ...job.progress, stage: 'failed' }, updatedAt: Date.now() }).catch(() => {})
       throw Object.assign(new Error(processorErrorMessage({ code: 'result_not_saved' }), { cause: error }), { code: 'result_not_saved' })
     }
-    await artifacts.saveJob({ ...job, state: canceled ? 'canceled' : 'failed', errorCode: canceled && job.errorCode ? job.errorCode : processorErrorCode(error), progress: { ...job.progress, stage: canceled ? 'canceled' : 'failed' }, updatedAt: Date.now() }).catch(() => {})
+    await checkpoint({ ...job, state: canceled ? 'canceled' : 'failed', errorCode: canceled && job.errorCode ? job.errorCode : processorErrorCode(error), progress: { ...job.progress, stage: canceled ? 'canceled' : 'failed' }, updatedAt: Date.now() }).catch(() => {})
     throw error
   }
 }
