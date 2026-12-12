@@ -1,3 +1,5 @@
+import { reciprocalRankFusion, RRF_K } from './retrieval.js'
+import { snapSliceEnd } from './text-safety.js'
 import type { SearchHit } from './types.js'
 
 const STOPWORDS = new Set([
@@ -7,6 +9,10 @@ const STOPWORDS = new Set([
   'would', 'will', 'may', 'might', 'tell', 'me', 'please', 'explain', 'describe', 'summary',
 ])
 
+function generatedQuery(value: string): string {
+  return value.slice(0, snapSliceEnd(value, 2000)).trim()
+}
+
 /** Query variants for a deep pass: the original, a keyword form, and a background form. */
 export function deepResearchQueries(query: string, keywords: readonly string[] = []): string[] {
   const trimmed = query.trim()
@@ -15,10 +21,15 @@ export function deepResearchQueries(query: string, keywords: readonly string[] =
   const variants = [
     trimmed,
     ...keywords.filter(keyword => keyword.trim() !== ''),
-    keywordQuery.length >= 3 && keywordQuery !== trimmed.toLowerCase() ? keywordQuery : '',
-    keywordQuery.length >= 3 ? `${keywordQuery} background` : '',
+    keywordQuery.length >= 3 && keywordQuery !== trimmed.toLowerCase() ? generatedQuery(keywordQuery) : '',
+    keywordQuery.length >= 3 ? generatedQuery(`${keywordQuery} background`) : '',
   ]
-  return [...new Set(variants.map(value => value.trim()).filter(value => value !== ''))].slice(0, 4)
+  const unique = new Map<string, string>()
+  for (const variant of variants) {
+    const value = variant.trim()
+    if (value && !unique.has(value.toLowerCase())) unique.set(value.toLowerCase(), value)
+  }
+  return [...unique.values()].slice(0, 4)
 }
 
 /** Follow-up queries aimed at the strongest documents from the first round. */
@@ -32,30 +43,35 @@ export function followUpQueries(query: string, hits: readonly SearchHit[]): Arra
     seen.add(hit.docId)
     const title = hit.documentTitle.replace(/\s+—\s+\d+\.md$/i, '').trim()
     const text = focus === '' ? title : `${title} ${focus}`
-    follow.push({ docId: hit.docId, query: text })
+    follow.push({ docId: hit.docId, query: generatedQuery(text) })
     if (follow.length >= 2) break
   }
   return follow
 }
 
-/** Merge search rounds: strongest score per chunk, at most four hits per document. */
+// Scores from independently reranked, lexical and hybrid passes are not
+// comparable. Each pass casts one rank vote per distinct passage.
 export function mergeDeepHits(rounds: readonly (readonly SearchHit[])[], limit: number): SearchHit[] {
-  const best = new Map<string, { hit: SearchHit; score: number }>()
-  for (const hits of rounds) {
+  const byId = new Map<string, SearchHit>()
+  const orders = rounds.map(hits => {
+    const order = new Set<string>()
     for (const hit of hits) {
-      const score = hit.score
-      const previous = best.get(hit.chunkId)
-      if (previous === undefined || score > previous.score) best.set(hit.chunkId, { hit, score })
+      order.add(hit.chunkId)
+      if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
     }
-  }
-  const sorted = [...best.values()].sort((left, right) => right.score - left.score)
+    return [...order]
+  })
+  const scores = reciprocalRankFusion(orders)
+  const maximum = rounds.length / (RRF_K + 1)
+  const sorted = [...scores].sort((a, b) => b[1] - a[1])
   const perDoc = new Map<string, number>()
   const merged: SearchHit[] = []
-  for (const entry of sorted) {
-    const count = perDoc.get(entry.hit.docId) ?? 0
+  for (const [id, score] of sorted) {
+    const hit = byId.get(id)!
+    const count = perDoc.get(hit.docId) ?? 0
     if (count >= 4) continue
-    perDoc.set(entry.hit.docId, count + 1)
-    merged.push(entry.hit)
+    perDoc.set(hit.docId, count + 1)
+    merged.push({ ...hit, score: score / maximum })
     if (merged.length >= limit) break
   }
   return merged

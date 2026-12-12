@@ -35,7 +35,7 @@ export { ProcessingPausedError } from './processing-gate.js'
 import { processingBudget } from './processor-transport.js'
 import { composeContextWindow } from './context.js'
 import { clampInt } from './bounds.js'
-import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
+import { combineRetrievalStatus, KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
 import { DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ReindexPlan, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
@@ -8354,6 +8354,7 @@ export class KnowledgeService extends Service {
   }
 
   private async deepResearchInner(request: SearchRequest, execution: SearchExecutionOptions, user?: SessionUser) {
+    const startedAt = Date.now()
     const guards = new WeakMap<SearchHit, () => boolean>()
     const run = async (next: SearchRequest): Promise<SearchResult> => {
       const selected = new Map<string, () => boolean>()
@@ -8376,7 +8377,7 @@ export class KnowledgeService extends Service {
       ...(queries.length > 1 ? { queries: queries.slice(1) } : { queries: undefined }),
       topK: Math.max(12, request.topK ?? 12),
     })
-    const rounds: SearchHit[][] = [first.hits]
+    const results = [first]
     const followed: SearchHit[] = []
     for (const follow of followUpQueries(request.query, first.hits)) {
       const baseFilter = request.filter ?? {}
@@ -8387,20 +8388,26 @@ export class KnowledgeService extends Service {
         topK: 4,
         filter: { ...baseFilter, docIds: [follow.docId] },
       })
-      rounds.push(result.hits)
+      results.push(result)
       if (result.hits[0]) followed.push(result.hits[0])
     }
+    const rounds = results.map(result => result.hits)
     const ids = [...new Set(rounds.flat().map(hit => hit.docId))]
     const visible = await this.filterDocumentIds(user, ids, execution.signal)
     execution.signal?.throwIfAborted()
     const stillVisible = (hit: SearchHit) => visible.has(hit.docId) && guards.get(hit)?.() === true
     const hits = mergeDeepHits(rounds.map(round => round.filter(stillVisible)), request.topK ?? 20)
     const notes = followed.filter(stillVisible).map(hit => `Follow-up inside "${hit.documentTitle}"`)
+    const retrieval = combineRetrievalStatus(first.retrieval?.requestedMode ?? first.mode, results)
     return {
-      ...first,
       query: request.query,
+      mode: retrieval.effectiveMode,
+      retrieval,
       hits,
       total: hits.length,
+      elapsedMs: Date.now() - startedAt,
+      scoreKind: 'rrf' as const,
+      reranked: false,
       research: {
         queries,
         rounds: rounds.length,

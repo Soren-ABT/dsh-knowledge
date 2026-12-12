@@ -590,7 +590,7 @@ function emptySearchResult(query: string, requestedMode: SearchMode, elapsedMs: 
   }
 }
 
-function combineRetrievalStatus(requestedMode: SearchMode, results: readonly SearchResult[]): RetrievalStatus {
+export function combineRetrievalStatus(requestedMode: SearchMode, results: readonly SearchResult[]): RetrievalStatus {
   const lexical = results.reduce((total, result) => total + (result.retrieval?.lexical.returnedCount ?? 0), 0)
   const vector = results.reduce((total, result) => total + (result.retrieval?.vector.returnedCount ?? 0), 0)
   const lexicalAttempted = results.some(result => result.retrieval?.lexical.attempted === true)

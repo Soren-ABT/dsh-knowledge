@@ -230,6 +230,16 @@ describe('model-facing knowledge tool contracts', () => {
     expect(valueOf(await execute(ctx, 'knowledge_stats', { baseId: base.id }))).toMatchObject({ documentCount: 2 })
   })
 
+  it('reports the final rank fusion for deep research, including follow-ups', async () => {
+    const { ctx, knowledge, primaryBase } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const result = await knowledge.deepResearch({ query: 'needle invoice policy', mode: 'lexical', baseId: primaryBase.id })
+    expect(result.research.rounds).toBeGreaterThan(1)
+    expect(result).toMatchObject({ scoreKind: 'rrf', reranked: false, mode: 'lexical' })
+    expect(result).not.toHaveProperty('rerank')
+    expect(result.hits.length).toBeGreaterThan(0)
+  })
+
   it('drops first-round evidence and follow-up notes after its publication changes', async () => {
     const { ctx, knowledge, primaryDoc, primaryBase } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())
