@@ -334,11 +334,16 @@ describe('citation view resilience', () => {
       await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
       await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
       expect(ocrState.calls).toHaveLength(1)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000)
+      try {
+        await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
+        expect(ocrState.calls).toHaveLength(2)
+      } finally { clock.mockRestore() }
       // The CJK quote requests eng+chi_sim. The old page-keyed cache reused the
       // English-only result and never recognized the CJK glyphs.
       await internals.ocrCitationBoxes(docId, 0, 'revision', '这是中文测试内容')
-      expect(ocrState.calls).toHaveLength(2)
-      expect(ocrState.calls[1]).toContain('中文测试')
+      expect(ocrState.calls).toHaveLength(3)
+      expect(ocrState.calls[2]).toContain('中文测试')
     } finally {
       knowledge.getDocumentPageImage = original
       ocrState.page = undefined

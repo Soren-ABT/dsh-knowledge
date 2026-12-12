@@ -7600,6 +7600,7 @@ export class KnowledgeService extends Service {
     // index is safe to use as a fast key; an out-of-range page simply misses.
     const earlyKey = `${documentId}:${revision}:${pageIndex}`
     signal?.throwIfAborted()
+    this.pruneCitationImages()
     const early = this.citationPageImages.get(earlyKey)
     if (early !== undefined) { early.at = Date.now(); return early.image }
     const image = await this.citationImagePending.run(earlyKey, signal, async owner =>
@@ -7670,6 +7671,7 @@ export class KnowledgeService extends Service {
         signal?.throwIfAborted()
         const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
         const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
+        this.pruneCitationTexts()
         const unique = [...new Set(pages.filter(page => !this.citationPageTexts.has(keyOf(page))))].sort((a, b) => a - b)
         const loaded = unique.length ? await this.citationTextBatches.run(keyOf(unique[0]!) + '/' + unique.join(','), signal, async owner => {
           try {
@@ -7838,6 +7840,7 @@ export class KnowledgeService extends Service {
       const boxes = matchOcrCitation(words, chunkText, evidence, () => { ambiguous = true })
       return { boxes, ambiguous, width: words.width, height: words.height }
     }
+    this.pruneCitationOcr()
     const cached = this.citationOcr.get(key)
     if (cached !== undefined) {
       cached.at = Date.now()
