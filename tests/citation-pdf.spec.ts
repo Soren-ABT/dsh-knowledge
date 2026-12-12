@@ -1,14 +1,35 @@
 import { PdfViewWorkers } from '../src/knowledge/pdf-view-workers.js'
 import { parseDocumentBuffer, disposePdfParseWorker } from '../src/knowledge/parse.js'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { citationRasterScale } from '../src/knowledge/citation-raster.mjs'
-import { isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, readPdfPagesText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
+import { legacyCitationPage, isPdfBytes, matchCitation, pdfPageCount, readPdfPageText, readPdfPagesText, renderPdfPage } from '../src/knowledge/citation-pdf.js'
 
 const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
 
 describe('citation PDF matching', () => {
+  it('expires the legacy page subscription and preserves caller cancellation', async () => {
+    const first = { width: 100, height: 100, lines: [], text: '', pageCount: 2 }
+    const timer = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timer.signal)
+    try {
+      const check = legacyCitationPage(first, 0, 'evidence', '', true, async (_, scan) => {
+        timer.abort()
+        scan.throwIfAborted()
+        return []
+      })
+      await expect(check).resolves.toBeUndefined()
+      expect(timeout).toHaveBeenCalledWith(4000)
+    } finally { timeout.mockRestore() }
+    const caller = new AbortController()
+    await expect(legacyCitationPage(first, 0, 'evidence', '', true, async (_, scan) => {
+      caller.abort()
+      scan.throwIfAborted()
+      return []
+    }, caller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('keeps the host event loop responsive and retires a cancelled page worker', async () => {
     const pool = new PdfViewWorkers(), controller = new AbortController()
     const drawing = '0 0 300 400 re f\n'.repeat(30000)

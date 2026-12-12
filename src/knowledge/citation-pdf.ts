@@ -145,10 +145,12 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
  * establish its location. Never OCR hundreds of pages on a citation click. */
 export async function legacyCitationPage(
   first: PdfPageText & { pageCount: number }, requested: number, wanted: string, context: string, explicit: boolean,
-  load: (pages: readonly number[]) => Promise<Array<PdfPageText | undefined>>, signal?: AbortSignal,
+  load: (pages: readonly number[], scan: AbortSignal) => Promise<Array<PdfPageText | undefined>>, signal?: AbortSignal,
 ): Promise<{ page: number; text: PdfPageText; boxes: readonly CitationRect[] } | undefined> {
   if (first.pageCount > 200) return undefined
   const deadline = performance.now() + 4000
+  const timeout = AbortSignal.timeout(4000)
+  const scan = signal ? AbortSignal.any([signal, timeout]) : timeout
   let best: { page: number; text: PdfPageText; boxes: readonly CitationRect[] } | undefined
   let rank = -1, tied = false
   for (let start = 0; start < first.pageCount; start += 8) {
@@ -156,9 +158,18 @@ export async function legacyCitationPage(
     if (performance.now() >= deadline) return undefined
     const indices = Array.from({ length: Math.min(8, first.pageCount - start) }, (_, i) => i + start)
     const other = indices.filter(i => i !== requested)
-    const texts = other.length ? await load(other) : []
+    let texts: Array<PdfPageText | undefined>
+    try {
+      texts = other.length ? await load(other, scan) : []
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (timeout.aborted) return undefined
+      throw error
+    }
     let next = 0
     for (const page of indices) {
+      signal?.throwIfAborted()
+      if (timeout.aborted || performance.now() >= deadline) return undefined
       const text = page === requested ? first : texts[next++]
       if (!text) return undefined
       const match = matchCitation(text, wanted, { explicit, context, rankPages: true })

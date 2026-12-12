@@ -1264,13 +1264,18 @@ without page targeting. Non-PDF files never get a fragment.
 - Returns the stored bytes with the derived MIME type, `Content-Disposition`
   `inline` when `?inline=1`, otherwise `attachment`, plus `nosniff`,
   `private, no-store`, and `sandbox; default-src 'none'`.
-- A missing file or invalid id raises a source-unavailable response. Browser
+- If a recorded original is missing, the plugin can reconstruct it from stored
+  text only when the UTF-8 bytes match the original SHA-256 digest. A digest
+  mismatch, unavailable original or invalid ID leads to a source-unavailable
+  response. Browser
   navigation (`Accept: text/html`) gets a small HTML page saying the original
   file is no longer stored and suggesting a re-search or re-import. API callers
   get JSON `{ok:false, error:{code:'not_found', message:'source unavailable'}}`.
 
-The source viewer fetches the raw route for the "Open original" link but
-renders the document from `rawText`, not from the raw file.
+The viewer uses this route for **Open original**. PDF pages use the original
+bytes. The text view starts with `rawText`, then tries the saved parse and
+finally the stored passages. A readable text view does not guarantee the
+original can be downloaded.
 
 ### 5.4 Rendered citation forms
 

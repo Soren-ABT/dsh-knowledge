@@ -8186,8 +8186,8 @@ export class KnowledgeService extends Service {
         }
       }
       this.assertCitationRevision(documentId, revision)
-      const loadMany = async (pages: readonly number[]): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
-        signal?.throwIfAborted()
+      const loadMany = async (pages: readonly number[], subscriber = signal): Promise<Array<(PdfPageText & { pageCount: number }) | undefined>> => {
+        subscriber?.throwIfAborted()
         const keyOf = (page: number): string => `${documentId}:${revision}:${page}`
         const results = new Array<(PdfPageText & { pageCount: number }) | undefined>(pages.length)
         this.pruneCitationTexts()
@@ -8199,7 +8199,7 @@ export class KnowledgeService extends Service {
           else missing.add(page)
         }
         const unique = [...missing].sort((a, b) => a - b)
-        const loaded = unique.length ? await this.citationTextBatches.run(keyOf(unique[0]!) + '/' + unique.join(','), signal, async owner => {
+        const loaded = unique.length ? await this.citationTextBatches.run(keyOf(unique[0]!) + '/' + unique.join(','), subscriber, async owner => {
           try {
             const values = await readPdfPagesText(raw.bytes, unique, owner, this.pdfViewWorkers)
             owner.throwIfAborted()
@@ -8216,7 +8216,7 @@ export class KnowledgeService extends Service {
             return unique.map(() => undefined)
           }
         }) : []
-        signal?.throwIfAborted()
+        subscriber?.throwIfAborted()
         for (const [i, page] of pages.entries()) {
           if (missing.has(page)) results[i] = loaded[unique.indexOf(page)]
         }
