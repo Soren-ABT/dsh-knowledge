@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Automatic retrieval recognizes Korean and Japanese kana. A new split-server chat lifetime resets First mode. Citations preserve link-only answers and external editions, and reject truncated measurements.
+- The model picker includes verified accelerator installations. Settings operators can enter model IDs without discovery permission. Changing a provider requires an explicit model choice.
+
 - Cancelling a reranker download cleans up only its original transfer. Changing the cache during active model work is blocked. Workers refresh model identity and mirror settings before reuse.
 - The panel excludes deleted libraries from its selection count. Answers keep unique conclusions and citations, and quote checks include Chinese currency scales.
 

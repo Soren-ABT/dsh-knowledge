@@ -8343,7 +8343,8 @@ export class KnowledgeService extends Service {
   async getLocalModelStatus(modelId?: string, baseId?: string): Promise<LocalModelStatus> {
     const config = baseId ? this.getConfigFor(baseId) : this.getConfig()
     const id = modelId?.trim() || (config.embeddingProvider === 'local' && config.embeddingModel.trim()) || DEFAULT_LOCAL_MODEL
-    const accelerator = id === DEFAULT_LOCAL_MODEL && this.acceleratorFor(config)
+    // The picker can ask about a candidate before saving the provider switch.
+    const accelerator = id === DEFAULT_LOCAL_MODEL && this.acceleratorFor({ ...config, embeddingProvider: 'local', embeddingModel: id })
     if (accelerator) return this.acceleratorStatus(accelerator)
     const live = getLocalModelStatus(id)
     if (live.status !== 'idle') return live

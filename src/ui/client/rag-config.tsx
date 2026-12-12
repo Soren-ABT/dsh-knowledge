@@ -80,7 +80,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [suggestions, setSuggestions] = useState<ModelSuggestions>({ embedding: [], local: [], rerank: [], ollamaEmbedding: [], ollamaVision: [] })
   // Models actually downloaded/installed on this machine — the pickers below
   // are dropdowns over these lists, not free-typed names.
-  const [readyLocalEmbeddings, setReadyLocalEmbeddings] = useState<string[]>([])
+  const [downloadedEmbeddings, setReadyLocalEmbeddings] = useState<string[]>([])
+  const defaultEncoder = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+  const [defaultReady, setDefaultReady] = useState(false)
+  // The accelerator can be installed without a second CPU ONNX download.
+  const hasDefault = localStatus?.model === defaultEncoder ? localStatus.status === 'ready' : defaultReady
+  const readyLocalEmbeddings = hasDefault
+    ? [defaultEncoder, ...downloadedEmbeddings.filter(id => id !== defaultEncoder)] : downloadedEmbeddings
   const [readyLocalRerankers, setReadyLocalRerankers] = useState<string[]>([])
   const [ollamaEmbeddingModels, setOllamaEmbeddingModels] = useState<string[]>([])
   const [ollamaCaptionModels, setOllamaCaptionModels] = useState<string[]>([])
@@ -123,6 +129,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     }).catch(() => {})
     return () => { cancelled = true }
   }, [api, canModels])
+
+  useEffect(() => {
+    setDefaultReady(false)
+    if (!canModels) return
+    let cancelled = false
+    void api.getLocalModelStatus(defaultEncoder, scope === 'base' ? base.id : undefined).then(status => {
+      if (!cancelled) setDefaultReady(status.model === defaultEncoder && status.status === 'ready')
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [api, canModels, scope, base.id, defaultEncoder])
 
   // Installed Ollama models, per relevant base URL: the embedding picker
   // uses the embedding base URL, the captioning picker its own.
@@ -228,10 +244,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
   useEffect(() => {
     setLocalStatus(null)
-    if (values.embeddingProvider !== 'local') return
-    const model = values.embeddingModel.trim() || 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    if (!canModels || values.embeddingProvider !== 'local') return
+    const model = values.embeddingModel.trim() || defaultEncoder
     return watchLocalModel(api, model, scope === 'base' ? base.id : undefined, setLocalStatus)
-  }, [api, values.embeddingProvider, values.embeddingModel, scope, base.id])
+  }, [api, canModels, values.embeddingProvider, values.embeddingModel, scope, base.id, defaultEncoder])
 
   // Switching scopes drops unsaved edits on purpose: the two forms describe
   // different rows (base overrides vs. global defaults), so carrying a
@@ -287,9 +303,19 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     // a probe text so a wrong-dimension or unavailable model fails the save up
     // front instead of surfacing later at import time (the host re-checks on
     // every embed and would refuse mid-import).
-    const embeddingChangedNow = values.embeddingProvider !== initial.embeddingProvider
-      || values.embeddingModel !== initial.embeddingModel
-    if (canModels && embeddingChangedNow && values.embeddingProvider !== 'none') {
+    // A blank model would clear a base override and inherit an unrelated
+    // encoder, even though a dimension probe may use a provider default.
+    const captionChanged = values.imageCaptionProvider !== initial.imageCaptionProvider
+      || values.imageCaptionModel !== initial.imageCaptionModel
+    if (embeddingChanged && values.embeddingProvider !== 'none' && !values.embeddingModel.trim()) {
+      setSaveError(t('embeddingModel') + ' · ' + t('selectModelPlaceholder'))
+      return
+    }
+    if (captionChanged && values.imageCaptionProvider !== 'off' && !values.imageCaptionModel.trim()) {
+      setSaveError(t('imageCaptionHint') + ' · ' + t('selectModelPlaceholder'))
+      return
+    }
+    if (canModels && embeddingChanged && values.embeddingProvider !== 'none') {
       setProbing(true)
       try {
         const dimensions = await api.probeEmbeddingDimensions({
@@ -493,7 +519,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             </select>
             {values.imageCaptionProvider !== 'off' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {values.imageCaptionProvider === 'ollama' ? (
+                {values.imageCaptionProvider === 'ollama' && canModels ? (
                   <select
                     style={style.input}
                     value={ollamaCaptionModels.includes(values.imageCaptionModel) ? values.imageCaptionModel : ''}
@@ -589,7 +615,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           {values.embeddingProvider === 'local' && (
             <div style={{ marginTop: 10 }}>
               <label style={style.label}>{t('embeddingModel')}</label>
-              <select
+              {!canModels ? (
+                <input style={style.input} aria-label={t('embeddingModel')} value={values.embeddingModel} onChange={e => patch({ embeddingModel: e.target.value })} />
+              ) : <select
                 style={style.input}
                 value={readyLocalEmbeddings.includes(values.embeddingModel) ? values.embeddingModel : ''}
                 onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
@@ -611,7 +639,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   </option>
                 )}
                 {readyLocalEmbeddings.map(id => <option key={id} value={id}>{id}</option>)}
-              </select>
+              </select>}
               {localStatus !== null && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 12 }}>
                   {localStatus.status === 'downloading' && (
@@ -640,7 +668,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             <div style={{ display: 'flex', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
               <div style={{ flex: '1 1 220px', minWidth: 0 }}>
                 <label style={style.label}>{t('embeddingModel')}</label>
-                <select
+                {!canModels ? (
+                  <input style={style.input} aria-label={t('embeddingModel')} value={values.embeddingModel} onChange={e => patch({ embeddingModel: e.target.value })} />
+                ) : <select
                   style={style.input}
                   value={ollamaEmbeddingModels.includes(values.embeddingModel) ? values.embeddingModel : ''}
                   onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
@@ -656,7 +686,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                     </option>
                   )}
                   {ollamaEmbeddingModels.map(name => <option key={name} value={name}>{name}</option>)}
-                </select>
+                </select>}
               </div>
               <div style={{ flex: '1 1 220px', minWidth: 0 }}>
                 <label style={style.label}>{t('embeddingBaseUrl')}</label>

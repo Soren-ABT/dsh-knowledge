@@ -120,6 +120,52 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it.each([true, false])('uses the verified accelerator without CPU files and blocks a blank local choice (ready %s)', async ready => {
+    const api = makeApi()
+    const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    api.getLocalModelStatus.mockResolvedValue({ model, status: ready ? 'ready' : 'idle', progress: ready ? 100 : 0, message: '', runtimeState: 'unloaded' })
+    const ui = renderer('RagConfigPanel', baseProps({}, api, { embeddingProvider: 'openai', embeddingModel: 'text-embedding-3-small' }))
+    ui.render()
+    await Promise.resolve()
+    const provider = elements(ui.render()).find(e => e.type === 'select' && e.props.value === 'openai')!
+    ;(provider.props.onChange as Function)({ target: { value: 'local' } })
+    const tree = ui.render()
+    const save = elements(tree).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    if (ready) {
+      expect(text(tree)).toContain(model)
+      expect(api.probeEmbeddingDimensions).toHaveBeenCalledWith({ provider: 'local', baseId: 'wiki', model })
+      await vi.waitFor(() => expect(api.updateBase).toHaveBeenCalledWith('wiki', { config: { embeddingProvider: 'local', embeddingModel: model } }))
+    } else {
+      expect(api.probeEmbeddingDimensions).not.toHaveBeenCalled()
+      expect(api.updateBase).not.toHaveBeenCalled()
+      expect(text(ui.render())).toContain('selectModelPlaceholder')
+    }
+  })
+
+  it('lets settings-only operators supply both Ollama model IDs without model discovery', async () => {
+    const api = makeApi()
+    const props = baseProps({}, api, { embeddingProvider: 'none', imageCaptionProvider: 'off' })
+    const ui = renderer('RagConfigPanel', { ...props, canModels: false })
+    for (const label of ['imageCaptionOllama', 'providerOllama']) {
+      const provider = elements(ui.render()).find(e => e.type === 'select' && text(e).includes(label))!
+      ;(provider.props.onChange as Function)({ target: { value: 'ollama' } })
+    }
+    const inputs = elements(ui.render()).filter(e => e.type === 'input')
+    const vision = inputs.find(e => e.props.placeholder === 'visionModelPlaceholder')!
+    const encoder = inputs.find(e => e.props['aria-label'] === 'embeddingModel')!
+    ;(vision.props.onChange as Function)({ target: { value: 'vision:model' } })
+    ;(encoder.props.onChange as Function)({ target: { value: 'embed:model' } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    expect(api.updateBase).toHaveBeenCalledWith('wiki', { config: expect.objectContaining({
+      embeddingModel: 'embed:model', imageCaptionModel: 'vision:model', embeddingProvider: 'ollama', imageCaptionProvider: 'ollama',
+    }) })
+    expect(api.listOllamaModels).not.toHaveBeenCalled()
+    expect(api.getLocalModelStatus).not.toHaveBeenCalled()
+    expect(api.probeEmbeddingDimensions).not.toHaveBeenCalled()
+  })
+
   it('keeps the similarity threshold visible for vector search with reranking off', () => {
     const vector = renderer('RagConfigPanel', baseProps({ searchMode: 'vector', rerankModel: '', similarityThreshold: 0.5 })).render()
     expect(sectionTitles(vector)).toContain('threshold')

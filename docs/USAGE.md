@@ -48,6 +48,18 @@ continue reading them using their existing document IDs.
 
 During a processing pause, you can still search existing passages by their words. Search details show the mode you requested and the mode that ran. If a shared drive file changes, its earlier revision can disappear temporarily while the plugin verifies the update. It returns after a successful sync.
 
+**Can I search for what a photo shows?** In document processing settings,
+choose an image caption provider and a vision model, then import or reparse
+the PDF. Captioning is off by default. Enabling it sends eligible embedded
+images to the selected provider. The plugin requests Chinese descriptions
+and indexes them as generated text. Check the original before relying on a
+description. This step skips standalone photos and runs only after text
+extraction succeeds. OCR reads visible words separately.
+
+If you can edit settings but cannot list installed models, type the exact
+model ID supplied by your administrator. When switching embedding providers,
+select or enter a model before saving.
+
 ## Verification status
 
 [Performance measurements](performance.md) cover a fixed Wikipedia import,
