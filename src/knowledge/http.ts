@@ -1203,7 +1203,7 @@ async function route(
       if (segments[2] === 'reindex' && method === 'POST') {
         if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
         const damagedOnly = typeof body === 'object' && body !== null && (body as { damagedOnly?: unknown }).damagedOnly === true
-        return service.startReindexBase(baseId, { damagedOnly })
+        return service.startReindexBase(baseId, { damagedOnly, requestedBy: user.id })
       }
       if (segments[2] === 'files-batch' && method === 'POST') {
         if (!user.permissions.includes('settings') && !service.baseOwnedBy(user, baseId)) {

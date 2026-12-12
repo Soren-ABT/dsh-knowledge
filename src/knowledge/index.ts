@@ -359,7 +359,7 @@ interface BackgroundJob {
   readonly baseId: string
   /** Human label for the unit of work (file name or document title). */
   kind: 'directory' | 'reindex'
-  /** Signed-in importer for a directory job; stamped on created documents. */
+  /** Job initiator. Only directory imports stamp this identity on new files. */
   readonly importedBy?: string
   /** Actual-storage reservation shared by every file in this job. */
   readonly quota?: ImportQuota
@@ -4144,18 +4144,7 @@ export class KnowledgeService extends Service {
         if (job.unprocessed && job.errors.length) job.errors[job.errors.length - 1]!.error +=
           `. ${job.unprocessed} files were not started. Free space or raise the limit, then retry the import.`
       }
-      try {
-        const base = this.requireStore().getBase(job.baseId)
-        this.notify(
-          base?.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public',
-          'import',
-          `${job.partial ? 'Partial import' : 'Import finished'} · ${base?.name ?? job.baseId}`,
-          `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}${job.cancelled ? ' (cancelled)' : ''}`,
-          job.baseId,
-        )
-      } catch {
-        // notifications are best-effort
-      }
+      this.notifyJobCompletion(job)
     } finally {
       job.done = true
       job.current = ''
@@ -6505,7 +6494,7 @@ export class KnowledgeService extends Service {
    *  files as a single unit of work. */
   async startReindexBase(
     baseId: string,
-    options: { damagedOnly?: boolean } = {},
+    options: { damagedOnly?: boolean; requestedBy?: string } = {},
   ): Promise<{ jobId: string; total: number; documentTotal: number }> {
     this.assertProcessingActive()
     const store = this.requireStore()
@@ -6522,8 +6511,8 @@ export class KnowledgeService extends Service {
     const jobId = crypto.randomUUID()
     const startedAt = Date.now()
     const plan: ReindexPlan = { roots, mode: damagedOnly ? 'damaged' : 'full' }
-    await this.persistReindex(jobId, baseId, plan, startedAt, 0)
-    this.runBackground('reindex job', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0 }))
+    await this.persistReindex(jobId, baseId, plan, startedAt, 0, options.requestedBy)
+    this.runBackground('reindex job', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0, importedBy: options.requestedBy }))
     return { jobId, total: roots.length, documentTotal: documents.length }
   }
 
@@ -6538,20 +6527,20 @@ export class KnowledgeService extends Service {
     this.runBackground('in-place embedding backfill', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0 }))
   }
 
-  private async persistReindex(jobId: string, baseId: string, plan: ReindexPlan, startedAt: number, attempts: number): Promise<void> {
+  private async persistReindex(jobId: string, baseId: string, plan: ReindexPlan, startedAt: number, attempts: number, importedBy?: string): Promise<void> {
     if (!this.store?.raw || this.jobs.get(jobId)?.explicitCancel) return
     // The record is already scoped to this store. It carries only document
     // IDs, never a path to reopen from an untrusted job manifest.
     await this.rememberResumeJob({
-      kind: 'reindex', jobId, baseId, plan, path: resolveChunkStorePath(this.baseConfig.chunkStorePath), startedAt, attempts,
+      kind: 'reindex', jobId, baseId, plan, importedBy, path: resolveChunkStorePath(this.baseConfig.chunkStorePath), startedAt, attempts,
     })
   }
 
-  private async launchReindex(baseId: string, plan: ReindexPlan, record: Pick<ResumeRecord, 'jobId' | 'startedAt' | 'attempts'>): Promise<void> {
+  private async launchReindex(baseId: string, plan: ReindexPlan, record: Pick<ResumeRecord, 'jobId' | 'startedAt' | 'attempts' | 'importedBy'>): Promise<void> {
     const { jobId, startedAt, attempts } = record
     this.pruneJobs()
     const job: BackgroundJob = {
-      baseId, kind: 'reindex', cancelled: false, imported: 0, skipped: 0,
+      baseId, kind: 'reindex', importedBy: record.importedBy, cancelled: false, imported: 0, skipped: 0,
       total: plan.roots.length, current: '', errors: [], done: false, startedAt,
       ...(plan.mode === 'damaged' ? { damagedOnly: true } : {}),
     }
@@ -6560,7 +6549,7 @@ export class KnowledgeService extends Service {
     // Bound write amplification on a large plan. A hard kill can replay one
     // checkpoint interval. Running roots stay pending even out of order.
     const every = Math.max(128, Math.ceil(plan.roots.length / 64))
-    const snapshot = () => this.persistReindex(jobId, baseId, { ...plan, roots: [...pending] }, startedAt, attempts)
+    const snapshot = () => this.persistReindex(jobId, baseId, { ...plan, roots: [...pending] }, startedAt, attempts, job.importedBy)
     try {
       await this.runReindexJob(job, plan, async id => {
         if (this.shutdown.signal.aborted || job.cancelled) return
@@ -6651,18 +6640,7 @@ export class KnowledgeService extends Service {
     const results = await Promise.allSettled(workers)
     for (const result of results) if (result.status === 'rejected') throw result.reason
     if (this.shutdown.signal.aborted) return
-    try {
-      const base = this.requireStore().getBase(job.baseId)
-      this.notify(
-        base?.config?.ownerId !== undefined && base.config.ownerId !== '' ? base.config.ownerId : 'public',
-        'import',
-        `${job.partial ? 'Partial import' : 'Import finished'} · ${base?.name ?? job.baseId}`,
-        `${job.imported} imported, ${job.skipped} skipped, ${job.errors.length} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}${job.cancelled ? ' (cancelled)' : ''}`,
-        job.baseId,
-      )
-    } catch {
-      // notifications are best-effort
-    }
+    this.notifyJobCompletion(job)
   }
 
   async reindexDocuments(ids: readonly string[]): Promise<ReindexDocumentsResult> {
@@ -8387,6 +8365,22 @@ export class KnowledgeService extends Service {
     if (!this.ownerAllows(user, base)) return false
     if (this.authMode !== 'ad') return true
     return await this.access.baseVisible(user, base, signal, fresh) && accessPolicy(base) === accessPolicy(this.requireStore().getBase(baseId))
+  }
+
+  private notifyJobCompletion(job: BackgroundJob): void {
+    if (this.shutdown.signal.aborted) return
+    try {
+      const base = this.requireStore().getBase(job.baseId)
+      const userId = this.authMode === 'none' ? 'public' : job.importedBy || base?.config?.ownerId || 'public'
+      const rebuilding = job.kind === 'reindex'
+      const label = rebuilding ? 'Reindex' : 'Import'
+      const status = job.cancelled ? `${label} cancelled` : job.partial ? `Partial ${label.toLowerCase()}` : `${label} finished`
+      this.notify(userId, rebuilding ? 'reindex' : 'import', `${status} · ${base?.name ?? job.baseId}`,
+        `${job.imported} ${rebuilding ? 'reindexed' : 'imported'}, ${job.skipped} skipped, ${job.errors.length} failed${job.unprocessed ? ', ' + job.unprocessed + ' not started' : ''}`,
+        job.baseId)
+    } catch {
+      // Notifications are best-effort and cannot change a job's outcome.
+    }
   }
 
   /** Best-effort in-app notification for long-running work. */

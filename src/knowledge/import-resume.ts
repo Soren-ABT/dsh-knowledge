@@ -50,7 +50,7 @@ export interface ResumeRecord {
   readonly sourceId?: string
   /** Parent directory supplied to the original tree import, when any. */
   readonly parentDirectoryId?: string
-  /** Signed-in importer, kept so resumed rows carry the same usage attribution. */
+  /** Initiator for completion notices. Directory imports also use it for attribution. */
   readonly importedBy?: string
   readonly attempts: number
   readonly startedAt: number

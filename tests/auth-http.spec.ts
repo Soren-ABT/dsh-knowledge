@@ -1586,6 +1586,19 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(cancelled.body.value).toEqual({ cancelled: true })
   }, 30_000)
 
+  it('reports reindex completion to the signed-in initiator on an unowned base', async () => {
+    const { root, engineeringBaseId } = await adFixture()
+    const bob = await login(root, 'bob', 'bob-pw')
+    const alice = await login(root, 'alice', 'alice-pw')
+    const job = await call(root, 'POST', `/bases/${engineeringBaseId}/reindex`, { cookie: bob, body: { damagedOnly: true } })
+    expect(job.status).toBe(200)
+    await vi.waitFor(async () => {
+      const result = await call(root, 'GET', '/notifications', { cookie: bob })
+      expect(result.body.value).toContainEqual(expect.objectContaining({ kind: 'reindex', title: expect.stringMatching(/^Reindex finished/) }))
+    })
+    expect((await call(root, 'GET', '/notifications', { cookie: alice })).body.value).toEqual([])
+  })
+
   it('lets a reader mark their own notification read', async () => {
     const { service, root } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
