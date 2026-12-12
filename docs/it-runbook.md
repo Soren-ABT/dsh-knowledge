@@ -289,6 +289,12 @@ passages with a reference answer. Neither evaluates a generated answer.
 
 ## Observe, audit and recover
 
+If a job reports that processing finished but its checkpoint remains, check
+free space and write access to the profile. Cancel the saved job to remove
+that checkpoint. Published documents stay in place. Verify the job has
+cleared before restarting, especially if a repeated OCR call could incur
+charges. If the job still has unfinished work, cancellation abandons it.
+
 | Operator question | Where to look and what it establishes |
 | --- | --- |
 | Which stage is progressing? | `GET /knowledge/pipeline?baseId=…` and `GET /knowledge/processing` show job state, published chunks, vectors, pending work and worker completions. Compare deltas over an interval. Allocated GPU memory alone does not prove the device is processing passages. |

@@ -58,7 +58,7 @@ replace a row in a connected drive.
 
 ## How interrupted work settles
 
-A durable directory import or reindex has a job ID. The journal binds it to a profile and base, tracks attempts and, for a reindex, records pending roots. An attempt has a shorter lifetime. Pause can interrupt an attempt while keeping the job. Explicit cancellation retires its saved work. A failed checkpoint leaves a visible error and may require the operator to clear or retry the job.
+A durable directory import or reindex has a job ID. The journal binds it to a profile and base, tracks attempts and, for a reindex, records pending roots. An attempt has a shorter lifetime. Pause can interrupt an attempt while keeping the job. Explicit cancellation retires its saved work. A failed checkpoint leaves a visible error and may require the operator to clear or retry the job. If deleting a completed checkpoint fails, the service tries to mark it retired and empty its pending roots. A retired job can only be cleared. If both writes fail, check storage before restarting because an older plan may replay.
 
 A document has a separate publication revision. When an AD sign-in recovers a document before its parent reindex runs, the service passes the exact recovered revision to that reindex. A match counts as an already completed root. A replacement invalidates the match. A revision identifies work and never grants access.
 

@@ -63,6 +63,8 @@ export interface ResumeRecord {
   readonly lastAttemptAt?: number
   readonly lastError?: string
   readonly quotaStopped?: true
+  /** Work finished but removal failed. This record only permits cleanup. */
+  readonly retired?: true
   readonly store: ResumeStoreIdentity
 }
 
@@ -167,6 +169,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     (typeof record.processingAsAdmin !== 'boolean' || !record.importedBy || record.kind === 'reindex')) return undefined
   if (record.importedBy !== undefined && (typeof record.importedBy !== 'string' || record.importedBy === '')) return undefined
   if (record.lastAttemptAt !== undefined && !isFiniteNumber(record.lastAttemptAt)) return undefined
+  if (record.retired !== undefined && (record.retired !== true || record.attempts !== MAX_RESUME_ATTEMPTS)) return undefined
   if (record.quotaStopped !== undefined && (record.quotaStopped !== true || record.kind === 'reindex')) return undefined
   if (record.lastError !== undefined && typeof record.lastError !== 'string') return undefined
   return {
@@ -186,6 +189,7 @@ function parseRecord(value: unknown): ResumeRecord | undefined {
     startedAt,
     updatedAt,
     ...(record.lastAttemptAt !== undefined ? { lastAttemptAt: record.lastAttemptAt } : {}),
+    ...(record.retired ? { retired: true } : {}),
     ...(record.quotaStopped ? { quotaStopped: true } : {}),
     ...(record.lastError !== undefined ? { lastError: record.lastError } : {}),
     store: { home: record.store.home, chunkStorePath: record.store.chunkStorePath },
@@ -246,6 +250,7 @@ export class DirectoryImportResumeStore {
     if (existing !== undefined && !this.matchesIdentity(existing)) {
       throw new Error(`refusing to overwrite import resume record ${input.jobId}: it belongs to another store/profile`)
     }
+    if (existing?.retired) throw new Error(`cannot reopen retired job ${input.jobId}`)
     await this.writeRecord({
       version: 1,
       jobId: input.jobId,
@@ -347,7 +352,7 @@ export class DirectoryImportResumeStore {
   /** Increment the attempt counter before actually retrying. */
   async incrementAttempt(record: ResumeRecord): Promise<ResumeRecord | undefined> {
     const current = await this.readOne(record.jobId)
-    if (current === undefined || !this.matchesIdentity(current)) return undefined
+    if (current === undefined || current.retired || !this.matchesIdentity(current)) return undefined
     const now = Date.now()
     const { lastError: _previousError, quotaStopped: _previousStop, ...rest } = current
     const next: ResumeRecord = {
@@ -364,7 +369,7 @@ export class DirectoryImportResumeStore {
    * before this write still counts, so restart loops remain bounded. */
   async suspend(jobId: string, charged?: number): Promise<ResumeRecord | undefined> {
     const current = await this.owned(jobId)
-    if (!current || !charged || current.attempts !== charged) return current
+    if (!current || current.retired || !charged || current.attempts !== charged) return current
     const next = { ...current, attempts: charged - 1, updatedAt: Date.now() }
     await this.writeRecord(next)
     return next
@@ -373,13 +378,16 @@ export class DirectoryImportResumeStore {
   /** Remember the last failure without consuming another attempt. */
   async markFailed(jobId: string, message: string, reason: 'retry' | 'terminal' | 'quota' = 'retry'): Promise<void> {
     const current = await this.readOne(jobId)
-    if (current === undefined || !this.matchesIdentity(current)) return
+    if (current === undefined || current.retired || !this.matchesIdentity(current)) return
     await this.writeRecord({
       ...current,
       updatedAt: Date.now(),
       lastError: message.slice(0, 2_000),
       ...(reason === 'quota' ? { quotaStopped: true } : {}),
-      ...(reason === 'terminal' ? { attempts: MAX_RESUME_ATTEMPTS } : {}),
+      ...(reason === 'terminal' ? {
+        retired: true, attempts: MAX_RESUME_ATTEMPTS,
+        ...(current.plan && { plan: { ...current.plan, roots: [] } }),
+      } : {}),
     })
   }
 

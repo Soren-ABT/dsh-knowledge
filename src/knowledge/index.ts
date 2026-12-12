@@ -1614,22 +1614,23 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** A completed scan must never silently authorize a different scan on
-   * reboot. If unlink fails, try to disable replay and keep cleanup visible. */
-  private async retireDirectoryJob(jobId: string, job: BackgroundJob): Promise<boolean> {
+  /** A completed job must not silently authorize new work on reboot.
+   * If unlink fails, try to disable replay and keep cleanup visible. */
+  private async retireCompletedJob(jobId: string, job: BackgroundJob): Promise<boolean> {
     if (!this.store?.raw || job.explicitCancel) return true
     try {
       await this.updateResume(jobId, () => this.resumeStore.forget(jobId, true))
       return true
     } catch {
-      const error = 'Could not retire the saved import. Check profile storage and cancel the saved job before restarting.'
+      const error = 'Could not remove the saved checkpoint. Check profile storage and cancel the saved job before restarting.'
       job.partial = true
       job.retainResumeRecord = true
-      job.errors.push({ file: '.', error })
+      if (job.kind === 'reindex') job.warnings = [...job.warnings ?? [], error]
+      else job.errors.push({ file: '.', error })
       this.jobs.set(jobId, job)
       if (!job.explicitCancel) {
         await this.updateResume(jobId, () => this.resumeStore.markFailed(jobId, error, 'terminal')).catch(() => {
-          this.ctx.logger.warn(`knowledge: saved import ${jobId} may replay on restart`)
+          this.ctx.logger.warn(`knowledge: saved job ${jobId} may replay on restart`)
         })
       }
       return false
@@ -1827,6 +1828,10 @@ export class KnowledgeService extends Service {
       // import, and never delete another store's record (checked above).
       this.ctx.logger.warn(`knowledge: dropping a persisted import for a base that no longer exists: ${record.baseId}`)
       await this.forgetResumeJob(record.jobId)
+      return false
+    }
+    if (record.retired) {
+      this.showRecoveryFailure(record, false, 'Processing finished. Cancel this saved job to remove its leftover checkpoint.')
       return false
     }
     const config = this.getConfigFor(record.baseId)
@@ -4746,7 +4751,7 @@ export class KnowledgeService extends Service {
       // repair failed; remove it only for real completion or an operator cancel.
       const retainRecord = job.explicitCancel !== true
         && (this.shutdown.signal.aborted || job.cancelled || job.retainResumeRecord === true)
-      if (!retainRecord) await this.retireDirectoryJob(jobId, job)
+      if (!retainRecord) await this.retireCompletedJob(jobId, job)
       else {
         const expired = this.expiredSourceActor()
         if (expired && !job.cancelled) await this.deferSourceJob(jobId, expired, job.baseId, options.attempts)
@@ -4928,7 +4933,7 @@ export class KnowledgeService extends Service {
       } else {
         const job = this.jobs.get(jobId) ?? { baseId, importedBy, kind: 'directory' as const, startedAt: Date.now(),
           done: true, cancelled: false, current: '', recursiveTree: true, ...treeJobCounts(sync), errors: [...errors] }
-        if (!await this.retireDirectoryJob(jobId, job)) {
+        if (!await this.retireCompletedJob(jobId, job)) {
           errors.push({ file: '.', error: job.errors.at(-1)!.error })
           sync = { ...sync, status: 'partial' }
         }
@@ -7546,7 +7551,7 @@ export class KnowledgeService extends Service {
     } finally {
       try {
         if (this.store?.raw && !job.explicitCancel) {
-          if (!pending.size) await this.resumeStore.forget(jobId, true)
+          if (!pending.size) await this.retireCompletedJob(jobId, job)
           else await snapshot()
         }
       } catch (error) {

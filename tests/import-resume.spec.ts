@@ -307,7 +307,7 @@ describe('directory import resume', () => {
   })
 
   it('reports a partial reindex if the final durable checkpoint cannot be retired', async () => {
-    const { service } = await mountService()
+    const { service, fiber } = await mountService()
     await waitForBootResumePass()
     const { id } = await service.createBase({ name: 'checkpoint' })
     await service.addTextDocument({ baseId: id, title: 'test', content: 'evidence' })
@@ -319,6 +319,23 @@ describe('directory import resume', () => {
     expect(service.reindexJobStatus(jobId)).toMatchObject({ partial: true, errors: [], warnings: [expect.stringContaining('checkpoint')] })
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'reindex', 'Partial reindex · checkpoint',
       expect.stringMatching(/1 reindexed, 0 skipped, 0 failed.*checkpoint/), id)
+    const retired = (await checkpoint.list())[0]!
+    expect(retired).toMatchObject({ retired: true, attempts: MAX_RESUME_ATTEMPTS, plan: { roots: [] } })
+    expect(await checkpoint.incrementAttempt(retired)).toBeUndefined()
+    expect(await checkpoint.suspend(jobId, MAX_RESUME_ATTEMPTS)).toEqual(retired)
+    await expect(checkpoint.remember(retired)).rejects.toThrow('cannot reopen retired job')
+    await fiber.dispose()
+    const rebuild = vi.spyOn(KnowledgeService.prototype, 'reindexDocument')
+    try {
+      const next = await mountService()
+      await waitFor(() => next.service.reindexJobStatus(jobId)?.done === true)
+      expect(rebuild).not.toHaveBeenCalled()
+      expect(next.service.reindexJobStatus(jobId)).toMatchObject({
+        partial: true, unprocessed: 0, warnings: [expect.stringContaining('Processing finished')],
+      })
+      await next.service.cancelReindexJob(jobId)
+      expect(await pendingRecords()).toEqual([])
+    } finally { rebuild.mockRestore() }
   })
 
   it('drains in-flight roots after a checkpoint failure and leaves only unclaimed roots cancellable', async () => {
