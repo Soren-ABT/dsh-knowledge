@@ -1,7 +1,34 @@
+import type { PathImportResult } from './types.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 
 type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
+
+type Summary = 'document' | 'path' | undefined
+
+function receiptResult(value: unknown, summary: Summary): unknown {
+  if (!value || typeof value !== 'object') return value
+  if (summary === 'document') {
+    const { id, title, chunkCount, skipped } = value as Record<string, unknown>
+    return { id, title, chunkCount, skipped }
+  }
+  if (summary === 'path') {
+    // Preserve totals and a bounded explanation, never a second copy of
+    // every visited file. The original HTTP response remains itemized.
+    const { sync, errors, ...rest } = value as PathImportResult
+    const diagnostic = errors.find(item => item.file === '.') ?? errors[0]
+    const failed = sync?.items.find(item => item.action === 'failed' && item.error)
+    return {
+      ...rest,
+      errors: diagnostic ? [{ file: diagnostic.file.slice(0, 1024), error: diagnostic.error.slice(0, 4096) }] : [],
+      ...(sync && { sync: { ...sync, items: failed ? [{
+        action: failed.action, kind: failed.kind, relativePath: failed.relativePath.slice(0, 1024),
+        error: { code: failed.error!.code, message: failed.error!.message.slice(0, 4096) },
+      }] : [] } }),
+    }
+  }
+  return value
+}
 
 /** A response can be lost after publication. Keep small, caller-scoped results
  * for reconnection. The source and cache stores own the durable state. */
@@ -26,15 +53,12 @@ export class MaintenanceReceipts {
     if (bytes <= 1_048_576) this.finished.set(key, { at: Date.now(), receipt, bytes })
   }
 
-  async run<T>(owner: string, id: string, work: () => Promise<T>, summarizeDocument = false): Promise<T> {
+  async run<T>(owner: string, id: string, work: () => Promise<T>, summary?: Summary): Promise<T> {
     const key = JSON.stringify([owner, id])
     this.active.add(key)
     try {
       const value = await work()
-      if (summarizeDocument && value && typeof value === 'object') {
-        const { id, title, chunkCount, skipped } = value as Record<string, unknown>
-        this.remember(key, { state: 'completed', result: { id, title, chunkCount, skipped } })
-      } else this.remember(key, { state: 'completed', result: value })
+      this.remember(key, { state: 'completed', result: receiptResult(value, summary) })
       return value
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

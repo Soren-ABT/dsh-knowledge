@@ -398,6 +398,8 @@ Items the caller cannot open stay out of the scan and counts. A restricted scan
 cannot delete files by inferring that unseen items disappeared. After a restart,
 the same account must sign in again before its pending import can continue.
 
+If a Path request loses its reply, the open panel checks the [operation receipt](it-runbook.md#operation-receipts) without submitting another import. A paused import can continue after **Resume all**. If the status remains unconfirmed, check the refreshed document list and source status before retrying. The receipt is temporary and does not survive a server restart.
+
 The DSH process must be able to read the path. A path import is not limited by the 90 MiB browser cap; it is still subject to parser limits and the document processor timeout.
 
 ### 2.4 Add URLs

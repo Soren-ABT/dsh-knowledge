@@ -19,6 +19,7 @@ describe('lost move responses', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
   it.each([
+    ['path', (api: KnowledgeApi) => api.importFromPath('b', '/test')],
     ['sync', (api: KnowledgeApi) => api.syncSharePoint('b')],
     ['replace', (api: KnowledgeApi) => api.addFileDocument('b', 'file.pdf', 'application/pdf', 'AA==', 'replace')],
     ['text', (api: KnowledgeApi) => api.addTextDocument('b', 'text', 'hello')],
@@ -39,6 +40,17 @@ describe('lost move responses', () => {
     expect(id).toMatch(/^[a-f0-9]{32}$/)
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET'])
     expect(fetch.mock.calls[1]![0]).toBe('/knowledge/operations/' + id)
+  })
+
+  it('keeps a compact path result when the full listing exceeds the receipt budget', async () => {
+    const receipts = new MaintenanceReceipts()
+    const error = { action: 'failed', relativePath: 'b', kind: 'file', error: { code: 'io', message: 'unavailable' } }
+    const items = [...Array(10_000).fill({ relativePath: 'a'.repeat(128), action: 'unchanged' }), error]
+    const value = { kind: 'directory', imported: 0, errors: [{ file: 'b', error: 'unavailable' }],
+      sync: { failed: 1, unchanged: 10_000, status: 'partial', items } }
+    expect(await receipts.run('owner', 'id', async () => value, 'path')).toBe(value)
+    expect(receipts.get('owner', 'id')).toEqual({ state: 'completed', result: { ...value, sync: { ...value.sync, items: [error] } } })
+    expect(receipts.get('another', 'id')).toBeUndefined()
   })
 
   it.each(['directories', 'documents'])('retains the folder cursor after losing a pause reply for %s', async step => {

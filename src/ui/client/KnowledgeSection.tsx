@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
 import { serializeContextWindow } from '../../knowledge/context.js'
-import { KnowledgeApi, permanentRequestFailure } from './api.js'
+import { KnowledgeApi, OperationUnconfirmed, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import { NotificationInbox } from './NotificationInbox.js'
@@ -947,7 +947,6 @@ function KnowledgeWorkspace(props: {
     void run(async () => {
       try {
         const result = await api.importFromPath(selectedBaseId, trimmed)
-        setDialog(null)
         if (result.sync !== undefined) {
           notifySync(result.jobId ? `${t('tabPath')} · ${result.jobId}` : t('tabPath'), result.sync, result.errors.find(item => item.file === '.')?.error)
         } else if (result.errors.length > 0) {
@@ -957,10 +956,13 @@ function KnowledgeWorkspace(props: {
         } else {
           notify('success', `${t('tabPath')}: ${result.imported}`)
         }
-        await refreshBases()
-        await reloadDocuments()
       } catch (err) {
-        notify('error', err instanceof Error ? err.message : String(err))
+        if (err instanceof OperationUnconfirmed) notify('warning', t('pathImportUnconfirmed'))
+        else notify('error', err instanceof Error ? err.message : String(err))
+      } finally {
+        // Even an interrupted tree request may have published documents.
+        await refreshBases()
+        if (selectedBaseRef.current === selectedBaseId) await reloadDocuments()
       }
     })
   }, [api, run, refreshBases, reloadDocuments, notify, notifySync, selectedBaseId, t])

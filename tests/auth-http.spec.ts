@@ -817,8 +817,15 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const { root, service, engineeringBaseId: id } = await adFixture(dir)
     service.setUserControls('limited', { storageLimitBytes: 24_000 })
     const cookie = await login(root, 'limited', 'limited-pw')
-    const reply = await call(root, 'POST', `/bases/${id}/${operation}`, { cookie, body: { path: dir } })
+    const operationId = operation === 'import-path' ? 'tracked-folder-12345' : undefined
+    const reply = await call(root, 'POST', `/bases/${id}/${operation}`, { cookie, body: { path: dir, operationId } })
     expect(reply.status, JSON.stringify(reply.body)).toBe(200)
+    if (operationId) {
+      const receipt = await call(root, 'GET', '/operations/' + operationId, { cookie })
+      expect(receipt.body.value).toMatchObject({ state: 'completed', result: {
+        kind: 'directory', imported: 1, sync: { items: [] },
+      } })
+    }
     expect(JSON.stringify(reply.body)).not.toMatch(/restricted|private\.md|direct-denial/)
     if (operation === 'import-directory') expect(reply.body.value).toMatchObject({ total: 1 })
     await service.waitForIdle()

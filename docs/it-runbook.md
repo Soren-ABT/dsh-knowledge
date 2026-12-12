@@ -100,11 +100,12 @@ partial move, verify all child mounts before confirming again.
 
 ### Operation receipts
 
-For uploads and drive syncs, include a new `operationId` in the JSON body
+For uploads, path imports and drive syncs, include a new `operationId` in the JSON body
 of any of these requests.
 
 - `POST /knowledge/import`
 - `POST /knowledge/bases/{baseId}/files-batch`
+- `POST /knowledge/bases/{baseId}/import-path`
 - `POST /knowledge/bases/{baseId}/documents`
 - `POST /knowledge/bases/{baseId}/directories`
 - `POST /knowledge/bases/{baseId}/sharepoint/sync`
@@ -112,7 +113,10 @@ of any of these requests.
 Use the same ID format as for moves below. If the response is lost, keep the same account
 and grants and query `GET /knowledge/operations/{operationId}`. The status
 and retention rules below apply. A single document receipt includes only
-its ID, title, chunk count and any skip flag. A completed upload can still
+its ID, title, chunk count and any skip flag. A path receipt includes
+the outcome and counts, up to one diagnostic and one failed item.
+The full listing is only in the original response. Use the counts for
+totals. A completed upload can still
 have background indexing pending. Allow a running operation to finish
 after resume. A tracked request declined during a pause returns a failed
 receipt with `status` 409 and `code` `processing_paused`. The browser keeps

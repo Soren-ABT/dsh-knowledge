@@ -693,9 +693,12 @@ export class KnowledgeApi {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
     type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
+    // A directory walk can outlast the normal request budget, especially
+    // across a pause. Keep following its live receipt while the host replies.
+    const followPath = path.endsWith('/import-path')
     const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
     let failures = 0
-    while (Date.now() < deadline) {
+    while (followPath || Date.now() < deadline) {
       const status = await this.call<Status>('GET', '/' + scope + '/' + operationId, undefined, 10_000).catch(error => {
         if (permanentRequestFailure(error)) {
           if (scope === 'operations') throw new OperationUnconfirmed()
@@ -1096,7 +1099,7 @@ export class KnowledgeApi {
     mode?: 'created' | 'synced'
     sync?: DirectorySyncResult
   }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/import-path`, { baseId, path }, 30 * 60_000)
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/import-path`, { baseId, path })
   }
 
   /** Repoint the base's source path (validated server-side). */
