@@ -2968,8 +2968,12 @@ export class KnowledgeService extends Service {
       },
       ingest: async input => {
         if (input.baseId !== baseId || input.driveId !== driveId) throw new ConflictError(`Graph item belongs to another source`)
-        const result = await this.ingestSharePointItem(input, lookup(input.itemId))
-        byItem.set(input.itemId, result.documentId)
+        const existing = lookup(input.itemId)
+        const documentId = existing?.id ?? crypto.randomUUID()
+        // Make a new row discoverable even if a follow-up write fails after
+        // publication. Lookup still checks the live row and drive identity.
+        byItem.set(input.itemId, documentId)
+        const result = await this.ingestSharePointItem(input, existing, documentId)
         byPath.set(input.relPath, result.documentId)
         return result
       },
@@ -2987,7 +2991,7 @@ export class KnowledgeService extends Service {
    * pipeline. A changed item reuses its existing document id; identical bytes
    * only refresh the permission snapshot.
    */
-  private async ingestSharePointItem(input: SharePointIngestInput, existing?: KnowledgeDocument): Promise<{
+  private async ingestSharePointItem(input: SharePointIngestInput, existing?: KnowledgeDocument, documentId = existing?.id ?? crypto.randomUUID()): Promise<{
     documentId: string
     action: 'created' | 'updated' | 'unchanged'
   }> {
@@ -2996,7 +3000,6 @@ export class KnowledgeService extends Service {
       throw new Error('knowledge base no longer exists (deleted while syncing)')
     }
     const sourceHash = sharePointItemDigest(input.bytes)
-    const documentId = existing?.id ?? crypto.randomUUID()
     if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, this.shutdown.signal])

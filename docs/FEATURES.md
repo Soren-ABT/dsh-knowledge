@@ -441,10 +441,12 @@ SharePoint/OneDrive:
   `sharepointTenantId`, `sharepointClientId`, and `sharepointClientSecret`.
 - The target (site URL, OneDrive UPN, personal-site URL, or drive id) is
   resolved through Graph before the base is persisted.
-- Sync is manual: one `POST /bases/:id/sharepoint/sync` runs one delta pass.
-  The caller needs the `settings` permission or ownership of the base; status
-  GET stays readable. There is no SharePoint sync scheduler.
-- Ceilings: 100 pages and 2,000 items per run; files over 50 MiB fail as items.
+- Run one manual delta pass with `POST /bases/:id/sharepoint/sync`. The caller
+  needs `sync` and either `settings` or ownership of the private base.
+  There is no SharePoint sync scheduler.
+- Each run handles up to 100 pages and 2,000 items. Zero-byte files and files
+  above 50 MiB are skipped. The sync removes any previous indexed copy and
+  retries if removal fails.
 - Unchanged bytes refresh only `acl` and `sharePointPath`.
 - Changed bytes reuse the existing document id, parse through the normal
   processor chain, and replace the previous raw copy.
@@ -1771,7 +1773,7 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/source-path` | `settings` | `{sourceId, path}` | `{set: 1}`. Repoints one top-level source. |
 | `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?}` | Created directory container. |
 | `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | Readers see configuration availability and the authorized document count. Full diagnostics require `settings`. |
-| `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | `SharePointSyncResult`: status, counts, `deltaCommitted`, `truncated`, times, items. |
+| `POST /knowledge/bases/:id/sharepoint/sync` | `sync` + settings or base owner | none | Settings operators receive `SharePointSyncResult` with status, counts, `deltaCommitted`, `truncated`, times and items. Other authorized owners receive `{completed: true}`. |
 
 ### 7.5 Document routes
 

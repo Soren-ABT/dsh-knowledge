@@ -366,6 +366,34 @@ describe('SharePoint Graph ingestion', () => {
     expect(seen.downloads).toEqual(['item1'])
   })
 
+  it.each(['touch', 'ack'])('retires a committed item on a later deletion after a %s fault', async failure => {
+    const { server } = startFakeGraph((_url, res) => {
+      res.end(JSON.stringify({ value: [{ id: 'item1', name: 'policy.md', file: {} }, { id: 'item1', deleted: {} }],
+        deltaLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?token=after` }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'First listing', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    const internal = service as unknown as { touchBase(id: string): Promise<void>; store: import('../src/knowledge/store.js').Store }
+    const commit = internal.store.commitDocumentGeneration.bind(internal.store)
+    const { DocumentGenerationCommitError } = await import('../src/knowledge/store.js')
+    const fault = failure === 'touch'
+      ? vi.spyOn(internal, 'touchBase').mockRejectedValueOnce(new Error('touch failed'))
+      : vi.spyOn(internal.store, 'commitDocumentGeneration').mockImplementationOnce(async (...args) => {
+        await commit(...args)
+        throw new DocumentGenerationCommitError()
+      })
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deleted: 1, failed: 0, deltaCommitted: true })
+    expect(fault).toHaveBeenCalled()
+    expect(service.listDocuments(id)).toEqual([])
+  })
+
   it('discards uncheckpointed marks when a resumed full scan cannot save its cursor', async () => {
     let disappeared = false
     const { server } = startFakeGraph((url, res) => {
