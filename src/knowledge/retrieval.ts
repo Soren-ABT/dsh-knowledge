@@ -130,14 +130,16 @@ export function reciprocalRankFusion(
 /** Re-rank hits for diversity using Maximal Marginal Relevance. */
 export function maximalMarginalRelevance(
   hits: readonly RankedHit[],
-  byId: ReadonlyMap<string, { embedding?: number[] }>,
+  byId: ReadonlyMap<string, { embedding?: number[]; embeddingModel?: string }>,
   queryVector: readonly number[],
   lambda: number,
   topK: number,
+  encoder?: string,
 ): RankedHit[] {
   const withEmbedding = hits.filter(hit => {
-    const embedding = byId.get(hit.id)?.embedding
-    return embedding !== undefined && embedding.length === queryVector.length
+    const row = byId.get(hit.id)
+    if (encoder !== undefined && row?.embeddingModel !== encoder) return false
+    return row?.embedding !== undefined && row.embedding.length === queryVector.length
   })
   const withoutEmbedding = hits.filter(hit => !withEmbedding.includes(hit))
   if (withEmbedding.length < 2) return [...hits]

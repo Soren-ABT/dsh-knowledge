@@ -263,7 +263,7 @@ export class KnowledgeSearch {
       ranked.sort((a, b) => b.score - a.score)
       if (request.mmr ?? config.mmrDiversity > 0) {
         if (config.mmrDiversity > 0 && queryVector !== undefined) {
-          ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, Math.max(topK * 3, 12))
+          ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, Math.max(topK * 3, 12), key)
         }
       }
       throwIfAborted(signal)

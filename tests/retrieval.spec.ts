@@ -3,6 +3,7 @@ import {
   buildBm25,
   cosineSimilarity,
   normalizeBm25,
+  maximalMarginalRelevance,
   rank,
   reciprocalRankFusion,
   tokenize,
@@ -88,4 +89,15 @@ describe('reciprocalRankFusion', () => {
     expect((weighted.get('a') ?? 0) - (weighted.get('b') ?? 0))
       .toBeGreaterThan((balanced.get('a') ?? 0) - (balanced.get('b') ?? 0))
   })
+})
+
+it('ignores stale same-width embeddings from the lexical lane when diversifying hybrid hits', () => {
+  const hits = [{ id: 'a', score: 1 }, { id: 'b', score: 0.9 }, { id: 'c', score: 0.8 }]
+  const rows = new Map([
+    ['a', { embedding: [1, 0], embeddingModel: 'current' }],
+    ['b', { embedding: [1, 0], embeddingModel: 'current' }],
+    ['c', { embedding: [0, 1], embeddingModel: 'previous' }],
+  ])
+  const ranked = maximalMarginalRelevance(hits, rows, [1, 0], 0.2, 3, 'current')
+  expect(ranked.map(hit => hit.id)).toEqual(['a', 'b', 'c'])
 })
