@@ -290,6 +290,26 @@ describe('SharePoint Graph ingestion', () => {
     expect(impl.store.getBase(base.id).config?.sharepoint?.deltaToken).toBe('next')
   })
 
+  it('reports committed Graph work even when the second page fails', async () => {
+    const { server } = startFakeGraph((url, res) => {
+      if (url.searchParams.has('page')) { res.writeHead(503); res.end(); return true }
+      res.end(JSON.stringify({ value: [{ id: 'item1', name: 'policy.md', file: {} }],
+        nextLink: `http://${res.req.headers.host}/v1.0/drives/drive-hr/root/delta?page=2` }))
+      return true
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = `http://127.0.0.1:${address.port}`
+    const service = await mountService({ adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { id } = await service.createBase({ name: 'First listing', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    await expect(service.syncSharePointBase(id)).rejects.toThrow('503')
+    expect(service.listDocuments(id)).toHaveLength(1)
+    expect(service.sharePointStatus(id).lastSync).toMatchObject({ status: 'failed', created: 1 })
+  })
+
   it('retires an item missing on retry of a failed first listing before committing the first cursor', async () => {
     let retry = false
     const { server } = startFakeGraph((_url, res) => {
@@ -890,6 +910,7 @@ describe('SharePoint Graph vocabulary', () => {
     const userSid = 'S-1-5-21-100-200-300-1001'
     const groupSid = 'S-1-5-21-100-200-300-1003'
     let lookups = 0
+    const checkpoint = vi.fn(async () => {})
     const client = new GraphClient({
       tenantId: 'test', clientId: 'test', clientSecret: 'test', baseUrl: root, resolveDirectorySids: true,
     }, async input => {
@@ -906,8 +927,10 @@ describe('SharePoint Graph vocabulary', () => {
       expect(url).toContain('onPremisesSecurityIdentifier')
       if (url.includes('/users/')) return Response.json({ id: user, onPremisesSecurityIdentifier: userSid })
       return Response.json({ id: group, onPremisesSecurityIdentifier: groupSid })
-    })
+    }, checkpoint)
     const acl = await client.permissions('drive', 'first')
+    // Sign-in, two permission pages, then both SID requests.
+    expect(checkpoint).toHaveBeenCalledTimes(5)
     expect(await client.permissions('drive', 'second')).toEqual(acl)
     expect(lookups).toBe(2)
     const doc = { id: 'doc', baseId: 'b', sourceType: 'file' as const, title: 't', chunkCount: 1, charCount: 1, createdAt: 1, acl }

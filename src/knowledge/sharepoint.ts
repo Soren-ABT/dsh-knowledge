@@ -151,6 +151,7 @@ export class GraphClient {
   constructor(
     private readonly config: GraphAuthConfig,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly beforeRequest?: () => Promise<void>,
   ) {}
 
   private graphRoot(): string {
@@ -175,6 +176,7 @@ export class GraphClient {
     }
     const tokenUrl = this.config.tokenUrl?.trim()
       || `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`
+    await this.beforeRequest?.()
     const response = await this.fetchImpl(tokenUrl, {
       method: 'POST',
       redirect: 'error',
@@ -215,6 +217,7 @@ export class GraphClient {
   async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     if (/^https?:\/\//i.test(path)) this.validateCursor(path)
     const token = await this.token()
+    await this.beforeRequest?.()
     const url = /^https?:\/\//i.test(path)
       ? path
       : `${this.graphRoot()}${path.startsWith('/') ? path : `/${path}`}`
@@ -241,6 +244,7 @@ export class GraphClient {
     reserved = false,
   ): Promise<Uint8Array> {
     const token = await this.token()
+    await this.beforeRequest?.()
     // Bound the request and the body: Graph redirects to a storage host and an
     // unbounded arrayBuffer would let one huge file exhaust the process.
     const timeout = AbortSignal.timeout(120_000)
@@ -436,6 +440,8 @@ export interface SharePointSyncOptions {
   readonly processingEpoch?: () => AbortSignal
   readonly signal?: AbortSignal
   readonly directorySids?: boolean
+  /** Retain counts even when a later page or cursor validation fails. */
+  readonly counts?: Record<'created' | 'updated' | 'unchanged' | 'deleted' | 'failed', number>
   readonly maxPages?: number
   readonly maxItems?: number
   readonly sourceBudget?: Capacity
@@ -458,10 +464,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const maxFileBytes = options.maxFileBytes ?? SHAREPOINT_MAX_FILE_BYTES
   const startedAt = Date.now()
   const report: SharePointSyncItem[] = []
-  let created = 0
-  let updated = 0
-  let unchanged = 0
-  let deleted = 0
+  const counts = options.counts ?? { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
   let pages = 0
   let itemsSeen = 0
   let truncated = false
@@ -478,8 +481,11 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
   const unresolved = new Map((resume?.unresolved ?? []).map(entry => [entry.id, entry.file] as const))
   let unknownRetry = resume?.retry === true && resume.unresolved === undefined
   const failedRows = new Map<string, number>()
+  const refreshFailures = () => { counts.failed = unresolved.size + (unknownRetry ? 1 : 0) }
+  refreshFailures()
   const clearItem = (id: string) => {
     unresolved.delete(id)
+    refreshFailures()
     const row = failedRows.get(id)
     if (row !== undefined) {
       report[row] = { path: report[row]!.path, action: 'skipped', reason: 'Superseded by a later change to the same item' }
@@ -491,6 +497,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     clearItem(item.id)
     if (!item.id || item.id.length > 512 || unresolved.size >= 2048) unknownRetry = true
     else unresolved.set(item.id, file)
+    refreshFailures()
     failedRows.set(item.id, report.length)
     report.push({ path, action: 'failed', error: errorMessage(error) })
   }
@@ -539,7 +546,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           const existing = await host.findDocument(baseId, source.driveId, item.id, relPath ?? '')
           if (existing) {
             await host.remove(baseId, existing.id)
-            deleted++
+            counts.deleted++
             report.push({ path: itemPath, action: 'deleted', documentId: existing.id, ...(reason && { reason }) })
           } else if (reason) report.push({ path: itemPath, action: 'skipped', reason })
           clearItem(item.id)
@@ -621,9 +628,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
           })
         } finally { releaseBytes() }
         clearItem(item.id)
-        if (result.action === 'created') created += 1
-        else if (result.action === 'updated') updated += 1
-        else unchanged += 1
+        counts[result.action]++
         report.push({ path: itemPath, action: result.action, documentId: result.documentId })
       } catch (error) {
         if (error instanceof GraphFileTooLarge) { await withdraw(error.message); continue }
@@ -643,7 +648,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
     path = undefined
   }
 
-  const failed = unresolved.size + (unknownRetry ? 1 : 0)
+  const { created, updated, unchanged, deleted, failed } = counts
   const retry = failed > 0
   const continuation = truncated && path ? { path, offset, prefixHash, retry, directorySids,
     ...(!unknownRetry && retry ? { unresolved: [...unresolved].map(([id, file]) => ({ id, file })) } : {}) } : undefined

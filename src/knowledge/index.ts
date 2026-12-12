@@ -2840,9 +2840,11 @@ export class KnowledgeService extends Service {
         if (!updated?.config?.sharepoint) throw new NotFoundError('Graph base no longer exists')
         return updated.config.sharepoint
       }
+      const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 }
+      const checkpoint = () => this.processingGate.wait(baseId, this.shutdown.signal)
       const run = (current: SharePointSource) => syncSharePoint({
-        baseId, source: current, client: new GraphClient(this.graphConfig()), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
-        directorySids: this.authService.usesDirectorySids, checkpoint: () => this.processingGate.wait(baseId),
+        baseId, source: current, counts, client: new GraphClient(this.graphConfig(), fetch, checkpoint), host: this.sharePointHost(baseId, driveId), processingEpoch: () => this.processingGate.signal,
+        directorySids: this.authService.usesDirectorySids, checkpoint,
         signal: this.shutdown.signal,
       })
       let outcome
@@ -2887,6 +2889,7 @@ export class KnowledgeService extends Service {
             await this.processingGate.wait(baseId, this.shutdown.signal)
             await this.removeSharePointDocument(baseId, doc.id, driveId)
             removed++
+            counts.deleted++
           }
           if (removed) outcome = { ...outcome, deleted: outcome.deleted + removed, status: 'synced' as const }
         }
@@ -2897,11 +2900,7 @@ export class KnowledgeService extends Service {
           startedAt,
           finishedAt: Date.now(),
           status: 'failed',
-          created: 0,
-          updated: 0,
-          unchanged: 0,
-          deleted: 0,
-          failed: 0,
+          ...counts,
           error: safeIndexingErrorMessage(message),
         }).catch(() => {})
         throw new Error(`SharePoint sync failed: ${message}`)
@@ -5904,7 +5903,9 @@ export class KnowledgeService extends Service {
         ...(firstFailure !== undefined ? { error: safeIndexingErrorMessage(`${firstFailure.relativePath}: ${firstFailure.error?.message ?? 'sync failed'}`) } : {}) })
       return result
     } catch (error) {
-      await record({ startedAt, finishedAt: Date.now(), status: 'failed', created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1,
+      const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1 }
+      for (const item of items) counts[item.action]++
+      await record({ startedAt, finishedAt: Date.now(), status: 'failed', ...counts,
         error: safeIndexingErrorMessage(error instanceof Error ? error.message : String(error)) }).catch(writeError => {
         this.ctx.logger.warn(`knowledge: could not record directory sync failure: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
       })
@@ -6227,7 +6228,10 @@ export class KnowledgeService extends Service {
       }
       const settled = await Promise.allSettled(Array.from({ length: Math.min(files.length, concurrency) }, worker))
       const failure = settled.find(result => result.status === 'rejected')
-      if (failure !== undefined) throw failure.reason
+      if (failure !== undefined) {
+        for (; next < results.length; next++) if (results[next]) items.push(results[next]!)
+        throw failure.reason
+      }
       files.length = 0
     }
 
