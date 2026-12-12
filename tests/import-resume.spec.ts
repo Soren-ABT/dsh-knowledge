@@ -564,6 +564,49 @@ describe('directory import resume', () => {
     expect(recovered.rawText).toContain('recover this')
   })
 
+  it('drains a paused standalone rechunk and resumes the staged source on graceful restart', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await first.service.createBase({ name: 'graceful rechunk' })
+    const { id } = await first.service.addFileDocument({
+      baseId, fileName: 'guide.md', contentBase64: Buffer.from('saved text for graceful restart').toString('base64'),
+    })
+    await first.service.waitForIdle()
+    const internal = first.service as unknown as {
+      store: import('../src/knowledge/store.js').Store
+      buildChunks(...args: unknown[]): Promise<unknown>
+    }
+    const { store } = internal
+    const revision = store.getDocument(id)!.processing!.revision
+    const build = internal.buildChunks.bind(internal)
+    vi.spyOn(internal, 'buildChunks').mockImplementationOnce(async (...args) => {
+      const built = await build(...args)
+      await first.service.pauseAllProcessing()
+      return built
+    })
+    const closed = store.close.bind(store)
+    let stopped = false
+    let atClose: unknown
+    vi.spyOn(store, 'close').mockImplementation(async () => {
+      atClose = { stopped, row: store.getDocument(id), stagedText: store.getStagedDocument(id)?.rawText }
+      await closed()
+    })
+    const done = first.service.reindexDocument(id, { mode: 'rechunk' }).catch(error => { stopped = true; return error })
+    await waitFor(() => first.service.processingStatus().paused)
+    await first.fiber.dispose()
+    expect(await done).toMatchObject({ name: 'AbortError' })
+    expect(atClose).toMatchObject({
+      stopped: true, row: { incomplete: true, processingRechunk: true }, stagedText: expect.stringContaining('saved text for graceful restart'),
+    })
+    const second = await mountService({ mineruTier: 'advanced' })
+    const restored = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => restored.getDocument(id)?.incomplete !== true)
+    expect(restored.getDocument(id)?.processing?.revision).toBe(revision)
+    expect(restored.getDocument(id)?.processingRechunk).toBeUndefined()
+    expect(restored.getStagedDocument(id)).toBeUndefined()
+    expect(second.service.listChunks(id)[0]?.text).toContain('saved text for graceful restart')
+  })
+
   it.each(['buildChunks', 'commitDocumentGeneration'] as const)('preserves upload rechunk mode across a crash at %s and a processor change', async boundary => {
     const first = await mountService()
     await waitForBootResumePass()

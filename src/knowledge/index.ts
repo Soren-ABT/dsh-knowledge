@@ -313,6 +313,18 @@ const ARTIFACT_CLEANUP_CONCURRENCY = 4
 type PathIngest = { document: KnowledgeDocument; action: 'created' | 'updated' | 'unchanged' }
 type PathSnapshot = Awaited<ReturnType<typeof readPathSnapshot>>
 
+interface DocumentReindexOptions {
+  mode?: 'reparse' | 'rechunk'
+  retrySubmission?: boolean
+  strictSource?: boolean
+  repairSourceHash?: string
+  snapshot?: PathSnapshot
+  quota?: ImportQuota
+  replacementPath?: string
+  rebuildTree?: boolean
+  scheduleCurrent?: () => boolean
+}
+
 interface RebuiltSource {
   grant?: SourceGrant
   replacementPath?: string
@@ -5845,7 +5857,18 @@ export class KnowledgeService extends Service {
     return this.reindexDocument(...args)
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; retrySubmission?: boolean; strictSource?: boolean; repairSourceHash?: string; snapshot?: PathSnapshot; quota?: ImportQuota; replacementPath?: string; rebuildTree?: boolean; scheduleCurrent?: () => boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: DocumentReindexOptions = {}): Promise<ReindexDocumentResult> {
+    this.shutdown.signal.throwIfAborted()
+    const task = this.runDocumentReindex(id, options)
+    this.backgroundTasks.add(task)
+    try {
+      return await task
+    } finally {
+      this.backgroundTasks.delete(task)
+    }
+  }
+
+  private async runDocumentReindex(id: string, options: DocumentReindexOptions): Promise<ReindexDocumentResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
     const saved = store.getDocument(id)
@@ -6157,6 +6180,9 @@ export class KnowledgeService extends Service {
       if (quota && reservedBytes > 0 && !candidateCommitted && (error as { published?: boolean } | null)?.published !== true) {
         await this.creditRemovedStorage(quota, reservedBytes, quota.userId)
       }
+      // A service stop is a restart boundary. Once the marker and source
+      // are durable, leave them and any completed batches for boot recovery.
+      if (generationStarted && this.shutdown.signal.aborted && signal.aborted && signal.reason !== userCancellation) throw error
       if (!generationStarted) {
         await discardCandidate()
       } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {

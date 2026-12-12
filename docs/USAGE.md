@@ -1319,7 +1319,9 @@ whole-base reindex plans, including damaged-only repairs and in-place vector
 backfills. A restart resumes pending roots under the same job ID when the
 base permits startup recovery. Explicit cancellation removes the plan.
 A hard stop may replay work since the last checkpoint. A normal shutdown
-drains active writers and saves the pending roots. A paused server starts
+drains active writers and saves the pending roots. A single-document rebuild
+that has saved its source and progress marker also resumes from that checkpoint
+when startup recovery is on. A paused server starts
 unpaused after a restart.
 
 If the ceiling blocked recovery, raise the relevant base or profile ceiling and restart. You can also reindex local files manually from a saved copy. An AD path import still needs the original account and access to the source. See [Recovery from an interrupted import](#77-recovery-from-an-interrupted-import).
