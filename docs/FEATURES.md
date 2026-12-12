@@ -571,9 +571,9 @@ Embedding:
 - All vectors in a batch must have one width, and that width must match the
   width already stored for the same embedding model. A mismatch sets
   `errorCode: dimension_mismatch`.
-- A document with a successful text parse but failed embedding is still
-  committed as lexical-only, with `embeddingError` and `errorCode:
-  embedding_provider`.
+- If embedding fails on the first import, the parsed text remains searchable
+  by words. The document records `embeddingError` and either `dimension_mismatch`
+  or `embedding_provider`. A failed rebuild preserves the prior searchable generation.
 
 ### 2.8 Atomic commit and staged generations
 

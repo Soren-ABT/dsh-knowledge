@@ -287,16 +287,19 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect((await service.search({ ...query, baseId: next.id })).hits[0]?.docId).toBe(doc.id)
   })
 
-  it('publishes no vectors when a later batch of the first generation fails', async () => {
+  it.each([1, 2])('rejects mismatched widths with no partial vectors for batch size %i', async batchSize => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'partial', config: {
       embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'resize',
-      embeddingBatchSize: 1, chunkSize: 128, chunkOverlap: 0,
+      embeddingBatchSize: batchSize, chunkSize: 128, chunkOverlap: 0,
     } })
-    embedTextsMock.mockResolvedValueOnce([[1, 0]]).mockResolvedValueOnce([[1, 0, 0]])
+    if (batchSize === 1) embedTextsMock.mockResolvedValueOnce([[1, 0]]).mockResolvedValueOnce([[1, 0, 0]])
+    else embedTextsMock.mockResolvedValueOnce([[1, 0], [1, 0, 0]])
     const doc = await service.addTextDocument({ baseId, title: 'article', content: 'one '.repeat(400) + '\n\n' + 'two '.repeat(400) })
     expect(doc.chunkCount).toBeGreaterThan(1)
     expect(doc.errorCode).toBe('dimension_mismatch')
+    expect(service.indexingStatus().find(entry => entry.docId === doc.id && entry.status === 'failed'))
+      .toMatchObject({ phase: 'embedding', error: { code: 'dimension_mismatch' } })
     expect(service.listChunks(doc.id).every(c => !c.embedding && !c.embeddingModel)).toBe(true)
     expect((await service.search({ query: 'one', mode: 'vector', threshold: 0, baseId })).hits).toEqual([])
   })

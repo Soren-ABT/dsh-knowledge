@@ -30,6 +30,7 @@
  * @module dsh-knowledge/knowledge/multilane-embed
  */
 
+import { EmbeddingDimensionError } from './service-errors.js'
 import { CudaDevice } from './cuda-device.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
@@ -1520,9 +1521,12 @@ export class MultiLaneEmbedder {
     }
     const dimension = vectors[0]?.length
     if (this.cpuReference !== undefined && dimension !== this.cpuReference.length) {
-      throw new Error(`embedding lane ${lane.device} returned a different width from the CPU reference`)
+      throw new EmbeddingDimensionError(`embedding lane ${lane.device} returned a different width from the CPU reference`)
     }
-    if (vectors.some(vector => !validVector(vector) || vector.length !== dimension)) {
+    if (vectors.some(vector => Array.isArray(vector) && vector.length !== dimension)) {
+      throw new EmbeddingDimensionError(`embedding lane ${lane.device} returned inconsistent vector dimensions`)
+    }
+    if (vectors.some(vector => !validVector(vector))) {
       throw new Error(`embedding lane ${lane.device} returned invalid vectors for ${batch.length} texts`)
     }
     const previous = lane.completed

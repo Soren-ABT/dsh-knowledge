@@ -8,6 +8,7 @@
  * @module dsh-knowledge/knowledge/embed
  */
 
+import { EmbeddingDimensionError } from './service-errors.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { Capacity } from './shared-work.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
@@ -393,7 +394,7 @@ function validateEmbeddingResponse(response: LocalEmbedResponse, expectedCount: 
       throw new Error('local embedding process returned an invalid vector')
     }
     if (dimension === undefined) dimension = vector.length
-    else if (vector.length !== dimension) throw new Error('local embedding process returned inconsistent vector dimensions')
+    else if (vector.length !== dimension) throw new EmbeddingDimensionError('local embedding process returned inconsistent vector dimensions')
   }
   return vectors
 }

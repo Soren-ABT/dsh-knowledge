@@ -74,7 +74,7 @@ import { Ocr3Installer, type OcrInstallStatus } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { summarizeBase } from './base-summary.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
@@ -10307,7 +10307,7 @@ export class KnowledgeService extends Service {
           // widths would poison every vector comparison in the store).
           const widths = new Set(vectors.map(vector => vector.length))
           if (widths.size > 1) {
-            throw new Error(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
+            throw new EmbeddingDimensionError(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
           }
           const width = vectors[0]?.length ?? 0
           if (width === 0 || vectors.some(vector => !vector.some(value => value !== 0) || vector.some(value => !Number.isFinite(value)))) {
@@ -10316,8 +10316,7 @@ export class KnowledgeService extends Service {
           // Another job can finish the first batch while this one awaits inference.
           if (key) storedDimension ??= this.encoderClaims.get(key)?.width ?? this.requireStore().embeddingWidthFor(key)
           if (storedDimension !== undefined && storedDimension !== width) {
-            embeddingErrorCode = 'dimension_mismatch'
-            throw new Error(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
+            throw new EmbeddingDimensionError(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
           }
           storedDimension ??= width
           if (key && !claimed) {
@@ -10354,7 +10353,7 @@ export class KnowledgeService extends Service {
         signal?.throwIfAborted()
         if (error instanceof EmbeddingChangedError || this.shutdown.signal.aborted || (error as Error)?.name === 'AbortError' || isMetadataWriteFailure(error)) throw error
         embeddingError = error instanceof Error ? error.message : String(error)
-        embeddingErrorCode ??= 'embedding_provider'
+        embeddingErrorCode = error instanceof EmbeddingDimensionError ? error.code : 'embedding_provider'
         // Record it where /indexing-status can see it, with the REAL phase and
         // code. Only the parse path used to write this map (and it hardcoded
         // phase 'parsing'), so an embedding failure was visible as
