@@ -347,7 +347,7 @@ Create a base with New base:
 
 The star marks the default destination for API imports without a base ID. The first local base without a private owner becomes the default. Private bases and connected drives cannot be the profile default. Clearing the default persists across a restart. Connected drives accept files through drive sync only. Dropping files in the panel follows the selection rules below.
 
-A reader-created base is private in `authMode: local` and `authMode: ad`. An administrator-created base is an unowned catalog entry. See [Private and shared bases](#410-private-and-shared-bases).
+In AD mode, a user without Settings permission creates a private base. Users with Settings permission, including the single administrator in local password mode, create unowned catalog entries. See [Private and shared bases](#410-private-and-shared-bases).
 
 ### 2.2 Add a first document
 
@@ -830,7 +830,8 @@ The rules depend on `authMode`:
 | Mode | Base visibility |
 | --- | --- |
 | `none` | Every base is visible to the trusted local administrator |
-| `local` or `ad` | A base with no `ownerId` is an unowned catalog entry. A reader-created base gets `ownerId` and is private to that reader |
+| `local` | The password signs you in as `local-admin`. Newly created bases are unowned. Existing private bases still follow the visibility rules below. |
+| `ad` | A user without Settings permission becomes the owner of each base they create. A user with Settings permission creates unowned bases. |
 
 Private base behavior:
 
