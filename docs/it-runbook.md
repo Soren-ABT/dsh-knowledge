@@ -49,6 +49,21 @@ Grant the permissions each group needs. A new sign-in looks up directory members
 
 **Sharing.** Marking a base available to everyone publishes it to authenticated readers. For valid bound sources, this can bypass per-file SMB or Graph checks. A missing, mismatched, or reconciling Graph drive remains withheld. The chat tools use a separate service identity and do not inherit the panel user's Kerberos ticket. Avoid publishing restricted material simply to make it appear in chat. For Graph tenant consent, drive identity, and permission synchronization, use the [SharePoint guide](sharepoint.md).
 
+## Recover a changed directory mount
+
+If a scan reports a replacement or unmounted directory, stop scheduled imports
+and verify the volume, canonical path and expected files on the server.
+Reconnect the original volume and retry first. A matching path alone cannot
+prove a drive is online. For older bindings and intentional replacements,
+back up the base and confirm the directory source again, even when the path
+has stayed the same. As an administrator, send
+`POST /knowledge/bases/{baseId}/source-path` with the headers and session
+below and a JSON body such as `{"sourceId":"directory-id","path":"/srv/manuals"}`.
+Use the bound directory's document ID. **Confirmation can remove indexed
+items missing from the new tree immediately**, including files below nested
+mounts. Inspect the sync result before scheduling another scan. After a
+partial move, verify all child mounts before confirming again.
+
 ## Use the API from an integration
 
 The plugin is served under `/knowledge` on the Harness origin. A normal JSON response has `ok` and either `value` or `error`. Check the HTTP status as well. Raw downloads and page images return bytes. All non-GET requests, including login and search, need `x-dsh-knowledge-management: 1`. Browsers must send them from the same origin. An authenticated client must retain its own session cookie. Keep credentials and cookies out of command-line arguments and logs.

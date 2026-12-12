@@ -9,6 +9,11 @@ for concurrency and device selection and the [measurements](performance.md)
 for the hardware and corpus used. The [verification log](verification.md)
 distinguishes local tests from site-specific acceptance checks.
 
+Directory bindings record the identity of the mounted directory. An unexpected
+replacement blocks removal of missing files until an operator confirms the
+source. Recovery keeps a partial tree scan in the bounded retry journal and
+distinguishes previously published empty files from unfinished new imports.
+
 The original viewer stacks pages vertically. Repeated quotations use nearby
 words or saved block geometry to select the occurrence. For scans, the viewer
 makes this decision against OCR word boxes. An unresolved location has no

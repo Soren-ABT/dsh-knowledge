@@ -6,6 +6,13 @@ This guide describes the unreleased `ovis-integration` changes on top of
 `dsh-knowledge` 0.9.21. Use the tarball from the reviewed checkout to try them.
 The registry version alone does not identify these changes.
 
+## When a folder goes offline
+
+A changed mount can look like an empty folder. If a scan stops, reconnect
+the drive and try again. Only confirm a new source path after checking all
+of its contents. Confirmation can delete indexed copies of missing files.
+See [recovering a changed mount](it-runbook.md#recover-a-changed-directory-mount).
+
 ## Reading long documents and inventories
 
 Open a citation to jump to its passage, then scroll through the entire original

@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Preserve previous documents and saved originals across interrupted reindexes, quota refusals and partial tree rescans. Verify mounted directories before removing missing files. Count completed markup-only files as unchanged on subsequent scans.
+- Recover Graph pagination after a changed page prefix and protect private restore files during interruption. Recheck delegated recovery eligibility and serialize local administrator setup and password changes.
+- Avoid splitting Unicode characters in overlapping passages. Locate heading duplicates in body text and leave ambiguous highlights off. Improve continuous scrolling through sparse documents.
+- Use short private socket paths when required by the offline OCR engine. Check the selected NVIDIA device before launching OCR. Verify Intel iGPU identity before assigning GPU.0.
+
 - Stop recovery when a partial restore omits an indexed base. Pair the catalog with its database and finish only recorded base deletions. Protect newly created local files and count parallel artifact removals accurately.
 - Limit concurrent Graph downloads to the shared source memory budget. Release original bytes before embedding and follow package relationships to relocated spreadsheet and presentation parts.
 - Keep legacy PDF citations readable when switching to extracted text. Preserve the underlying processor error when a failed import has no saved text.
@@ -7,7 +12,7 @@
 
 - Verify the current edited file when a delegated SMB rescan or recovery replaces an older revision. A later definitive Graph change can settle an earlier failed event for the same file, including across bounded sync runs.
 - Tie originals and parsed artifacts to the SQLite database that owns them. Incomplete metadata no longer discards saved jobs, defaults or evidence. Large orphan cleanup passes are withheld.
-- Resolve the physical CUDA device before admitting a memory-sensitive embedding or OCR worker. The worker uses that same UUID.
+- Resolve the physical CUDA device before admitting a memory-sensitive embedding or OCR worker. The embedding worker uses that UUID. OCR uses the verified numeric device index in PCI bus order.
 - Run PDF viewing on cancellable page workers. Legacy citations use the published parsed text when available and label passage-only positions when the original cannot be recovered. Single-chunk previews omit the stored vector unless requested.
 - Resolve XLSX shared strings from workbook relationships. The local embedding installer verifies immutable model, tokenizer and Python package versions.
 
