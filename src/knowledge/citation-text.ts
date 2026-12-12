@@ -59,15 +59,17 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
   const tail = source.slice(right, right + 96)
   if (!/[±∓+/⁄∕−\p{Pd}~∼.to\p{Sc}]$/iu.test(source.slice(Math.max(0, left - 2), left).normalize('NFKC'))
     && !/[±∓+−\p{Pd}~∼.～…]|to/iu.test(tail)) return false
-  const compact = (s: string) => boundarySigns(normalizeCitationGlyphs(s)).replace(/\s/g, '')
-  const prefix = compact(source.slice(Math.max(0, left - 96), left))
-  const value = prefix + compact(tail)
-  const operators = /(?:±|\+[/⁄∕]-|-[/⁄∕]\+|[~∼-]|\.{2,3}|to)[+±-]?\p{Sc}?(?=[.,]?\p{N})/giu
+  // Preserve spaces between words and digits. Otherwise a page label on
+  // the next line ("Revenue 42\nPage 1-2") looks like a unit on 42.
+  const normalized = (s: string) => boundarySigns(normalizeCitationGlyphs(s)).replace(/\s+/gu, ' ')
+  const prefix = normalized(source.slice(Math.max(0, left - 96), left))
+  const value = prefix + (left < right ? ' ' : '') + normalized(tail)
+  const operators = /(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼-]|\.{2,3}|to) ?[+±-]? ?\p{Sc}? ?(?=[.,]? ?\p{N})/giu
   for (const sign of value.matchAll(operators)) {
     if (sign.index! + sign[0].length < prefix.length) continue
-    // Keep unit products, divisions and powers together. Allow handwritten
-    // and OCR-split notation without a dictionary of particular SI prefixes.
-    const amount = value.slice(0, sign.index).match(/\p{N}(?:[\p{L}%‰‱٪°′″µ\p{Sc}][\p{L}\p{M}\p{N}\p{Sc}°%‰‱٪′″/⁄∕·⋅×*^⁻⁺−+(){}.-]{0,64})?$/u)
+    // Fold only spacing around unit products, divisions and powers. Keep
+    // the start offset in the unfolded prefix for the boundary test.
+    const amount = value.slice(0, sign.index).trimEnd().match(/\p{N}(?: ?[\p{L}%‰‱٪°′″\p{Sc}][\p{L}\p{M}\p{Sc}°%‰‱٪′″⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]*(?: ?(?:\*\*|[/⁄∕·⋅×*^]) ?[\p{L}\p{M}\p{N}°⁻⁺+(){}-]+)*)?$/u)
     if (amount && amount.index! < prefix.length) return true
   }
   return false

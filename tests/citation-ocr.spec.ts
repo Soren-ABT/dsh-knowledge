@@ -159,6 +159,19 @@ describe('citation OCR boxes', () => {
     expect(matchOcrCitation(page, '1' + separator + '2%', { explicit: true }).map(rect => rect.y)).toEqual([.1, .6])
   })
 
+  it.each(['Page 1-2', 'Section 3 – 4', '2020–2021', 'Page 1.2', 'Chapter 10 ± 2'])(
+    'keeps unrelated numbers on a later line out of a quote before %s', label => {
+      const quote = 'Revenue 42'
+      const text = quote + '\n' + label
+      const lines = [quote, label].map((text, i) => ({ text, x: 1, y: 1 + 20 * i, w: 80, h: 8 }))
+      const pdf = { width: 100, height: 100, text, lines }
+      const scan = parseOcrTsv(['header', word(quote, 1, 1, 80, 8, 1), word(label, 1, 21, 80, 8, 2)].join('\n'), 100, 100)
+      expect(exactCitationOffset(text, quote)).toBe(0)
+      expect(matchCitation(pdf, quote, { explicit: true }).boxes).toHaveLength(1)
+      expect(matchOcrCitation(scan, quote, { explicit: true })).toHaveLength(1)
+    },
+  )
+
   it.each([
     ['5 mg/kg ± 1 mg/kg', '5 mg/kg'], ['5 mg/kg ± 1 mg/kg', '1 mg/kg'],
     ['5 mg / kg ± 1 mg / kg', '± 1 mg / kg'], ['5 m/s² ± 1 m/s²', '5 m/s²'],
