@@ -43,7 +43,7 @@ export function normalizeCitationGlyphs(text: string): string {
 
 // A literal substring can reverse the meaning of a number. Check both
 // edges against the original source, including signs split by PDF spacing.
-function splitsNumber(source: string, at: number): boolean {
+export function splitsNumber(source: string, at: number): boolean {
   if (!at || at === source.length) return false
   let left = at, right = at
   while (left && /\s/u.test(source[left - 1]!)) left--
@@ -67,6 +67,11 @@ function splitsNumber(source: string, at: number): boolean {
   if (/\p{N}$/u.test(before) && /^['’ʼ٬٫/⁄∕]\s*\p{N}/u.test(after)) return true
   if (/^['’ʼ٬٫/⁄∕]$/u.test(before.slice(-1)) && /^\p{N}/u.test(after)
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
+  // Some ledgers put the debit sign after the amount. A multiplication
+  // by a power of ten is also part of the value, even in separate runs.
+  if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[-−](?=$|[\s.,;:)\]])/u.test(after)) return true
+  if (/\p{N}$/u.test(before)
+    && /^(?:[×·⋅xX*]\s*)10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+−-]?\s*\p{N})/u.test(suffix)) return true
   // Keep a scientific or caret exponent attached even across PDF runs.
   if (/\p{N}$/u.test(before) && /^(?:[Ee^]|\*\*)\s*(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)) return true
   if (/(?:[Ee^]|\*\*)$/u.test(before) && /^(?:[({]\s*)?(?:[+−-]\s*)?\p{N}/u.test(after)

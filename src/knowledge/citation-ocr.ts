@@ -1,4 +1,4 @@
-import { normalizeCitationGlyphs } from './citation-text.js'
+import { normalizeCitationGlyphs, splitsNumber } from './citation-text.js'
 import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { execFile } from 'node:child_process'
@@ -163,6 +163,8 @@ function tokenize(text: string): string[] {
 }
 
 interface TokenBox {
+  readonly joinsPrevious?: boolean
+  readonly joinsNext?: boolean
   readonly token: string
   readonly extra?: Array<{ line: number; rect: CitationRect }>
   readonly line: number
@@ -291,7 +293,9 @@ function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
     while (end < starts.length && starts[end]! < span.end) end++
     const box = geometry(page.words[first]!)
     const extra = end === first + 1 ? undefined : page.words.slice(first + 1, end).map(geometry)
-    for (const token of span.tokens) result.push({ token, ...box, extra })
+    const joinsPrevious = splitsNumber(text, span.start)
+    const joinsNext = splitsNumber(text, span.end)
+    for (const token of span.tokens) result.push({ token, ...box, extra, joinsPrevious, joinsNext })
   }
   return result
 }
@@ -403,6 +407,7 @@ export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, e
   const separator = characterMode ? '' : ' '
   let pageText: string | undefined, starts: number[] = [], context = ''
   const select = (indices: number[], length: number) => {
+    if (evidence.explicit) indices = indices.filter(i => !boxes[i]!.joinsPrevious && !boxes[i + length - 1]!.joinsNext)
     if (evidence.regions?.length) {
       indices = indices.filter(i => boxes.slice(i, i + length).some(b => inRegion(b.rect, evidence.regions)
         || b.extra?.some(part => inRegion(part.rect, evidence.regions))))
