@@ -63,6 +63,8 @@ describe('document reading order', () => {
       'OPS/package.opf': '<package><manifest><item id="a" href="end.xhtml" media-type="application/xhtml+xml"/><item id="b" href="discoveries.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>',
       'OPS/end.xhtml': '', 'OPS/discoveries.xhtml': ''})
     expect(await epubOrder(zip)).toEqual(['OPS/discoveries.xhtml', 'OPS/end.xhtml'])
+    delete zip.files['OPS/end.xhtml']
+    await expect(epubOrder(zip)).rejects.toThrow('missing chapter')
   })
   it('uses a relocated shared-string part and reports an unresolved cell', async () => {
     const zip = new JSZip(), ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'

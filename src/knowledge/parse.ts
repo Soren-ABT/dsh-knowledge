@@ -81,7 +81,7 @@ export async function parseDocumentBuffer(
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
     return parseDocx(buffer, signal)
   }
-  if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeText(buffer, mimeType))
+  if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeMarkup(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength), true, mimeType))
   if (ext === 'pptx') return parsePptx(buffer, signal)
   if (ext === 'xlsx') return parseXlsx(buffer, signal)
   if (ext === 'epub') return parseEpub(buffer, signal)

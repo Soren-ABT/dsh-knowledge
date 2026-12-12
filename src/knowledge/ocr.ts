@@ -1,11 +1,6 @@
 /**
- * Local OCR for scanned PDFs (Cherry's local-document posture). When
- * pdf-parse and anydoc both fail to extract a text layer, the PDF's pages are
- * rendered through MuPDF with a per-page raster budget and PaddleOCR
- * recognizes the full-page raster (216dpi for ordinary-sized pages).
- * Embedded rasters are extracted via pdfjs operator lists when rendering is
- * unavailable. PaddleOCR/Tesseract inference runs in a separate process so a
- * fatal native error cannot take down the host.
+ * Managed OvisOCR3 handles PDF recognition in a separate worker at 200 dpi.
+ * The legacy raster helpers below are independent utilities.
  * @module dsh-knowledge/knowledge/ocr
  */
 
@@ -133,10 +128,7 @@ export function getOcrModelStatus(): OcrModelStatus {
   return ownerState.ocrStatus
 }
 
-/**
- * Whether the PaddleOCR engine is fully on disk (det + rec weights + parsed
- * dictionary) — the parse fallback gate.
- */
+/** Check whether the OvisOCR3 pipeline is available. */
 export function isOcrReady(): boolean {
   return isOvisAvailable()
 }
@@ -146,24 +138,12 @@ function setOcrStatus(status: OcrModelStatus): void {
   ownerState.ocrStatus = status
 }
 
-/**
- * Download the PaddleOCR engine files with aggregate progress; idempotent per
- * file and coalesced (concurrent callers share one in-flight download —
- * Cherry's LocalModelDownloadService.inFlight). The dictionary is parsed out
- * of the recognition model's inference.yml (Cherry's dictTextFromInferenceYml).
- *
- * @param mirror - optional HF endpoint override (the `hfEndpoint` setting);
- *   defaults to the China-friendly hf-mirror.com.
- */
+/** Retired endpoint. Use the managed OvisOCR3 installer. Throws `ocr_managed`. */
 export async function downloadOcrModels(): Promise<OcrModelStatus> {
   throw ocrError('ocr_managed', 'OCR is the managed OvisOCR3 pipeline; there is nothing to download here')
 }
 
-/**
- * Remove the OCR cache. The child process exits first so a Windows file lock
- * cannot block the unlink (Cherry terminates its OCR worker before deleting
- * weights for the same reason).
- */
+/** Retired endpoint. Remove OCR from the managed install. Throws `ocr_managed`. */
 export async function removeOcrModels(): Promise<void> {
   throw ocrError('ocr_managed', 'OCR is the managed OvisOCR3 pipeline; remove it from its own install')
 }
@@ -278,13 +258,7 @@ async function loadMupdf(): Promise<MupdfModule | null> {
   return mupdfModule
 }
 
-/**
- * Render every page of a PDF to a full-page PNG (Cherry's pdfPageOcr: scanned
- * pages and vector-only pages both end up as one image per page, so OCR sees
- * the complete layout instead of isolated embedded fragments). Returns null
- * when the renderer is unavailable — the caller falls back to embedded-raster
- * extraction. Exported for tests.
- */
+/** Standalone full-page PNG renderer for diagnostics and tests. Returns null when unavailable. */
 export async function renderPdfPages(bytes: Uint8Array, maxPages: number): Promise<Array<{ page: number; png: Buffer }> | null> {
   const mupdf = await loadMupdf()
   if (mupdf === null) return null
@@ -550,20 +524,7 @@ function crc32(buffer: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0
 }
 
-/**
- * OCR a scanned PDF. The preferred path renders every page to a full-page
- * raster via mupdf (Cherry's pdfPageOcr) so vector-only pages — e.g. PDFs
- * whose body is drawn with subsetted fonts instead of embedded bitmaps — are
- * recognized as complete pages rather than as isolated character fragments.
- * Without a renderer it falls back to extracting embedded rasters via pdfjs
- * operator lists.
- *
- * THROWS `ocr_unavailable` when the managed Ovis pipeline is not installed
- * (callers gate on `isOcrReady()` first when "no OCR configured" is not an
- * error), and throws on a missing page, an engine failure, or a work-budget
- * limit. Partial text is never returned as a successful import (issues #17
- * and #37).
- */
+/** Run OvisOCR3 on the full PDF or on a prepared subset of scanned pages.\n * Merge recognized text in source order and reject incomplete page coverage. */
 export async function ocrPdfText(
   bytes: Uint8Array, signal?: AbortSignal, native?: readonly { text: string; scan: boolean }[],
   scannedSubset?: Uint8Array,

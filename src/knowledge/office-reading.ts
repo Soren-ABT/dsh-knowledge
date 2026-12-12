@@ -227,13 +227,20 @@ export async function epubOrder(zip: Archive): Promise<string[]> {
   } })
   if (!manifest || !has(zip, manifest)) throw new Error('EPUB package document is missing')
   const packagePath = manifest
-  const parts = new Map<string, string>(), spine: string[] = []
+  const parts = new Map<string, string | undefined>(), spine: string[] = []
+  const manifestIds = new Set<string>()
   readXml(await zip.files[packagePath]!.async('string'), { open(name, attrs) {
-    if (name === 'item' && attrs.id && attrs.href && /^(application\/xhtml\+xml|text\/html)$/i.test(attrs['media-type'] ?? '')) {
-      const path = internal(packagePath, attrs.href)
-      if (path && has(zip, path)) parts.set(attrs.id, path)
+    if (name === 'item' && attrs.id) manifestIds.add(attrs.id)
+    if (name === 'item' && attrs.id && /^(application\/xhtml\+xml|text\/html)$/i.test(attrs['media-type'] ?? '')) {
+      parts.set(attrs.id, attrs.href ? internal(packagePath, attrs.href) : undefined)
     }
     if (name === 'itemref' && attrs.idref) spine.push(attrs.idref)
   } })
-  return spine.flatMap(id => parts.has(id) ? [parts.get(id)!] : [])
+  return spine.flatMap(id => {
+    if (!manifestIds.has(id)) throw new Error('EPUB spine references a missing manifest entry')
+    if (!parts.has(id)) return []
+    const path = parts.get(id)
+    if (!path || !has(zip, path)) throw new Error('EPUB spine references a missing chapter')
+    return [path]
+  })
 }
