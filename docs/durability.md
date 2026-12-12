@@ -57,8 +57,14 @@ Before recovery, the plugin checks the SQLite identity saved in the domain and v
 | SIGTERM at 157,038 chunks with calibrated lanes, 2026-12-09 | 157,038 → 157,038 chunks; all eight lanes re-enabled and recalibrated on the next embed. |
 | WAL checkpoint after the incident | `{busy:0, log:0, checkpointed:0}`, integrity `ok`. |
 
-The 30,951-row SIGKILL result is the strongest evidence: the process was killed
-without a shutdown hook, and no committed chunk was lost.
+The SIGKILL tests stopped the process without a shutdown hook and preserved
+the committed chunks in those runs. Sudden host power loss remains untested.
+The separate folder resume journal syncs each temporary record before renaming
+it. It does not sync the parent directory after a rename or removal. A power
+outage could therefore lose a recent checkpoint or restore an older one.
+After an unexpected host shutdown, check pending jobs and compare the index
+with the [original files](USAGE.md#98-verify-corpus-completeness) before
+relying on the recovered collection.
 
 ## Incident still unexplained
 
