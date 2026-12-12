@@ -72,6 +72,18 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each([true, false])('offers a new search instead of repeating an obsolete revision (PDF %s)', async pdf => {
+    const { window, doc, close } = browser(() => ({}))
+    window.fetch = async () => ({
+      ok: false, status: 409, json: async () => ({ ok: false, error: { reason: 'superseded_citation', message: 'Search again' } }),
+    })
+    try {
+      window.show(pdf, '/knowledge/documents/doc/raw?inline=1&processingRevision=old#page=5')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Search again'))
+      expect(doc.body.textContent).not.toContain('Reload citation')
+    } finally { close() }
+  })
+
   it('forwards a Recall page identity to both the preview and the transcript', async () => {
     const requests = []
     const { window, doc, close } = browser(url => {

@@ -1008,8 +1008,8 @@ Consequences:
 
 A search hit rendered by the tool contains two kinds of link:
 
-1. **Chunk link** — `…/knowledge/documents/<docId>/raw?inline=1&chunk=<chunkId>`
-   (plus `#page=N` for a current PDF page). A normal click opens the
+1. **Chunk link** — `…/knowledge/documents/<docId>/raw?inline=1&chunk=<chunkId>&processingRevision=<revision>`
+   with a revision when available and `#page=N` for a current PDF page. A normal click opens the
    **Original** sidebar and attempts to highlight the cited passage.
 2. **Original link** — the same URL without `chunk=`. A normal click opens
    the same sidebar and can use the preceding citation for the same document.
@@ -1028,8 +1028,10 @@ Page anchors are emitted only when:
 
 Text/URL documents have no original upload, so they render
 `[source unavailable]`. A deleted original yields a 404 "Source unavailable"
-page. Reparse/reindex can invalidate page anchors; the link still opens the file
-without a page fragment.
+page. A current hit without a usable page span opens the file without a
+page fragment. A stale hit produces no link. If reprocessing changes the
+revision on a saved link, the server returns HTTP 409. Run the search again
+to find the current passage.
 
 ### 5.11 Tool limitations in AD mode (summary)
 

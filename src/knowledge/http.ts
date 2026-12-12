@@ -231,7 +231,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       return
     }
     if (error instanceof SourceUnavailableError || error instanceof DocumentChangedError) {
-      writeSourceUnavailable(req, res, error instanceof DocumentChangedError)
+      writeSourceUnavailable(req, res, error instanceof DocumentChangedError ? error : undefined)
       return
     }
     if (error instanceof DeploymentError) {
@@ -1454,7 +1454,7 @@ async function dispatchRoute(
     const processing = query.get('processingRevision')
     if (method === 'GET' && processing !== null && ['raw', 'citation-view', 'text-window'].includes(segments[2] ?? '')
       && (!processing || service.getDocumentHeader(documentId).processing?.revision !== processing)) {
-      throw new DocumentChangedError()
+      throw new DocumentChangedError(true)
     }
     const publication = query.get('publication') ?? undefined
     if (method === 'GET' && publication !== undefined && (segments.length === 2 || segments[2] === 'chunks')
@@ -1638,12 +1638,14 @@ export class SourceUnavailableError extends Error {
 /** Browser response for an unavailable or replaced original file. This is a
  *  destination for a citation click, so it must explain the state instead of
  *  presenting a broken download. */
-function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse, changed: boolean): void {
+function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse, changed?: DocumentChangedError): void {
   const acceptsHtml = (req.headers.accept ?? '')
     .split(',')
     .some(part => part.trim().toLowerCase().startsWith('text/html'))
   if (!acceptsHtml) {
-    if (changed) writeJson(res, 409, { ok: false, error: { code: 'conflict', message: new DocumentChangedError().message } })
+    if (changed) writeJson(res, 409, { ok: false, error: {
+      code: 'conflict', message: changed.message, ...(changed.supersededCitation && { reason: 'superseded_citation' }),
+    } })
     else writeJson(res, 404, { ok: false, error: { code: 'not_found', message: 'source unavailable' } })
     return
   }
@@ -1651,7 +1653,8 @@ function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse, chang
     + '<meta name="color-scheme" content="light dark"><title>Source unavailable</title></head>'
     + '<body style="font-family:system-ui,sans-serif;line-height:1.5;margin:2rem auto;max-width:40rem;padding:0 1rem">'
     + '<h1>Source unavailable</h1>'
-    + (changed ? '<p>This document changed. Reload the citation or search again to open the current version.</p>'
+    + (changed?.supersededCitation ? '<p>The cited version has changed. Search again to open the current source.</p>'
+      : changed ? '<p>This document changed. Reload the citation or search again to open the current version.</p>'
       : '<p>The original file for this citation is no longer stored in this knowledge base.</p>'
         + '<p>Search the knowledge base again, or re-import the document, to restore the source.</p>')
     + '</body></html>'

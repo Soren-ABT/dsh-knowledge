@@ -71,6 +71,12 @@ function parseTarget(href: string): CitationTarget | undefined {
   }
 }
 
+class SupersededCitation extends Error {}
+
+function citationFailure(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error))
+}
+
 async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(90_000)
   const response = await fetch(path, {
@@ -79,7 +85,10 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   })
   signal?.throwIfAborted()
   checkSession(response)
-  const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string } }
+  const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string; reason?: string } }
+  if (response.status === 409 && body.error?.reason === 'superseded_citation') {
+    throw new SupersededCitation(body.error.message ?? 'Search again to open the current source.')
+  }
   if (!response.ok || body.ok !== true) throw new Error(body.error?.message ?? `HTTP ${response.status}`)
   return body.value as T
 }
@@ -227,7 +236,7 @@ function TextDocument({ target, title, revision, reload }: {
   target: CitationTarget; title?: string; revision?: string; reload: () => void
 }): React.ReactElement {
   const [parts, setParts] = useState<CitationTextWindow[]>([])
-  const [error, setError] = useState<string>()
+  const [error, setError] = useState<Error>()
   const [loading, setLoading] = useState(true)
   const initial = useRef<CitationTextWindow>()
   const active = useRef<AbortController>()
@@ -259,7 +268,7 @@ function TextDocument({ target, title, revision, reload }: {
       initial.current = part
       setParts([part])
     }).catch((failure: unknown) => {
-      if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
+      if (!request.signal.aborted) setError(citationFailure(failure))
     }).finally(() => {
       if (active.current === request) { active.current = undefined; setLoading(false) }
     })
@@ -303,7 +312,7 @@ function TextDocument({ target, title, revision, reload }: {
       if (visible) anchor.current = { element: visible, top: visible.getBoundingClientRect().top }
       setParts(up ? [part, ...parts].slice(0, MAX_TEXT_WINDOWS) : [...parts, part].slice(-MAX_TEXT_WINDOWS))
     }).catch((failure: unknown) => {
-      if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
+      if (!request.signal.aborted) setError(citationFailure(failure))
     }).finally(() => {
       if (active.current === request) {
         active.current = undefined
@@ -381,7 +390,7 @@ function TextDocument({ target, title, revision, reload }: {
         {loading && <span role="status">Loading text…</span>}
         {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>Open original</a>}
       </header>
-      {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
+      {error && <p role="alert" className="kb-original-note">{error.message} {!(error instanceof SupersededCitation) && <button type="button" onClick={reload}>Reload citation</button>}</p>}
       {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
       {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
       {first && first.total > 0 && !target.chunkId && !target.quote && target.page !== undefined && initial.current?.pageOffset === undefined &&
@@ -508,7 +517,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const [showText, setShowText] = useState(false)
   const [ratios, setRatios] = useState<Record<number, number>>({})
   const [pageWidth, setPageWidth] = useState(0)
-  const [error, setError] = useState<string | undefined>()
+  const [error, setError] = useState<Error>()
   const scroller = useRef<HTMLDivElement | null>(null)
   // Image error events hide HTTP status. Coalesce failures from adjacent
   // pages and discard the result if the document or session changes.
@@ -530,8 +539,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const displayPageRef = useRef(0)
   const pendingScroll = useRef<'citation' | 'reading' | undefined>(undefined)
   useEffect(() => {
-    if (docId === undefined) { setError('The citation did not include a document.'); return }
-    if (target?.invalidPage && !chunkId) { setError('Invalid page number. Use a positive whole number.'); return }
+    if (docId === undefined) { setError(new Error('The citation did not include a document.')); return }
+    if (target?.invalidPage && !chunkId) { setError(new Error('Invalid page number. Use a positive whole number.')); return }
     const request = new AbortController()
     const query = new URLSearchParams()
     if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
@@ -555,7 +564,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         setMounted({ ...pageWindow(next.page, next.pageCount), origin: 0 })
         pendingScroll.current = 'citation'
       })
-      .catch((failure: unknown) => { if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) })
+      .catch((failure: unknown) => { if (!request.signal.aborted) setError(citationFailure(failure)) })
     return () => request.abort()
   }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.invalidPage, reload])
 
@@ -659,7 +668,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   }, [])
 
   if (error !== undefined) {
-    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error}</p><button type="button" onClick={retry}>Reload citation</button></section>
+    return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif' }}><p>{error.message}</p>{!(error instanceof SupersededCitation) && <button type="button" onClick={retry}>Reload citation</button>}</section>
   }
   if (view === undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>Loading original page…</section>

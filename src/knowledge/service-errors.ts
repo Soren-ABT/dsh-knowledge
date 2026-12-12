@@ -9,7 +9,9 @@ export class ConflictError extends Error {
 }
 
 export class DocumentChangedError extends ConflictError {
-  constructor() { super('Document changed. Reload this document.') }
+  constructor(readonly supersededCitation = false) {
+    super(supersededCitation ? 'The cited version has changed. Search again to open the current source.' : 'Document changed. Reload this document.')
+  }
 }
 
 /** Raised when a caller names a base that does not exist; the HTTP layer maps

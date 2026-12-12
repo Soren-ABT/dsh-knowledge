@@ -374,7 +374,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     for (const route of ['raw', 'citation-view', 'text-window']) {
       const stale = await part(route)
       expect(stale.status).toBe(409)
-      await stale.arrayBuffer()
+      expect(await stale.json()).toMatchObject({ error: { code: 'conflict', reason: 'superseded_citation', message: expect.stringContaining('Search again') } })
     }
   })
 
