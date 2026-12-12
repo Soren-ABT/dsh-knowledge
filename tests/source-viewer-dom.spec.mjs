@@ -70,6 +70,24 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each(['', '&chunk=c1'])('leaves a pasted publication link to the original endpoint (%s)', async suffix => {
+    const { window, doc, close } = browser(() => ({ ready: true }))
+    try {
+      window.setup()
+      const link = doc.createElement('a')
+      link.href = '/knowledge/documents/doc/raw?publication=v1' + suffix + '#page=3'
+      doc.body.append(link)
+      let intercepted
+      link.addEventListener('click', event => {
+        intercepted = event.defaultPrevented
+        event.preventDefault() // avoid actual navigation in JSDOM
+      })
+      link.click()
+      expect(intercepted).toBe(false)
+      expect(window.openedHref).toBeUndefined()
+    } finally { close() }
+  })
+
   it.each(['0', '2x', '-1', '100002', '10000000'])('flags invalid original page %s without loading another page', async page => {
     const load = vi.fn()
     const { window, doc, close } = browser(load)

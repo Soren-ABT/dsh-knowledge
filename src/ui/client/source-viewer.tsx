@@ -56,6 +56,9 @@ function parseTarget(href: string): CitationTarget | undefined {
     const url = new URL(href, window.location.origin)
     const match = /^\/knowledge\/documents\/([A-Za-z0-9_-]+)\/raw$/.exec(url.pathname)
     if (match === null || url.origin !== window.location.origin) return undefined
+    // Copied Open file links lose the DOM opt-out. Let the raw endpoint
+    // enforce their publication even after they have been pasted into chat.
+    if (url.searchParams.has('publication')) return undefined
     const chunkId = url.searchParams.get('chunk') ?? undefined
     const quote = url.searchParams.get('quote')?.trim() || undefined
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
