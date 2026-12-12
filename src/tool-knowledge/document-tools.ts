@@ -54,7 +54,7 @@ function assertToolRange(name: string, value: number | undefined, min: number, m
 const citationsSchema = { type: 'array', items: { type: 'string' } } as const
 
 /** Bind links to the exact revision returned by the tool, before any later reindex. */
-function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt)[]) {
+function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt)[], content?: string) {
   const origin = knowledge.citationOrigin()
   if (!origin || !doc.rawFilePath) return {}
   const citations: string[] = []
@@ -63,7 +63,13 @@ function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunk
       docId: doc.id, chunkId: 'chunkId' in chunk ? chunk.chunkId : chunk.id,
       sourceSpans: chunk.sourceSpans, processingRevision: 'chunkId' in chunk ? doc.processing?.revision : chunk.processingRevision,
     }, doc, origin)
-    if (source) citations.push(`[chunk ${chunk.index}] [${source.label}](${source.href})`)
+    if (!source) continue
+    // A whole-document read used to put every link at the end with no
+    // mapping between page boundaries and the returned passage text.
+    const start = content && source.page !== undefined ? content.indexOf(chunk.text) : -1
+    const span = content && start >= 0 && content.indexOf(chunk.text, start + 1) < 0
+      ? `; span=${start}-${start + chunk.text.length}` : ''
+    citations.push(`[chunk ${chunk.index}${span}] [${source.label}](${source.href})`)
   }
   return citations.length ? { citations } : {}
 }
@@ -396,7 +402,7 @@ export function registerDocumentTools(ctx: Context): void {
           chunk.text.trim() && (result.content.includes(chunk.text) || chunk.text.includes(result.content)))
         : []
       return {
-        ...readCitations(knowledge, doc, chunks),
+        ...readCitations(knowledge, doc, chunks, result.content),
         ...(result.approximate && { approximate: true }),
         documentId: result.id,
         title: result.title,

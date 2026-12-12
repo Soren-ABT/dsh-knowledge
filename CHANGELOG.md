@@ -1,5 +1,6 @@
 ## Unreleased
 
+- Local chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.
 - Chat asks for one credit before starting deep research. Cancel continues the original question with ordinary search. Only completed runs count.
 
 - Local LFM3 can use up to 8,192 output tokens per research step and retry a truncated decision once.

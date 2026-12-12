@@ -1,5 +1,6 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { parseOriginalSourceUrl } from '../knowledge/citations.js'
+import { locateCitationText } from '../knowledge/citation-text.js'
+import { parseOriginalSourceUrl, withExcerpt } from '../knowledge/citations.js'
 
 type Message = GenerateOptions['messages'][number]
 interface Source {
@@ -8,6 +9,7 @@ interface Source {
   doc: string
   chunk: string
   research: boolean
+  passage?: string
 }
 
 const link = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]{1,1024}\/knowledge\/documents\/[^\s)]{1,1024})\)/g
@@ -38,7 +40,10 @@ export class LocalCitations {
     if (!this.origin || entry.source?.kind === 'user') return content
     const kind = this.entries.get(entry)
     // History is still readable, but its handles must not alias the current evidence.
-    return content.replace(link, (full: string, label: string, href: string, offset: number) => {
+    const pages: Array<{ start: number; end: number; marker: string }> = []
+    const bodyStart = kind === 'knowledge_read_document' ? content.indexOf('\n') + 1 : 0
+    const bodyEnd = bodyStart ? content.lastIndexOf('\n\nCite each passage with its supplied link.\n') : -1
+    const rendered = content.replace(link, (full: string, label: string, href: string, offset: number) => {
       const target = parseOriginalSourceUrl(href, this.origin)
       if (!target) return kind || entry.role === 'assistant' ? label : full
       if (!kind || !target.chunkId) return label === '↗ original' ? '' : label
@@ -46,6 +51,16 @@ export class LocalCitations {
       if (index < 0) {
         index = this.sources.length
         this.sources.push({ href, label, doc: target.documentId, chunk: target.chunkId, research: false })
+      }
+      if (bodyStart && offset > bodyEnd && target.pageIndex !== undefined) {
+        const span = /\[chunk \d+; span=(\d+)-(\d+)\] $/.exec(content.slice(Math.max(0, offset - 70), offset))
+        if (span) {
+          const start = bodyStart + Number(span[1]), end = bodyStart + Number(span[2])
+          if (start < end && end <= bodyEnd) {
+            this.sources[index]!.passage = content.slice(start, end)
+            pages.push({ start, end, marker: `[Page ${target.pageIndex + 1}] [K${index + 1}]` })
+          }
+        }
       }
       if (kind === 'knowledge_research') {
         this.sources[index]!.research = true
@@ -60,6 +75,15 @@ export class LocalCitations {
       }
       return `${label} [K${index + 1}]`
     })
+    if (!pages.length || !rendered.startsWith(content.slice(0, bodyEnd))) return rendered
+    let position = 0
+    const segments: string[] = []
+    for (const page of pages.sort((a, b) => a.start - b.start)) {
+      if (page.start < position) return rendered
+      segments.push(rendered.slice(position, page.start), page.marker, '\n', rendered.slice(page.start, page.end), '\n')
+      position = page.end
+    }
+    return segments.join('') + rendered.slice(position)
   }
 
   get instructions(): string {
@@ -110,6 +134,14 @@ export class LocalCitations {
         return index == null ? full : '[K' + (index + 1) + ']'
       })
     }
+    // Resolve placeholder links only against unique, tool-supplied records.
+    line = line.replace(/\[([^\[\]\n]{1,200})\]\(https?:\/\/(?:\.{3}|…)\/([\w-]+)\)(?: \(chunk \d+\))?/gi,
+      (_, title, id) => {
+        const matches = this.sources.filter(s => s.doc === id && s.label.replace(/, p\. \d+$/, '') === title)
+        const verified = matches.filter(s => s.research)
+        const [only, other] = verified.length ? verified : matches
+        return only && !other ? '[K' + (this.sources.indexOf(only) + 1) + ']' : title
+      })
     // A generated bibliography sometimes uses a plain bracketed title
     // followed by the internal source metadata instead of a handle.
     line = line.replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[([^\]\n]{1,200})\](?![\[(])([^\n]*)/,
@@ -122,6 +154,30 @@ export class LocalCitations {
       })
     const explicit = new Set<Source>()
     const handles = /\[K([1-9]\d{0,5})\]/gi
+    // An exact quote may bind to another page of the same document.
+    // Never switch documents, infer from a date alone or guess between repeats.
+    const references = [...line.matchAll(handles)]
+    if (references.length === 1) {
+      const cited = this.sources[Number(references[0]![1]) - 1]
+      if (cited?.passage && !cited.research) {
+        const phrase = line.match(/["“]([^"”\n]{18,600})["”]/)?.[1] ??
+          line.split(references[0]![0])[0]!.replace(/^\s*(?:[-*>]|\d+[.)])\s+/, '').replaceAll('**', '').replace(/[\s(]+$/, '')
+        if (phrase.length >= 18 && phrase.length <= 600 && phrase.split(/\s+/).length >= 4) {
+          const matches = this.sources.flatMap(s => {
+            if (s.doc !== cited.doc || !s.passage || s.research) return []
+            const range = locateCitationText(s.passage, s.passage, () => [], phrase)
+            return range ? [{ s, range }] : []
+          })
+          if (matches.length === 1) {
+            const { s, range } = matches[0]!
+            const href = withExcerpt(s.href, range)
+            let target = this.sources.findIndex(item => item.href === href)
+            if (target < 0) target = this.sources.push({ ...s, href, passage: undefined }) - 1
+            line = line.replace(references[0]![0], '[K' + (target + 1) + ']')
+          }
+        }
+      }
+    }
     for (const match of line.matchAll(handles)) {
       const source = this.sources[Number(match[1]) - 1]
       if (source) explicit.add(source)

@@ -98,6 +98,29 @@ describe('LFM3 chat', () => {
     }
   })
 
+  it('pairs a complete PDF read with page handles and fixes a quotation attached to the wrong page', async () => {
+    const first = 'A page about unrelated staffing matters.'
+    const last = 'The Cedar clearance takes effect on May 16, 2026.'
+    const page = (p: number) => originalSourceUrl(origin, 'doc', p, 'passage-' + p, 'rev')!
+    const content = `"Notice.pdf" (0-100 of 100):\n${first}\n${last}\n\n[complete]\n\nCite each passage with its supplied link.\n`
+      + `[chunk 0; span=0-${first.length}] [Notice.pdf, p. 1](${page(0)})\n`
+      + `[chunk 1; span=${first.length + 1}-${first.length + last.length + 1}] [Notice.pdf, p. 2](${page(1)})`
+    const { payload, streamed } = await run([question, ...read(1, 'knowledge_read_document', content)], `"${last}" [K1]`)
+    expect(payload).toContain('[Page 2] [K2]')
+    expect(streamed).toContain('Notice.pdf, p. 2')
+    expect(streamed).toContain('excerpt=0-' + last.length + '#page=2')
+    expect(streamed).not.toContain('#page=1')
+  })
+
+  it('repairs placeholder PDF links in the footer only when the document and title agree', async () => {
+    const item = `[Notice.pdf, p. 3](${href(2)})`
+    const message = [question, ...read(4, 'knowledge_research', '[S2] ' + item)]
+    const { streamed } = await run(message, 'Answer [S2]\n\n**Sources:**\n- [Notice.pdf](https://.../doc-2) (chunk 2)')
+    expect(streamed.split(item)).toHaveLength(3)
+    expect(streamed).not.toContain('https://...')
+    expect(streamed).not.toContain('(chunk 2)')
+  })
+
   it('links each of three quoted file names even after direct reads without a search', async () => {
     const answer = files.map((file, i) => `- **${file}** (${i === 1 ? 'docId' : 'id'} \`doc-${i}\`): "fact ${i}"`).join('\n')
     const { payload, streamed } = await run([question, ...read(1, 'knowledge_get_document'),
