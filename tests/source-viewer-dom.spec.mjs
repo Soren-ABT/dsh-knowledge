@@ -63,7 +63,9 @@ describe('continuous source viewer', () => {
     try {
       const row = doc.createElement('p')
       row.innerHTML = '<a href="/knowledge/documents/doc/raw?chunk=c1#page=2">chunk</a>'
-      doc.body.append(row)
+      const quote = doc.createElement('blockquote')
+      quote.textContent = 'The first excerpt'
+      doc.body.append(quote, row)
       window.setup()
       await vi.waitFor(() => expect(row.querySelector('.kb-original-link')).toBeTruthy())
       const supplied = doc.createElement('a')
@@ -73,6 +75,13 @@ describe('continuous source viewer', () => {
       await vi.waitFor(() => expect(row.querySelector('.kb-original-link')).toBeNull())
       expect(row.children).toHaveLength(2)
       expect(row.lastElementChild).toBe(supplied)
+      expect(new URL(supplied.href).searchParams.get('quoteHint')).toBe('The first excerpt')
+      quote.firstChild.data = 'The revised excerpt'
+      await vi.waitFor(() => expect(new URL(supplied.href).searchParams.get('quoteHint')).toBe('The revised excerpt'))
+      expect(row.children).toHaveLength(2)
+      quote.remove()
+      await vi.waitFor(() => expect(new URL(supplied.href).searchParams.has('quoteHint')).toBe(false))
+      expect(row.children).toHaveLength(2)
     } finally { close() }
   })
 

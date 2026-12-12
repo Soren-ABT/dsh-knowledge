@@ -609,6 +609,19 @@ export function installKnowledgeSource(ctx: Context): void {
       // streams mutate the DOM per token, so coalesce full-document scans into
       // one frame instead of running a query on every mutation record.
       let linksScheduled = false
+      // Only refresh a hint we supplied. Preserve unrelated anchors and
+      // explicit links that the streaming renderer has since replaced.
+      const upgraded = new WeakMap<HTMLAnchorElement, { plain: string; href: string }>()
+      const reuse = (link: HTMLAnchorElement, plain: string, expected: string): boolean => {
+        const previous = upgraded.get(link)
+        if (link.href !== plain && link.href !== expected &&
+          !(previous?.plain === plain && previous.href === link.href)) return false
+        if (link.href !== expected) {
+          link.href = expected
+          upgraded.set(link, { plain, href: link.href })
+        }
+        return true
+      }
       // The quote may be in a sibling blockquote (older layout) or in the
       // same blockquote as the citation link (tool layout).
       const ensureOriginalLinks = (): void => {
@@ -629,14 +642,12 @@ export function installKnowledgeSource(ctx: Context): void {
             if (next?.classList.contains('kb-original-link') === true) {
               // A later streaming frame can append the model's link after ours.
               const supplied = next.nextElementSibling
-              if (supplied instanceof HTMLAnchorElement && (supplied.href === plain || supplied.href === expected)) {
-                supplied.href = expected
+              if (supplied instanceof HTMLAnchorElement && reuse(supplied, plain, expected)) {
                 next.remove()
               } else if (next instanceof HTMLAnchorElement) next.href = expected
               continue
             }
-            if (next instanceof HTMLAnchorElement && (next.href === plain || next.href === expected)) {
-              next.href = expected
+            if (next instanceof HTMLAnchorElement && reuse(next, plain, expected)) {
               const synthetic = next.nextElementSibling
               if (synthetic?.classList.contains('kb-original-link')) synthetic.remove()
               continue
@@ -662,7 +673,7 @@ export function installKnowledgeSource(ctx: Context): void {
       }
       ensureOriginalLinks()
       const observer = new MutationObserver(scheduleOriginalLinks)
-      observer.observe(document.body, { childList: true, subtree: true })
+      observer.observe(document.body, { childList: true, characterData: true, subtree: true })
 
       // First-run onboarding: show download/loading progress until every
       // required step reports ready, with one action that starts all missing
