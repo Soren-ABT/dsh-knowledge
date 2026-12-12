@@ -100,7 +100,7 @@ import {
   type PdfPageImage,
   type PdfPageText,
 } from './citation-pdf.js'
-import { DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, scanDirectory } from './directory-scan.js'
+import { DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, DirectoryFileLimitError, directoryCounts, scanDirectory, treeJobCounts } from './directory-scan.js'
 import { decodeBase64, encodeUtf8, safeRawExtension, validateUploadBatch } from './upload.js'
 import { disposePdfParseWorker, extensionOf, mimeTypeForFileName, supportsDocument } from './parse.js'
 import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
@@ -393,15 +393,6 @@ function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
   return !!doc.sourcePath && !doc.processingRechunk
 }
 
-// Recursive imports include directory rows, even when quota stops the
-// first file. Use the same accounting for fresh and recovered jobs.
-function treeJobCounts(sync: DirectorySyncResult) {
-  return {
-    total: sync.items.length + (sync.unprocessed ?? 0), unprocessed: sync.unprocessed,
-    imported: sync.created + sync.updated, skipped: sync.unchanged + sync.deleted, failed: sync.failed,
-  }
-}
-
 interface BackgroundJob {
   /** Flat files can settle before their ordered error details are ready. */
   failed?: number
@@ -551,18 +542,11 @@ function needsDownload(model: LocalModelSummary): boolean {
   return model.status !== 'ready' && model.status !== 'downloading' && model.status !== 'validating'
 }
 
-/** A tree-sync pass used every file slot this pass may create/update. Kept
- *  separate from {@link DirectorySourceError}: it is a per-item budget result,
- *  not a stable source-identity conflict the HTTP layer should map. */
 function hasPublishedContent(doc: KnowledgeDocument): boolean {
   return doc.chunkCount > 0 || doc.reindexPrior === 'empty' || hasCompletedEmptyIndex(doc)
 }
 
 class ReplacementEmbeddingError extends Error {}
-
-class DirectoryFileLimitError extends Error {
-  readonly code = 'max_files'
-}
 
 /** A chunkless document worth reindexing: interrupted work, not a completed empty index or a terminal parse failure. */
 export function isDamageCandidate(document: KnowledgeDocument | DocumentHeader): boolean {
@@ -6720,8 +6704,8 @@ export class KnowledgeService extends Service {
         ...(firstFailure !== undefined ? { error: safeIndexingErrorMessage(`${firstFailure.relativePath}: ${firstFailure.error?.message ?? 'sync failed'}`) } : {}) })
       return result
     } catch (error) {
-      const counts = { created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1 }
-      for (const item of items) counts[item.action]++
+      const counts = directoryCounts(items)
+      counts.failed++ // The scan itself failed in addition to any per-item failures.
       await record({ startedAt, finishedAt: Date.now(), status: 'failed', ...counts,
         error: safeIndexingErrorMessage(error instanceof Error ? error.message : String(error)) }).catch(writeError => {
         this.ctx.logger.warn(`knowledge: could not record directory sync failure: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
@@ -6795,18 +6779,13 @@ export class KnowledgeService extends Service {
     } finally {
       this.indexing.delete(root.id)
     }
-    const count = (action: DirectorySyncItem['action']): number => items.filter(item => item.action === action).length
-    const failed = count('failed')
-    const changed = count('created') + count('updated') + count('deleted')
+    const counts = directoryCounts(items)
+    const changed = counts.created + counts.updated + counts.deleted
     return {
       sourceId: root.id,
       ...(budget.quotaExhausted ? { unprocessed: budget.pendingFiles } : {}),
-      status: failed > 0 ? 'partial' : changed === 0 ? 'unchanged' : 'synced',
-      created: count('created'),
-      updated: count('updated'),
-      unchanged: count('unchanged'),
-      deleted: count('deleted'),
-      failed,
+      status: counts.failed > 0 ? 'partial' : changed === 0 ? 'unchanged' : 'synced',
+      ...counts,
       items,
     }
   }
