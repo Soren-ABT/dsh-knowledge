@@ -206,6 +206,12 @@ export interface RankedHit {
 
 /** Rank candidates with the selected strategy, then threshold + top-k. */
 export function rank(query: string, candidates: readonly RankableChunk[], options: RankOptions): RankedHit[] {
+  return rankWithLanes(query, candidates, options).hits
+}
+
+/** Report whether vectors participated before the top-K cut. A query
+ * embedding alone does not establish that any document used the encoder. */
+export function rankWithLanes(query: string, candidates: readonly RankableChunk[], options: RankOptions) {
   const queryTokens = tokenize(query)
   const vectorAvailable = options.queryVector !== undefined
     && candidates.some(candidate => candidate.embedding !== undefined && candidate.embedding.length === options.queryVector!.length)
@@ -214,7 +220,7 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   if (options.mode === 'vector' || options.mode === 'hybrid') mode = options.mode
   else if (options.mode === 'lexical') mode = 'lexical'
   else mode = vectorAvailable ? 'hybrid' : 'lexical'
-  if (mode === 'vector' && !vectorAvailable) return []
+  if (mode === 'vector' && !vectorAvailable) return { hits: [], usedVectors: false }
   if (mode !== 'lexical' && !vectorAvailable) mode = 'lexical'
 
   const lexical = new Map<string, number>()
@@ -261,5 +267,5 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
     ranked = maximalMarginalRelevance(ranked, byId, options.queryVector, options.mmrLambda, Math.max(options.topK * 3, 12))
   }
 
-  return ranked.filter(hit => hit.score >= options.threshold).slice(0, options.topK)
+  return { hits: ranked.filter(hit => hit.score >= options.threshold).slice(0, options.topK), usedVectors: mode !== 'lexical' }
 }

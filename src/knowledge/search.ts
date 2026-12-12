@@ -4,7 +4,7 @@ import { clampInt } from './bounds.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, rank, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { maximalMarginalRelevance, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
 import { SearchReranker } from './search-rerank.js'
 import type { Store } from './store.js'
@@ -273,7 +273,7 @@ export class KnowledgeSearch {
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted)
+      return this.finishSearch(store, config, query, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -301,7 +301,7 @@ export class KnowledgeSearch {
     // Retrieval produces a candidate pool; rerank (if configured) re-scores it
     // before the threshold + Top K cut, exactly like Cherry Studio's pipeline.
     const poolSize = Math.min(chunks.length, Math.max(topK * 4, 20))
-    const ranked = rank(query, candidates, {
+    const { hits: ranked, usedVectors } = rankWithLanes(query, candidates, {
       mode: requestedMode,
       topK: poolSize,
       threshold: 0,
@@ -316,12 +316,12 @@ export class KnowledgeSearch {
       { attempted: requestedMode !== 'vector', succeeded: requestedMode !== 'vector', returnedCount: ranked.filter(hit => hit.lexicalScore !== undefined).length },
       {
         attempted: requestedMode !== 'lexical' && key !== undefined,
-        succeeded: queryVector !== undefined,
+        succeeded: usedVectors,
         ...(key && !queryVector ? { errorCode: 'embedding_unavailable' } : {}),
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
-    return this.finishSearch(store, config, query, requestedMode, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted)
+    return this.finishSearch(store, config, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
@@ -386,7 +386,6 @@ export class KnowledgeSearch {
     store: Store,
     config: KnowledgeConfig,
     query: string,
-    requestedMode: SearchMode,
     initial: RankedHit[],
     byId: ReadonlyMap<string, KnowledgeChunk>,
     topK: number,
@@ -422,7 +421,7 @@ export class KnowledgeSearch {
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked
     // relevance. Raw BM25/hybrid ranking scores (incomparable scales) never
     // are, even with a threshold configured.
-    const relevanceScores = applied.reranked || requestedMode === 'vector'
+    const relevanceScores = applied.reranked || retrieval.effectiveMode === 'vector'
     const hits = attachContextWindows(
       store,
       applied.hits

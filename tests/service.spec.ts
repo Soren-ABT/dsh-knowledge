@@ -526,6 +526,26 @@ describe('KnowledgeService', () => {
     expect(multi.retrieval?.lexical).toMatchObject({ attempted: true, succeeded: true, returnedCount: 2 })
   })
 
+  it('reports lexical scores when the memory store has no compatible vectors', async () => {
+    const service = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const base = await service.createBase({ name: 'memory before backfill', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'https://vector-cache.test', embeddingModel: 'fixture',
+    } })
+    send.mockImplementation(async () => new Response('offline', { status: 400 }))
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'd', content: 'invoice approval' })
+    await service.waitForIdle()
+    expect(service.listChunks(doc.id)[0]?.embedding).toBeUndefined()
+    send.mockReset().mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    const result = await service.search({ baseId: base.id, query: 'invoice', mode: 'auto' })
+    expect(send).toHaveBeenCalled()
+    expect(result).toMatchObject({ mode: 'lexical', scoreKind: 'lexical_relevance',
+      retrieval: { vector: { attempted: true, succeeded: false } } })
+    expect(result.hits).toHaveLength(1)
+  })
+
   it('keeps recently used query vectors when the per-service cache fills', async () => {
     const service = await mountService()
     const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))

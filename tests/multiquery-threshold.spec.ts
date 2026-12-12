@@ -100,6 +100,17 @@ async function seed(service: KnowledgeService): Promise<string> {
 }
 
 describe('multi-query relevance thresholds (issue #59)', () => {
+  it.each(['auto', 'hybrid'] as const)('thresholds cosine when the lexical lane fails in %s', async mode => {
+    const service = await mountWithEmbeddings()
+    const baseId = await seed(service)
+    const store = (service as unknown as { store: { retrievalLane: { lexical(): Promise<unknown> } } }).store
+    vi.spyOn(store.retrievalLane, 'lexical').mockRejectedValue(new Error('lane unavailable'))
+    const result = await service.search({ query: 'alpha', baseId, mode, threshold: 0.9 })
+    expect(result.mode).toBe('vector')
+    expect(result.scoreKind).toBe('vector_similarity')
+    expect(result.hits.map(hit => hit.documentTitle)).toEqual(['alpha 文档'])
+  })
+
   it('keeps chunks whose own vector similarity passed the threshold', async () => {
     const service = await mountWithEmbeddings()
     const baseId = await seed(service)

@@ -1040,14 +1040,14 @@ For a single query with the SQLite lane:
   threshold stages.
 
 For the in-memory store path (no retrieval lane), the pure `rank()` function
-computes BM25 over all chunks in scope, uses unweighted RRF at `k = 60`, and
+computes BM25 over all chunks in scope, weights RRF at `k = 60` with `[rrfVectorWeight, 1]` for vector and lexical results, and
 excludes lexical nonmatches before fusion. The service applies the same
 threshold rules as the SQLite path. A memory store requires explicit opt-in.
 
 ### 4.3 Thresholds and MMR
 
 - `similarityThreshold` applies only to vector-mode cosine scores and to
-  reranked relevance scores. Hybrid RRF scores and raw BM25 scores are never
+  reranked relevance scores. This includes cosine scores when a failed keyword search leaves only vector results. Hybrid RRF scores and raw BM25 scores are never
   thresholded, because their scales are not comparable.
 - In a multi-query search, each variant thresholds its own lane scores before
   fusion; the fused RRF score is not thresholded again unless the reranker ran.
