@@ -50,6 +50,7 @@ import type {
   DocumentSummary,
   EmbeddingProvider,
   ImportUrlRequest,
+  KnowledgeConfig,
   SearchRequest,
   UpdateBaseRequest,
 } from './types.js'
@@ -1684,9 +1685,14 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
 
 /** Readers get retrieval settings, never provider credentials or storage
  *  paths. Administrators (and trusted local installs) get the full config. */
-function configFor(service: KnowledgeService, user: SessionUser): unknown {
+export type ReaderKnowledgeConfig = ReturnType<typeof readerConfig>
+function configFor(service: KnowledgeService, user: SessionUser): KnowledgeConfig | ReaderKnowledgeConfig {
   const config = service.getConfig()
   if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return config
+  return readerConfig(config)
+}
+
+function readerConfig(config: KnowledgeConfig) {
   // Readers get the behavior settings their client uses (chunking, modes,
   // toggles) and nothing that reveals server paths, AD files, storage
   // locations, or credentials. Endpoints lose userinfo and query strings.

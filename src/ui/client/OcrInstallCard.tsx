@@ -102,7 +102,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   useEffect(() => {
     let cancelled = false
     void api.getConfig().then(config => {
-      if (!cancelled) setDir(config.ocrInstallDir ?? '')
+      if (!cancelled && 'ocrInstallDir' in config) setDir(config.ocrInstallDir ?? '')
     }).catch(() => undefined)
     return () => { cancelled = true }
   }, [api])

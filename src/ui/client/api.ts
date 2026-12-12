@@ -8,6 +8,8 @@ import { checkSession, sessionChanged } from './session-events.js'
 
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
+import type { ReaderKnowledgeConfig } from '../../knowledge/http.js'
+export type KnowledgeConfigView = KnowledgeConfig | ReaderKnowledgeConfig
 import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
@@ -110,6 +112,8 @@ export interface BaseConfig {
   embeddingProvider?: EmbeddingProvider
   embeddingBaseUrl?: string
   embeddingModel?: string
+  localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  rerankCandidates?: number
   embeddingApiKey?: string
   /** Lane topology for local OpenVINO embeddings; empty disables the pool. */
   localEmbeddingLanes?: string
@@ -361,6 +365,8 @@ export interface KnowledgeConfig {
   embeddingProvider: EmbeddingProvider
   embeddingBaseUrl: string
   embeddingModel: string
+  localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  rerankCandidates?: number
   embeddingApiKey: string
   /** Lane topology for local OpenVINO embeddings; empty disables the pool. */
   localEmbeddingLanes?: string
@@ -431,7 +437,7 @@ export interface KnowledgeConfig {
   /** Microsoft Graph app registration for SharePoint/OneDrive bases. */
   sharepointTenantId: string
   sharepointClientId: string
-  /** Empty for readers without the settings permission. */
+  /** Only the full settings response includes this field. */
   sharepointClientSecret: string
   sharepointBaseUrl: string
   sharepointTokenUrl: string
@@ -691,7 +697,7 @@ export class KnowledgeApi {
     })
   }
 
-  getConfig(): Promise<KnowledgeConfig> {
+  getConfig(): Promise<KnowledgeConfigView> {
     return this.call('GET', '/config')
   }
 

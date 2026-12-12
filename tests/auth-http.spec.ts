@@ -1959,6 +1959,19 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       .toBe('sk-embed-secret')
   }, 30_000)
 
+  it('distinguishes the reduced reader settings from administrator configuration', async () => {
+    const { service, root } = await adFixture()
+    await service.setConfig({ rerankCandidates: 25, localEmbeddingDevice: 'cpu' })
+    const reader = await login(root, 'alice', 'alice-pw')
+    const { body } = await call(root, 'GET', '/config', { cookie: reader })
+    expect(body.value).toMatchObject({ embeddingApiKey: '', rerankApiKey: '', localEmbeddingDevice: 'cpu', rerankCandidates: 25 })
+    for (const key of ['sharepointClientId', 'sharepointClientSecret', 'imageCaptionApiKey', 'mineruApiKey', 'ocrInstallDir']) {
+      expect(body.value).not.toHaveProperty(key)
+    }
+    const admin = await login(root, 'bob', 'bob-pw')
+    expect((await call(root, 'GET', '/config', { cookie: admin })).body.value).toHaveProperty('sharepointClientId')
+  })
+
   it('refuses graph-backed base creation for readers', async () => {
     const { service, root } = await adFixture()
     // Configure Graph so the reader would otherwise reach `resolveSharePoint`.

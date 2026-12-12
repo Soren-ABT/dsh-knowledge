@@ -71,7 +71,7 @@ export function MineruDeploymentSection({ api, t, pickDirectory }: { api: Knowle
   useEffect(() => {
     let canceled = false
     void api.getConfig().then(config => {
-      if (!canceled) { setPythonIndexUrl(config.mineruPythonIndexUrl || DEFAULT_PYTHON_INDEX); setPythonIndexSaved(true) }
+      if (!canceled && 'hfEndpoint' in config) { setPythonIndexUrl(config.mineruPythonIndexUrl || DEFAULT_PYTHON_INDEX); setPythonIndexSaved(true) }
     }).catch(() => { if (!canceled) setPythonIndexSaved(false) })
     return () => { canceled = true }
   }, [api])

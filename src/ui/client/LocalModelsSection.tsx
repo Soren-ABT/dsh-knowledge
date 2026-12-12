@@ -136,6 +136,7 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
     let active = true
     void api.getConfig().then(config => {
       if (!active) return
+      if (!('hfEndpoint' in config)) { setMirrorLoaded(false); return }
       setMirror(config.hfEndpoint)
       setCacheDir(config.localModelCacheDir)
       setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)

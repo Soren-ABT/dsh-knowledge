@@ -1781,7 +1781,7 @@ never as filesystem paths.
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `GET /knowledge/config` | `read` | none | Resolved `KnowledgeConfig`. Provider keys and the SharePoint secret are blanked for non-settings users in `local` and `ad`. |
+| `GET /knowledge/config` | `read` | none | Trusted local installations and users with `settings` receive the full configuration. Other readers receive retrieval, chunking, and processing settings, including the local embedding device and rerank candidate limit. Embedding and rerank keys are empty strings. SharePoint connection settings, image and MinerU credentials, and server paths are omitted. |
 | `PUT /knowledge/config` | `settings` | `ConfigOverrides` fields | Resolved config after save. May start an in-place embedding backfill. Rejects base/model changes that would invalidate vectors. |
 | `GET /knowledge/setup-status` | `read` | none | `{ready, canStart, steps[]}`. Only users with settings permission see the setup action (`canStart`). Each step has `id`, `label`, `state` (`ready`, `downloading`, `error`, `pending`), `progress`, `detail` and optional `optional`. Detailed diagnostic text requires model or settings permission. |
 | `POST /knowledge/setup-ensure` | `settings` | none | `{started: string[], ready: boolean}`. Starts configured local embedding/reranker downloads and the managed OCR install; long downloads continue in the background. |

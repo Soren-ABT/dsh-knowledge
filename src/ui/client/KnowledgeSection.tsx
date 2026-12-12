@@ -30,6 +30,7 @@ import type {
   DirectorySyncRun,
   DocumentSummary,
   KnowledgeConfig,
+  KnowledgeConfigView,
   LocalModelStatus,
   SearchHit,
   RerankStatus,
@@ -382,7 +383,7 @@ function KnowledgeWorkspace(props: {
   const [currentDirectoryId, setCurrentDirectoryId] = useState<string | null>(null)
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
-  const [globalConfig, setGlobalConfig] = useState<KnowledgeConfig | null>(null)
+  const [globalConfig, setGlobalConfig] = useState<KnowledgeConfigView | null>(null)
   const [toggle, setToggle] = useState<{ enabled: boolean; enabledBaseIds: string[] } | null>(null)
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1500,6 +1501,8 @@ function KnowledgeWorkspace(props: {
 
   const selectedBase = bases.find(b => b.id === selectedBaseId) ?? null
   const canManage = auth.canConfigure
+  // A permission change can leave an earlier reader response in view.
+  const settingsConfig = canManage && globalConfig && 'hfEndpoint' in globalConfig ? globalConfig : null
   // Readers only receive pause state through a selected base. Once that
   // poll unmounts, let the next upload check the live server-side gate.
   const hasPauseMonitor = canManage || selectedBase !== null
@@ -2347,11 +2350,11 @@ function KnowledgeWorkspace(props: {
           )}
         </main>
 
-        {canManage && ragOpen && globalConfig !== null && selectedBase !== null && (
+        {ragOpen && settingsConfig !== null && selectedBase !== null && (
           <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
             <RagConfigPanel
               base={selectedBase}
-              globalConfig={globalConfig}
+              globalConfig={settingsConfig}
               api={api}
               t={t}
               busy={busy}
@@ -2389,23 +2392,23 @@ function KnowledgeWorkspace(props: {
           initialGroup={dialog.initialGroup}
           busy={busy}
           canConfigureSharePoint={auth.canConfigure}
-          {...(globalConfig !== null ? {
+          {...(settingsConfig !== null ? {
             sharepointSettings: {
-              sharepointTenantId: globalConfig.sharepointTenantId,
-              sharepointClientId: globalConfig.sharepointClientId,
-              sharepointClientSecret: globalConfig.sharepointClientSecret,
-              sharepointBaseUrl: globalConfig.sharepointBaseUrl,
-              sharepointTokenUrl: globalConfig.sharepointTokenUrl,
+              sharepointTenantId: settingsConfig.sharepointTenantId,
+              sharepointClientId: settingsConfig.sharepointClientId,
+              sharepointClientSecret: settingsConfig.sharepointClientSecret,
+              sharepointBaseUrl: settingsConfig.sharepointBaseUrl,
+              sharepointTokenUrl: settingsConfig.sharepointTokenUrl,
             },
           } : {})}
           onCreate={(name, description, group, sharepoint) => void createBase(name, description, group, sharepoint)}
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'sharepointSettings' && globalConfig !== null && (
+      {dialog?.kind === 'sharepointSettings' && settingsConfig !== null && (
         <SharePointSettingsDialog
           t={t}
-          settings={globalConfig}
+          settings={settingsConfig}
           busy={busy}
           onSave={(patch) => void saveSharePointSettings(patch)}
           onClose={() => setDialog(null)}
