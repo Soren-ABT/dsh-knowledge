@@ -9,6 +9,7 @@
  * @module dsh-knowledge/knowledge/store
  */
 
+import { storageLimitBytes } from './bounds.js'
 import { materialRoot } from './storage-owner.js'
 import type { StagedHeader } from './chunkdb.js'
 
@@ -1762,7 +1763,7 @@ class MemoryStore implements Store {
   setManagedUser(userId: string, controls: { disabled?: boolean; storageLimitBytes?: number | null }): void {
     const existing = this.managedUsers.get(userId)
     const disabled = controls.disabled ?? existing?.disabled ?? false
-    const limit = controls.storageLimitBytes === undefined ? existing?.storageLimitBytes : controls.storageLimitBytes ?? undefined
+    const limit = controls.storageLimitBytes === undefined ? existing?.storageLimitBytes : storageLimitBytes(controls.storageLimitBytes) ?? undefined
     this.managedUsers.set(userId, { userId, disabled, ...(limit === undefined ? {} : { storageLimitBytes: limit }) })
   }
 

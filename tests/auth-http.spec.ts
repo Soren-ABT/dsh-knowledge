@@ -1379,6 +1379,13 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const cookie = await login(root, 'bob', 'bob-pw')
     const update = async (body: unknown) => (await call(root, 'PATCH', '/admin/users/alice', { cookie, body })).body.value
     expect(await update({ storageLimitBytes: 1234 })).toEqual({ userId: 'alice', disabled: false, storageLimitBytes: 1234 })
+    const oversized = await call(root, 'PATCH', '/admin/users/alice', {
+      cookie, body: { disabled: true, storageLimitBytes: Number.MAX_SAFE_INTEGER + 1 },
+    })
+    expect(oversized.status).toBe(400)
+    expect(() => service.setUserControls('alice', { storageLimitBytes: 1e16 })).toThrow('storageLimitBytes')
+    expect((await service.usageOverview()).users.find(user => user.userId === 'alice'))
+      .toMatchObject({ disabled: false, storageLimitBytes: 1234 })
     expect(await update({ disabled: true })).toEqual({ userId: 'alice', disabled: true, storageLimitBytes: 1234 })
     const row = (await service.usageOverview()).users.find(user => user.userId === 'alice')
     expect(row?.disabled).toBe(true)

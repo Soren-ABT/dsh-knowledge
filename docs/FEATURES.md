@@ -1784,7 +1784,7 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 `disabled` and `storageLimitBytes` for accounts with metered searches, storage ownership or configured controls.
 Signing in alone adds a sign-in event. It does not create a usage row.
 `GET /knowledge/admin/auth-events` returns recent sign-in attempts with user id, outcome, and reason; the administration panel lists the latest ten under **Recent sign-ins**. `PATCH /knowledge/admin/users/:id` accepts `disabled` and/or
-`storageLimitBytes` (a non-negative number or null to clear).
+`storageLimitBytes` (0 through `Number.MAX_SAFE_INTEGER` bytes, rounded down, or null to clear).
 
 - Real AD accounts use a stable SID-derived key. Before upgrading old
   principal-based records, follow [the explicit migration](authentication.md#existing-domain-accounts).

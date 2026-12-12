@@ -1,3 +1,4 @@
+import { storageLimitBytes } from './bounds.js'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 /**
@@ -859,11 +860,7 @@ async function dispatchRoute(
         if (typeof raw.disabled !== 'boolean') throw new InvalidRequestError('disabled must be a boolean')
         controls.disabled = raw.disabled
       }
-      if (raw.storageLimitBytes !== undefined) {
-        if (raw.storageLimitBytes === null) controls.storageLimitBytes = null
-        else if (typeof raw.storageLimitBytes === 'number' && Number.isFinite(raw.storageLimitBytes) && raw.storageLimitBytes >= 0) controls.storageLimitBytes = Math.floor(raw.storageLimitBytes)
-        else throw new InvalidRequestError('storageLimitBytes must be a non-negative number or null')
-      }
+      if (raw.storageLimitBytes !== undefined) controls.storageLimitBytes = storageLimitBytes(raw.storageLimitBytes)
       if (controls.disabled === undefined && controls.storageLimitBytes === undefined) {
         throw new InvalidRequestError('pass disabled and/or storageLimitBytes')
       }

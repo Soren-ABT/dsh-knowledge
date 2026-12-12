@@ -817,7 +817,9 @@ curl -sS -X PATCH http://127.0.0.1:3095/knowledge/admin/users/<user-id> \
   -d '{"storageLimitBytes":1073741824}'
 ```
 
-Use `null` to clear the limit. The value must be zero or a positive finite number; zero is allowed.
+Use `null` to clear the limit. The supported range is 0 to 9,007,199,254,740,991
+bytes inclusive. Fractions round down. Older oversized values appear as the
+maximum and can be changed or cleared through the same endpoint.
 
 The following rules apply.
 

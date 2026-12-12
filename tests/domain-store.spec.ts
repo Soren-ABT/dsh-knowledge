@@ -86,6 +86,31 @@ async function tempDir(): Promise<string> {
 }
 
 describe('ChunkDatabase (per-chunk SQL layout)', () => {
+  it('keeps account controls readable at the integer boundary and clears legacy oversized ceilings', async () => {
+    const dir = await tempDir()
+    const path = join(dir, 'quota.sqlite')
+    try {
+      const db = new ChunkDatabase(path)
+      try {
+        db.setManagedUser('user', { storageLimitBytes: Number.MAX_SAFE_INTEGER })
+        expect(() => db.setManagedUser('user', { storageLimitBytes: 1e16, disabled: true })).toThrow('storageLimitBytes')
+        expect(db.managedUser('user')).toMatchObject({ disabled: false, storageLimitBytes: Number.MAX_SAFE_INTEGER })
+      } finally { db.close() }
+      const { DatabaseSync } = await import('node:sqlite')
+      const legacy = new DatabaseSync(path)
+      try { legacy.exec('UPDATE managed_user SET storage_limit_bytes = 10000000000000000') }
+      finally { legacy.close() }
+      const reopened = new ChunkDatabase(path)
+      try {
+        const account = { userId: 'user', disabled: false, storageLimitBytes: Number.MAX_SAFE_INTEGER }
+        expect(reopened.managedUser('user')).toEqual(account)
+        expect(reopened.listManagedUsers()).toEqual([account])
+        reopened.setManagedUser('user', { storageLimitBytes: null })
+        expect(reopened.managedUser('user')).toEqual({ userId: 'user', disabled: false })
+      } finally { reopened.close() }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('stores one row per chunk, lists by doc/base, and deletes in one op', async () => {
     const dir = await tempDir()
     try {

@@ -35,7 +35,7 @@ import { ProcessingGate, ProcessingPausedError } from './processing-gate.js'
 export { ProcessingPausedError } from './processing-gate.js'
 import { processingBudget } from './processor-transport.js'
 import { composeContextWindow } from './context.js'
-import { clampInt } from './bounds.js'
+import { clampInt, storageLimitBytes } from './bounds.js'
 import { assertSearchScope } from './search-scope.js'
 import { combineRetrievalStatus, KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
@@ -9749,12 +9749,9 @@ export class KnowledgeService extends Service {
     const id = String(userId ?? '').trim()
     if (id === '') throw new InvalidRequestError('a user id is required')
     const disabled = controls.disabled
-    const limit = controls.storageLimitBytes
+    const limit = controls.storageLimitBytes === undefined ? undefined : storageLimitBytes(controls.storageLimitBytes)
     if (disabled === undefined && limit === undefined) {
       throw new InvalidRequestError('nothing to update: pass disabled and/or storageLimitBytes')
-    }
-    if (limit !== undefined && limit !== null) {
-      if (!Number.isFinite(limit) || limit < 0) throw new InvalidRequestError('storageLimitBytes must be zero or a positive number')
     }
     if (disabled === true) {
       // The trusted-local administrator is the only recovery identity in

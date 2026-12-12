@@ -8,6 +8,7 @@
  * @module dsh-knowledge/knowledge/chunkdb
  */
 
+import { storageLimitBytes } from './bounds.js'
 import { WalCheckpoint } from './wal-checkpoint.js'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
@@ -677,8 +678,13 @@ export class ChunkDatabase implements RetrievalLane {
     return buckets
   }
 
+  // SQLite can hold integers that node:sqlite cannot decode as JS numbers.
+  // Keep legacy rows readable and editable without removing their ceiling.
+  private static readonly accountControls = `SELECT user_id, disabled,
+    min(storage_limit_bytes, ${Number.MAX_SAFE_INTEGER}) AS storage_limit_bytes FROM managed_user`
+
   managedUser(userId: string): { userId: string; disabled: boolean; storageLimitBytes?: number } | undefined {
-    const row = this.db.prepare('SELECT user_id, disabled, storage_limit_bytes FROM managed_user WHERE user_id = ?').get(userId) as
+    const row = this.db.prepare(ChunkDatabase.accountControls + ' WHERE user_id = ?').get(userId) as
       | { user_id: string; disabled: number; storage_limit_bytes: number | null }
       | undefined
     if (row === undefined) return undefined
@@ -690,7 +696,7 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   listManagedUsers(): Array<{ userId: string; disabled: boolean; storageLimitBytes?: number }> {
-    const rows = this.db.prepare('SELECT user_id, disabled, storage_limit_bytes FROM managed_user ORDER BY user_id').all() as Array<{
+    const rows = this.db.prepare(ChunkDatabase.accountControls + ' ORDER BY user_id').all() as Array<{
       user_id: string
       disabled: number
       storage_limit_bytes: number | null
@@ -706,7 +712,7 @@ export class ChunkDatabase implements RetrievalLane {
     const existing = this.managedUser(userId)
     const disabled = controls.disabled ?? existing?.disabled ?? false
     const limit = controls.storageLimitBytes === undefined ? existing?.storageLimitBytes ?? null : controls.storageLimitBytes
-    const normalizedLimit = limit === null || !Number.isFinite(limit) ? null : Math.max(0, Math.floor(limit))
+    const normalizedLimit = storageLimitBytes(limit)
     this.db.prepare(
       'INSERT INTO managed_user (user_id, disabled, storage_limit_bytes, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET disabled = excluded.disabled, storage_limit_bytes = excluded.storage_limit_bytes, updated_at = excluded.updated_at',
     ).run(userId, disabled ? 1 : 0, normalizedLimit, Date.now())

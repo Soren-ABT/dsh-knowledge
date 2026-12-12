@@ -11,8 +11,12 @@
 - Check vector coverage after upgrading. Rebuild vectors whose encoder, weights, tokenizer or endpoint cannot be verified. See [local model compatibility](docs/local-embeddings.md).
 - Keep trusted-local access on loopback. Check the proxy Host and `DSH_KNOWLEDGE_TRUSTED_HOSTS` if applicable. Include `x-dsh-knowledge-management: 1` on management writes. The [IT runbook](docs/it-runbook.md) covers staging, sign-in, API use, auditing and recovery.
 
+- Account limits above 9,007,199,254,740,991 bytes now return HTTP 400. Previously stored oversized limits remain editable and are displayed at the maximum.
+- Folder scans and storage estimates include supported host filenames such as `.xlsx`. Browser folder selection continues to skip hidden paths.
+
 ### Reading and search
 
+- Score evaluation sentences inside individual passages. Keep decimal points, signs and units intact when checking evidence.
 - Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.
 - Keep unchanged Graph files out of recent-content searches after permission refreshes. Permission checks still invalidate older viewer requests.
 - Preserve suspended jobs across repeated AD sign-outs. Readers can distinguish a partial run from a successful one when counts are hidden.
