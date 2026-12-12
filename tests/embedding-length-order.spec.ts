@@ -32,6 +32,8 @@ vi.mock('../src/knowledge/embed.js', () => ({
   removeLocalModel: vi.fn(async () => {}),
   cancelLocalModel: vi.fn(async () => {}),
   setLocalModelCacheDir: vi.fn(),
+  localModelCacheDir: vi.fn(() => '/fixture'),
+  hasActiveLocalModelDownload: vi.fn(() => false),
   setHfEndpoint: vi.fn(),
   setLocalWorkerIdleTimeoutMs: vi.fn(),
   setLocalEmbedOverride: vi.fn(),

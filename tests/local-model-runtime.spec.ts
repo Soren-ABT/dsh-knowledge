@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLocalEmbeddingReadiness, setLocalModelCacheDir } from '../src/knowledge/embed.js'
-import { assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel } from '../src/knowledge/localModels.js'
-import { LOCAL_MODEL_RUNTIME } from '../src/knowledge/local-model-runtime.js'
+import { assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel, cancelLocalModelDownload, listLocalModels, hasActiveLocalRerankDownload } from '../src/knowledge/localModels.js'
+import { rerankArtifactKey } from '../src/knowledge/model-fingerprint.js'
+import { applyModelHost, LOCAL_MODEL_RUNTIME } from '../src/knowledge/local-model-runtime.js'
 
 describe('local model runtime upgrade readiness', () => {
   let root: string
@@ -45,6 +46,59 @@ describe('local model runtime upgrade readiness', () => {
     }))
     return { modelId, weights: join(directory, 'onnx/model_quantized.onnx') }
   }
+
+  it('resets the model host after clearing a mirror', () => {
+    const env = { remoteHost: 'https://original.invalid/' }
+    vi.stubEnv('HF_ENDPOINT', undefined)
+    try {
+      applyModelHost(env, 'https://mirror.invalid/')
+      expect(env.remoteHost).toBe('https://mirror.invalid')
+      applyModelHost(env, '')
+      expect(env.remoteHost).toBe('https://original.invalid/')
+      vi.stubEnv('HF_ENDPOINT', 'https://env.invalid/')
+      applyModelHost(env)
+      expect(env.remoteHost).toBe('https://env.invalid')
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('invalidates the warm reranker when files or the root change', async () => {
+    const { modelId, weights } = await fixture('reranking', LOCAL_MODEL_RUNTIME)
+    const key = await rerankArtifactKey(root, modelId)
+    expect(key).toBeDefined()
+    expect(await rerankArtifactKey(join(root, 'other'), modelId)).toBeUndefined()
+    await writeFile(weights, 'replacement')
+    expect(await rerankArtifactKey(root, modelId)).not.toBe(key)
+  })
+
+  it('cancels only the transfer in its original root even when the active cache changes', async () => {
+    const { modelId, weights } = await fixture('reranking', LOCAL_MODEL_RUNTIME)
+    const a = join(root, 'scratch')
+    setLocalModelCacheDir(a)
+    const runtime = await import('../src/knowledge/local-rerank.js')
+    let reject!: (cause: Error) => void
+    const load = vi.spyOn(runtime, 'loadLocalReranker').mockImplementation(() => new Promise((_, stop) => { reject = stop }))
+    const cancel = vi.spyOn(runtime, 'cancelLocalReranker').mockImplementation(async () => { reject(new Error('cancelled')) })
+    try {
+      await downloadLocalModel(modelId)
+      expect(hasActiveLocalRerankDownload()).toBe(true)
+      await mkdir(join(a, modelId), { recursive: true })
+      await writeFile(join(a, modelId, 'partial'), 'partial')
+      setLocalModelCacheDir(root)
+      await cancelLocalModelDownload(modelId)
+      expect(hasActiveLocalRerankDownload()).toBe(false)
+      expect((await stat(weights)).size).toBe(1_000_000)
+      await expect(stat(join(a, modelId))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(assertLocalRerankerReady(modelId)).resolves.toBeUndefined()
+    } finally { load.mockRestore(); cancel.mockRestore() }
+  })
+
+  it('offers a new download after changing a ready cache to an empty one', async () => {
+    const { modelId } = await fixture('embedding', LOCAL_MODEL_RUNTIME)
+    const ids = new Set([modelId])
+    expect(await listLocalModels(ids)).toMatchObject([{ status: 'ready' }])
+    setLocalModelCacheDir(join(root, 'empty'))
+    expect(await listLocalModels(ids)).toMatchObject([{ status: 'not_downloaded' }])
+  })
 
   it.each(['self_test', 'load'])('restores persisted readiness when pause interrupts %s', async action => {
     const { modelId } = await fixture('reranking', LOCAL_MODEL_RUNTIME)

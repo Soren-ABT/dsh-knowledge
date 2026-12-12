@@ -2,6 +2,8 @@
 
 import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { rerankArtifactKey } from './model-fingerprint.js'
+import { applyModelHost } from './local-model-runtime.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import { CrossEncoderResponseError, scoreCrossEncoder } from './rerank-adapter.js'
 import {
@@ -38,6 +40,7 @@ interface Runner {
 
 let transformers: TransformersModule | null = null
 let activeRunner: Runner | null = null
+let activeSource: string | undefined
 let operationChain: Promise<unknown> = Promise.resolve()
 
 function post(message: LocalRerankSuccessResponse | LocalRerankFailureResponse | LocalRerankProgressEvent): void {
@@ -90,12 +93,6 @@ async function quarantineModel(modelId: string, cacheDir: string): Promise<void>
   await rm(join(cacheDir, modelId), { recursive: true, force: true }).catch(() => {})
 }
 
-function applyEndpoint(tf: TransformersModule, endpoint: string | undefined): void {
-  if (endpoint !== undefined && endpoint.trim() !== '') {
-    tf.env.remoteHost = endpoint.trim().replace(/\/+$/, '')
-  }
-}
-
 async function disposeRunner(): Promise<void> {
   const runner = activeRunner
   activeRunner = null
@@ -104,7 +101,7 @@ async function disposeRunner(): Promise<void> {
 
 async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   const tf = await loadTransformers()
-  applyEndpoint(tf, request.hfEndpoint)
+  applyModelHost(tf.env, request.hfEndpoint)
   tf.env.cacheDir = request.cacheDir
   tf.env.allowLocalModels = true
 
@@ -192,9 +189,13 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
 }
 
 async function ensureRunner(request: LocalRerankRequest): Promise<Runner> {
-  if (activeRunner?.modelId === request.modelId) return activeRunner
+  const source = () => rerankArtifactKey(request.cacheDir, request.modelId)
+  if (activeRunner?.modelId === request.modelId && activeSource && activeSource === await source()) return activeRunner
   await disposeRunner()
+  activeSource = undefined
   activeRunner = await createRunner(request)
+  // Downloads populate the cache during createRunner.
+  activeSource = await source()
   return activeRunner
 }
 

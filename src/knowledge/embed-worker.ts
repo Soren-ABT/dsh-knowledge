@@ -18,6 +18,7 @@
 import { hasOnnxArtifacts } from './onnx-cache.js'
 import { parentPort } from 'node:worker_threads'
 import { join } from 'node:path'
+import { applyModelHost } from './local-model-runtime.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
@@ -98,12 +99,6 @@ async function loadTransformers(): Promise<TransformersModule> {
   return transformers
 }
 
-function applyEndpoint(tf: TransformersModule, hfEndpoint: string | undefined): void {
-  if (hfEndpoint !== undefined && hfEndpoint.trim() !== '') {
-    tf.env.remoteHost = hfEndpoint.trim().replace(/\/+$/, '')
-  }
-}
-
 async function createRunner(
   id: number,
   task: ModelTask,
@@ -118,7 +113,7 @@ async function createRunner(
     throw new Error('Local model cache is incomplete. Download the model from settings.')
   }
   const tf = await loadTransformers()
-  applyEndpoint(tf, hfEndpoint)
+  applyModelHost(tf.env, hfEndpoint)
   tf.env.cacheDir = cacheDir
 
   // Throttle progress messages: transformers.js can fire per-chunk callbacks

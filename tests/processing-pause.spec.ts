@@ -361,6 +361,16 @@ describe('processing pause (service)', () => {
     } finally { await service.resumeAllProcessing() }
   })
 
+  it('does not switch the model cache during a pending operation', async () => {
+    const service = await mountService()
+    const state = service as unknown as { useModelCache(work: () => Promise<void>): Promise<void> }
+    const before = service.getConfig().localModelCacheDir
+    await state.useModelCache(async () => {
+      await expect(service.setConfig({ localModelCacheDir: '/new-cache' })).rejects.toThrow(/downloads and validation/)
+      expect(service.getConfig().localModelCacheDir).toBe(before)
+    })
+  })
+
   it('probes the default local width without previously installed weights', async () => {
     const service = await mountService()
     for (const model of ['', '  ']) {

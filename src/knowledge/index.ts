@@ -68,7 +68,7 @@ import {
 import { IgpuEmbedder, defaultIgpuWorkerPath, resolveIgpuModelDir, resolveIgpuPython } from './igpu-embed.js'
 import { CPU_LANE_COUNT_MAX, cudaRuntime, MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
 import type { LocalModelStatus } from './embed.js'
-import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
+import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, resetRerankCacheStatus, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, loadLocalReranker, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
 import { disposeOcrWorker, type OcrModelStatus } from './ocr.js'
@@ -1300,7 +1300,7 @@ export class KnowledgeService extends Service {
         if (entry === undefined || !needsDownload(entry)) continue
         this.ctx.logger.info(`knowledge: provisioning local model ${id}`)
         try {
-          await this.processingGate.run(undefined, this.shutdown.signal, signal => { this.assertCacheAvailable(); return downloadLocalModel(id, signal) })
+          await this.processingGate.run(undefined, this.shutdown.signal, signal => this.useModelCache(() => downloadLocalModel(id, signal)))
         } catch (error) {
           if (this.shutdown.signal.aborted || this.processingGate.paused) return
           this.ctx.logger.warn(`knowledge: could not provision ${id}: ${error instanceof Error ? error.message : String(error)}`)
@@ -2542,7 +2542,13 @@ export class KnowledgeService extends Service {
   }
 
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
-    return this.processingGate.change(() => this.saveConfig(overrides))
+    return this.processingGate.change(async () => {
+      if (!Object.hasOwn(overrides, 'localModelCacheDir')) return this.saveConfig(overrides)
+      const current = this.getConfig().localModelCacheDir
+      const next = overrides.localModelCacheDir ?? this.baseConfig.localModelCacheDir
+      if (resolveModelCacheDir(next) === resolveModelCacheDir(current)) return this.saveConfig(overrides)
+      return this.changeModelCache(() => this.saveConfig(overrides))
+    })
   }
 
   private assertPublishedEncoder(base: KnowledgeBase, model: string, identity: Pick<EmbeddingRuntime, 'identity' | 'unchanged'> | undefined): void {
@@ -2629,7 +2635,7 @@ export class KnowledgeService extends Service {
     this.processingQueue.resize(clampInt(resolved.importConcurrency ?? 2, 1, 8, 2))
     setConfiguredOcr3Root(resolved.ocrInstallDir)
     setHfEndpoint(resolved.hfEndpoint)
-    setLocalModelCacheDir(resolved.localModelCacheDir)
+    this.selectModelCache(resolved.localModelCacheDir)
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
   }
@@ -8484,31 +8490,28 @@ export class KnowledgeService extends Service {
   }
 
   async downloadLocalModel(id: string): Promise<LocalModelSummary> {
-    this.assertCacheAvailable()
     this.assertProcessingActive()
-    return downloadLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
+    return this.useModelCache(() => downloadLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal])))
   }
 
   async registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
-    this.assertCacheAvailable()
     this.assertProcessingActive()
-    return registerCustomLocalReranker(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
+    return this.useModelCache(() => registerCustomLocalReranker(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal])))
   }
 
   async selfTestLocalModel(id: string): Promise<LocalModelSummary> {
-    this.assertCacheAvailable()
     this.assertProcessingActive()
-    return selfTestLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal]))
+    return this.useModelCache(() => selfTestLocalModel(id, AbortSignal.any([this.shutdown.signal, this.processingGate.signal])))
   }
 
   cancelLocalModel(id: string): Promise<LocalModelSummary> {
-    return cancelLocalModelDownload(id)
+    return this.useModelCache(() => cancelLocalModelDownload(id))
   }
 
   async deleteLocalModel(id: string): Promise<LocalModelSummary> {
     this.assertCacheAvailable()
     const root = join(localModelCacheDir(), id)
-    const summary = await deleteLocalModel(id)
+    const summary = await this.useModelCache(() => deleteLocalModel(id))
     this.cpuBindings.delete(root)
     return summary
   }
@@ -8608,16 +8611,39 @@ export class KnowledgeService extends Service {
 
   readonly maintenance = new MaintenanceReceipts()
   private movingModels = false
+  private cacheUsers = 0
+
+  private selectModelCache(directory: string | undefined): void {
+    const before = localModelCacheDir()
+    setLocalModelCacheDir(directory)
+    if (before !== localModelCacheDir()) resetRerankCacheStatus()
+  }
+
+  // Reserve the cache synchronously, including the time spent looking up
+  // model descriptors before the worker publishes its first progress event.
+  private async useModelCache<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertCacheAvailable()
+    this.cacheUsers++
+    try { return await operation() }
+    finally { this.cacheUsers-- }
+  }
+
+  private async changeModelCache<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertCacheAvailable()
+    if (this.cacheUsers || hasActiveLocalModelDownload() || hasActiveLocalRerankDownload()) {
+      throw new ConflictError('Wait for model downloads and validation to finish before changing the cache')
+    }
+    this.movingModels = true
+    try { return await operation() }
+    finally { this.movingModels = false }
+  }
 
   private assertCacheAvailable(): void {
     if (this.movingModels) throw new ConflictError('Local model cache migration in progress')
   }
 
   async migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string; samePath?: boolean }> {
-    this.assertCacheAvailable()
-    this.movingModels = true
-    try { return await this.processingGate.change(() => this.moveModelCache(to)) }
-    finally { this.movingModels = false }
+    return this.processingGate.change(() => this.changeModelCache(() => this.moveModelCache(to)))
   }
 
   private async moveModelCache(to: string): Promise<{ moved: number; from: string; to: string; samePath?: boolean }> {
@@ -8632,7 +8658,7 @@ export class KnowledgeService extends Service {
     const configured = to.trim() ? target : ''
     const switchCache = async () => {
       await store.setConfigOverrides({ localModelCacheDir: configured })
-      setLocalModelCacheDir(configured)
+      this.selectModelCache(configured)
     }
     if (samePath) {
       if (this.getConfig().localModelCacheDir !== configured) await switchCache()

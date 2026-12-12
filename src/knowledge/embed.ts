@@ -49,9 +49,11 @@ export const DEFAULT_LOCAL_MODEL = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
  */
 export function setLocalModelCacheDir(dir: string | undefined): void {
   const ownerState = nativeState(EmbeddingWorkers)
+  const previous = localModelCacheDir()
   ownerState.cacheDirOverride = dir !== undefined && dir.trim() !== ''
     ? resolveModelCacheDir(dir)
     : undefined
+  if (previous !== localModelCacheDir()) ownerState.localModelStatus.clear()
 }
 
 /**
@@ -893,8 +895,10 @@ export async function disposeLocalModelWorker(): Promise<void> {
 }
 
 /** Whether any local model download is currently in flight (migration guard). */
-export function hasActiveLocalModelDownload(): boolean {
+export function hasActiveLocalModelDownload(modelId?: string): boolean {
   const ownerState = nativeState(EmbeddingWorkers)
+  if (modelId !== undefined) return ownerState.localEmbeddingLoads.has(modelId)
+  if (ownerState.localEmbeddingLoads.size) return true
   for (const status of ownerState.localModelStatus.values()) {
     if (status.status === 'downloading') return true
   }

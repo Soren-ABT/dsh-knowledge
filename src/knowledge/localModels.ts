@@ -1,7 +1,7 @@
 /** Local embedding/reranker registry, downloads, health, and readiness records. */
 
 import { nativeState } from './native-scope.js'
-import { modelArtifactFingerprint } from './model-fingerprint.js'
+import { modelArtifactFingerprint, RERANK_READY_FILE as READY_FILE } from './model-fingerprint.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -11,6 +11,7 @@ import {
   getHfEndpoint,
   getLocalModelStatus,
   isLocalModelDownloaded,
+  hasActiveLocalModelDownload,
   loadLocalModel,
   localModelCacheDir,
   removeLocalModel,
@@ -78,7 +79,6 @@ interface LiveRerankStatus {
 }
 
 const REGISTRY_FILE = '.dsh-rerank-models.json'
-const READY_FILE = '.dsh-rerank-ready.json'
 /** How long a displayed `downloading`/`validating` may veto the readiness gate
  *  without a refresh from its owner. Comfortably longer than a self-test or a
  *  cache load, and far shorter than "forever", which is what a latched flag used
@@ -218,15 +218,16 @@ async function summarize(descriptor: LocalModelDescriptor): Promise<LocalModelSu
     if (live.status === 'downloading' || live.status === 'error') {
       return { ...runtimeDescriptor, status: live.status, health: live.status === 'error' ? 'unhealthy' : 'unchecked', progress: live.progress, message: live.message }
     }
-    const downloaded = live.status === 'ready' || await isLocalModelDownloaded(descriptor.id)
-    if (!downloaded) return { ...runtimeDescriptor, status: live.runtimeState === 'loading' ? 'validating' : 'not_downloaded',
-      health: live.runtimeState === 'loading' ? 'checking' : 'unchecked', progress: 0, message: '' }
+    const validating = hasActiveLocalModelDownload(descriptor.id)
+    const downloaded = await isLocalModelDownloaded(descriptor.id)
+    if (!downloaded) return { ...runtimeDescriptor, status: validating ? 'validating' : 'not_downloaded',
+      health: validating ? 'checking' : 'unchecked', progress: 0, message: '' }
     const ready = await getLocalEmbeddingReadiness(descriptor.id)
     if (ready === undefined) {
       return {
         ...runtimeDescriptor,
-        status: live.status === 'ready' || live.runtimeState === 'loading' ? 'validating' : 'unhealthy',
-        health: live.status === 'ready' || live.runtimeState === 'loading' ? 'checking' : 'unchecked',
+        status: validating ? 'validating' : 'unhealthy',
+        health: validating ? 'checking' : 'unchecked',
         progress: 100,
         message: '模型已下载，正在或等待隔离运行时兼容性验证',
       }
@@ -247,8 +248,13 @@ export async function listLocalModels(ids?: ReadonlySet<string>): Promise<LocalM
   return Promise.all(models.filter(model => ids === undefined || ids.has(model.id)).map(summarize))
 }
 
+export function resetRerankCacheStatus(): void {
+  nativeState(LocalModelInventory).liveRerankStatus.clear()
+}
+
 export function hasActiveLocalRerankDownload(): boolean {
   const ownerState = nativeState(LocalModelInventory)
+  if (ownerState.transfers.size) return true
   for (const status of ownerState.liveRerankStatus.values()) if (status.status === 'downloading' || status.status === 'validating') return true
   return false
 }
@@ -298,8 +304,13 @@ export async function downloadLocalModel(id: string, signal?: AbortSignal): Prom
   // unconditionally made a plain re-validate of a complete model look like an
   // active download (and made a cancel look like it had something in flight to
   // discard — which would have deleted the finished model).
+  const root = localModelCacheDir()
   const cached = await modelFingerprint(id)
   signal?.throwIfAborted()
+  if (root !== localModelCacheDir()) throw new Error('Model cache changed. Retry the download.')
+  if (ownerState.transfers.has(id)) return summarize(descriptor)
+  const transfer: { root: string; cancellation?: Promise<void> } = { root }
+  ownerState.transfers.set(id, transfer)
   ownerState.liveRerankStatus.set(id, {
     status: cached.complete ? 'validating' : 'downloading',
     health: cached.complete ? 'checking' : 'unchecked',
@@ -307,18 +318,21 @@ export async function downloadLocalModel(id: string, signal?: AbortSignal): Prom
     message: '',
     statusChangedAt: Date.now(),
   })
-  ownerState.cancelledRerankers.delete(id)
   const detach = clearOnPause(id, signal)
-  void loadLocalReranker(id, localModelCacheDir(), getHfEndpoint())
+  void loadLocalReranker(id, root, getHfEndpoint())
     .then(() => {
       signal?.throwIfAborted()
+      if (transfer.cancellation || root !== localModelCacheDir()) return
       return validateReranker(descriptor, signal)
     })
     .catch((error: unknown) => {
-      if (signal?.aborted || ownerState.cancelledRerankers.delete(id)) return
+      if (signal?.aborted || transfer.cancellation || root !== localModelCacheDir()) return
       ownerState.liveRerankStatus.set(id, { status: 'error', health: 'unhealthy', progress: 0, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
     })
-    .finally(detach)
+    .finally(() => {
+      detach()
+      if (!transfer.cancellation && ownerState.transfers.get(id) === transfer) ownerState.transfers.delete(id)
+    })
   return summarize(descriptor)
 }
 
@@ -344,13 +358,25 @@ export async function cancelLocalModelDownload(id: string): Promise<LocalModelSu
     if (live?.status !== 'downloading') {
       return summarize(descriptor)
     }
-    ownerState.cancelledRerankers.add(id)
-    await cancelLocalReranker(id)
-    ownerState.liveRerankStatus.delete(id)
-    // The download was in flight, so whatever sits in the model directory is a
-    // partial artifact by definition. A completed model never reaches here (it
-    // reports `ready`, and the guard above returns early).
-    await rm(join(localModelCacheDir(), id), { recursive: true, force: true }).catch(() => {})
+    // Progress from an ordinary query is not ownership of a download.
+    // Never resolve the cleanup path from settings after awaiting the worker.
+    const transfer = ownerState.transfers.get(id)
+    if (!transfer) return summarize(descriptor)
+    transfer.cancellation ??= (async () => {
+      try {
+        await cancelLocalReranker(id)
+        const path = join(transfer.root, id)
+        if (!(await modelArtifactFingerprint(path, READY_FILE, MIN_RERANK_WEIGHTS_BYTES)).complete) {
+          await rm(path, { recursive: true, force: true })
+        }
+      } finally {
+        if (ownerState.transfers.get(id) === transfer) {
+          ownerState.liveRerankStatus.delete(id)
+          ownerState.transfers.delete(id)
+        }
+      }
+    })()
+    await transfer.cancellation
   }
   return summarize(descriptor)
 }
@@ -360,10 +386,10 @@ export async function deleteLocalModel(id: string): Promise<LocalModelSummary> {
   const descriptor = await findModel(id)
   if (descriptor.kind === 'embedding') await removeLocalModel(id)
   else {
+    if (ownerState.transfers.has(id)) throw new Error('Wait for the model download to finish or cancel it first')
     await releaseLocalReranker(id, localModelCacheDir(), getHfEndpoint())
     await rm(join(localModelCacheDir(), id), { recursive: true, force: true })
     ownerState.liveRerankStatus.delete(id)
-    ownerState.cancelledRerankers.delete(id)
     if (descriptor.support === 'experimental') await writeRegistry(registry => { registry.rerankers = registry.rerankers.filter(entry => entry.id !== id) })
   }
   return { ...descriptor, status: 'not_downloaded', health: 'unchecked', progress: 0, message: '' }
@@ -401,5 +427,5 @@ export function localRerankActionFor(code: LocalRerankFailureCode): 'download_mo
 
 class LocalModelInventory {
   readonly liveRerankStatus = new Map<string, LiveRerankStatus>()
-  readonly cancelledRerankers = new Set<string>()
+  readonly transfers = new Map<string, { root: string; cancellation?: Promise<void> }>()
 }
