@@ -76,7 +76,15 @@ shares the memory budget with other active source reads across all bases.
 | Disk | The SQLite chunk database, raw source copies, parsed artifacts, local model weights, and optional OCR environment. Sizes are in [Disk usage and capacity](#75-disk-usage-and-capacity) |
 | Network | Hugging Face or an `hfEndpoint` mirror for local models; the package registry for install; Graph, SMB, LDAP, or KDC only when those features are used |
 
-The install commands below use the profile name `web`. Replace it if you use another profile.
+Choose a separate staging home and profile before installing. These examples
+use the built-in `web` profile inside that home. Keep the same environment
+for all checks, upgrades and removal. Use a different profile name only
+if it also provides the web application.
+
+```sh
+export DSH_HOME="$HOME/.dsh-kb-staging"
+export KB_PROFILE=web
+```
 
 For a fresh profile the installer sets the required build approvals and adds the
 profile bundles. It preserves existing workspace settings and unrelated build
@@ -86,8 +94,8 @@ Use a simple profile name made of letters, digits, underscores, dots or hyphens.
 Names starting with a dot or hyphen and symlinked profiles are rejected.
 
 ```sh
-sh scripts/install-plugin.sh web dsh-knowledge-0.9.21.tgz
-dsh web
+sh scripts/install-plugin.sh "$KB_PROFILE" dsh-knowledge-0.9.21.tgz
+dsh --profile "$KB_PROFILE" --no-open --port 3095
 ```
 
 The script uses `$DSH_HOME` when set and otherwise `~/.dsh`. The manual steps in 1.2 and 1.3 remain available when you need to inspect or change the profile policy.
@@ -97,11 +105,11 @@ The script uses `$DSH_HOME` when set and otherwise `~/.dsh`. The manual steps in
 A fresh DSH profile is created on first use. The built-in `web` template already contains `packages`, `nodeLinker`, and `autoInstallPeers` in `pnpm-workspace.yaml`, but it has no `allowBuilds` map:
 
 ```sh
-export DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
-dsh --profile web --dump-config >/dev/null
+: "${DSH_HOME:?set the staging home}" "${KB_PROFILE:?set the staging profile}"
+dsh --profile "$KB_PROFILE" --dump-config >/dev/null
 ```
 
-Edit `$DSH_HOME/profiles/web/pnpm-workspace.yaml` and merge this mapping into the existing file. Do not add a second top-level `allowBuilds:` key.
+Edit `$DSH_HOME/profiles/$KB_PROFILE/pnpm-workspace.yaml` and merge this mapping into the existing file. Do not add a second top-level `allowBuilds:` key.
 
 ```yaml
 allowBuilds:
@@ -149,7 +157,7 @@ git -C ../dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
 (cd ../dsh && pnpm install --frozen-lockfile && pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries)
 ```
 
-Set `KB_PROFILE` to your isolated profile name. From the clean plugin checkout,
+Export `DSH_HOME` and `KB_PROFILE` as in section 1.1. From the clean plugin checkout,
 build and install one checked archive. The verifier refuses to replace an
 existing file. Keep the printed SHA-256 with your deployment record. When
 `KB_ARCHIVE_SHA256` is set, the installer compares it with the archive before
@@ -171,7 +179,7 @@ sh scripts/install-plugin.sh "${KB_PROFILE:?set the staging profile}" "$KB_ARCHI
 `pnpm run build` emits the host bundles, `lib/client.js`, type declarations, and the SMB worker. Installing a source directory without building leaves the package without its runtime bundles.
 In a published package the build step verifies the existing bundles so that benchmark and worker smoke commands run directly. Run type checks, Vitest, structured tests and release checks in a source checkout with development dependencies.
 
-If the install stops on registry timeouts, it is a network failure, not a policy failure. Check the pnpm log under `$DSH_HOME/profiles/web/.plugin-manager/logs/`, then rerun the same command. The isolated install attempted for this guide downloaded part of the graph before stopping on `ETIMEDOUT`.
+If the install stops on registry timeouts, it is a network failure, not a policy failure. Check the pnpm log under `$DSH_HOME/profiles/$KB_PROFILE/.plugin-manager/logs/`, then rerun the same command. The isolated install attempted for this guide downloaded part of the graph before stopping on `ETIMEDOUT`.
 
 ### 1.4 Enable the web half
 
@@ -185,17 +193,17 @@ The panel appears only when the profile also composes `@deepseek-ai/dsh-web-app`
 After install, check that the profile package lists the plugin in its bundle stack:
 
 ```sh
-node -e "const p=require(process.env.DSH_HOME+'/profiles/web/package.json'); console.log(p.dsh.profile.bundles)"
+node -e "const p=require(require('node:path').join(process.env.DSH_HOME,'profiles',process.env.KB_PROFILE,'package.json')); console.log(p.dsh.profile.bundles)"
 ```
 
 Expected output includes both `@deepseek-ai/dsh-web-app` and `dsh-knowledge`. If `dsh-knowledge` is missing from `dsh.profile.bundles`, the plugin was installed as a dependency but its patch layer was not composed.
 
 ### 1.5 First boot and the token URL
 
-Start the web profile:
+Start the selected profile from the same shell.
 
 ```sh
-dsh --profile web --no-open --port 3095
+dsh --profile "$KB_PROFILE" --no-open --port 3095
 ```
 
 The server prints a line in this form:
@@ -277,8 +285,8 @@ Back up first. See [Backup and restore](#76-backup-and-restore).
 
 ```sh
 # Stop the server before replacing files.
-dsh plugin --profile web add /absolute/path/to/dsh-knowledge-<new-version>.tgz
-dsh --profile web --no-open --port 3095
+dsh plugin --profile "$KB_PROFILE" add "${KB_ARCHIVE:?set the verified upgrade archive path}"
+dsh --profile "$KB_PROFILE" --no-open --port 3095
 ```
 
 After the restart:
@@ -295,13 +303,13 @@ Changing a base's embedding model does not take effect by editing the field on a
 Stop the server first.
 
 ```sh
-dsh plugin --profile web remove dsh-knowledge
+dsh plugin --profile "$KB_PROFILE" remove dsh-knowledge
 ```
 
-Then check the profile package, with `DSH_HOME` exported as in section 1.2:
+Then check the profile package, with both variables exported as in section 1.1.
 
 ```sh
-node -e "const p=require(process.env.DSH_HOME+'/profiles/web/package.json'); console.log(p.dependencies, p.dsh.profile.bundles)"
+node -e "const p=require(require('node:path').join(process.env.DSH_HOME,'profiles',process.env.KB_PROFILE,'package.json')); console.log(p.dependencies, p.dsh.profile.bundles)"
 ```
 
 The `dependencies` map should no longer contain `dsh-knowledge`, and the bundle list should no longer contain it. A known upstream DSH CLI cleanup issue can leave the bundle entry behind when `remove` times out after removing the dependency. If that happens, remove the `dsh-knowledge` string from `dsh.profile.bundles` in the profile package file, or recreate the profile from the shipped template. The repository's `scripts/smoke-packed-lifecycle.mjs` encodes this check.
@@ -1187,8 +1195,11 @@ making it available to readers.
 
 ### 7.1 Start and stop
 
+Export `DSH_HOME` and `KB_PROFILE` for the intended installation before
+running these commands. Section 1.1 uses a staging home.
+
 ```sh
-dsh --profile web --no-open --port 3095
+dsh --profile "$KB_PROFILE" --no-open --port 3095
 ```
 
 Stop with `Ctrl+C` or SIGTERM and wait for the process to exit. The plugin closes the store, cancels in-flight processing, and checkpoints the WAL on shutdown. A hard kill leaves the WAL and any interrupted import markers; the next startup performs recovery.
@@ -1200,7 +1211,7 @@ There is no `dsh stop` command in this profile. If the server runs under a servi
 The plugin logs through the DSH logger with the `knowledge:` prefix. There is no separate plugin log file. Capture the process stdout and stderr:
 
 ```sh
-dsh --profile web --no-open --port 3095 2>&1 | tee /var/log/dsh-knowledge.log
+dsh --profile "$KB_PROFILE" --no-open --port 3095 2>&1 | tee /var/log/dsh-knowledge.log
 ```
 
 Startup lines worth knowing:
