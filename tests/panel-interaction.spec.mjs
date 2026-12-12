@@ -542,6 +542,36 @@ describe('desktop knowledge panel (#83)', () => {
     expect(doc.body.textContent).not.toContain('embedding_unavailable')
   })
 
+  it.each(['creation', 'upload'])('preserves the newer selection while first-drop %s is pending', async stage => {
+    const a = { id: 'a', name: 'First drop', documentCount: 0, charCount: 0 }
+    const b = { id: 'b', name: 'Handbook', documentCount: 1, charCount: 10 }
+    let release
+    const hold = () => new Promise(resolve => { release = resolve })
+    const listDocuments = vi.fn(async id => id === 'b'
+      ? [{ id: 'd', baseId: id, title: 'Current entry', sourceType: 'file', status: 'completed' }]
+      : [])
+    const addFiles = vi.fn(async (id, files, strategy) => {
+      if (strategy === 'detect') return { status: 'clean' }
+      if (stage === 'upload') await hold()
+      return { status: 'added', accepted: files }
+    })
+    Object.assign(page.window.panelApi, {
+      listBases: async () => [a,b], createBase: async () => { if (stage === 'creation') await hold(); return a },
+      listDocuments, addFiles, stats: async () => ({}), getIndexingStatus: async () => [],
+    })
+    const drop = new page.window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { types: ['Files'], files: [new page.window.File(['hi'], 'first.txt')] } })
+    Array.from(doc.querySelectorAll('button')).find(b => b.textContent === 'tabFile').dispatchEvent(drop)
+    await vi.waitFor(() => expect(release).toBeTruthy())
+    Array.from(doc.querySelectorAll('.kb-card')).find(row => row.textContent.includes('Handbook')).click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Current entry'))
+    release()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('1 uploadAccepted'))
+    expect(doc.body.textContent).toContain('Current entry')
+    expect(listDocuments.mock.calls.at(-1)[0]).toBe('b')
+    expect(addFiles.mock.calls.at(-1)[0]).toBe('a')
+  })
+
   it('blocks the picker and first drop when the empty library reports a pause', async () => {
     const createBase = vi.fn()
     page.window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: { paused: true } }) })
