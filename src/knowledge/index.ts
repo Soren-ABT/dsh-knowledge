@@ -8440,7 +8440,7 @@ export class KnowledgeService extends Service {
     const title = doc.fileName ?? doc.title
     return {
       ...citationTextWindow(source, revision, title, { before, after, focus }, index),
-      format: citationFormat(title, doc.processing?.provider),
+      format: doc.sourceType === 'url' ? 'markdown' : citationFormat(title, doc.processing?.provider, doc.mimeType),
       ...(approximate && { approximate }),
     }
   }

@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
-import { CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
+import { citationFormat, CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
 
 describe('citation text offsets', () => {
+  it('distinguishes literal extraction from provider or file Markdown', () => {
+    expect(citationFormat('a.pdf', 'builtin')).toBe('text')
+    expect(citationFormat('a.md', 'builtin', 'application/pdf')).toBe('text')
+    expect(citationFormat('a.pdf', 'mineru', 'application/pdf')).toBe('markdown')
+    expect(citationFormat('a.pdf', 'mineru-local')).toBe('markdown')
+    expect(citationFormat('a.md')).toBe('markdown')
+    expect(citationFormat('Memo')).toBe('text')
+  })
+
+
   it.each(['````', '~~~~'])('keeps shorter fences and language tags literal inside %s in both directions', delimiter => {
     const body = '```ts\n# sample [literal](https://example.org)\n```\n' + delimiter + 'ts\n'
     const source = '  ' + delimiter + 'md\n' + body.repeat(4200) + delimiter + delimiter[0] + '  \n# after'

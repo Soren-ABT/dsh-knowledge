@@ -1372,7 +1372,7 @@ same resolved href, so a model that copied both links does not get a third.
 ### 5.5 Sidebar citation viewer
 
 Both a PDF citation and its **↗ original** link open the continuous PDF
-reader at the cited passage. **Extracted text** opens the Markdown view.
+reader at the cited passage. **Extracted text** shows the stored transcript. Built-in PDF and scan transcripts preserve literal signs and spacing. MinerU transcripts render as Markdown.
 Non-PDF citations open the same Original tab in text mode. The reader checks same-origin
 document links. `GET /knowledge/documents/:id/text-window` locates the
 requested chunk and optional quote. Repeated passages use the stored chunk
@@ -1445,9 +1445,8 @@ Matching runs at view time: mupdf extracts the page's line boxes and joins the
 line text; the plugin finds the chunk text exactly, or falls back to the
 longest run of consecutive lines that appears in the chunk. A result that
 cannot be located shows the page with a `no-match` note. A page with no text
-layer reports `scan` and shows the page image plus a note to use the Markdown
-view for OCR text. A non-PDF document reports `unsupported` and points at the
-Markdown view. Page text and PNGs are cached per document revision and page;
+layer reports `scan` and shows the page image. Choose **Extracted text** for
+stored OCR text. A non-PDF document reports `unsupported` and opens in text mode. Page text and PNGs are cached per document revision and page;
 text keeps 60 entries/32 MB and images 24 entries/64 MB, both expire after ten
 minutes, and deleting or reindexing a document evicts its entries. Concurrent renders share PDF bytes. The recent-file cache holds up to
 two PDFs totaling at most 32 MiB. The next cache access drops entries idle

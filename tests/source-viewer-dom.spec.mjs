@@ -493,6 +493,7 @@ describe('continuous source viewer', () => {
   it.each([
     ['data.JSON', '{"formula":"2*3*4",\n', '"value":"**literal**"}'],
     ['policy.docx', '>= 500 units\n', '- 500'],
+    ['invoice.pdf', '- 25\n', '> 500'],
     ['Report', '> 50 units\n', '- **literal**', 'text'],
   ])('preserves literal %s in the initial window and adjacent text', async (title, first, last, format) => {
     const { window, doc, close } = browser(url => {

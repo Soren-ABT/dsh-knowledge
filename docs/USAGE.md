@@ -532,7 +532,7 @@ Click either the citation title or **↗ original** to open a PDF at the
 highlighted passage. Scroll up or down to read adjacent pages in the same
 pane. The boxes stay attached to the words, including after a resize. The
 toolbar shows the current page. Choose **Return to citation** to jump back,
-**Extracted text** for Markdown, or **Open file** for the original PDF.
+**Extracted text** for the stored transcript, or **Open file** for the original PDF.
 
 For a citation with a saved page, the reader checks the page that contains the
 cited span. For an older chunk with no saved page, it compares the surrounding

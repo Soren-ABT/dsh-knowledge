@@ -197,6 +197,7 @@ describe('citation view resilience', () => {
     const original = await knowledge.getCitationView(docId, undefined, 0)
     expect(original.revision).toBeTruthy()
     const window = await knowledge.getCitationText(docId, { revision: original.revision })
+    expect(window.format).toBe('text')
     expect(window.text).toContain('ALPHAUNIQUE')
     expect(window.revision).not.toBe(original.revision)
     await expect(knowledge.getCitationText(docId, { after: 0, revision: original.revision })).rejects.toThrow(/changed/)
