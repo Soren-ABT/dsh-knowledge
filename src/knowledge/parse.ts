@@ -31,6 +31,13 @@ export function extensionOf(fileName: string): string {
   return idx >= 0 ? fileName.slice(idx + 1).toLowerCase() : ''
 }
 
+const acceptedExtensions = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
+
+/** Uploads, directory discovery and byte estimates must accept the same names. */
+export function supportsDocument(fileName: string): boolean {
+  return acceptedExtensions.has(extensionOf(fileName))
+}
+
 /** Content-Type by file name. Directory imports historically omitted the
  *  document MIME, so both the raw-file route and the service derive it here
  *  instead of serving every PDF as application/octet-stream. */

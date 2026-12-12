@@ -193,6 +193,20 @@ describe('storage estimate', () => {
       .toBe(24_000 + 3 * 512 + 4 * CHUNK_STORAGE_BYTES)
   })
 
+  it.each(['flat', 'tree'] as const)('counts and imports suffix-only names during %s scans', async kind => {
+    const service = await mount()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-suffix-'))
+    dirs.push(dir)
+    await writeFile(join(dir, '.MD'), 'article')
+    await writeFile(join(dir, '.unsupported'), 'skipped')
+    const base = await service.createBase({ name: 'names' })
+    expect(await service.estimatePathImport(dir, base.id, undefined, kind)).toMatchObject({ files: 1, bytes: 7 })
+    if (kind === 'tree') await service.importDirectoryTree(base.id, dir)
+    else await service.importDirectory({ baseId: base.id, path: dir })
+    await service.waitForIdle()
+    expect(service.listDocuments(base.id).filter(d => d.sourceType === 'file').map(d => d.fileName)).toEqual(['.MD'])
+  })
+
   it('counts only new files/directories in a path pre-scan', async () => {
     const service = await mount()
     const dir = await mkdtemp(join(tmpdir(), 'kb-path-estimate-'))

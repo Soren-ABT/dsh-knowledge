@@ -1,5 +1,5 @@
 import { InvalidRequestError } from './service-errors.js'
-import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { extensionOf, supportsDocument } from './parse.js'
 import type { AddFilesRequest } from './types.js'
 
 // Node silently accepts complete prefixes before interior padding. Check
@@ -37,12 +37,9 @@ export function safeRawExtension(fileName: string): string {
   return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '.bin'
 }
 
-/** Lowercased extensions accepted by addFileDocument (defensive gate; the UI filters first). */
-export const SUPPORTED_DOCUMENT_EXTENSION_SET = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
-
 export function validateUploadBatch(request: Pick<AddFilesRequest, 'files' | 'conflict'>): void {
   for (const file of request.files) {
-    if (typeof file.fileName !== 'string' || !SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
+    if (typeof file.fileName !== 'string' || !supportsDocument(file.fileName)) {
       throw new InvalidRequestError(`Unsupported knowledge file type: ${file.fileName}`)
     }
     if (request.conflict !== 'detect' && typeof file.contentBase64 !== 'string') {

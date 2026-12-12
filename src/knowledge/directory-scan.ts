@@ -1,10 +1,7 @@
-import { extname, join } from 'node:path'
+import { join } from 'node:path'
 import { AuthError } from './auth/service.js'
-import { SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { supportsDocument } from './parse.js'
 import type { sourceDirectory } from './source-files.js'
-
-/** Dot-prefixed forms for the host-side directory scan (Cherry's directory import has no cap). */
-export const DIRECTORY_EXTENSIONS = new Set(SUPPORTED_DOCUMENT_EXTENSIONS.map(ext => `.${ext}`))
 
 /** Safety cap for one directory scan; raised for bulk imports (e.g. Wikipedia). */
 export const DIRECTORY_MAX_FILES = 60_000
@@ -33,7 +30,7 @@ export async function scanDirectory(root: string, checkpoint: () => Promise<void
       const path = join(dir, entry.name)
       if (entry.isDirectory()) {
         await walk(path, depth + 1)
-      } else if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+      } else if (entry.isFile() && supportsDocument(entry.name)) {
         if (files.length >= maximum) {
           full = true
           limits.add(`Partial import. Directory contains more than ${maximum} supported files.`)

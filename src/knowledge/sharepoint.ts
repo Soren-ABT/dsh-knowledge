@@ -13,7 +13,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { extensionOf, SUPPORTED_DOCUMENT_EXTENSIONS } from './parse.js'
+import { supportsDocument as isSupportedSharePointFile } from './parse.js'
 import { sameAcl } from './publication.js'
 import { decodeText } from './text-encoding.js'
 import { sourceBufferBudget } from './source-files.js'
@@ -33,8 +33,6 @@ export const DEFAULT_GRAPH_SCOPE = 'https://graph.microsoft.com/.default'
 export const SHAREPOINT_MAX_PAGES = 100
 export const SHAREPOINT_MAX_ITEMS = 2_000
 export const SHAREPOINT_MAX_FILE_BYTES = 50 * 1024 * 1024
-
-const SUPPORTED_EXTENSIONS = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
 
 export interface GraphAuthConfig {
   readonly tenantId: string
@@ -463,9 +461,7 @@ export function sharePointRelPath(item: GraphDriveItem): string | undefined {
 }
 
 /** Whether an item's name is a format the knowledge pipeline accepts. */
-export function isSupportedSharePointFile(name: string): boolean {
-  return SUPPORTED_EXTENSIONS.has(extensionOf(name))
-}
+export { isSupportedSharePointFile }
 
 // A blank source is different from a failed extraction. Never infer it from
 // parser output for PDF, Office or HTML. Skip a second decode when text starts

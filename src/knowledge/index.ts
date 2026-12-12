@@ -100,9 +100,9 @@ import {
   type PdfPageImage,
   type PdfPageText,
 } from './citation-pdf.js'
-import { DIRECTORY_EXTENSIONS, DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, scanDirectory } from './directory-scan.js'
-import { decodeBase64, encodeUtf8, safeRawExtension, SUPPORTED_DOCUMENT_EXTENSION_SET, validateUploadBatch } from './upload.js'
-import { disposePdfParseWorker, extensionOf, mimeTypeForFileName } from './parse.js'
+import { DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, scanDirectory } from './directory-scan.js'
+import { decodeBase64, encodeUtf8, safeRawExtension, validateUploadBatch } from './upload.js'
+import { disposePdfParseWorker, extensionOf, mimeTypeForFileName, supportsDocument } from './parse.js'
 import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
 import {
   GraphClient,
@@ -3768,7 +3768,7 @@ export class KnowledgeService extends Service {
     // Reject unsupported formats before the row is created (Cherry's
     // `assertSupportedKnowledgeFilePath`): a binary/image/archive must not be
     // decoded into garbage text and imported as a real document.
-    if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(request.fileName))) {
+    if (!supportsDocument(request.fileName)) {
       throw new InvalidRequestError(`Unsupported knowledge file type: ${request.fileName}`)
     }
     // Directory imports (and some upload clients) omit the MIME; derive it from
@@ -5217,7 +5217,7 @@ export class KnowledgeService extends Service {
       // Probe the directory before reading names, and each name before traversal,
       // quota estimation or work scheduling. A denial is never a deletion.
       const entries = (await sourceDirectory(dir, expected)).filter(entry => (entry.isDirectory()
-        || (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())))
+        || (entry.isFile() && supportsDocument(entry.name)))
         && (sep === '\\' || !entry.name.includes('\\')))
       const decisions = await this.access.canImportPaths(actor, base, entries.map(entry => ({
         relativePath: relative(root, join(dir, entry.name)), directory: entry.isDirectory(),
@@ -5368,7 +5368,7 @@ export class KnowledgeService extends Service {
     const sourcePath = await this.canonicalSourcePath(filePath)
     this.checkSourceMount(baseId, sourcePath)
     if (this.sourceActor.getStore() && !this.sameSourcePath(filePath, sourcePath)) throw new AuthError(403, 'forbidden', 'Source changed')
-    if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
+    if (!supportsDocument(name)) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
     await this.pathAdmissions.get(this.fileAdmissionKey(baseId, sourcePath))
@@ -5555,7 +5555,7 @@ export class KnowledgeService extends Service {
           if (entry.isDirectory()) {
             await flush()
             await walk(full, depth + 1)
-          } else if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+          } else if (entry.isFile() && supportsDocument(entry.name)) {
             // A flat import selects its first N paths before checking for
             // changes. A tree rescan spends a slot only on a changed file.
             enumerated++
@@ -5656,10 +5656,10 @@ export class KnowledgeService extends Service {
     } else {
       if (!st.isFile()) throw new InvalidRequestError('a file source must be repointed to a file')
       const nextFileName = basename(trimmed)
-      if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(nextFileName))) {
+      if (!supportsDocument(nextFileName)) {
         throw new InvalidRequestError(`Unsupported knowledge file type: ${nextFileName}`)
       }
-      if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(canonical))) throw new InvalidRequestError('Unsupported source extension')
+      if (!supportsDocument(canonical)) throw new InvalidRequestError('Unsupported source extension')
       if (documentHeaders(store, baseId).some(doc => doc.id !== sourceId && doc.sourcePath && this.sameSourcePath(doc.sourcePath, canonical))) {
         throw new ConflictError('Another document is already bound to that path')
       }
@@ -6931,7 +6931,7 @@ export class KnowledgeService extends Service {
     // Count discovered files only. Never walk another directory to estimate
     // progress after hitting a live quota.
     for (const entry of entries) {
-      if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) budget.pendingFiles++
+      if (entry.isFile() && supportsDocument(entry.name)) budget.pendingFiles++
     }
     const stopOnQuota = (error: unknown) => {
       if (error instanceof AuthError && error.code === 'storage_quota_exceeded') {
@@ -7099,7 +7099,7 @@ export class KnowledgeService extends Service {
       this.assertSourceSession()
       if (binding.changed || budget.capReached) return
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
-      if (entry.isFile() && DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+      if (entry.isFile() && supportsDocument(entry.name)) {
         files.push(entry.name)
         continue
       }
