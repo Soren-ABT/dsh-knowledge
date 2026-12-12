@@ -212,6 +212,21 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).toEqual([])
   })
 
+  it('reports a partial reindex if the final durable checkpoint cannot be retired', async () => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id } = await service.createBase({ name: 'checkpoint' })
+    await service.addTextDocument({ baseId: id, title: 'test', content: 'evidence' })
+    const checkpoint = (service as unknown as { resumeStore: DirectoryImportResumeStore }).resumeStore
+    vi.spyOn(checkpoint, 'forget').mockRejectedValueOnce(new Error('disk busy'))
+    const notify = vi.spyOn(service, 'notify')
+    const { jobId } = await service.startReindexBase(id)
+    await waitFor(() => service.reindexJobStatus(jobId)?.done === true)
+    expect(service.reindexJobStatus(jobId)?.partial).toBe(true)
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'reindex', 'Partial reindex · checkpoint',
+      expect.stringContaining('1 failed'), id)
+  })
+
   it('drains in-flight roots after a checkpoint failure and leaves only unclaimed roots cancellable', async () => {
     const { service } = await mountService({ importConcurrency: 2 })
     await waitForBootResumePass()

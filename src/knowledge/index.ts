@@ -6696,6 +6696,7 @@ export class KnowledgeService extends Service {
         if (!job.explicitCancel && this.store?.raw && (pending.size || job.partial)) job.retainResumeRecord = true
         job.done = true
         job.current = ''
+        this.notifyJobCompletion(job)
       }
     }
   }
@@ -6760,8 +6761,6 @@ export class KnowledgeService extends Service {
     })
     const results = await Promise.allSettled(workers)
     for (const result of results) if (result.status === 'rejected') throw result.reason
-    if (this.shutdown.signal.aborted) return
-    this.notifyJobCompletion(job)
   }
 
   async reindexDocuments(ids: readonly string[]): Promise<ReindexDocumentsResult> {
