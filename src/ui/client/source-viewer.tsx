@@ -40,7 +40,7 @@ a.kb-original-link:hover{text-decoration:underline}
 interface TabInfo { tab: { navigation: { params?: { href?: string; title?: string } } } }
 interface SourceProps { useTabInfo: () => TabInfo }
 
-interface CitationTarget { docId: string; chunkId?: string; page?: number; quote?: string; quoteHint?: string; href: string }
+interface CitationTarget { docId: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; href: string }
 
 function parseTarget(href: string): CitationTarget | undefined {
   try {
@@ -50,10 +50,10 @@ function parseTarget(href: string): CitationTarget | undefined {
     const chunkId = url.searchParams.get('chunk') ?? undefined
     const quote = url.searchParams.get('quote')?.trim() || undefined
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
-    const pageParam = /#page=(\d+)/.exec(url.hash)?.[1]
-    // Citation fragments are one-based; the viewer and service take zero-based pages.
-    const page = pageParam === undefined ? undefined : Math.max(0, Number(pageParam) - 1)
-    return { docId: match[1]!, quoteHint, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
+    const pageParam = /^#page=([1-9][0-9]{0,6})$/.exec(url.hash)?.[1]
+    const invalidPage = url.hash.startsWith('#page=') && !pageParam && !chunkId && !quote && !quoteHint
+    const page = pageParam === undefined ? undefined : Number(pageParam) - 1
+    return { docId: match[1]!, quoteHint, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
   }
@@ -374,6 +374,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const pendingScrollPage = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (docId === undefined) { setError('The citation did not include a document.'); return }
+    if (target?.invalidPage && !chunkId) { setError('Invalid page number. Use a positive whole number.'); return }
     const request = new AbortController()
     const query = new URLSearchParams()
     if (requestedPage !== undefined) query.set(chunkId || target?.quote ? 'hint' : 'page', String(requestedPage))
@@ -397,7 +398,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       })
       .catch((failure: unknown) => { if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) })
     return () => request.abort()
-  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, reload])
+  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.invalidPage, reload])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)
   const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1

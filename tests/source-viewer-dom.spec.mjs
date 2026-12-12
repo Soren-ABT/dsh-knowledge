@@ -13,9 +13,9 @@ beforeAll(async () => {
         import { flushSync } from 'react-dom'
         import { installKnowledgeSource, KnowledgeOriginal, KnowledgeSource } from './src/ui/client/source-viewer'
         const root = createRoot(document.getElementById('root'))
-        window.show = (original = true) => {
+        window.show = (original = true, href = '/knowledge/documents/doc/raw?chunk=c1#page=2') => {
           const Viewer = original ? KnowledgeOriginal : KnowledgeSource
-          const params = { href: '/knowledge/documents/doc/raw?chunk=c1#page=2', title: 'Plan' }
+          const params = { href, title: 'Plan' }
           flushSync(() => root.render(<Viewer useTabInfo={() => ({ tab: { navigation: { params } } })} />))
         }
         const cleanups = []
@@ -48,6 +48,16 @@ function browser(api) {
 }
 
 describe('continuous source viewer', () => {
+  it.each(['0', '2x', '-1', '10000000'])('flags invalid original page %s without loading another page', async page => {
+    const load = vi.fn()
+    const { window, doc, close } = browser(load)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw#page=' + page)
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Invalid page number'))
+      expect(load).not.toHaveBeenCalled()
+    } finally { close() }
+  })
+
   it('starts onboarding after sign-in, retries temporary failures and clears pending renders on logout', async () => {
     const { window, doc, close } = browser(() => {})
     let tick

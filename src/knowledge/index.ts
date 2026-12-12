@@ -82,7 +82,7 @@ import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
-import { CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationQuote, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -7872,8 +7872,8 @@ export class KnowledgeService extends Service {
     } else if (!adjacent && chunkId === undefined && options.quote?.trim()) {
       // No passage ID to disambiguate repeated text. Preserve literal offsets
       // and never use this fallback for a stale or foreign passage ID.
-      const start = source.indexOf(options.quote)
-      if (start >= 0 && source.indexOf(options.quote, start + 1) === -1) {
+      const start = exactCitationOffset(source, options.quote)
+      if (start >= 0 && exactCitationOffset(source, options.quote, start + 1) === -1) {
         focus = { start, end: start + options.quote.length }
       }
     }

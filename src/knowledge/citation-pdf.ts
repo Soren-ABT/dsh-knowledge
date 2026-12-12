@@ -1,3 +1,4 @@
+import { completeCitationRange } from './citation-text.js'
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { PdfViewWorkers } from './pdf-view-workers.js'
@@ -90,8 +91,11 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
   }
   const pageText = lines.map(l => l.text).join(' ')
   const matches: Array<{ start: number; end: number }> = []
-  for (let pos = pageText.indexOf(wanted); pos >= 0 && matches.length <= 128; pos = pageText.indexOf(wanted, pos + 1))
-    matches.push({ start: pos, end: pos + wanted.length })
+  for (let pos = pageText.indexOf(wanted); pos >= 0 && matches.length <= 128; pos = pageText.indexOf(wanted, pos + 1)) {
+    if (!evidence.explicit || completeCitationRange(pageText, pos, pos + wanted.length)) {
+      matches.push({ start: pos, end: pos + wanted.length })
+    }
+  }
   if (!matches.length && !evidence.explicit) {
     // Preserve line-level evidence when ingestion and PDF line wrapping differ.
     let length = 0

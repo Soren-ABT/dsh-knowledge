@@ -20,6 +20,35 @@ export interface CitationTextWindow extends TextRange {
 const WIDTH = 64 * 1024
 const folded = (value: string): string => value.replace(/\s+/g, ' ')
 
+// A literal substring can reverse the meaning of a number. Check both
+// edges against the original source, including signs split by PDF spacing.
+function splitsNumber(source: string, at: number): boolean {
+  if (!at || at === source.length) return false
+  let left = at, right = at
+  while (left && /\s/u.test(source[left - 1]!)) left--
+  while (right < source.length && /\s/u.test(source[right]!)) right++
+  const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
+  const after = source.slice(right, right + 4).normalize('NFKC')
+  if (/^\p{N}/u.test(after)) {
+    if (/[+±−\p{Sc}-]$/u.test(before) || /\p{N}[.,]$/u.test(before)) return true
+    if (left === right && /\p{N}$/u.test(before)) return true
+  }
+  if (/^[.,]\p{N}|^%/u.test(after) && /\p{N}$/u.test(before)) return true
+  return /^[\p{Sc}]\p{N}/u.test(after) && /[+±−-]$/u.test(before)
+}
+
+export function completeCitationRange(source: string, start: number, end: number): boolean {
+  return !splitsNumber(source, start) && !splitsNumber(source, end)
+}
+
+export function exactCitationOffset(source: string, quote: string, from = 0): number {
+  if (!quote) return -1
+  for (let start = source.indexOf(quote, from); start >= 0; start = source.indexOf(quote, start + 1)) {
+    if (completeCitationRange(source, start, start + quote.length)) return start
+  }
+  return -1
+}
+
 /** Recover the cited occurrence for old and new documents, including repeated
  * paragraphs and overlapping chunks. Never materialize sibling embeddings. */
 export function locateCitationText(
@@ -62,10 +91,11 @@ export function locateCitationText(
     if (at < 0 || source.indexOf(needle, at + 1) >= 0) return undefined
   }
   const exact = folded(quote ?? '').trim()
-  const sub = exact ? needle.indexOf(exact) : -1
-  if (exact && (sub < 0 || needle.indexOf(exact, sub + 1) !== -1)) return undefined
+  const sub = exactCitationOffset(needle, exact)
+  if (exact && (sub < 0 || exactCitationOffset(needle, exact, sub + 1) !== -1)) return undefined
   const start = at + Math.max(0, sub)
   const end = start + (sub < 0 ? needle.length : exact.length)
+  if (exact && !completeCitationRange(source, start, end)) return undefined
   if (text.length === source.length) return { start, end }
   // Convert only two offsets back to the original text. A character-by-
   // character index array is disproportionately expensive on large sources.
@@ -113,7 +143,8 @@ export function locateMappedText(source: string, chunk: string, quote: string | 
   }
   if (quote?.trim()) {
     const run = runs[0]
-    return runs.length === 1 && run.start === wanted.start && run.end === wanted.end ? { start: run.from, end: run.to } : undefined
+    return runs.length === 1 && run.start === wanted.start && run.end === wanted.end
+      && completeCitationRange(source, run.from, run.to) ? { start: run.from, end: run.to } : undefined
   }
   // For an unquoted continuation, center the body between its repeated
   // header and optional HTML footer. A single contiguous chunk keeps its range.

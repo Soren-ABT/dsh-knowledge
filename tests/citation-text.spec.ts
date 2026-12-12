@@ -15,6 +15,13 @@ describe('citation text offsets', () => {
     expect(html).toContain('<h1')
   })
 
+  it.each([['Balance 500.01', 'Balance 500'], ['−500', '500'], ['- 500', '500'], ['500%', '500'],
+    ['1,500', '500'], ['5000', '500'], ['500.01', '500.']])('rejects partial numeric quotes in %s', (text, quote) => {
+    expect(locateCitationText(text, text, () => [], quote)).toBeUndefined()
+    expect(locateCitationText(text, quote, () => [], quote)).toBeUndefined()
+    expect(locateCitationText(text, text, () => [], text)).toEqual({ start: 0, end: text.length })
+  })
+
   it('falls back to the verified passage only for inferred Markdown text', () => {
     const chunk = 'You **must** follow the [policy](https://example.org/).'
     const hint = 'You must follow the policy.'
