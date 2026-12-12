@@ -77,6 +77,18 @@ describe('source markdown rendering', () => {
     expect(inlineMarkdown('[bad](javascript:alert(1))')).not.toContain('href="javascript')
   })
 
+  it('keeps balanced parentheses and literal asterisks in link destinations', () => {
+    const wiki = 'https://en.wikipedia.org/wiki/Kotlin_(programming_language)'
+    const path = 'https://example.org/a*b*c?q=(one(two))&n=3'
+    const html = inlineMarkdown('See [**Kotlin**](' + wiki + ') or [*this*](' + path + ').')
+    expect(html).toContain('href="' + wiki + '"')
+    expect(html).toContain('<strong>Kotlin</strong></a> or ')
+    expect(html).toContain('href="' + escapeHtml(path) + '"')
+    expect(html.endsWith('<em>this</em></a>.')).toBe(true)
+    expect(inlineMarkdown('[open](https://example.org/unclosed(')).not.toContain('<a ')
+    expect(inlineMarkdown('`[literal](' + wiki + ')`')).not.toContain('<a ')
+  })
+
   it('formats inline code, bold and italics', () => {
     const html = inlineMarkdown('use `a*b` and **bold** and *italic*')
     expect(html).toContain('<code')

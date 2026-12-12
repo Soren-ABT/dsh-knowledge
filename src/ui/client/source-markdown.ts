@@ -5,17 +5,44 @@ export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
+function emphasis(text: string): string {
+  return escapeHtml(text)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
+}
+
+/** Read a destination separately so markup never changes the target URL. */
+function destinationEnd(text: string, start: number): number {
+  let depth = 0
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!
+    if (/\s/.test(ch)) break
+    if (ch === '\\' && /[()\\]/.test(text[i + 1] ?? '')) i++
+    else if (ch === '(') depth++
+    else if (ch === ')' && depth-- === 0) return i
+  }
+  return -1
+}
+
 export function inlineMarkdown(value: string): string {
-  const parts = escapeHtml(value).split(/(`[^`]+`)/g)
-  return parts.map((part, index) => {
-    if (index % 2 === 1) {
-      return `<code style="background:#8881;padding:1px 4px;border-radius:4px;font-size:.92em">${part.slice(1, -1)}</code>`
+  const tokens = /`([^`]+)`|\[([^\[\]\n]+)\]\((https?:\/\/)/gi
+  const parts: string[] = []
+  let from = 0
+  for (let match; (match = tokens.exec(value));) {
+    if (match[1] !== undefined) {
+      parts.push(emphasis(value.slice(from, match.index)),
+        `<code style="background:#8881;padding:1px 4px;border-radius:4px;font-size:.92em">` + escapeHtml(match[1]) + '</code>')
+    } else {
+      const end = destinationEnd(value, tokens.lastIndex)
+      if (end <= tokens.lastIndex) continue
+      const url = value.slice(tokens.lastIndex - match[3]!.length, end).replace(/\\([()\\])/g, '$1')
+      parts.push(emphasis(value.slice(from, match.index)),
+        '<a href="' + escapeHtml(url) + '" target="_blank" rel="noreferrer">' + emphasis(match[2]!) + '</a>')
+      tokens.lastIndex = end + 1
     }
-    let out = part.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    out = out.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
-    return out
-  }).join('')
+    from = tokens.lastIndex
+  }
+  return parts.join('') + emphasis(value.slice(from))
 }
 
 function cells(row: string): string[] {
