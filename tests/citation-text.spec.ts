@@ -145,6 +145,17 @@ describe('citation text offsets', () => {
       .toEqual({ start: repeated.lastIndexOf('repeat'), end: repeated.length })
     expect(locateCitationText('yes yes', 'yes', () => ['missing'])).toBeUndefined()
   })
+  it.each(['\n', '\r\n', ' \n\t', '\u2028', '\u2029'])('keeps numeric rows distinct across %j', gap => {
+    const text = '42' + gap + '123'
+    const locate = (quote: string) => locateCitationText(text, text, () => [], quote)
+    expect(locate('42 123')).toBeUndefined()
+    expect(locate('42123')).toBeUndefined()
+    expect(locate('42')).toEqual({ start: 0, end: 2 })
+    expect(locate('123')).toEqual({ start: text.length - 3, end: text.length })
+    expect(locate('42\n123')).toEqual({ start: 0, end: text.length })
+    expect(locateCitationText(text, '42 123', () => [], '42 123')).toBeUndefined()
+  })
+
   it('does not highlight a whole chunk or guess within it when an explicit quote cannot be located uniquely', () => {
     const chunk = 'Repeat this. Repeat this.'
     expect(locateCitationText(chunk, chunk, () => [], 'Absent')).toBeUndefined()

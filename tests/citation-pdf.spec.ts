@@ -110,6 +110,20 @@ describe('citation PDF matching', () => {
     expect(matchCitation(page, text, { explicit: true }).boxes).toHaveLength(1)
   })
 
+  it('distinguishes numeric rows from grouped digits in adjacent text runs', () => {
+    const match = (quote: string, sameRow = false) => {
+      const lines = ['42', '123'].map((text, i) => ({ text, x: 5 + i * 15, y: !i || sameRow ? 10 : 60, w: 10, h: 10 }))
+      return matchCitation({ width: 100, height: 100, text: '42\n123', lines }, quote, { explicit: true }).boxes
+    }
+    expect(match('42 123')).toEqual([])
+    expect(match('42123')).toEqual([])
+    expect(match('42').map(box => box.y)).toEqual([.1])
+    expect(match('123').map(box => box.y)).toEqual([.6])
+    expect(match('42\n123')).toHaveLength(2)
+    expect(match('42', true)).toEqual([])
+    expect(match('42 123', true)).toHaveLength(2)
+  })
+
   it('keeps the sign attached across separate currency and fraction boxes', () => {
     const text = 'Total − $ . 50'
     const lines = text.split(' ').map((text, i) => ({ text, x: 5 + i * 15, y: 10, w: 10, h: 10 }))

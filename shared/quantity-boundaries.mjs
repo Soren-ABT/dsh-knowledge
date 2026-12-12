@@ -1,5 +1,18 @@
 // @ts-check
 // The viewer bundle and the Node evaluation tools must agree on complete quantities.
+// Text may wrap across rows, but an adjacent pair of numbers on separate
+// rows is not a single grouped amount. Keep offsets in PDF/OCR runs stable.
+/** @param {string} text */
+export function joinCitationRows(text) {
+  return text.replace(/(?<!\p{N})\n|\n(?!\p{N})/gu, ' ')
+}
+
+/** @param {string} text */
+export function foldCitationWhitespace(text) {
+  if (!/[\r\n\u2028\u2029]/u.test(text)) return text.replace(/\s+/gu, ' ')
+  return joinCitationRows(text.replace(/\s+/gu, gap => /[\r\n\u2028\u2029]/u.test(gap) ? '\n' : ' '))
+}
+
 // Preserve the whole-number boundary when NFKC expands 5½ to 51⁄2.
 // Only use this in matching copies, never for original source offsets.
 /** @param {string} text */

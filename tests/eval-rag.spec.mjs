@@ -110,6 +110,13 @@ it('keeps numeric punctuation, signs and passage boundaries when measuring recal
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ siblingContext: 'Shipping costs 1.25 dollars.' }])).toBe(1)
 })
 
+it('does not turn two numeric rows into a single amount', () => {
+  expect(recallFromText('42 123', '42\n123')).toBe(0)
+  expect(recallFromText('42', '42\n123')).toBe(1)
+  expect(recallFromText('123', '42\n123')).toBe(1)
+  expect(recallFromText('42', '42 123')).toBe(0)
+})
+
 it('requires complete quantities in raw and rendered evidence', () => {
   for (const value of ['1/2', '1 / 2', '1⁄2', '1∕2', '1.2', '1e2', '1 × 10²', '1 ± 2', '−2', '$2', '≥ 2']) {
     const text = `Weight ${value} kg.`

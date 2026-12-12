@@ -88,6 +88,7 @@ const fibers: Array<{ dispose(): Promise<void> }> = []
 const servers: Server[] = []
 
 afterEach(async () => {
+  pdfState.pages = 1
   vi.unstubAllEnvs()
   for (const fiber of fibers.splice(0)) await fiber.dispose().catch(() => {})
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {})
@@ -431,6 +432,22 @@ describe('citation view resilience', () => {
         expect(view.boxes.length).toBeGreaterThan(0)
       } else expect(view.boxes).toEqual([])
     } finally { pdfState.lines = undefined; ocrState.page = undefined }
+  })
+
+  it('keeps separate numeric rows through the chunk precheck and OCR lookup', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const chunk = knowledge.listChunks(docId)[0]!
+    const { store } = knowledge as unknown as { store: import('../src/knowledge/store.js').Store }
+    await store.putChunkBatch([{ ...chunk, text: '42\n123', sourceSpans: [] }])
+    ocrState.page = { width: 100, height: 100, words: ['42', '123'].map((text, i) =>
+      ({ text, line: i + 1, x: .1, y: i ? .6 : .1, w: .15, h: .05 })) }
+    try {
+      const find = (quote: string) => knowledge.getCitationView(docId, chunk.id, 0, quote)
+      expect((await find('42 123')).boxes).toEqual([])
+      expect((await find('42')).boxes.map(box => box.y)).toEqual([.1])
+      expect((await find('123')).boxes.map(box => box.y)).toEqual([.6])
+      expect((await find('42\n123')).boxes).toHaveLength(2)
+    } finally { ocrState.page = undefined }
   })
 
   it('locates a scanned quote on a page with an unrelated native footer', async () => {

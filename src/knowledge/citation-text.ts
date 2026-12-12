@@ -1,4 +1,4 @@
-import { completeCitationRange } from '../../shared/quantity-boundaries.mjs'
+import { completeCitationRange, foldCitationWhitespace as folded } from '../../shared/quantity-boundaries.mjs'
 import { lineBreaks } from './line-breaks.mjs'
 import { isSyntaxOnlyBlock, matchHeading, nextFence, type MarkdownFence } from './markdown-fence.js'
 import type { DocumentSourceSpan, ParsedDocument } from './processing-types.js'
@@ -35,7 +35,6 @@ export function citationFormat(title: string, provider = 'builtin', mimeType?: s
 }
 
 const WIDTH = 64 * 1024
-const folded = (value: string): string => value.replace(/\s+/g, ' ')
 
 export function exactCitationOffset(source: string, quote: string, from = 0): number {
   if (!quote) return -1

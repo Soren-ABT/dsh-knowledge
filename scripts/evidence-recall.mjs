@@ -1,9 +1,9 @@
-import { completeCitationRange } from '../shared/quantity-boundaries.mjs'
+import { completeCitationRange, foldCitationWhitespace } from '../shared/quantity-boundaries.mjs'
 
 // A literal coverage metric. Keep signs, separators, units and internal
 // punctuation. Whitespace and sentence terminators may vary by renderer.
 const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' })
-const normalized = text => text.normalize('NFC').replace(/`([^`]+)`/gu, '$1').replace(/\s+/gu, ' ').trim()
+const normalized = text => foldCitationWhitespace(text.normalize('NFC').replace(/`([^`]+)`/gu, '$1')).trim()
 const passages = text => text.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/u).map(normalized).filter(Boolean)
 
 // Require the reference to end at a sentence or clause boundary. A prefix of a

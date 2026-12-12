@@ -1,5 +1,5 @@
 import { citationReasons } from './citations.js'
-import { completeCitationRange, normalizeCitationGlyphs } from '../../shared/quantity-boundaries.mjs'
+import { completeCitationRange, foldCitationWhitespace, joinCitationRows, normalizeCitationGlyphs } from '../../shared/quantity-boundaries.mjs'
 import { hasPdfHeader } from './pdf-signature.mjs'
 import { chooseOccurrence, occurrenceContextScore, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { PdfViewWorkers } from './pdf-view-workers.js'
@@ -79,20 +79,29 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
   // Explicit evidence is case-sensitive (e.g. mW and MW). Keep
   // case-insensitive lookup for ordinary chunk fallback.
   const normalized = (text: string) => {
-    const value = normalizeCitationGlyphs(text).replace(/\s+/g, ' ').trim()
+    const value = foldCitationWhitespace(normalizeCitationGlyphs(text)).trim()
     return evidence.explicit ? value : value.toLowerCase()
   }
   const wanted = normalized(chunkText ?? '')
   if (!wanted) return { kind: 'no-match', boxes: [], reason: citationReasons.citationChunk }
-  const lines: Array<{ start: number; end: number; text: string; rect?: CitationRect }> = []
+  const lines: Array<{ start: number; end: number; rect?: CitationRect }> = []
   let at = 0
+  let previous: PdfTextLine | undefined
+  const parts: string[] = []
   for (const l of page.lines) {
     const text = normalized(l.text)
     if (!text) continue
-    lines.push({ start: at, end: at + text.length, text, rect: lineRect(l, page) })
+    if (previous) {
+      // Native extractors may split a single printed row into several runs.
+      const overlap = Math.min(previous.y + previous.h, l.y + l.h) - Math.max(previous.y, l.y)
+      parts.push(overlap > Math.min(previous.h, l.h) / 2 ? ' ' : '\n')
+    }
+    parts.push(text)
+    previous = l
+    lines.push({ start: at, end: at + text.length, rect: lineRect(l, page) })
     at += text.length + 1
   }
-  const pageText = lines.map(l => l.text).join(' ')
+  const pageText = joinCitationRows(parts.join(''))
   const matches: Array<{ start: number; end: number }> = []
   for (let pos = pageText.indexOf(wanted); pos >= 0 && matches.length <= 128; pos = pageText.indexOf(wanted, pos + 1)) {
     if (!evidence.explicit || completeCitationRange(pageText, pos, pos + wanted.length)) {

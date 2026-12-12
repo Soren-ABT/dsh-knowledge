@@ -549,6 +549,9 @@ pane. The boxes stay attached to the words, including after a resize. The
 toolbar shows the current page. If several pages fit in the pane, click a page to select it for the toolbar. Choose **Return to citation** to jump back,
 **Extracted text** for the stored transcript, or **Open file** for the original PDF. Both actions use the page currently displayed. Choose **Return to citation** first to revisit the quoted passage.
 
+When two numbers appear on separate rows, a quote that merges them into a
+single amount will not be highlighted. Ordinary phrases can span lines.
+
 For a citation with a saved page, the reader checks the page that contains the
 cited span. For an older chunk with no saved page, it compares the surrounding
 words across up to 200 pages within four seconds. It leaves the passage

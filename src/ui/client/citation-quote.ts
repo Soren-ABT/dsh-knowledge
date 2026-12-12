@@ -8,16 +8,23 @@
  * @module dsh-knowledge/client/citation-quote
  */
 
+import { foldCitationWhitespace } from '../../../shared/quantity-boundaries.mjs'
+
 /** Source metadata that marks the line after the quote. */
 const SOURCE_LABEL = /[（(]\s*(?:baseId|docId|chunkId)\s*=|\[source:/i
 
 function normalized(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
+  return foldCitationWhitespace(text).trim()
 }
 
 function withoutLinks(root: Element): Element {
   const clone = root.cloneNode(true) as Element
   for (const link of Array.from(clone.querySelectorAll('a'))) link.remove()
+  // textContent drops line breaks and can turn separate totals into a
+  // different number. Add separators only on this detached copy.
+  for (const row of Array.from(clone.querySelectorAll('br, p, tr'))) {
+    row.parentNode?.insertBefore(clone.ownerDocument.createTextNode('\n'), row)
+  }
   return clone
 }
 
@@ -64,7 +71,7 @@ export function quoteFromBlockquote(blockquote: Element): string | undefined {
     }
   }
   if (sourceIndex > 0) {
-    const quote = quoteText(children.slice(0, sourceIndex).map(child => child.textContent ?? '').join(' '))
+    const quote = quoteText(children.slice(0, sourceIndex).map(child => child.textContent ?? '').join('\n'))
     if (quote !== undefined) return quote
   }
   // Compact layout: one paragraph with the source line after a <br>. Take the

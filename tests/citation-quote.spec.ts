@@ -26,6 +26,11 @@ function blockquoteIn(html: string): Element {
 }
 
 describe('citation quote extraction', () => {
+  it.each(['<br>', '</p><p>', '\n'])('retains numeric row breaks in rendered quotes (%s)', gap => {
+    const html = '<blockquote><p>Totals 42' + gap + '123</p><p>Source (chunkId=a)</p></blockquote>'
+    expect(quoteFromBlockquote(blockquoteIn(html))).toBe('Totals 42\n123')
+  })
+
   it('reads the quote from a blockquote that contains the source line and links', () => {
     const anchor = anchorIn(`
       <blockquote>

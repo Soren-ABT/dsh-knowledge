@@ -1,4 +1,4 @@
-import { normalizeCitationGlyphs, splitsNumber } from '../../shared/quantity-boundaries.mjs'
+import { foldCitationWhitespace, joinCitationRows, normalizeCitationGlyphs, splitsNumber } from '../../shared/quantity-boundaries.mjs'
 import { chooseOccurrence, inRegion, type CitationEvidence } from './citation-occurrence.js'
 import { Capacity, SharedResources } from './shared-work.js'
 import { execFile } from 'node:child_process'
@@ -263,7 +263,7 @@ function* exactSpans(normalized: string, characters: boolean) {
   // Keep comparisons, accounting parentheses and per-unit suffixes on
   // the amount. Otherwise the opposite condition can look like an exact run.
   const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±∓\p{Pd}][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±∓\p{Pd}][ \t]*|[+±∓\p{Pd}][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*(?:[⁺⁻₊₋][ \t]*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+)?(?:[ \t]*(?:[Ee]|\^|\*\*)[ \t]*(?:[({][ \t]*)?(?:[+±∓\p{Pd}][ \t]*)?\p{N}+(?:[ \t]*[)}])?)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±∓\p{Pd}][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[\p{Sm}\p{Pd}°!~*^·/⁄∕(){}\[\]]/gu
-  const joined = normalized.replace(/(?<!\p{N})\n|\n(?!\p{N})/gu, ' ')
+  const joined = joinCitationRows(normalized)
   for (const match of joined.matchAll(pattern)) {
     // Preserve mixed fractions as distinct from an improper fraction
     // such as 51/2 while folding separators split across OCR words.
@@ -274,7 +274,7 @@ function* exactSpans(normalized: string, characters: boolean) {
 }
 
 function exactUnits(text: string, characters: boolean): string[] {
-  const normalized = normalizeExact(text).replace(/\s+/gu, gap => /[\r\n\u2028\u2029]/u.test(gap) ? '\n' : ' ')
+  const normalized = foldCitationWhitespace(normalizeExact(text))
   return [...exactSpans(normalized, characters)].flatMap(span => span.tokens)
 }
 
