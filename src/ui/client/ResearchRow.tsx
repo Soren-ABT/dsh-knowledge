@@ -12,7 +12,7 @@ interface ResearchProps {
   phase: 'preparing' | 'start' | 'result'
   block: {
     isError?: boolean
-    meta?: Partial<Activity> & { elapsedMs?: number; unconfirmed?: boolean }
+    meta?: Partial<Activity> & { elapsedMs?: number; unconfirmed?: boolean; gaps?: string[] }
     content?: Array<{ type: string; text?: string }>
   }
   useProjection(key: string): Activity | null
@@ -98,7 +98,9 @@ export function ResearchRow({ callId, phase, block, useProjection, useDisclosure
         {running && active?.preview && active.preview !== status && <div>{active.preview}</div>}
         {!timeline.length && run?.plan?.map((q, i) => <div key={i}>{i + 1}. {q}</div>)}
         {!timeline.length && run?.steps?.map((step, i) => <div key={i}>{step}</div>)}
-        {(!run || block.isError) && block.content?.map((b, i) => b.type === 'text' && <div key={i}>{b.text}</div>)}
+        {block.meta?.gaps?.map((gap, i) => <div key={i}>{gap}</div>)}
+        {(!run || block.isError || (!timeline.length && run.status === 'unavailable' && !block.meta?.unconfirmed &&
+          !block.meta?.gaps?.length)) && block.content?.map((b, i) => b.type === 'text' && <div key={i}>{b.text}</div>)}
       </div>}
     </DisclosureRow>
   </div>

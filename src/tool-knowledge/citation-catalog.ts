@@ -74,9 +74,8 @@ export class CitationCatalog {
         if (span) {
           const start = bodyStart + Number(span[1]), end = bodyStart + Number(span[2])
           if (start < end && end <= bodyEnd) {
-            this.sources[index]!.passage = content.slice(start, end)
-            this.sources[index]!.offset = Number(span[3] ?? 0)
-            this.sources[index]!.visible = undefined
+            this.crops.push({ ...this.sources[index]!, passage: content.slice(start, end),
+              offset: Number(span[3] ?? 0), visible: undefined })
           }
         }
       }
@@ -156,6 +155,19 @@ export class CitationCatalog {
     const fence = /^\s*(```|~~~)/.exec(line)?.[1]
     if (fence) this.fence = this.fence === fence ? '' : (this.fence || fence)
     if (fence || this.fence) return line
+    if (!line.includes('`')) return this.resolveText(line)
+    // Protect literal handles through every rewriting pass. Keep ordinary
+    // backticked document IDs visible to the metadata cleanup below.
+    const code: string[] = []
+    let marker = '\uE000'
+    while (line.includes(marker)) marker += '\uE001'
+    const masked = line.replace(/(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)/gu, (span, ticks, body) =>
+      /\[[KS]\d+/i.test(body) ? ticks + marker + (code.push(body) - 1) + marker + ticks : span)
+    const result = this.resolveText(masked)
+    return code.length ? result.replace(new RegExp(marker + '(\\d+)' + marker, 'g'), (full, i) => code[i] ?? full) : result
+  }
+
+  private resolveText(line: string): string {
     if (/^(?:#{1,6}\s+)?(?:\*\*)?(?:sources|citations|references|参考资料|来源|引用)[:：]?(?:\*\*)?[:：]?$/i.test(line.trim())) {
       this.bibliography = true
       return ''

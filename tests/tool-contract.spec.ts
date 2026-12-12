@@ -336,7 +336,9 @@ describe('model-facing knowledge tool contracts', () => {
     expect(valueOf<ResearchReport>(repeated).status).toBe('unavailable')
     expectToolError(await execute(ctx, tool, { question: ' ' }), /question/)
     expect(valueOf<ResearchReport>(await execute(ctx, tool, { question })).gaps[0]).toMatch(/chat model/)
-    expect(valueOf<ResearchReport>(await execute(ctx, tool, { question, baseIds: [] })).gaps[0]).toMatch(/No selected/)
+    const unavailable = await execute(ctx, tool, { question, baseIds: [] })
+    expect(valueOf<ResearchReport>(unavailable).gaps[0]).toMatch(/No selected/)
+    expect(unavailable.meta).toMatchObject({ status: 'unavailable', timeline: [], gaps: [expect.stringMatching(/No selected/)] })
     expect((await harness.knowledge.usageOverview()).research).toEqual(beforeRuns)
   })
 
@@ -525,6 +527,28 @@ describe('model-facing knowledge tool contracts', () => {
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
     } }, route)
     expect(await multi(turn, signal)).toBeUndefined()
+  })
+
+  it('expands a long passage and retains both ends after a second search on the same chunk', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'archive', config: { smartChunk: false, chunkSize: 8000, chunkSeparator: '||' } })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const first = 'Handover requires approval.'
+    const last = 'Certification requires a clearance letter.'
+    await knowledge.addTextDocument({ baseId: base.id, title: 'Report', content: first + ' Filing procedures.'.repeat(330) + ' ' + last })
+    await knowledge.waitForIdle()
+    const turns: ResearchTurn[] = []
+    const report = await runResearch(knowledge, { question: 'Handover?', baseIds: [base.id], signal, maxSteps: 4 }, async turn => {
+      turns.push(turn)
+      if (turns.length === 1) return { name: 'search_library', args: { query: 'Handover', plan: ['Check dependencies'] } }
+      if (turns.length === 2) return { name: 'read_source', args: { source: 'S1', focus: 'Handover' } }
+      if (turns.length === 3) return { name: 'search_library', args: { query: 'Certification' } }
+      return { name: 'finish_research', args: { findings: [first, last].map(quote => ({ source: 'S1', claim: quote, quote })), gaps: [] } }
+    })
+    expect(turns[2]!.evidence[0]!.text.length).toBeGreaterThan(turns[1]!.evidence[0]!.text.length)
+    expect(turns[2]!.evidence[0]!.text).not.toContain(last)
+    expect(turns[3]!.evidence.at(-1)?.text).toContain(last)
+    expect(report.findings.map(row => row.quote)).toEqual([first, last])
   })
 
   it('retains a later condition when the lead search term is in a page header', async () => {

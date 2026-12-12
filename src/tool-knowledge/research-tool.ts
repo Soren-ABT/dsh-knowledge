@@ -246,7 +246,9 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
         } } },
       } },
       presentationMeta: (_args, report: ResearchReport) => ({
-        status: report.status, ...(report.gaps[0] === notConfirmed ? { unconfirmed: true } : {}), timeline: report.timeline ?? [], elapsedMs: report.elapsedMs ?? 0,
+        status: report.status, timeline: report.timeline ?? [], elapsedMs: report.elapsedMs ?? 0,
+        ...(report.gaps[0] === notConfirmed ? { unconfirmed: true }
+          : report.status === 'unavailable' && !report.timeline?.length ? { gaps: report.gaps } : {}),
       }),
       render: (_args, report: ResearchReport) => [{ type: 'text', text: render(report, bridge?.origin ?? knowledge?.citationOrigin?.()) }],
     },

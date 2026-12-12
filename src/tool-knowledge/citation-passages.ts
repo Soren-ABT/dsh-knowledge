@@ -71,7 +71,7 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
       if (at < 0) return []
       return match(source, text.slice(at, at + phrase.length)) ?? []
     })
-    if (hits.length) return hits.length === 1 ? hits[0]! : source
+    if (hits.length) return hits.every(hit => hit.href === hits[0]!.href) ? hits[0]! : source
   }
   return source
 }

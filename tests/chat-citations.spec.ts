@@ -113,6 +113,25 @@ describe('shared chat citations', () => {
     expect(streamed).toContain('conditional')
   })
 
+  it('preserves literal inline handles while resolving real ones on the same line', async () => {
+    const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
+    const example = '`[K1]` and `` `x` [K99] [S1]``'
+    const { streamed } = await run(message, example + ' outside [S1].')
+    expect(streamed).toContain(example + ' outside ' + link(0))
+  })
+
+  it('keeps both mapped portions of a repeated table header and row', async () => {
+    const header = 'Order and date of arrival'
+    const row = 'The requested shipment arrived on Monday.'
+    const content = '"Notice.pdf" (0-100 of 100):\n' + header + '\nOther row\n' + row + '\n\n[complete]\n\nCite each passage with its supplied link.\n'
+      + '[chunk 0; span=0-' + header.length + '] [Notice.pdf, p. 1](' + href(0) + ')\n'
+      + '[chunk 0; span=' + (header.length + 11) + '-' + (header.length + 11 + row.length) + '; offset=26] [Notice.pdf, p. 1](' + href(0) + ')'
+    for (const [value, offset] of [[header, 0], [row, 26]] as const) {
+      const { streamed } = await run([question, ...read(1, 'knowledge_read_document', content)], '"' + value + '" [K1]')
+      expect(streamed).toContain('excerpt=' + offset + '-' + (offset + value.length))
+    }
+  })
+
   it('pairs a complete PDF read with page handles and fixes a quotation attached to the wrong page', async () => {
     const first = 'A page about unrelated staffing matters.'
     const last = 'The Cedar clearance takes effect on May 16, 2026.'

@@ -5,7 +5,7 @@ import { locateCitationText } from '../knowledge/citation-text.js'
 import { untilAbort } from '../knowledge/shared-work.js'
 import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
-import { citationOf, clipAroundQuery } from './render.js'
+import { citationOf, clipRange } from './render.js'
 
 export interface ResearchFinding {
   claim: string
@@ -41,6 +41,7 @@ interface Source {
   hit: SearchHit
   current: () => boolean
   excerpt: string
+  ranges: Array<{ start: number; end: number }>
 }
 
 export interface ResearchTurn {
@@ -84,7 +85,7 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
   const range = locateCitationText(hit.text, hit.text, () => [], proposed)
   if (!range || range.end - range.start > 600) return undefined
   const quote = hit.text.slice(range.start, range.end)
-  if (!source.excerpt.includes(quote) || foldCitationWhitespace(quote) !== foldCitationWhitespace(proposed)) return undefined
+  if (!source.ranges.some(r => r.start <= range.start && range.end <= r.end) || foldCitationWhitespace(quote) !== foldCitationWhitespace(proposed)) return undefined
   const citation = service.citationFor(hit)
   return { claim, source: source.id, baseId: hit.baseId, documentId: hit.docId, chunkId: hit.chunkId,
     quote, citation: citation
@@ -149,13 +150,22 @@ export async function runResearch(service: KnowledgeService, input: {
     if (!bases.includes(hit.baseId) || !current() || !service.documentVisibleToService(hit.docId) ||
       service.omittedFor(input.agentId).has(hit.chunkId)) return
     const existing = [...sources.values()].find(s => s.hit.chunkId === hit.chunkId)
-    if (existing && !expand) return
     const id = existing?.id ?? 'S' + (sources.size + 1)
     // Early results on a scanned page often mention the query in a header
     // and give the actual condition much further down. Keep more of these
     // pages, with a smaller budget for the long tail of follow-up hits.
-    const excerpt = clipAroundQuery(hit.text, focus, expand || sources.size < 12 ? 650 : 320)
-    sources.set(id, { id, hit, current, excerpt })
+    const crop = clipRange(hit.text, focus, expand ? 1200 : sources.size < 12 ? 650 : 320)
+    const ranges = existing?.ranges ?? []
+    if (!expand && ranges.some(r => r.start <= crop.start && crop.end <= r.end)) return
+    // Retain earlier evidence under its original handle. Join adjacent
+    // ranges only, so a gap never becomes a quotable sentence.
+    const merged: Source['ranges'] = []
+    for (const part of [...ranges, { start: crop.start, end: crop.end }].sort((a, b) => a.start - b.start)) {
+      const last = merged.at(-1)
+      if (last && last.end >= part.start) last.end = Math.max(last.end, part.end)
+      else merged.push({ ...part })
+    }
+    sources.set(id, { id, hit, current, excerpt: crop.text, ranges: merged })
     return id
   }
 
@@ -168,9 +178,10 @@ export async function runResearch(service: KnowledgeService, input: {
     check()
     const turn: ResearchTurn = {
       question, plan, history: steps, remaining: limit - step, searchesRemaining: 12 - seen.size, feedback,
-      evidence: [...sources.values()].map(({ id, hit, excerpt }) => ({
-        source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index, text: excerpt,
-      })),
+      evidence: [...sources.values()].flatMap(({ id, hit, ranges }) => ranges.map(({ start, end }) => ({
+        source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index,
+        text: (start ? '…' : '') + hit.text.slice(start, end) + (end < hit.text.length ? '…' : ''),
+      }))),
     }
     if (feedback) log('retry', rejectedQuery ?? 'Check the previous request', feedback)
     rejectedQuery = undefined
