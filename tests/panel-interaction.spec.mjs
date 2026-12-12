@@ -20,7 +20,7 @@ beforeAll(async () => {
         import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         const store = createKnowledgePanelStore()
-        const t = key => key
+        const t = key => key === 'conflictDialogMessage' ? 'conflict count {count}' : key
         const api = {
           listBases: async () => [{id: 'b', name: 'Handbook', documentCount: 0, charCount: 0}],
           getConfig: async () => ({}), listGroups: async () => [],
@@ -392,11 +392,15 @@ describe('desktop knowledge panel (#83)', () => {
 
   it('stops a folder on a processing pause and reports all unsubmitted files', async () => {
     const addFileDocument = vi.fn(async () => { throw Object.assign(new Error('paused'), { code: 'processing_paused' }) })
+    const createDirectory = vi.fn(async () => ({id: 'folder'}))
     Object.assign(page.window.panelApi, {
-      listDocuments: async () => [], stats: async () => ({}), getIndexingStatus: async () => [],
-      createDirectory: async () => ({id: 'folder'}), addFileDocument,
+      listDocuments: async () => [{id: 'parent', title: 'Parent', sourceType: 'directory', baseId: 'b', status: 'completed'}],
+      stats: async () => ({}), getIndexingStatus: async () => [], createDirectory, addFileDocument,
     })
     doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('[aria-label="Parent"]')).toBeTruthy())
+    doc.querySelector('[aria-label="Parent"]').closest('.kb-row').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('backToParent'))
     const input = () => doc.querySelector('input[webkitdirectory]')
     await vi.waitFor(() => expect(input()).toBeTruthy())
     const files = ['one.md', 'two.md', 'three.md'].map(name => {
@@ -407,7 +411,22 @@ describe('desktop knowledge panel (#83)', () => {
     Object.defineProperty(input(), 'files', {value: files})
     input().dispatchEvent(new page.window.Event('change', {bubbles: true}))
     await vi.waitFor(() => expect(doc.body.textContent).toContain('3 uploadPaused'))
+    expect(createDirectory).toHaveBeenCalledWith('b', 'folder', 'parent')
     expect(addFileDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the number of conflicting names in a mixed selection', async () => {
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [], stats: async () => ({}), getIndexingStatus: async () => [],
+      addFiles: async () => ({status: 'conflicts', conflicts: ['a.pdf']}),
+    })
+    doc.querySelector('.kb-card').click()
+    const input = () => doc.querySelector('input[type="file"]:not([webkitdirectory])')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    const files = ['a.pdf', 'a.pdf', 'b.pdf'].map(name => new page.window.File(['text'], name))
+    Object.defineProperty(input(), 'files', {value: files})
+    input().dispatchEvent(new page.window.Event('change', {bubbles: true}))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('conflict count 1'))
   })
 
   it('detects all conflicts together and bounds each encoded upload without reordering', async () => {

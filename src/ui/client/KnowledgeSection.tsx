@@ -998,7 +998,7 @@ function KnowledgeWorkspace(props: {
   // A batch with same-name files opens the conflict dialog (Cherry's
   // KnowledgeAddConflictDialog) before anything is submitted; the chosen
   // resolution then applies to the whole batch.
-  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts?: string[]; baseId: string; directoryId: string | null } | null>(null)
+  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts: string[]; baseId: string; directoryId: string | null } | null>(null)
   /** Conflict resolution in flight — buttons show loading and the dialog cannot be closed mid-resolution. */
   const [pendingResolution, setPendingResolution] = useState<'rename' | 'replace' | null>(null)
 
@@ -1180,7 +1180,7 @@ function KnowledgeWorkspace(props: {
       const sortedDirs = [...dirPaths].sort((a, b) => a.split('/').length - b.split('/').length)
       // 2. create the root directory container, then nested directories
       const dirId = new Map<string, string>()
-      const root = await api.createDirectory(selectedBaseId, rootName)
+      const root = await api.createDirectory(selectedBaseId, rootName, currentDirectoryId ?? undefined)
       dirId.set(rootName, root.id)
       for (const dirPath of sortedDirs) {
         if (pausedRef.current) break
@@ -1224,7 +1224,7 @@ function KnowledgeWorkspace(props: {
     // the try, so a failed directory import showed the error AND "0 accepted".
     if (submitted > 0) notify('success', `${submitted} ${t('uploadAccepted')}`)
     if (skippedCount > 0) notify('info', t('skippedFiles').replace('{count}', String(skippedCount)))
-  }, [api, notify, reloadDocuments, selectedBaseId, t])
+  }, [api, notify, reloadDocuments, selectedBaseId, currentDirectoryId, t])
 
   const renameDocument = useCallback(async (doc: DocumentSummary, title: string): Promise<void> => {
     await run(async () => {
@@ -1500,6 +1500,12 @@ function KnowledgeWorkspace(props: {
 
   const selectedBase = bases.find(b => b.id === selectedBaseId) ?? null
   const canManage = auth.canConfigure
+  // Readers only receive pause state through a selected base. Once that
+  // poll unmounts, let the next upload check the live server-side gate.
+  const hasPauseMonitor = canManage || selectedBase !== null
+  useEffect(() => {
+    if (!hasPauseMonitor) onPauseChange(false)
+  }, [hasPauseMonitor, onPauseChange])
   const ownsBase = (base: BaseSummary): boolean => !!auth.user && !base.config?.shared && base.config?.ownerId === auth.user.id
   const canUpload = !processingPaused && selectedBase?.canUploadFiles === true
   const canImportPath = !processingPaused && selectedBase?.canImportPath === true
@@ -2552,9 +2558,9 @@ function KnowledgeWorkspace(props: {
               <strong style={{ fontSize: 14 }}>{t('conflictDialogTitle')}</strong>
             </div>
             <p style={{ fontSize: 13, margin: '0 0 12px', lineHeight: 1.6 }}>
-              {t('conflictDialogMessage').replace('{count}', String(pendingConflict.files.length))}
+              {t('conflictDialogMessage').replace('{count}', String(pendingConflict.conflicts.length))}
             </p>
-            {pendingConflict.conflicts !== undefined && pendingConflict.conflicts.length > 0 && (
+            {pendingConflict.conflicts.length > 0 && (
               <ul style={{ maxHeight: 200, overflowY: 'auto', margin: '0 0 12px', padding: 0, listStyle: 'none' }}>
                 {pendingConflict.conflicts.map((name, index) => (
                   <li

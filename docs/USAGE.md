@@ -350,7 +350,7 @@ The menu has five entries:
 
 The panel allows 90 MiB per file. It splits a selection into requests of at most 90 MiB of raw data. Base64 expands that to about 120 MiB, leaving room for names and JSON within the server’s 128 MiB request limit. For larger files use Path on a host that can read them.
 
-Same-name conflicts are resolved with Keep existing and skip upload, Replace, or Rename, depending on the dialog and the configured `conflictStrategy`. Directory imports skip unsupported extensions.
+**Files** checks the whole selection for repeated names and matches in the destination folder. The dialog counts distinct conflicting names. Choose **Rename all** to keep both, **Replace existing**, or cancel the entire selection. The dialog does not offer a skip option. **Directory** creates the chosen folder inside the open folder, skips unsupported extensions and submits each supported file separately. Single-file uploads that omit a conflict choice use the server's `conflictStrategy`, which can also keep an existing file and skip the upload.
 
 When you drop files with no base selected, the panel creates a new base named after the first accepted file. Reader-created bases start private. The trusted API’s default-base import remains a separate route. It uses the configured default and can create a first base from the first file name.
 
