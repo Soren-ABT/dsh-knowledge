@@ -5,7 +5,7 @@
  * wasted work (and, for parse_failed, an endless retry of a permanent failure).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -110,6 +110,19 @@ describe('startup chunkless repair predicate', () => {
     const service = await mount(domain)
     await vi.waitFor(() => expect(service.listDocuments('base')[0]?.chunkCount).toBeGreaterThan(0))
     expect(repair).not.toHaveBeenCalled()
+  })
+
+  it('uses saved legacy text when the original path now holds a different revision', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'legacy-source-'))
+    dirs.push(dir)
+    const path = join(dir, 'manual.md')
+    await writeFile(path, 'unrelated replacement content')
+    const domain = await seeded([document('legacy', {
+      rawText: 'original saved text', fileName: 'manual.md', sourcePath: path, rawFilePath: 'base/saved.md',
+    })])
+    const service = await mount(domain)
+    await vi.waitFor(() => expect(service.listChunks('legacy')[0]?.text).toContain('original saved text'))
+    expect(service.getDocument('legacy').rawText).toBe('original saved text')
   })
 
   it('respects each base on one boot and never reindexes a healthy sibling', async () => {

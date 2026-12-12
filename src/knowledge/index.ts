@@ -2082,7 +2082,7 @@ export class KnowledgeService extends Service {
         controller.signal.throwIfAborted()
         this.indexing.delete(id)
         reserved = false
-        const result = await this.continueReindex(id, { ...(doc.processingRechunk ? { mode: 'rechunk' as const } : {}), quota: admission })
+        const result = await this.continueReindex(id, { mode: 'rechunk', quota: admission })
         if (!result.incomplete) recovered?.set(id, documentRevision(result))
         return
       }
