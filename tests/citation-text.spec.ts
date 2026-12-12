@@ -16,6 +16,7 @@ describe('citation text offsets', () => {
   })
 
   it.each([['Balance 500.01', 'Balance 500'], ['−500', '500'], ['- 500', '500'], ['500%', '500'],
+    ['Balance 500 €', 'Balance 500'], ['Balance 500€', 'Balance 500'],
     ['Balance −1\u202f500.00', '500.00'], ['Balance 1 500', 'Balance 1'],
     ['500e-3', '500'], ['500e-3', '-3'], ['500E4', '4'], ['500E+4', '500E'],
     ['Total − $ 500', '$ 500'], ['Total - $ . 50', '$ . 50'], ['−€.50', '€.50'],
@@ -24,6 +25,11 @@ describe('citation text offsets', () => {
     expect(locateCitationText(text, text, () => [], quote)).toBeUndefined()
     expect(locateCitationText(text, quote, () => [], quote)).toBeUndefined()
     expect(locateCitationText(text, text, () => [], text)).toEqual({ start: 0, end: text.length })
+  })
+
+  it('does not attach the next amount’s currency to the preceding number', () => {
+    const text = 'Balance 500 €100'
+    expect(locateCitationText(text, text, () => [], 'Balance 500')).toEqual({ start: 0, end: 11 })
   })
 
   it('falls back to the verified passage only for inferred Markdown text', () => {

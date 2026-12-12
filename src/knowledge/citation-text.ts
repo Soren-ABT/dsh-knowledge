@@ -49,6 +49,9 @@ function splitsNumber(source: string, at: number): boolean {
     if (left === right && /\p{N}$/u.test(before)) return true
   }
   if (/^[.,]\p{N}|^%/u.test(after) && /\p{N}$/u.test(before)) return true
+  // A trailing currency belongs to this amount unless it prefixes the
+  // next number. Match the OCR tokenizer's currency suffix rule.
+  if (/\p{N}$/u.test(before) && /^\p{Sc}(?![ \t]*\p{N})/u.test(after)) return true
   // The minus, currency, decimal separator and digits may each be their
   // own run. Never detach a leading sign from a currency symbol.
   return /^\p{Sc}/u.test(after) && /[+±−-]$/u.test(before)
