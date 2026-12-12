@@ -8,6 +8,7 @@ export interface MineruLocalSettings { apiUrl: string; apiKey?: string; tier?: M
 export interface MineruLocalOptions {
   gate?: import('./processing-gate.js').ProcessingGate
   signal?: AbortSignal
+  beforeSubmit?: () => Promise<void>
   onProgress?: (progress: ProcessingProgress) => void
   /** Only resume a persisted job bound by the caller to these source bytes/options. */
   resumeJobId?: string
@@ -103,6 +104,7 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
       result = await transport.json(`/v1/parse/jobs/${jobId}`, { missingJob: true })
     } else {
       progress('uploading')
+      await options.beforeSubmit?.()
       const sourceHash = processingHash(bytes)
       let upload = await transport.json('/v1/uploads', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ filename: name, bytes: bytes.byteLength, mime_type: mimeType(name), purpose: 'parse', sha256sum: sourceHash }), ambiguousSubmission: true })

@@ -73,6 +73,7 @@ async function apiJson<T>(
 ): Promise<MineruEnvelope<T>> {
   const response = await httpFetchPinned(url, {
     method: init?.method ?? 'GET',
+    ...(init?.method === 'POST' ? { retries: 0 } : {}),
     headers: {
       authorization: `Bearer ${settings.apiKey}`,
       accept: '*/*',
@@ -82,6 +83,10 @@ async function apiJson<T>(
     timeoutMs: 60000,
     redirect: 'manual',
     ...(init?.signal !== undefined ? { signal: init.signal } : {}),
+  }).catch(error => {
+    init?.signal?.throwIfAborted()
+    if (init?.method === 'POST') throw Object.assign(new Error('MinerU batch submission outcome unknown'), { code: 'submission_unknown' })
+    throw error
   })
   if (response.status >= 300 && response.status < 400) {
     throw new Error(`mineru request refused a redirect: HTTP ${response.status}`)
@@ -90,8 +95,14 @@ async function apiJson<T>(
     throw new Error(`mineru request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
   }
   const bodySignal = init?.signal === undefined ? AbortSignal.timeout(60_000) : AbortSignal.any([init.signal, AbortSignal.timeout(60_000)])
-  const body = await readResponseBytes(response, 8 * 1024 * 1024, bodySignal, () => new Error('mineru response body too large'))
-  return JSON.parse(Buffer.from(body).toString('utf8')) as MineruEnvelope<T>
+  try {
+    const body = await readResponseBytes(response, 8 * 1024 * 1024, bodySignal, () => new Error('mineru response body too large'))
+    return JSON.parse(Buffer.from(body).toString('utf8')) as MineruEnvelope<T>
+  } catch (error) {
+    init?.signal?.throwIfAborted()
+    if (init?.method === 'POST') throw Object.assign(new Error('MinerU batch response incomplete'), { code: 'submission_unknown' })
+    throw error
+  }
 }
 
 /**

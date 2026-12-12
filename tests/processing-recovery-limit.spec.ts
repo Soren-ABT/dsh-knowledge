@@ -23,6 +23,30 @@ async function interrupted(startupAttempts: number) {
 }
 
 describe('bounded automatic startup recovery (#37)', () => {
+  it('persists a submission barrier before cloud POST and never retries a lost reply', async () => {
+    const input = await interrupted(0)
+    const config = { ...input.config, documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', mineruApiHost: 'http://127.0.0.1' } as KnowledgeConfig
+    let marker: string | undefined
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      marker = (await input.artifacts.getJob('base', 'document'))?.errorCode
+      throw new Error('connection lost after acceptance')
+    })
+    try {
+      await expect(processDocumentFile({ ...input, config })).rejects.toMatchObject({ code: 'submission_unknown' })
+      expect(marker).toBe('submission_unknown')
+      const prior = (await input.artifacts.getJob('base', 'document'))!
+      await input.artifacts.saveJob({ ...prior, state: 'running' })
+      await expect(processDocumentFile({ ...input, config, resume: true })).rejects.toMatchObject({ code: 'submission_unknown' })
+      expect(post).toHaveBeenCalledTimes(1)
+    } finally { post.mockRestore() }
+  })
+
+  it('tracks the effective caption endpoint across fallback and explicit routing', () => {
+    const route = { ...config, imageCaptionProvider: 'openai' as const, imageCaptionBaseUrl: '', embeddingBaseUrl: 'https://example.test/v1/' }
+    expect(processorFingerprint(route)).toBe(processorFingerprint({ ...route, imageCaptionBaseUrl: 'https://example.test/v1' }))
+    expect(processorFingerprint(route)).not.toBe(processorFingerprint({ ...route, embeddingBaseUrl: 'https://another.test/v1' }))
+  })
+
   it('stops after three interrupted startup attempts without starting the parser', async () => {
     const input = await interrupted(3)
     await expect(processDocumentFile({ ...input, resume: true })).rejects.toMatchObject({ code: 'recovery_limit_reached' })

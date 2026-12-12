@@ -121,7 +121,10 @@ document/revision-scoped route. Logs do not include document text or credentials
 
 Canceling stops queued/local work and makes a bounded best-effort request to
 cancel a known server job. It does not guarantee an inference already executing
-on that server has stopped. Unknown POST outcomes are not blindly retried.
+on that server has stopped. Before uploading, the plugin records that submission may have begun. If it stops
+before saving a job ID or a completed cloud result, recovery reports
+`submission_unknown`. Check the provider for an existing job before selecting
+Reparse. Retrying manually can create a second paid job.
 MinerU may lose job IDs on restart; explicitly reparse after a `job_lost` error.
 
 Artifacts live beside the chunk database in `knowledge-artifacts`. Live, staged,
