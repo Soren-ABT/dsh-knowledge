@@ -1567,6 +1567,17 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     }
   }, 30_000)
 
+  it('never dispatches managed preflight through malformed route segments', async () => {
+    const { root, service } = await adFixture()
+    const erin = await login(root, 'erin', 'erin-pw')
+    const preflight = vi.spyOn(service.mineruDeployment, 'preflight').mockRejectedValue(new Error('unexpected preflight'))
+    for (const path of ['/processors%2Fmanaged/plan', '/processors/managed%2Fplan']) {
+      const result = await call(root, 'POST', path, { cookie: erin, body: { root: 'fixture' } })
+      expect([400, 403, 404]).toContain(result.status)
+    }
+    expect(preflight).not.toHaveBeenCalled()
+  })
+
   it('lets a sync operator cancel a directory import', async () => {
     const { root } = await adFixture()
     const dave = await login(root, 'dave', 'dave-pw')

@@ -630,6 +630,12 @@ async function route(
     if (action === 'status' && method === 'GET') return service.mineruDeployment.status()
     if (method === 'POST') {
       if (action !== 'cancel' && action !== 'stop') service.assertProcessingActive?.()
+      if (action === 'plan') {
+        if (typeof body.root !== 'string' || (body.existingModels !== undefined && typeof body.existingModels !== 'string')) throw new InvalidRequestError('root and existingModels must be directory paths')
+        if (body.pythonExecutable !== undefined && typeof body.pythonExecutable !== 'string') throw new InvalidRequestError('pythonExecutable must be a Python path')
+        const config = service.getConfig()
+        return service.mineruDeployment.preflight({ root: body.root, existingModels: body.existingModels as string | undefined, pythonExecutable: body.pythonExecutable as string | undefined, hfEndpoint: config.hfEndpoint, pythonIndexUrl: config.mineruPythonIndexUrl })
+      }
       if (action === 'python') {
         if (body.executable !== undefined && typeof body.executable !== 'string') throw new InvalidRequestError('executable must be a Python path')
         return service.mineruDeployment.pythonEnvironments(body.executable as string | undefined)
@@ -646,12 +652,6 @@ async function route(
         return { applied: true }
       }
     }
-  }
-  if (segments.join('/') === 'processors/managed/plan' && method === 'POST') {
-    if (typeof body.root !== 'string' || (body.existingModels !== undefined && typeof body.existingModels !== 'string')) throw new InvalidRequestError('root and existingModels must be directory paths')
-    if (body.pythonExecutable !== undefined && typeof body.pythonExecutable !== 'string') throw new InvalidRequestError('pythonExecutable must be a Python path')
-    const config = service.getConfig()
-    return service.mineruDeployment.preflight({ root: body.root, existingModels: body.existingModels as string | undefined, pythonExecutable: body.pythonExecutable as string | undefined, hfEndpoint: config.hfEndpoint, pythonIndexUrl: config.mineruPythonIndexUrl })
   }
   if (segments[0] === 'config') {
     if (method === 'GET') return configFor(service, user)
