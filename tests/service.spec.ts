@@ -1630,6 +1630,28 @@ describe('KnowledgeService', () => {
     expect(outline.nodes.find(n => n.docId === doc.id)?.depth).toBe(1)
   })
 
+  it('publishes renamed contexts and vectors atomically without invalidating existing citations', async () => {
+    const service = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const { id: baseId } = await service.createBase({ name: 'retitle', config: { embeddingProvider: 'openai',
+      embeddingBaseUrl: 'https://rename.test', embeddingModel: 'fixture' } })
+    const { id } = await service.addTextDocument({ baseId, title: 'before', content: 'body' })
+    const prior = service.listChunks(id)[0]!
+    send.mockResolvedValueOnce(Response.json({ data: [{ embedding: [0, 1] }] }))
+    await service.renameDocument(id, 'after')
+    const latest = service.listChunks(id)[0]!
+    expect(latest).toMatchObject({ context: 'after', id: prior.id, embedding: [0, 1] })
+    expect(latest.embedding).not.toEqual(prior.embedding)
+    expect(JSON.stringify(send.mock.calls.at(-1))).toContain('after')
+    expect(JSON.stringify(send.mock.calls.at(-1))).not.toContain('before')
+    send.mockResolvedValue(Response.json({ data: [] }))
+    await expect(service.renameDocument(id, 'failed')).rejects.toThrow()
+    expect(service.getDocument(id).title).toBe('after')
+    expect(service.listChunks(id)[0]).toEqual(latest)
+  })
+
   it('preserves a rename during first publication and releases rejected indexing tasks', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'in flight' })
@@ -1642,6 +1664,7 @@ describe('KnowledgeService', () => {
     })
     const saved = await service.addTextDocument({ baseId: base.id, title: 'original', content: 'body' })
     expect(saved.title).toBe('edited')
+    expect(service.listChunks(saved.id)[0]?.context).toBe('edited')
     expect(service.getDocument(saved.id).title).toBe('edited')
     vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('disk full'))
     await expect(service.addTextDocument({ baseId: base.id, title: 'reject', content: 'failed' })).rejects.toThrow('disk full')

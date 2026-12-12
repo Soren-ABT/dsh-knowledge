@@ -1948,7 +1948,10 @@ export class KnowledgeService extends Service {
       throw new Error('document_changed_during_generation')
     }
     const { incomplete: _incomplete, reindexPrior: _prior, processingAccountId: _actor, embeddingError: _error, errorCode: _code, ...rest } = current
-    const title = current.title === previous.title ? candidate.title : current.title
+    const title = current.title === previous.title && (candidate.sourceType === 'url' && !current.urlTitleOverride)
+      ? candidate.title : current.title
+    const publishedChunks = title === candidate.title ? result.chunks
+      : await this.retitleChunks({ ...candidate, title }, result.chunks, config, controller.signal)
     const rawFilePath = candidate.rawFilePath ?? current.rawFilePath
     const sourceHash = candidate.sourceType === 'url' ? sha256(text) : processing?.sourceHash ?? candidate.sourceHash ?? current.sourceHash
     const urlCheckedAt = current.urlCheckedAt === previous.urlCheckedAt ? candidate.urlCheckedAt ?? current.urlCheckedAt : current.urlCheckedAt
@@ -1975,7 +1978,7 @@ export class KnowledgeService extends Service {
       controller.signal.throwIfAborted()
       await this.withProcessingPublication(baseId, controller.signal, () => undefined, () => {
         if (candidate.sourceType === 'url') this.assertUniqueContent(baseId, next.contentHash!, id)
-        return this.publishGeneration(store, next, result.chunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() })
+        return this.publishGeneration(store, next, publishedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() })
       })
     } catch (error) {
       if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
@@ -5160,18 +5163,55 @@ export class KnowledgeService extends Service {
     const refreshing = this.urlTasks.get(id)
     if (refreshing) await refreshing.catch(() => {})
     const store = this.requireStore()
-    const baseId = store.getDocument(id)?.baseId
-    if (!baseId) throw new NotFoundError('document not found')
-    return this.withBaseWriteLock(baseId, async () => {
-      const existing = store.getDocument(id)
-      if (!existing || existing.baseId !== baseId) throw new NotFoundError('document not found')
-      const next = { ...existing, title: title.trim() || existing.title,
-        updatedAt: Math.max(Date.now(), (existing.updatedAt ?? 0) + 1),
-        ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
-      }
-      await store.putDocument(next)
-      return next
-    })
+    const existing = store.getDocument(id)
+    if (!existing) throw new NotFoundError('document not found')
+    const { baseId } = existing
+    const next = { ...existing, title: title.trim() || existing.title,
+      updatedAt: Math.max(Date.now(), (existing.updatedAt ?? 0) + 1),
+      ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
+    }
+    const check = () => {
+      if (!samePublication(existing, store.getDocument(id))) throw new ConflictError('Document changed during rename. Try again.')
+    }
+    if (!existing.chunkCount || next.title === existing.title || existing.sourceType === 'directory') {
+      return this.withBaseWriteLock(baseId, async () => {
+        check()
+        await store.putDocument(next)
+        return next
+      })
+    }
+    this.assertProcessingActive()
+    const config = this.getConfigFor(baseId)
+    if (existing.incomplete || existing.sharePointWithheld || (this.indexing.has(id) && config.embeddingProvider !== 'none')) {
+      throw new ConflictError('Finish indexing before renaming this document.')
+    }
+    const chunks = store.listChunksByDoc(id, undefined, 0, false)
+    if (chunks.length !== existing.chunkCount) throw new ConflictError('Reindex this document before renaming it.')
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
+    const ownsTask = !this.indexing.has(id)
+    if (ownsTask) this.indexing.set(id, { baseId, title: next.title, phase: 'embedding', total: chunks.length, progress: 0, controller })
+    try {
+      const rebuilt = await this.retitleChunks(next, chunks, config, signal)
+      return await this.withProcessingPublication(baseId, signal, () => undefined, async () => {
+        check()
+        await this.publishGeneration(store, next, rebuilt, { expectedUpdatedAt: existing.updatedAt, validate: () => signal.throwIfAborted() })
+        return next
+      })
+    } finally {
+      if (ownsTask && this.indexing.get(id)?.controller === controller) this.indexing.delete(id)
+    }
+  }
+
+  /** Title is part of both FTS text and embedding input. Preserve original
+   * chunk IDs, spans and boundaries so existing citations still resolve. */
+  private async retitleChunks(document: KnowledgeDocument, chunks: KnowledgeChunk[], config: KnowledgeConfig,
+    signal: AbortSignal, authorize?: (signal?: AbortSignal) => Promise<void>): Promise<KnowledgeChunk[]> {
+    const result = await this.buildChunks(document.baseId, document.id, document.title, '',
+      { ...config, chunkTokenLimit: 0 }, chunks, undefined, signal, document.processing?.revision, authorize)
+    if (result.embeddingError || result.chunks.length !== chunks.length) throw new Error('Could not index the new document title')
+    return result.chunks.map((chunk, i) => ({ ...chunk, id: chunks[i]!.id, index: chunks[i]!.index,
+      processingRevision: chunks[i]!.processingRevision }))
   }
 
   /**
@@ -9202,7 +9242,17 @@ export class KnowledgeService extends Service {
       // publishing on top of a different source generation.
       let document: KnowledgeDocument
       try {
-        document = await this.withProcessingPublication(half.baseId, signal, () => input.authorize?.(signal), async () => {
+        let indexedTitle = half.title
+        let indexedChunks = chunks
+        document = await this.withProcessingPublication(half.baseId, signal, async () => {
+          await input.authorize?.(signal)
+          const current = documentHeaderById(store, half.id)
+          if (current && current.title !== indexedTitle) {
+            indexedChunks = await this.retitleChunks(current, chunks, config, signal!, input.authorize)
+            indexedTitle = current.title
+            await input.authorize?.(signal)
+          }
+        }, async () => {
           input.validate?.()
           signal.throwIfAborted()
           const current = store.getDocument(half.id)
@@ -9219,9 +9269,13 @@ export class KnowledgeService extends Service {
               : {}),
             updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
           }
-          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
+          await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.() } })
           return next
-        }, input.current)
+        }, () => {
+          if (input.current && !input.current()) return false
+          const live = documentHeaderById(store, half.id)
+          return !live || live.title === indexedTitle
+        })
       } catch (error) {
         if (input.quota && publicationCharge > 0 && (error as { published?: boolean } | null)?.published !== true) {
           await this.creditRemovedStorage(input.quota, publicationCharge, input.quota.userId)
