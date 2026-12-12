@@ -781,6 +781,25 @@ describe('autoRetrieveBackground', () => {
     }
   })
 
+  it.each(['manual', 'disabled', 'selection', 'global'])('rechecks %s settings changed during lexical search', async change => {
+    const options: Parameters<typeof stubKnowledge>[0] = {
+      rerank: { model: 'rerank-ok', baseUrl: 'http://x', apiKey: 'k' },
+      search: async () => {
+        if (change === 'manual') options.modeByBase = { b0: 'manual' }
+        if (change === 'disabled') options.autoByBase = { b0: false }
+        if (change === 'selection') options.scope = []
+        if (change === 'global') options.autoRetrieveMode = 'manual'
+        return { query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 1,
+          hits: [hit('报销流程规定', .9), hit('报销流程内容', .85)] }
+      },
+    }
+    const agent = stubAgent()
+    const calls = rerankMock.mock.calls.length
+    await autoRetrieveBackground(stubKnowledge(options), agent, '报销流程是什么')
+    expect(rerankMock).toHaveBeenCalledTimes(calls)
+    expect(agent.injected).toHaveLength(0)
+  })
+
   it('searches only enabled bases and fails closed for an all-stale scope', async () => {
     const agent = stubAgent()
     const searched: Array<Record<string, unknown>> = []

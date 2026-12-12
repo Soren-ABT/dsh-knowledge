@@ -201,20 +201,26 @@ export async function buildAutoRetrieveMessage(
     // opted-out base must fail closed instead of searching other bases.
     const scope = knowledge.resolveInvocationScope()
     const namedBase = findNamedBase(scope.all, text)
-    const scopedBases = scope.enabled.filter(base => knowledge.baseVisibleToService?.(base.id) !== false)
-    if (scopedBases.length === 0) return undefined
-    // A profile can turn off automatic retrieval for the whole session.
-    // A base may narrow that permission without widening the global scope.
     const history = retrievalHistory(knowledge, agent.id)
-    if (retrievalMode === 'first' && history.firstInjected) return undefined
-    const bases = scopedBases.filter(base => {
-      if (namedBase !== undefined && base.id !== namedBase.id) return false
-      const config = knowledge.getConfigFor(base.id)
+    const eligible = (id: string) => {
+      if (namedBase && id !== namedBase.id || knowledge.baseVisibleToService?.(id) === false) return false
+      const config = knowledge.getConfigFor(id)
       return config.autoRetrieve && config.autoRetrieveWeight > 0
         && config.autoRetrieveMode !== 'manual'
         && !(config.autoRetrieveMode === 'first' && history.firstInjected)
-    })
+    }
+    if (retrievalMode === 'first' && history.firstInjected) return undefined
+    const bases = scope.enabled.filter(base => eligible(base.id))
     if (bases.length === 0) return undefined
+    // Recheck the original selection at each asynchronous handoff. A changed
+    // scope can also invalidate the reranker chosen for the joint result.
+    const scopeCurrent = () => {
+      const config = knowledge.getConfig()
+      if (!knowledge.isEnabled() || !config.autoRetrieve || config.autoRetrieveMode === 'manual'
+        || (config.autoRetrieveMode === 'first' && history.firstInjected)) return false
+      const active = new Set(knowledge.resolveInvocationScope().enabled.map(base => base.id))
+      return bases.every(base => active.has(base.id) && eligible(base.id))
+    }
 
     const now = Date.now()
     const queryPlan = planAutoRetrieveQueries(text, contextText)
@@ -266,6 +272,7 @@ export async function buildAutoRetrieveMessage(
       const compound = currentQuery.replace(/(?<=\p{Script=Han})(?:怎么|如何|怎样)(?=\p{Script=Han})/gu, '')
       if (!searchResult.hits.length && compound !== currentQuery && !queryPlan.enhanced) {
         if (/^\p{Script=Han}{4,}$/u.test(compound)) exactFallback = compound
+        if (!scopeCurrent()) return undefined
         searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, query: compound },
           { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }), executionSignal)
       }
@@ -302,6 +309,7 @@ export async function buildAutoRetrieveMessage(
         ...anchor, sourceSpans: [...(hit.sourceSpans ?? []), ...(contextWindow.anchor.sourceSpans ?? [])],
       } : hit)
     }
+    if (!scopeCurrent()) return undefined
     const scored = searchResult.hits
       .filter(hit => basesById.has(hit.baseId) && accepts(hit.docId))
       .map(hit => pruneInjectedEvidence(hit, injected))
@@ -332,7 +340,7 @@ export async function buildAutoRetrieveMessage(
       try {
         const { rerankCandidates } = await import('../knowledge/rerank.js')
         rerankSignal.throwIfAborted()
-        if (!scored.every(candidate => accepts(candidate.hit.docId))) return undefined
+        if (!scopeCurrent() || !scored.every(candidate => accepts(candidate.hit.docId))) return undefined
         const remainingMs = Math.ceil(deadlineAt - Date.now())
         if (remainingMs <= 0) throw new DOMException('auto-retrieve rerank deadline expired', 'TimeoutError')
         const rerankQuery = fitHeadTailToTokens(relevanceQuery, 128)
@@ -349,7 +357,7 @@ export async function buildAutoRetrieveMessage(
             deadlineAt,
             retries: 0,
             beforeSend: () => {
-              if (!scored.every(candidate => accepts(candidate.hit.docId))) throw new Error('Rerank passage access changed')
+              if (!scopeCurrent() || !scored.every(candidate => accepts(candidate.hit.docId))) throw new Error('Rerank passage access changed')
             },
             signal: rerankSignal,
           },
@@ -388,7 +396,7 @@ export async function buildAutoRetrieveMessage(
         }
       }
     }
-    if (lifetime?.aborted) return undefined
+    if (lifetime?.aborted || !scopeCurrent()) return undefined
     ranked = ranked.filter(candidate => accepts(candidate.hit.docId))
     const chosen = selectAutoRetrieveEvidence(
       ranked, scoreKind, throttled && sameTopic ? 1 : adaptiveEvidenceCount(ranked),
@@ -404,7 +412,7 @@ export async function buildAutoRetrieveMessage(
 
     let committed = false
     return {
-      current: () => !lifetime?.aborted && !signal?.aborted && rendered.delivered.every(hit => accepts(hit.docId)),
+      current: () => !lifetime?.aborted && !signal?.aborted && scopeCurrent() && rendered.delivered.every(hit => accepts(hit.docId)),
       message: {
         role: 'user',
         content: [{ type: 'text', text: rendered.text }],
