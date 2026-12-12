@@ -1305,6 +1305,12 @@ describe('KnowledgeService', () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'scope-empty' })
     await service.addTextDocument({ baseId: base.id, title: 'private', content: 'strict scope secret content' })
+    for (const baseIds of [[], ['other']]) {
+      const request = { query: 'strict scope secret', baseId: base.id, baseIds }
+      await expect(service.search(request)).rejects.toThrow('either baseId or baseIds')
+      await expect(service.deepResearch(request)).rejects.toThrow('either baseId or baseIds')
+    }
+    await expect(service.search({ query: 'strict scope secret', baseId: ' ' })).rejects.toThrow('non-empty')
     const result = await service.search({ query: 'strict scope secret', baseIds: [] })
     expect(result.hits).toEqual([])
     expect(result.total).toBe(0)

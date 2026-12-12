@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream/promises'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { lookup } from 'node:dns/promises'
+import { assertSearchScope } from './search.js'
 import { failedItems } from './import-resume.js'
 import type { ImportQuota, KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, DocumentChangedError, InvalidRequestError, NotFoundError } from './service-errors.js'
@@ -1590,8 +1591,7 @@ async function dispatchRoute(
       if (queries.length > 16) throw new InvalidRequestError('queries must contain at most 16 entries')
       if (queries.some(entry => entry.length > 2000)) throw new InvalidRequestError('each extra query must not exceed 2000 characters')
     }
-    optionalStringList(body.baseIds, 'baseIds')
-    if (body.baseId !== undefined && typeof body.baseId !== 'string') throw new InvalidRequestError('baseId must be a string')
+    assertSearchScope(body.baseId, optionalStringList(body.baseIds, 'baseIds'))
     if (body.mode !== undefined && !['auto', 'lexical', 'vector', 'hybrid'].some(mode => mode === body.mode)) throw new InvalidRequestError('invalid search mode')
     if (body.mmr !== undefined && typeof body.mmr !== 'boolean') throw new InvalidRequestError('mmr must be a boolean')
     if (body.topK !== undefined && !Number.isSafeInteger(body.topK)) throw new InvalidRequestError('topK must be an integer')

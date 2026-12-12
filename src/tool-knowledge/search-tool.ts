@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { assertSearchScope } from '../knowledge/search.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import { CITATION_GUIDANCE, citationOf, renderKnowledgeSearchResult } from './render.js'
 import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
@@ -159,7 +160,7 @@ export function registerSearchTool(ctx: Context): void {
       if (args.updatedAfter !== undefined && args.updatedBefore !== undefined && args.updatedAfter > args.updatedBefore) {
         throw new Error('updatedAfter must be less than or equal to updatedBefore')
       }
-      if (args.baseId !== undefined && args.baseIds !== undefined) throw new Error('use either baseId or baseIds')
+      assertSearchScope(args.baseId, args.baseIds)
       const { enabled, baseIds: scope } = knowledge.resolveInvocationScope(args.baseIds)
       if (args.baseId !== undefined && !enabled.some(base => base.id === args.baseId)) {
         throw new Error(`knowledge base "${args.baseId}" is not enabled`)

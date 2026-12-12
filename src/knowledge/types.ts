@@ -980,7 +980,7 @@ export interface SearchRequest {
    *  incompatible raw score scales. */
   readonly queries?: readonly string[]
   readonly baseId?: string
-  /** Search only these bases. Omitted baseId + absent baseIds = every base;
+  /** Search only these bases. Mutually exclusive with baseId. Omitted baseId + absent baseIds = every base;
    *  an explicitly empty baseIds array searches no bases. */
   readonly baseIds?: readonly string[]
   readonly topK?: number

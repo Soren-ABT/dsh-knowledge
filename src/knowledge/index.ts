@@ -36,7 +36,7 @@ export { ProcessingPausedError } from './processing-gate.js'
 import { processingBudget } from './processor-transport.js'
 import { composeContextWindow } from './context.js'
 import { clampInt } from './bounds.js'
-import { combineRetrievalStatus, KnowledgeSearch, type SearchExecutionOptions } from './search.js'
+import { assertSearchScope, combineRetrievalStatus, KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
 import { failedItems, DirectoryImportResumeStore, MAX_RESUME_ATTEMPTS, type ResumeLock, type ReindexPlan, type ResumeRecord, type ResumeRecordInput } from './import-resume.js'
@@ -9337,6 +9337,7 @@ export class KnowledgeService extends Service {
     request: SearchRequest,
     execution: SearchExecutionOptions = {},
   ): Promise<SearchResult> {
+    assertSearchScope(request.baseId, request.baseIds)
     return this.searchLifetime(execution.signal, signal => this.meteredSearch(user, request, { ...execution, signal }))
   }
 

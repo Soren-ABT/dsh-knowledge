@@ -1780,6 +1780,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
   it('applies prefilter ACLs before ranking and still hides denied documents', async () => {
     const { root, engineeringBaseId, pubId, secretId, noteId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')
+    for (const scope of [{ baseId: engineeringBaseId, baseIds: [] }, { baseId: engineeringBaseId, baseIds: ['other'] }, { baseId: '' }]) {
+      const bad = await call(root, 'POST', '/search', { cookie: alice, body: { query: 'needle', ...scope } })
+      expect(bad.status).toBe(400)
+    }
     const search = await call(root, 'POST', '/search', { cookie: alice, body: { query: 'needle', baseId: engineeringBaseId, topK: 10 } })
     expect(search.status).toBe(200)
     const value = search.body.value as { hits: Array<{ docId: string }>; acl?: { mode: string; hidden: number } }

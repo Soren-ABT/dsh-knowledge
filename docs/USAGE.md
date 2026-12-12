@@ -1633,7 +1633,7 @@ Request fields:
 | --- | --- |
 | `query` | Required, non-empty, at most 2,000 characters |
 | `queries` | Up to 16 input strings of at most 2,000 characters each. Search combines the main query and the first three distinct alternatives using reciprocal rank fusion. It skips blanks and duplicates after trimming and comparing case-insensitively. |
-| `baseId` | One base |
+| `baseId` | One nonempty base ID. Sending it together with `baseIds` returns HTTP 400. |
 | `baseIds` | An empty list matches nothing. Omitting both base fields searches all bases visible to the caller. Chat tools use the enabled selection. |
 | `topK` | 1 through 50 |
 | `mode` | `auto`, `hybrid`, `vector`, or `lexical` |
