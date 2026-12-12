@@ -472,7 +472,7 @@ describe('SharePoint Graph ingestion', () => {
     expect(service.listDocuments(id)).toEqual([])
   })
 
-  it('starts a fresh listing when the incremental retry list overflowed before the final page', async () => {
+  it.each(['incremental', 'full'])('keeps the mirror withheld after %s retry overflow until a fresh listing completes', async mode => {
     const queries: Array<string | null> = []
     const { server } = startFakeGraph((url, res) => {
       queries.push(url.searchParams.get('token'))
@@ -493,11 +493,17 @@ describe('SharePoint Graph ingestion', () => {
     // The previous slice exceeded 2,048 pending IDs. It retained a retry flag
     // but no list, so even a final page of deletions cannot reconcile them.
     await store.patchBase(id, base => ({ ...base, config: { ...base.config, sharepoint: {
-      ...base.config!.sharepoint!, deltaLink: cursor + 'before',
+      ...base.config!.sharepoint!, ...(mode === 'full' ? { reconciliation: 'prior' } : { deltaLink: cursor + 'before' }),
       continuation: { path: cursor + 'tail', offset: 0, retry: true, directorySids: false },
     } } }))
+    await store.putDocument({ id: 'stale', baseId: id, sourceType: 'file', title: 'removed.md', charCount: 0, chunkCount: 0,
+      createdAt: 1, sharePointDriveId: 'drive-hr', sharePointItemId: 'removed', acl: [{ kind: 'user', principal: 'alice', permission: 'read' }] })
     expect(await service.syncSharePointBase(id)).toMatchObject({ pendingRetriesLowerBound: true, deltaCommitted: false })
-    expect(await service.syncSharePointBase(id)).toMatchObject({ deltaCommitted: true })
+    expect(store.getBase(id)?.config?.sharepoint?.reconciliation).toBeTruthy()
+    expect(await service.canAccessDocument(toUser('alice'), 'stale')).toBe(false)
+    expect(await service.syncSharePointBase(id)).toMatchObject({ deltaCommitted: true, deleted: 1 })
+    expect(store.getDocument('stale')).toBeUndefined()
+    expect(store.getBase(id)?.config?.sharepoint?.reconciliation).toBeUndefined()
     expect(queries).toEqual(['tail', null])
     expect(store.getBase(id)?.config?.sharepoint?.deltaLink).toBe(cursor + 'after')
   })

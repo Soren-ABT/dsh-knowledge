@@ -3460,7 +3460,7 @@ export class KnowledgeService extends Service {
         // same delta may overflow forever even if later deletions resolved
         // every item. Reconcile from the drive root on the next invocation.
         ...(lastSync.pendingRetriesLowerBound && !continuation
-          ? { deltaLink: undefined, deltaToken: undefined, reconciliation: undefined } : {}),
+          ? { deltaLink: undefined, deltaToken: undefined, reconciliation: crypto.randomUUID() } : {}),
         continuation,
         ...(deltaLink !== undefined ? { deltaToken, deltaLink, reconciliation: undefined, directorySids: this.authService.usesDirectorySids } : {}),
         lastSync,
