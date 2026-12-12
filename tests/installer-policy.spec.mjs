@@ -75,6 +75,13 @@ cp "$DSH_HOME/package/"* "$root/"
     expect(install('link').status).not.toBe(0)
     expect(existsSync(join(home, 'invoked'))).toBe(false)
   })
+  it('rejects an explicitly empty profile before invoking the CLI', () => {
+    const result = install('')
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Invalid DSH profile name')
+    expect(existsSync(join(home, 'invoked'))).toBe(false)
+    expect(existsSync(join(home, 'profiles', 'knowledge'))).toBe(false)
+  })
   it('auto-selects an archive only when the archive argument is absent', () => {
     writeFileSync(join(home, 'dsh-knowledge-old.tgz'), readFileSync(join(home, 'plugin.tgz')))
     const run = (...args) => spawnSync('sh', [resolve('scripts/install-plugin.sh'), 'web', ...args], {

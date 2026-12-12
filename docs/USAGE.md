@@ -93,10 +93,12 @@ profile bundles. It preserves existing workspace settings and unrelated build
 decisions. An explicit conflict or unsupported policy syntax stops the installer
 before the plugin is added. In that case review the decisions in section 1.2.
 Use a simple profile name made of letters, digits, underscores, dots or hyphens.
-Names starting with a dot or hyphen and symlinked profiles are rejected.
+The installer rejects empty names, names starting with a dot or hyphen,
+and symlinked profiles. Only omitting the profile argument selects
+`DSH_KB_PROFILE` or its default, `knowledge`.
 
 ```sh
-sh scripts/install-plugin.sh "$KB_PROFILE" dsh-knowledge-0.9.21.tgz
+sh scripts/install-plugin.sh "${KB_PROFILE:?Choose a staging profile}" dsh-knowledge-0.9.21.tgz &&
 dsh --profile "$KB_PROFILE" --no-open --port 3095
 ```
 

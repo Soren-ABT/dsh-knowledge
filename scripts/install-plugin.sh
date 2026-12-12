@@ -3,7 +3,7 @@
 # approvals already in place. One command, no interactive prompts.
 set -eu
 
-PROFILE=${1:-${DSH_KB_PROFILE:-knowledge}}
+PROFILE=${1-${DSH_KB_PROFILE:-knowledge}}
 case "$PROFILE" in
   ''|.*|-*|*[!A-Za-z0-9._-]*) echo "Invalid DSH profile name" >&2; exit 1 ;;
 esac
