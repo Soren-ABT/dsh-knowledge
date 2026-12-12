@@ -15,6 +15,7 @@ interface ProcessingSnapshot {
 }
 
 interface JobSnapshot {
+  jobId?: string
   partial?: boolean
   suspended?: boolean
   unprocessed?: number
@@ -59,7 +60,7 @@ const Line = ({ label, detail, value, color }: { label: string; detail: string; 
 )
 
 /** Live scan → import → embed → OCR pipeline bars for the selected base. */
-export function BasePipelinePanel({ baseId, canManage = false, compact = false, onPauseChange }: { baseId: string; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
+export function BasePipelinePanel({ baseId, canManage = false, compact = false, onPauseChange, onReindexChange }: { baseId: string; onReindexChange?: () => void; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
   const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
   const [failed, setFailed] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
@@ -125,6 +126,16 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   useEffect(() => {
     if (paused !== undefined) onPauseChange?.(paused)
   }, [paused, onPauseChange])
+
+  const lastReindex = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!snapshot) return
+    const job = snapshot.reindex
+    const key = job ? `${job.jobId ?? job.startedAt}:${job.done}` : ''
+    const previous = lastReindex.current
+    lastReindex.current = key
+    if (previous !== key && (previous !== undefined || (job && !job.done))) onReindexChange?.()
+  }, [snapshot, onReindexChange])
 
   if (failed || snapshot === null) return null
   const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
@@ -211,6 +222,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
         const result = await response.json() as { error?: { message?: string } }
         throw new Error(result.error?.message ?? `Could not rebuild index (HTTP ${response.status})`)
       }
+      onReindexChange?.()
     } catch (error) {
       setProcessingError(error instanceof Error ? error.message : String(error))
     } finally { setRebuilding(false) }

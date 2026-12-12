@@ -4086,7 +4086,7 @@ export class KnowledgeService extends Service {
       const doneCount = Math.min(entry.total, entry.imported + entry.skipped + failed)
       const elapsed = Math.max(1, (Date.now() - (entry.attemptStartedAt ?? entry.startedAt) - (entry.pausedMs ?? 0)) / 1000)
       return {
-        imported: entry.imported, skipped: entry.skipped, failed, doneCount,
+        jobId: id, imported: entry.imported, skipped: entry.skipped, failed, doneCount,
         total: entry.total, current: entry.current, done: entry.done, cancelled: entry.cancelled,
         partial: entry.partial ?? false, suspended: entry.suspended ?? false, unprocessed: entry.unprocessed ?? 0,
         startedAt: entry.startedAt, queuePosition: queuePosition(id),
@@ -7552,23 +7552,25 @@ export class KnowledgeService extends Service {
 
   /** Live progress plus recent terminal failures for client-side recovery. */
   indexingStatus(): Array<
-    | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status?: 'running'; processingProgress?: ProcessingProgress }
+    | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'running' | 'completed'; processingProgress?: ProcessingProgress }
     | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'failed'; error: { code: string; message: string } }
   > {
     this.expireIndexingHistory()
     const out: Array<
-      | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status?: 'running'; processingProgress?: ProcessingProgress }
+      | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'running' | 'completed'; processingProgress?: ProcessingProgress }
       | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'failed'; error: { code: string; message: string } }
     > = []
     for (const [docId, entry] of this.indexing) {
-      out.push({ docId, baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress,
+      out.push({ docId, status: 'running', baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress,
         ...(this.processingProgress.has(docId) ? { processingProgress: this.processingProgress.get(docId)! } : {}),
       })
     }
     for (const [docId, entry] of this.progressLinger) {
-      out.push({ docId, baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress })
+      if (this.indexing.has(docId) || this.indexingFailures.has(docId)) continue
+      out.push({ docId, status: 'completed', baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress })
     }
     for (const [docId, failure] of this.indexingFailures) {
+      if (this.indexing.has(docId)) continue
       out.push({
         docId,
         baseId: failure.baseId,
@@ -9944,6 +9946,7 @@ export class KnowledgeService extends Service {
       if (!(error instanceof DocumentGenerationCommitError)) throw error
       this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
     })
+    if (!document.embeddingError) this.indexingFailures.delete(document.id)
     await this.reconcileExemptStorage(document)
   }
 

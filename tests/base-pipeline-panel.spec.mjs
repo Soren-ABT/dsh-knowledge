@@ -17,7 +17,7 @@ beforeAll(async () => {
         import { BasePipelinePanel } from './src/ui/client/BasePipelinePanel'
         const root = createRoot(document.getElementById('root'))
         window.renderPipeline = (canManage = false, baseId = "b", compact = false) => {
-          flushSync(() => root.render(<BasePipelinePanel baseId={baseId} compact={compact} canManage={canManage} onPauseChange={window.onPauseChange} />))
+          flushSync(() => root.render(<BasePipelinePanel baseId={baseId} compact={compact} canManage={canManage} onReindexChange={window.onReindexChange} onPauseChange={window.onPauseChange} />))
         }
         window.unmountPipeline = () => root.unmount()
       `,
@@ -89,6 +89,27 @@ describe('BasePipelinePanel polling', () => {
       page.window.unmountPipeline()
       page.window.close()
     }
+  })
+
+  it('refreshes the parent after repair acceptance and a fast terminal snapshot', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const { window } = page
+    let tick
+    window.setInterval = fn => { tick = fn; return 1 }
+    window.onReindexChange = vi.fn()
+    let value = snapshot(1)
+    value.embedding.repairable = 1
+    window.fetch = async url => ({ ok: true, json: async () => ({ ok: true, value: url.endsWith('/reindex') ? { jobId: 'job' } : value }) })
+    window.eval(fixture)
+    window.renderPipeline(true)
+    try {
+      await vi.waitFor(() => expect(window.document.body.textContent).toContain('Rebuild missing chunks'))
+      window.document.querySelector('button').click()
+      await vi.waitFor(() => expect(window.onReindexChange).toHaveBeenCalledTimes(1))
+      value = { ...snapshot(1), reindex: { jobId: 'job', done: true, failed: 0, errors: [] } }
+      tick()
+      await vi.waitFor(() => expect(window.onReindexChange).toHaveBeenCalledTimes(2))
+    } finally { window.unmountPipeline(); window.close() }
   })
 
   it('ignores an older poll resolving after an acknowledged pause and keeps polling', async () => {

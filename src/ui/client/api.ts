@@ -1118,7 +1118,7 @@ export class KnowledgeApi {
     title: string
     phase: 'parsing' | 'embedding'
     progress: number
-    status?: 'running' | 'failed'
+    status?: 'running' | 'completed' | 'failed'
     processingProgress?: ProcessingProgress
     error?: { code: string; message: string }
   }>> {

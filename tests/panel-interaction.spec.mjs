@@ -533,6 +533,20 @@ describe('desktop knowledge panel (#83)', () => {
     ]))
   })
 
+  it.each(['failed', 'completed', 'missing'])('reconciles a short upload on the first idle poll (%s)', async outcome => {
+    const row = { id: 'doc', baseId: 'b', sourceType: 'file', title: 'Queued file', createdAt: 1, chunkCount: 0 }
+    const listDocuments = vi.fn(async () => outcome === 'missing' ? [] : [{ ...row, title: 'Settled file', status: outcome }])
+      .mockResolvedValueOnce([{ ...row, status: 'processing', indexingPhase: 'parsing' }])
+    const getIndexingStatus = vi.fn(async () => outcome === 'missing' ? [] :
+      [{ baseId: 'b', docId: 'doc', phase: 'parsing', progress: 0, status: outcome }])
+    Object.assign(page.window.panelApi, { listDocuments, stats: async () => ({}), getIndexingStatus })
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(listDocuments.mock.calls.length).toBeGreaterThan(1))
+    await vi.waitFor(() => expect(doc.body.textContent).not.toContain('Queued file'))
+    if (outcome !== 'missing') expect(doc.body.textContent).toContain('Settled file')
+    expect(doc.body.textContent).not.toContain('statusParsing')
+  })
+
   it('shows personal quota notices without loading the administrator dashboard for a reader', async () => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())

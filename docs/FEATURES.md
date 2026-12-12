@@ -1917,7 +1917,7 @@ only when it matches the cited passage. An explicit `quote` always takes precede
 | `POST /knowledge/default-base/ensure` | `settings` | `{nameHint?}` | `{baseId, baseName, baseCreated, base}`. |
 | `GET /knowledge/pipeline` | `read` + base access | query `baseId` required | Pipeline snapshot described in section 2.12. |
 | `GET /knowledge/imports` | `read` | none | Job list; non-settings callers see only jobs for bases they can access. |
-| `GET /knowledge/indexing-status` | `read` | none | Live and lingering indexing rows filtered by document visibility. Readers receive stable failure codes. |
+| `GET /knowledge/indexing-status` | `read` | none | Live and recent indexing rows filtered by document visibility. Status is `running`, `completed` or `failed`. A live retry takes precedence over history. Readers receive stable failure codes. |
 | `GET /knowledge/processing` | `settings` | none | Global pause snapshot; section 2.14. |
 | `POST /knowledge/processing/pause` | `settings` + panel header in every authentication mode | none | Suspends existing jobs and releases inference workers. |
 | `POST /knowledge/processing/resume` | `settings` + panel header in every authentication mode | none | Resumes the same jobs and restores the configured worker pool. |

@@ -558,6 +558,7 @@ function KnowledgeWorkspace(props: {
       const [docs, stats] = await Promise.all([api.listDocuments(id), api.stats(id)])
       if (seq !== navSeq.current) return
       setDocuments(docs)
+      if (docs.some(doc => doc.status === 'processing' || doc.indexingPhase)) setPollKick(n => n + 1)
       for (const doc of docs) if (doc.directoryScan) watchScan(doc.directoryScan)
       setStats(stats)
     })
@@ -620,10 +621,12 @@ function KnowledgeWorkspace(props: {
     setDocLimit(100)
   }, [currentDirectoryId, documents])
 
+  const reloadSequence = useRef(0)
   const reloadDocuments = useCallback(async (kickPoll = true): Promise<void> => {
     if (selectedBaseId === null || selectedBaseRef.current !== selectedBaseId) return
+    const sequence = ++reloadSequence.current
     const [next, nextStats] = await Promise.all([api.listDocuments(selectedBaseId), api.stats(selectedBaseId)])
-    if (selectedBaseRef.current !== selectedBaseId) return
+    if (sequence !== reloadSequence.current || selectedBaseRef.current !== selectedBaseId) return
     setDocuments(next)
     setStats(nextStats)
     for (const doc of next) if (doc.directoryScan) watchScan(doc.directoryScan)
@@ -632,7 +635,7 @@ function KnowledgeWorkspace(props: {
     // listDocuments itself, so the poll only watches for state FLIPS (a
     // placeholder appearing, or processing rows settling). Kick the poll when
     // this refresh observed processing rows; it stops itself once idle.
-    if (kickPoll && selectedBaseRef.current === selectedBaseId && next.some(doc => doc.status === 'processing')) setPollKick(kick => kick + 1)
+    if (kickPoll && selectedBaseRef.current === selectedBaseId && next.some(doc => doc.status === 'processing' || doc.indexingPhase)) setPollKick(kick => kick + 1)
   }, [api, refreshBases, watchScan, selectedBaseId])
 
   // Cherry's conditional polling: 800ms while anything is importing/embedding
@@ -643,28 +646,29 @@ function KnowledgeWorkspace(props: {
     if (selectedBaseId === null) return
     let disposed = false
     let timer: number | undefined
-    const activeIdsRef: { current: Set<string> } = { current: new Set() }
+    // A short upload may settle before the first poll. Include the rows
+    // that triggered the poll so even an empty response refreshes them.
+    let activeIdsBefore = new Set(documents.filter(doc => doc.baseId === selectedBaseId &&
+      (doc.status === 'processing' || doc.indexingPhase)).map(doc => doc.id))
     const poll = async (): Promise<void> => {
       let anyActive = false
       try {
-        const entries = await api.getIndexingStatus()
-        const activeIds = new Set<string>()
-        for (const entry of entries) {
-          if (entry.baseId === selectedBaseId) activeIds.add(entry.docId)
-        }
+        const entries = (await api.getIndexingStatus()).filter(entry =>
+          entry.baseId === selectedBaseId && (!entry.status || entry.status === 'running'))
+        const byId = new Map(entries.map(entry => [entry.docId, entry]))
+        const activeIds = new Set(byId.keys())
         anyActive = activeIds.size > 0
-        const changed = !sameSet(activeIdsRef.current, activeIds)
-        activeIdsRef.current = activeIds
+        const changed = !sameSet(activeIdsBefore, activeIds)
         if (!disposed) {
-          const byId = new Map(entries.filter(entry => entry.baseId === selectedBaseId).map(entry => [entry.docId, entry]))
           setDocuments(current => current.map(doc => {
             const entry = byId.get(doc.id)
             return entry === undefined ? doc : { ...doc, indexingPhase: entry.phase, indexingProgress: entry.progress, processingProgress: entry.processingProgress }
           }))
         }
         if (!disposed && changed) await reloadDocuments(false)
-      } catch {
-        anyActive = activeIdsRef.current.size > 0
+        activeIdsBefore = activeIds
+      } catch (error) {
+        anyActive = !permanentRequestFailure(error) && (anyActive || activeIdsBefore.size > 0)
       }
       // Continue only while active; otherwise stop and wait for the next
       // reloadDocuments kick (no more idle-timeout polling — the list is
@@ -2010,7 +2014,7 @@ function KnowledgeWorkspace(props: {
 
               <BasePipelinePanel
                 key={selectedBase.id} baseId={selectedBase.id} canManage={canManage}
-                onPauseChange={onPauseChange} compact={selectedDocId !== null && selectedDoc !== null}
+                onPauseChange={onPauseChange} onReindexChange={() => void run(reloadDocuments)} compact={selectedDocId !== null && selectedDoc !== null}
               />
 
               {selectedDocId !== null && selectedDoc !== null ? (
