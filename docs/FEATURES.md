@@ -19,6 +19,10 @@ units. They never verify a shortened prefix on behalf of the caller.
 Explicit quotes preserve case, including unit prefixes (`mW` and `MW`).
 An isolated endpoint of a numeric range such as `10–20%` can be left unmarked.
 
+Recall, Evidence and Chunks page links include the processing revision.
+A stale `processingRevision` on a raw file, citation view or text window
+returns HTTP 409. Search again to get a current link.
+
 The original viewer stacks pages vertically. Repeated quotations use nearby
 words or saved block geometry to select the occurrence. For scans, the viewer
 makes this decision against OCR word boxes. An unresolved location has no
@@ -1963,10 +1967,10 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. After a quota stop, `last.unprocessed` records a lower bound on files that never started. Without `settings`, this field is omitted and `countsRedacted: true` marks zero placeholders for the other counts. Status remains visible. The last path and error details are hidden. |
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same count, path and error redaction. It starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `settings` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
-| `GET /knowledge/documents/:id/raw` | `read` + document access | query `publication?`, `inline=1` | Original bytes. See section 5.3. |
-| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
+| `GET /knowledge/documents/:id/raw` | `read` + document access | query `publication?`, `processingRevision?`, `inline=1` | Original bytes. See section 5.3. |
+| `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `processingRevision?`, `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
-| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `processingRevision?`, `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
 
 For `citation-view`, `hint` is a zero-based starting page (0–100,000).
 Invalid hints are ignored. An invalid explicit `page` returns an error.

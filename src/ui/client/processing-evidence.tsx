@@ -13,9 +13,9 @@ export function processingStageLabel(progress: ProcessingProgress, t: Translate)
   return t(stageKeys[progress.stage])
 }
 
-export function sourcePageUrl(documentId: string, pageIndex: number): string | undefined {
+export function sourcePageUrl(documentId: string, pageIndex: number, processingRevision: string): string | undefined {
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) return undefined
-  return `/knowledge/documents/${encodeURIComponent(documentId)}/raw?inline=1#page=${pageIndex + 1}`
+  return `/knowledge/documents/${encodeURIComponent(documentId)}/raw?inline=1&processingRevision=${encodeURIComponent(processingRevision)}#page=${pageIndex + 1}`
 }
 
 export function artifactUrl(documentId: string, revision: string, assetId: string): string {
@@ -41,7 +41,7 @@ export function SourceReferences(props: { documentId: string; spans?: readonly D
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: C.muted, marginTop: 6 }}>
     {spans.slice(0, 32).map((span, index) => {
       const current = props.revision === undefined || props.revision === span.revision
-      const pageUrl = current && span.pageIndex !== undefined ? sourcePageUrl(documentId, span.pageIndex) : undefined
+      const pageUrl = current && span.pageIndex !== undefined ? sourcePageUrl(documentId, span.pageIndex, span.revision) : undefined
       return <div key={`${span.revision}-${span.blockId}-${index}`}>
         {pageUrl ? <a href={pageUrl} target="_blank" rel="noreferrer"
           data-knowledge-source-external={props.onPage ? true : undefined}

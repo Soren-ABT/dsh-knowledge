@@ -42,7 +42,7 @@ a.kb-original-link:hover{text-decoration:underline}
 interface TabInfo { tab: { navigation: { params?: { href?: string; title?: string } } } }
 interface SourceProps { useTabInfo: () => TabInfo }
 
-interface CitationTarget { docId: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; href: string }
+interface CitationTarget { docId: string; processingRevision?: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; href: string }
 
 function publishedOriginal(target: CitationTarget, publication: string, page?: number): string {
   const url = new URL(target.href)
@@ -60,11 +60,12 @@ function parseTarget(href: string): CitationTarget | undefined {
     // enforce their publication even after they have been pasted into chat.
     if (url.searchParams.has('publication')) return undefined
     const chunkId = url.searchParams.get('chunk') ?? undefined
+    const processingRevision = url.searchParams.get('processingRevision') ?? undefined
     const quote = url.searchParams.get('quote')?.trim() || undefined
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
     const page = citationFragmentIndex(url.hash)
     const invalidPage = url.hash.startsWith('#page=') && page === undefined && !chunkId && !quote && !quoteHint
-    return { docId: match[1]!, quoteHint, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
+    return { docId: match[1]!, processingRevision, quoteHint, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
   }
@@ -247,6 +248,7 @@ function TextDocument({ target, title, revision, reload }: {
     const request = new AbortController()
     active.current = request
     const query = new URLSearchParams()
+    if (target.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
     if (target.chunkId) query.set('chunkId', target.chunkId)
     if (target.quote) query.set('quote', target.quote)
     else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
@@ -528,6 +530,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (target?.invalidPage && !chunkId) { setError('Invalid page number. Use a positive whole number.'); return }
     const request = new AbortController()
     const query = new URLSearchParams()
+    if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
     if (requestedPage !== undefined) query.set(chunkId || target?.quote || target?.quoteHint ? 'hint' : 'page', String(requestedPage))
     if (chunkId !== undefined) query.set('chunkId', chunkId)
     if (target?.quote !== undefined) query.set('quote', target.quote)

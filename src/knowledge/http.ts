@@ -1449,6 +1449,13 @@ async function dispatchRoute(
       if (revision === null || revision === '') throw new InvalidRequestError('evidence revision is required')
       return { rawDownload: true, inline: true, ...await service.getEvidenceAsset(documentId, segments[3]!, revision) } satisfies RawDownload
     }
+    // A Recall page link can outlive its parsed source. Check the span
+    // revision before opening bytes, an initial page or a text projection.
+    const processing = query.get('processingRevision')
+    if (method === 'GET' && processing !== null && ['raw', 'citation-view', 'text-window'].includes(segments[2] ?? '')
+      && (!processing || service.getDocumentHeader(documentId).processing?.revision !== processing)) {
+      throw new DocumentChangedError()
+    }
     const publication = query.get('publication') ?? undefined
     if (method === 'GET' && publication !== undefined && (segments.length === 2 || segments[2] === 'chunks')
       && documentRevision(service.getDocumentHeader(documentId)) !== publication) {

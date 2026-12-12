@@ -64,9 +64,25 @@ describe('continuous source viewer', () => {
       window.setup()
       window.references(panel === 'evidence')
       await vi.waitFor(() => expect(doc.querySelector('a[href$="#page=5"]')).toBeTruthy())
-      doc.querySelector('a[href$="#page=5"]').click()
+      const link = doc.querySelector('a[href$="#page=5"]')
+      expect(new URL(link.href).searchParams.get('processingRevision')).toBe('rev')
+      link.click()
       expect(window.preview).toBe(4)
       expect(window.openedHref).toBeUndefined()
+    } finally { close() }
+  })
+
+  it('forwards a Recall page identity to both the preview and the transcript', async () => {
+    const requests = []
+    const { window, doc, close } = browser(url => {
+      requests.push(url)
+      return url.pathname.endsWith('/citation-view') ? { kind: 'unsupported', page: 4, pageCount: 5, boxes: [] }
+        : { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'projection' }
+    })
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?inline=1&processingRevision=rev-one#page=5')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('evidence'))
+      expect(requests.map(url => url.searchParams.get('processingRevision'))).toEqual(['rev-one', 'rev-one'])
     } finally { close() }
   })
 

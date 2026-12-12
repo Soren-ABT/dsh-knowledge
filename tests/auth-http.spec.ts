@@ -356,6 +356,28 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(user.permissions).toEqual(['read'])
   }, 30_000)
 
+  it('rejects a Recall page reference after a new processing revision replaces the same document', async () => {
+    const { root, service, pubId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const store = (service as unknown as { store: Store }).store
+    const prior = store.getDocument(pubId)!
+    const replace = async (revision: string) => store.putDocument({ ...prior, processing: {
+      revision, artifactId: 'artifact', sourceHash: prior.sourceHash!, provider: 'builtin',
+      optionsFingerprint: 'options', parsedAt: 1, completeness: 'complete', warnings: [],
+    } })
+    const part = (route: string) => fetch(`${root}/documents/${pubId}/${route}?processingRevision=rev-one`, { headers: { cookie } })
+    await replace('rev-one')
+    const original = await part('raw')
+    expect(original.status).toBe(200)
+    await original.arrayBuffer()
+    await replace('rev-two')
+    for (const route of ['raw', 'citation-view', 'text-window']) {
+      const stale = await part(route)
+      expect(stale.status).toBe(409)
+      await stale.arrayBuffer()
+    }
+  })
+
   it('rejects stale publication reads for a renamed document across the panel routes', async () => {
     const { root, service, pubId, engineeringBaseId } = await adFixture()
     const cookie = await login(root, 'alice', 'alice-pw')
