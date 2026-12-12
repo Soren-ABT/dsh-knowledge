@@ -554,6 +554,12 @@ function needsDownload(model: LocalModelSummary): boolean {
 /** A tree-sync pass used every file slot this pass may create/update. Kept
  *  separate from {@link DirectorySourceError}: it is a per-item budget result,
  *  not a stable source-identity conflict the HTTP layer should map. */
+function hasPublishedContent(doc: KnowledgeDocument): boolean {
+  return doc.chunkCount > 0 || doc.reindexPrior === 'empty' || hasCompletedEmptyIndex(doc)
+}
+
+class ReplacementEmbeddingError extends Error {}
+
 class DirectoryFileLimitError extends Error {
   readonly code = 'max_files'
 }
@@ -2195,7 +2201,7 @@ export class KnowledgeService extends Service {
         } catch { /* Keep uncertain ownership for the next recovery pass. */ }
       }
       const code = processorErrorCode(error)
-      const rejectedReplacement = claimed?.reindexPrior && (code === 'duplicate_document' || code === 'source_path_conflict')
+      const rejectedReplacement = claimed?.reindexPrior && (error instanceof ReplacementEmbeddingError || code === 'duplicate_document' || code === 'source_path_conflict')
       if (claimed && (rejectedReplacement || (error instanceof AuthError && error.code === 'storage_quota_exceeded'))) {
         this.deferredDocuments.delete(id)
         if (rejectedReplacement) this.ctx.logger.warn(`knowledge: rejected replacement for ${id} (${code})`)
@@ -2279,7 +2285,7 @@ export class KnowledgeService extends Service {
     const result = await this.buildChunks(baseId, id, candidate.title, text, config,
       this.processingChunks(processed, config), batch => this.checkpoint(baseId, controller.signal, () => store.stageDocumentGeneration(staged, batch)), controller.signal, processing?.revision)
     controller.signal.throwIfAborted()
-    if (result.embeddingError !== undefined && previous.chunkCount > 0) throw new Error('embedding recovery failed; previous generation preserved')
+    if (result.embeddingError !== undefined && hasPublishedContent(previous)) throw new ReplacementEmbeddingError('embedding recovery failed; previous generation preserved')
     const current = store.getDocument(id)
     if (!current || current.baseId !== baseId || current.createdAt !== previous.createdAt
       || current.sourcePath !== previous.sourcePath || current.fileName !== previous.fileName
@@ -6190,7 +6196,7 @@ export class KnowledgeService extends Service {
       const pieces = this.processingChunks(rebuilt.processed, config)
       const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision, grant?.authorize)
       signal.throwIfAborted()
-      if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
+      if (embeddingError !== undefined && hasPublishedContent(document)) throw Object.assign(new ReplacementEmbeddingError('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
       const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, reindexPrior: _prior, processingAccountId: _account, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, contentHash: _staleHash, ...rest } = candidate
       const contentHash = sha256(rebuilt.text)
       // A processor artifact knows the hash of the source bytes it parsed. When

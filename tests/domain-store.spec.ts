@@ -2556,6 +2556,50 @@ describe('local-path import source tracking', () => {
     }
   })
 
+  it('keeps a completed zero-passage publication on failed replacement and restart', async () => {
+    const dir = await tempDir()
+    vi.stubEnv('DSH_HOME', dir)
+    const domain = fakeDomain()
+    let service = await mount(dir, domain)
+    try {
+      const failure = vi.spyOn(KnowledgeService.prototype as unknown as { embedWithRetry(): Promise<number[][]> }, 'embedWithRetry')
+        .mockRejectedValue(new Error('provider unavailable'))
+      onTestFinished(() => { failure.mockRestore() })
+      const base = await service.createBase({ name: 'rules', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://revision.test', embeddingModel: 'test',
+      } })
+      const root = join(dir, 'files')
+      const path = join(root, 'rules.md')
+      await mkdir(root)
+      await writeFile(path, '---')
+      await service.importDirectoryTree(base.id, root)
+      const store = storeOf(service)
+      const id = service.listDocuments(base.id).find(d => d.fileName === 'rules.md')!.id
+      const prior = store.getDocument(id)!
+      expect(prior).toMatchObject({ incomplete: false, chunkCount: 0 })
+      const text = 'This new content needs an embedding.'
+      await writeFile(path, text)
+      expect((await service.importDirectoryTree(base.id, root)).sync.failed).toBe(1)
+      expect(store.getDocument(id)).toMatchObject({ rawFilePath: prior.rawFilePath, rawText: prior.rawText, incomplete: false })
+      const rawFilePath = await store.raw!.write(base.id, 'replacement', '.md', Buffer.from(text))
+      await store.putDocument({ ...prior, reindexPrior: 'empty', incomplete: true },
+        { ...prior, rawText: text, rawFilePath, processing: undefined, sourceHash: undefined })
+      await closeStore(service)
+      service = await mount(dir, domain)
+      await service.waitForIdle()
+      const reopened = storeOf(service)
+      expect(reopened.getDocument(id)).toMatchObject({ rawFilePath: prior.rawFilePath, rawText: prior.rawText, incomplete: false })
+      expect(reopened.getDocument(id)?.embeddingError).toBeUndefined()
+      expect(decode(await reopened.raw!.read(prior.rawFilePath!))).toBe('---')
+      expect(reopened.getStagedHeader(id)).toBeUndefined()
+      expect(await reopened.raw!.read(rawFilePath)).toBeNull()
+      expect(failure).toHaveBeenCalledTimes(2)
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps an uploaded Markdown file containing only rules completed across a restart', async () => {
     const dir = await tempDir()
     vi.stubEnv('DSH_HOME', dir)
