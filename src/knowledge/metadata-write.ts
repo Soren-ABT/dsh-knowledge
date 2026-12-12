@@ -11,6 +11,14 @@ export class MetadataWriteError extends Error {
   }
 }
 
+// Only classify the direct write failure. In particular an acknowledgement
+// error may carry a native SQLite cause after a successful publication.
+export function documentWriteFailure(error: unknown): unknown {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && (code.startsWith('ERR_SQLITE_') || IO_CODES.has(code))
+    ? new MetadataWriteError(error) : error
+}
+
 /** Also recognizes a failed metadata acknowledgement after SQLite publication. */
 export function isMetadataWriteFailure(error: unknown): boolean {
   return causes(error).some(value => value instanceof MetadataWriteError)

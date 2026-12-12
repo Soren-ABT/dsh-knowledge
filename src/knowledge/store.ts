@@ -26,7 +26,7 @@ import { ArtifactRepository } from './artifacts.js'
 import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
-import { isMetadataWriteFailure, MetadataWriteError, MetadataWriter } from './metadata-write.js'
+import { documentWriteFailure, isMetadataWriteFailure, MetadataWriteError, MetadataWriter } from './metadata-write.js'
 import { ChunkDatabase, validateRebuildTarget, hashEmbeddingText, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath, searchTextOf, validateDocumentGeneration } from './chunkdb.js'
 import type { RetrievalLane, StagedDocumentGeneration, UsageTimeseriesPoint } from './chunkdb.js'
 import type {
@@ -922,7 +922,9 @@ class DomainStore implements Store {
   private writeDocuments<T>(operation: () => Promise<T>): Promise<T> {
     // A non-checkpoint operation is a FIFO barrier between staging batches.
     this.stagingBatch = undefined
-    const next = this.documentWriteChain.then(operation)
+    const next = this.documentWriteChain.then(operation).catch(error => {
+      throw documentWriteFailure(error)
+    })
     this.documentWriteChain = next.then(() => {}, () => {})
     return next
   }
@@ -946,7 +948,7 @@ class DomainStore implements Store {
           } else valid.push(item)
         }
         const errors = this.chunkDb.stageDocumentGenerations(valid)
-        valid.forEach((item, index) => errors[index] ? item.reject(errors[index]) : item.resolve())
+        valid.forEach((item, index) => errors[index] ? item.reject(documentWriteFailure(errors[index])) : item.resolve())
       }).catch(error => { for (const item of currentBatch.items) item.reject(error) })
       this.stagingBatch = batch
     }

@@ -858,7 +858,12 @@ describe('directory import resume', () => {
     await expect(second.service.setBaseSourcePath(base.id, id, target)).rejects.toThrow(/duplicate document/)
   })
 
-  it.each([true, false])('recovers staged source identity, bytes and charge together after a failed publication (move %s)', async move => {
+  it.each([
+    { move: true, table: 'document_generation_commit' },
+    { move: false, table: 'document_generation_commit' },
+    { move: true, table: 'document_generation_chunk' },
+    { move: false, table: 'document_generation_chunk' },
+  ])('recovers staged identity, bytes and charge after SQLite rejects $table (move $move)', async ({ move, table }) => {
     const first = await mountService()
     await waitForBootResumePass()
     const base = await first.service.createBase({ name: 'staged source' })
@@ -871,10 +876,23 @@ describe('directory import resume', () => {
     const target = move ? await writeSourceFile(join(home, 'restricted'), 'new.txt', 'initial') : file
     await writeFile(target, bytes)
     const mtime = Math.floor((await stat(target)).mtimeMs)
-    vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new MetadataWriteError(new Error('disk busy')))
-    await expect(move ? first.service.setBaseSourcePath(base.id, id, target)
-      : first.service.importFileFromPath(base.id, file, 'importer')).rejects.toThrow(/disk busy/)
-    expect(store.getDocument(id)?.rawText).toContain('first version')
+    const previous = store.getDocument(id)!
+    const { DatabaseSync } = await import('node:sqlite')
+    const disk = new DatabaseSync(chunkStorePath)
+    try {
+      disk.exec(`CREATE TRIGGER interrupt_write BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT, 'disk busy'); END`)
+      await expect(move ? first.service.setBaseSourcePath(base.id, id, target)
+        : first.service.importFileFromPath(base.id, file, 'importer')).rejects.toMatchObject({
+          name: 'MetadataWriteError', cause: { code: 'ERR_SQLITE_ERROR', message: expect.stringContaining('disk busy') },
+        })
+      disk.exec('DROP TRIGGER interrupt_write')
+    } finally { disk.close() }
+    const staged = store.getStagedDocument(id)!
+    expect(staged.sourcePath).toBe(await realpath(target))
+    expect(await store.raw!.read(staged.rawFilePath!)).toEqual(bytes)
+    expect(store.getDocument(id)).toMatchObject({ incomplete: true, rawText: 'first version',
+      rawFilePath: previous.rawFilePath, quotaChargedBytes: previous.quotaChargedBytes })
+    expect(first.service.listChunks(id)[0]?.text).toContain('first version')
     await first.fiber.dispose()
     const second = await mountService()
     const recovered = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store

@@ -33,6 +33,11 @@ skips any document that a live import or reindex already owns.
 A rebuild stores its progress marker and the candidate source in a single
 transaction. A crash before commit leaves the previous attempt intact.
 After commit, recovery sees the new marker with its own staged file or text.
+If SQLite then fails to save a batch or publish the new document, the plugin
+keeps the saved candidate and the prior searchable copy. Restore writable
+storage before restarting. If recovery rejects a replacement because its path
+or contents conflict with another document, it restores the prior row and
+clears the rejected stage together. Resolve the conflict before retrying.
 
 Before recovery, the plugin checks the SQLite identity saved in the domain and verifies that the catalog covers every indexed, staged and pending base. Older profiles acquire the identity on their first successful pairing. A missing base, even in a nonempty catalog, stops library startup. If a base retains passages or recovery records but has no document rows after migration, startup stops even when other bases are healthy. Restore the matching catalog and database together. The exception is an explicit base deletion recorded in the paired database. When its base row is gone, startup finishes that deletion. If the row survived, startup cancels the deletion record.
 
