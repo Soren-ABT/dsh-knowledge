@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { recallFromText } from '../scripts/evidence-recall.mjs'
 import { contextRecall } from '../scripts/eval-rag.mjs'
 
 it('measures partial sentence coverage in English and Chinese and preserves decimals', () => {
@@ -52,4 +53,19 @@ it('keeps numeric punctuation, signs and passage boundaries when measuring recal
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: 'Shipping costs' }, { text: '1.25 dollars.' }])).toBe(0)
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: 'Shipping costs', siblingContext: '1.25 dollars.' }])).toBe(0)
   expect(contextRecall('Shipping costs 1.25 dollars.', [{ siblingContext: 'Shipping costs 1.25 dollars.' }])).toBe(1)
+})
+
+it('allows soft wrapping and numeric sentence starts without combining excerpts', () => {
+  expect(contextRecall('1.25 dollars.', [{ text: 'Shipping. 1.25 dollars.' }])).toBe(1)
+  expect(contextRecall('1.25 dollars.', [{ text: 'Shipping, 1.25 dollars.' }])).toBe(1)
+  expect(contextRecall('1.25 dollars.', [{ text: 'Shipping 11.25 dollars.' }])).toBe(0)
+  const answer = 'Shipping costs 1.25 dollars.'
+  for (const wrap of ['\n', '\r\n']) {
+    const text = 'Shipping costs 1.25' + wrap + 'dollars.'
+    expect(contextRecall(answer, [{ text }])).toBe(1)
+    expect(recallFromText(answer, text)).toBe(1)
+    const separate = 'Shipping costs 1.25' + wrap + wrap + 'dollars.'
+    expect(contextRecall(answer, [{ siblingContext: separate }])).toBe(0)
+    expect(recallFromText(answer, separate)).toBe(0)
+  }
 })

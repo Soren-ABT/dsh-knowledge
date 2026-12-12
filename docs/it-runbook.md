@@ -285,9 +285,9 @@ or `scripts/eval-rag.example.json` outside the package, and supply expected
 document titles. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
 or `node scripts/eval-rag.mjs --file /path/to/rag.json`. Use `--base` to select
 one library. Both measure retrieval. The second also checks each reference
-sentence against individual lines of passages and their neighboring text.
-Case, signs and decimals matter. A paraphrase or a sentence split across
-lines may receive no credit. Neither script evaluates a generated answer.
+sentence against each passage and its neighboring text. A line wrap counts
+as a space. A blank line starts a separate passage. Case, signs and decimals
+matter. A paraphrase may receive no credit. Neither script evaluates a generated answer.
 
 ## Observe, audit and recover
 
