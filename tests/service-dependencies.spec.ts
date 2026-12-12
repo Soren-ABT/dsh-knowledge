@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 it('keeps the service startup imports free of circular dependencies', async () => {
   const root = 'src/knowledge/index.ts'
   const { metafile: { inputs } } = await build({
-    entryPoints: [root], bundle: true, platform: 'node', packages: 'external', write: false, metafile: true,
+    entryPoints: [root], bundle: true, format: 'esm', platform: 'node', packages: 'external', write: false, metafile: true,
   })
   const visited = new Set<string>()
   const path = new Set<string>()
