@@ -205,6 +205,58 @@ describe('issue #59 config scope UI', () => {
     expect(effectiveText()).toContain('modeLexical')
   })
 
+  it('probes an updated base model without resending a redacted connection', async () => {
+    const api = makeApi()
+    const props = baseProps({ embeddingProvider: 'openai', embeddingModel: 'first-model',
+      embeddingBaseUrl: 'https://models.invalid/v1', embeddingApiKey: '' }, api)
+    props.base.documentCount = 0
+    const ui = renderer('RagConfigPanel', props)
+    const model = elements(ui.render()).find(el => el.type === 'input' && el.props.value === 'first-model')!
+    ;(model.props.onChange as (event: unknown) => void)({ target: { value: 'second-model' } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as () => Promise<void>)()
+    expect(api.probeEmbeddingDimensions).toHaveBeenCalledExactlyOnceWith({ baseId: 'wiki', provider: 'openai', model: 'second-model' })
+    expect(api.listOllamaModels).not.toHaveBeenCalled()
+  })
+
+  it('displays and saves the same chunk and interval limits as the indexer', async () => {
+    const api = makeApi()
+    const ui = renderer('RagConfigPanel', baseProps({ chunkSize: 1024, chunkOverlap: 200 }, api))
+    const advanced = elements(ui.render()).find(el => el.type === 'button' && text(el).includes('advancedSettings'))!
+    ;(advanced.props.onClick as () => void)()
+    const number = (max: number) => elements(ui.render()).find(el => el.type === 'input' && el.props.max === max)!
+    const edit = (max: number, value: string) => (number(max).props.onChange as (event: unknown) => void)({ target: { value } })
+    edit(100_000, '10')
+    expect(number(100_000).props.value).toBe(64)
+    expect(number(63).props.value).toBe(63)
+    edit(63, '100')
+    edit(1_000_000, '2000000')
+    edit(8760, '9999')
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as () => Promise<void>)()
+    expect(api.updateBase).toHaveBeenCalledWith('wiki', { config: {
+      chunkSize: 64, chunkOverlap: 63, chunkTokenLimit: 1_000_000, urlRefreshHours: 8760,
+    } })
+  })
+
+  it('ignores a late Ollama suggestion after switching scopes', async () => {
+    const api = makeApi()
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => { release = resolve })
+    api.listOllamaModels.mockImplementationOnce(async () => {
+      await waiting
+      return { models: [{ name: 'small:latest' }] as never[] }
+    })
+    const props = baseProps({ embeddingProvider: 'ollama', embeddingModel: 'small' }, api,
+      { embeddingProvider: 'openai', embeddingModel: 'different' })
+    const ui = renderer('RagConfigPanel', props)
+    const globalTab = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'scopeGlobal')!
+    ;(globalTab.props.onClick as () => void)()
+    release()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(elements(ui.render()).some(el => el.type === 'input' && el.props.value === 'different')).toBe(true)
+  })
+
   it('shows a rejected global model save without reporting success', async () => {
     const api = makeApi()
     api.setConfig.mockRejectedValueOnce(new Error('已有知识库需要重建'))

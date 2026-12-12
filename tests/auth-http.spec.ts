@@ -338,7 +338,13 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     await service.probeEmbeddingDimensions()
     await service.probeEmbeddingDimensions({ baseUrl: other })
     await service.probeEmbeddingDimensions({ baseUrl: other, apiKey: 'fixture-explicit' })
-    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit'])
+    const { id: baseId } = await service.createBase({ name: 'probe', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: other, embeddingApiKey: 'fixture-base', embeddingModel: 'base-model',
+    } })
+    await service.probeEmbeddingDimensions({ baseId, model: 'next' })
+    await service.probeEmbeddingDimensions({ baseId, baseUrl: configured })
+    await service.probeEmbeddingDimensions({ baseId, apiKey: '' })
+    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit', 'Bearer fixture-base', undefined, undefined])
   })
 
   it('keeps non-policy directory groups for SharePoint checks', async () => {

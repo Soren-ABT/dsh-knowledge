@@ -49,10 +49,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // defaults. The switch lives inside the panel so an existing base stays
   // selected while filling in defaults for base-less conversation searches.
   const [scope, setScope] = useState<'base' | 'global'>('base')
-  const baseInitial = useMemo<KnowledgeConfig>(() => ({
-    ...globalConfig,
-    ...(base.config ?? {}),
-  }), [globalConfig, base.config])
+  const baseInitial = useMemo<KnowledgeConfig>(() => {
+    const settings = { ...globalConfig, ...base.config }
+    const integer = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.trunc(value)))
+    const chunkSize = integer(settings.chunkSize, 64, 100_000)
+    return { ...settings, chunkSize,
+      chunkOverlap: integer(settings.chunkOverlap, 0, chunkSize - 1),
+      chunkTokenLimit: integer(settings.chunkTokenLimit, 0, 1_000_000),
+      urlRefreshHours: integer(settings.urlRefreshHours, 0, 8760),
+    }
+  }, [globalConfig, base.config])
 
   const initial = useMemo<KnowledgeConfig>(
     () => (scope === 'global' ? { ...globalConfig } : baseInitial),
@@ -64,7 +70,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [edits, setEdits] = useState<Partial<KnowledgeConfig>>({})
   const values = { ...initial, ...edits }
   const changedKeys = (Object.keys(edits) as Array<keyof KnowledgeConfig>)
-    .filter(key => values[key] !== initial[key])
+    .filter(key => values[key] !== initial[key] || (scope === 'base' && key === 'embeddingApiKey'))
   // `shared` is not a retrieval setting, so it lives outside the
   // KnowledgeConfig form values and is saved as a per-base flag.
   const [shared, setShared] = useState(base.config?.shared === true)
@@ -132,12 +138,15 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (model === '' || installed.includes(model)) return
     const siblings = installed.filter(name => name === `${model}:latest` || name.startsWith(`${model}:`))
     if (siblings.length === 1) {
-      patch(kind === 'embedding' ? { embeddingModel: siblings[0] } : { imageCaptionModel: siblings[0] })
+      // A scope switch or a user edit replaces the draft, even at the same URL.
+      const key = kind === 'embedding' ? 'embeddingModel' : 'imageCaptionModel'
+      setEdits(draft => draft === edits ? { ...draft, [key]: siblings[0] } : draft)
     }
   }
 
   useEffect(() => {
-    if (!canModels) return
+    setOllamaEmbeddingModels([])
+    if (!canModels || values.embeddingProvider !== 'ollama') return
     let cancelled = false
     const base = ollamaBaseFor(values.embeddingBaseUrl)
     void api.listOllamaModels(base).then(({ models }) => {
@@ -152,9 +161,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaEmbeddingUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, canModels, values.embeddingBaseUrl])
+  }, [api, canModels, scope, base.id, values.embeddingProvider, values.embeddingModel, values.embeddingBaseUrl])
   useEffect(() => {
-    if (!canModels) return
+    setOllamaCaptionModels([])
+    if (!canModels || values.imageCaptionProvider !== 'ollama') return
     let cancelled = false
     const base = ollamaBaseFor(values.imageCaptionBaseUrl)
     void api.listOllamaModels(base).then(({ models }) => {
@@ -169,7 +179,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       setOllamaCaptionUnreachable(true)
     })
     return () => { cancelled = true }
-  }, [api, canModels, values.imageCaptionBaseUrl])
+  }, [api, canModels, scope, base.id, values.imageCaptionProvider, values.imageCaptionModel, values.imageCaptionBaseUrl])
 
   useEffect(() => {
     if (!canManageShared) return
@@ -283,14 +293,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // Blank now means "no change" (the controlled input snaps back) and a value
   // outside the documented range is clamped to it rather than saved.
   const NUMBER_RANGES: Partial<Record<keyof KnowledgeConfig, { min: number; max?: number; int?: boolean }>> = {
-    chunkSize: { min: 1, int: true },
-    chunkOverlap: { min: 0, int: true },
-    topK: { min: 1, int: true },
+    chunkSize: { min: 64, max: 100_000, int: true },
+    chunkOverlap: { min: 0, max: values.chunkSize - 1, int: true },
+    topK: { min: 1, max: 50, int: true },
     embeddingBatchSize: { min: 1, max: 512, int: true },
     siblingChunks: { min: 0, max: 3, int: true },
-    chunkTokenLimit: { min: 0, int: true },
+    chunkTokenLimit: { min: 0, max: 1_000_000, int: true },
     importConcurrency: { min: 1, max: 8, int: true },
-    urlRefreshHours: { min: 0, int: true },
+    urlRefreshHours: { min: 0, max: 8760, int: true },
     autoRetrieveWeight: { min: 0, max: 5, int: true },
     similarityThreshold: { min: 0, max: 1 },
     mmrDiversity: { min: 0, max: 1 },
@@ -311,7 +321,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       if (n < range.min) n = range.min
       if (range.max !== undefined && n > range.max) n = range.max
     }
-    patch({ [key]: n } as Partial<KnowledgeConfig>)
+    if (key === 'chunkSize' && values.chunkOverlap >= n) patch({ chunkSize: n, chunkOverlap: n - 1 })
+    else patch({ [key]: n } as Partial<KnowledgeConfig>)
   }
 
   const save = async (): Promise<void> => {
@@ -327,9 +338,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       try {
         const dimensions = await api.probeEmbeddingDimensions({
           provider: values.embeddingProvider,
-          baseUrl: values.embeddingBaseUrl,
+          ...(scope === 'base' ? { baseId: base.id } : {}),
+          ...(changedKeys.includes('embeddingBaseUrl') ? { baseUrl: values.embeddingBaseUrl } : {}),
           model: values.embeddingModel,
-          apiKey: values.embeddingApiKey ?? '',
+          ...(changedKeys.includes('embeddingApiKey') ? { apiKey: values.embeddingApiKey } : {}),
         })
         if (!Number.isFinite(dimensions) || dimensions <= 0) {
           throw new Error('embedding returned an invalid dimension')
@@ -718,6 +730,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <label style={style.label}>{t('embeddingApiKey')}</label>
                 <input
                   style={style.input}
+                  type="password" autoComplete="new-password"
                   value={values.embeddingApiKey ?? ''}
                   onChange={(e) => patch({ embeddingApiKey: e.target.value })}
                 />
@@ -903,6 +916,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   min={0}
+                  max={1_000_000}
                   value={values.chunkTokenLimit}
                   onChange={(e) => patchNumber('chunkTokenLimit', e.target.value)}
                 />
@@ -923,6 +937,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   min={0}
+                  max={8760}
                   value={values.urlRefreshHours}
                   onChange={(e) => patchNumber('urlRefreshHours', e.target.value)}
                 />
@@ -1010,6 +1025,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
+                  min={64} max={100_000}
                   value={values.chunkSize}
                   onChange={(e) => patchNumber('chunkSize', e.target.value)}
                 />
@@ -1018,6 +1034,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
+                  min={0} max={values.chunkSize - 1}
                   value={values.chunkOverlap}
                   onChange={(e) => patchNumber('chunkOverlap', e.target.value)}
                 />

@@ -7681,13 +7681,14 @@ export class KnowledgeService extends Service {
    * Local models answer from the catalog without loading the ~600MB pipeline.
    */
   async probeEmbeddingDimensions(options: {
+    baseId?: string
     provider?: EmbeddingProvider
     baseUrl?: string
     model?: string
     apiKey?: string
     redirect?: 'follow' | 'manual'
   } = {}): Promise<number> {
-    const config = this.getConfig()
+    const config = options.baseId ? this.getConfigFor(options.baseId) : this.getConfig()
     const provider = options.provider ?? config.embeddingProvider
     if (provider === 'none') throw new Error('no embedding provider configured')
     const model = options.model ?? config.embeddingModel

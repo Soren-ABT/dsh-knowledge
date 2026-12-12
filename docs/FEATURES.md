@@ -109,7 +109,7 @@ scheduler.
 
 | Layer | Location | Contents | Owner |
 |---|---|---|---|
-| Domain unit | `<DSH_HOME>/storages/knowledge.json` (legacy default path; the storage-domain facility chooses the actual unit) | `bases` table; global slot (`overrides`, `groups`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `defaultBaseCleared`, `storageIdentity`, `adminPasswordHash`); legacy `documents` table, cleared after migration | DSH storage-domain |
+| Domain unit | `<DSH_HOME>/storages/knowledge.json` (legacy default path; the storage-domain facility chooses the actual unit) | `bases` table; global slot (`overrides`, `groups`, optional `groupChange`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `defaultBaseCleared`, `storageIdentity`, `adminPasswordHash`); legacy `documents` table, cleared after migration | DSH storage-domain |
 | Chunk database | `<chunkStoreDir>/knowledge-chunks.sqlite`, default `<DSH_HOME>/storages/knowledge-chunks.sqlite` | `document`, `chunk`, `chunk_fts`, generation tables, usage, notifications, managed users | Plugin, `node:sqlite` |
 | Raw store | `<chunkStoreDir>/knowledge-raw/<baseId>/<docId><ext>` | Original uploaded or downloaded bytes | Plugin, filesystem |
 | Artifacts | `<chunkStoreDir>/knowledge-artifacts/<baseId>/<docId>/<revision>` | Parsed document JSON, assets, processing job records | Plugin, filesystem |
@@ -796,7 +796,7 @@ the normal durable import recovery rules.
 |---|---|---|
 | `bases` | base id | Full `KnowledgeBase`, zod-validated at the durable boundary. |
 | `documents` | document id | Legacy rows only. Read once by the migration, then cleared. Kept in the spec so old files still validate. |
-| global slot | n/a | `overrides`, `groups`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `defaultBaseCleared`, `storageIdentity`, `adminPasswordHash`. Initial value: `overrides: {}`, `enabled: true`, `enabledBaseIds: []`. |
+| global slot | n/a | `overrides`, `groups`, optional `groupChange`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `defaultBaseCleared`, `storageIdentity`, `adminPasswordHash`. Initial value: `overrides: {}`, `enabled: true`, `enabledBaseIds: []`. |
 
 All metadata writes go through `MetadataWriter` (`metadata-write.ts`), a single
 queue that serializes puts and deletes. Transient `EPERM`, `EBUSY`, and
@@ -1952,7 +1952,7 @@ Additional permission checks apply to the following operations.
 | `GET /knowledge/model-suggestions` | `models` | none | `{embedding[], local[], rerank[], ollamaEmbedding[], ollamaVision[]}`. |
 | `GET /knowledge/local-models` | `models` | none | `LocalModelSummary[]` with status, progress, health, support, dimensions, latency. |
 | `GET /knowledge/local-model-status` | `read` | query `model?` | `LocalModelStatus`. |
-| `POST /knowledge/probe-embedding-dimensions` | `models`; `settings` when `baseUrl` is private or loopback | `{provider?, baseUrl?, model?, apiKey?}` | Vector width. Local catalog models answer without loading. Non-http(s) URLs answer 400. |
+| `POST /knowledge/probe-embedding-dimensions` | `models`; `settings` when `baseUrl` is private or loopback | `{baseId?, provider?, baseUrl?, model?, apiKey?}` | Vector width. A base probe also requires `settings` and base access. Omitting the key uses the saved connection only for its configured provider and endpoint. Local catalog models answer without loading. Non-http(s) URLs answer 400. |
 | `POST /knowledge/local-models/download` | `models` | query `model` | Model summary; download runs in the worker. |
 | `POST /knowledge/local-models/cancel` | `models` | query `model` | Model summary. |
 | `DELETE /knowledge/local-models/remove` | `models` | query `model` | Model summary. |
@@ -2439,7 +2439,7 @@ parentheses when different. "Base" means the field exists in
 
 | Key | Type | Default | Base | Runtime | Effect |
 |---|---|---|---|---|---|
-| `rerankModel` | string | `local:Xenova/bge-reranker-base` | Yes | Yes | Empty disables reranking. `local:` selects the local cross-encoder; otherwise a remote `/rerank` API. |
+| `rerankModel` | string | `local:Xenova/bge-reranker-base` | Yes | Yes | An empty global model disables reranking. Clearing a base override inherits the global model. `local:` selects the local cross-encoder; otherwise a remote `/rerank` API. |
 | `rerankCandidates` | integer 0 or more | `0` | Yes | Yes | Zero sends all candidates. A positive limit is raised to at least the requested `topK`. Set through the API. |
 | `rerankBaseUrl` | string | `''` | Yes | Yes | Remote rerank API root. |
 | `rerankApiKey` | string | `''` | Yes | Yes | Remote key; falls back to `KNOWLEDGE_RERANK_API_KEY`. |
@@ -2455,7 +2455,7 @@ parentheses when different. "Base" means the field exists in
 | `chunkOverlap` | integer 0 to size minus 1 | `200` (`100`) | Yes | Yes | Token overlap between windows. |
 | `semanticChunk` | boolean | `false` | Yes | Yes | Embeds paragraph segments and merges by cosine. |
 | `semanticChunkThreshold` | number 0 to 1 | `0.75` | Yes | Yes | Lower merges more. |
-| `chunkTokenLimit` | integer 0 or more | `0` | Yes | Yes | 0 disables a second split by token budget. |
+| `chunkTokenLimit` | integer 0 to 1,000,000 | `0` | Yes | Yes | 0 disables a second split by token budget. |
 | `structuredChunking` | boolean | `true` | Yes | Yes | Preserves structured boundaries, but only for `mineru-local` parsed results with blocks. |
 | `conflictStrategy` | `keep`, `replace`, `rename` | `rename` | Yes | Yes | Same-name behavior for file imports. |
 

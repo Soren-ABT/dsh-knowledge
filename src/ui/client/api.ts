@@ -846,6 +846,7 @@ export class KnowledgeApi {
    * return the vector width (Cherry's dimension probe, run before a save).
    */
   probeEmbeddingDimensions(options: {
+    baseId?: string
     provider?: EmbeddingProvider
     baseUrl?: string
     model?: string

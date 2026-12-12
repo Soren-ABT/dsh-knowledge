@@ -878,7 +878,14 @@ async function route(
   // /probe-embedding-dimensions — embed one probe text and return the vector
   // width (Cherry's dimension probe, run before a config save).
   if (segments[0] === 'probe-embedding-dimensions' && method === 'POST') {
+    const baseId = body.baseId
+    if (baseId !== undefined) {
+      if (typeof baseId !== 'string' || !baseId) throw new InvalidRequestError('baseId must be a nonempty string')
+      if (!user.permissions.includes('settings')) throw new AuthError(403, 'forbidden', 'Base probes require settings permission')
+      if (!await canAccessBase(service, user, baseId, disconnect)) throw new NotFoundError('knowledge base not found')
+    }
     return withModelEndpoint(body.baseUrl, user, baseUrl => service.probeEmbeddingDimensions({
+      ...(typeof baseId === 'string' ? { baseId } : {}),
       ...(typeof body.provider === 'string' ? { provider: body.provider as EmbeddingProvider } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
