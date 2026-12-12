@@ -239,7 +239,10 @@ The browser client polls `GET /knowledge/setup-status` every 3 seconds. While a 
 - an error marker for an error state;
 - `…` for pending.
 
-The banner disappears when every required step is ready. While steps are pending, users with settings permission see **Set up missing models**, which calls `POST /knowledge/setup-ensure` to start the configured model downloads and the managed OCR install; progress continues to update on the banner. A 401 or 403 stops the poll so the sign-in screen does not retry forever.
+The banner disappears when every required step is ready. Users with
+`settings` permission see **Set up missing models** when a required
+download can be started. The button calls `POST /knowledge/setup-ensure`.
+Progress updates automatically. A 401 or 403 stops polling.
 
 `setupStatus()` currently emits these steps:
 
@@ -282,11 +285,12 @@ A ready server returns:
 
 In `authMode: local` or `authMode: ad`, this request needs the knowledge session cookie, not only the DSH browser cookie. In `authMode: none` it needs no plugin login, but the request must still come from a loopback peer with a loopback `Host` (see §9.1).
 
-If `ready` is false:
+If `ready` is false, check the required steps.
 
-- `embedding` or `rerank` pending: download the model in Settings, Local Models.
-- `ocr` pending: install the managed OCR pipeline, or accept that scanned PDFs cannot be indexed. The current banner keeps showing until OCR is ready.
-- A step shows `error`: open Local Models or the OCR card and read its message. The setup banner shows only state, not the full error.
+- For a pending embedding model or reranker, open **Settings → Local Models** and download the registered model.
+- On Linux x86-64, a missing OCR pipeline keeps the banner visible. Install managed OCR to index scans. Optional OCR on other platforms does not hold up setup.
+- If the accelerator files changed or all workers failed, users with `models` or `settings` see a repair message. Check worker status, verify the configured files and reopen the runtime. The banner hides the download button when manual repair is the only remaining step.
+- For other errors, see the message in **Local Models** or the OCR card.
 
 The status message `detected (legacy install)` means the service found an existing OCR environment. Check the selected interpreter and model paths before running a scan.
 
