@@ -546,6 +546,21 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
+  it('retries local OCR saturation after remote failure without submitting twice', async () => {
+    const service = await mountService({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
+    const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru').mockRejectedValue(new Error('unavailable'))
+    const local = vi.spyOn(await import('../src/knowledge/parse.js'), 'parseDocumentBuffer')
+      .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'ocr_gpu_busy' })).mockResolvedValue('ready')
+    try {
+      const { id: baseId } = await service.createBase({ name: 'OCR fallback' })
+      const { id } = await service.addFileDocument({ baseId, fileName: 'scan.pdf', contentBase64: Buffer.from('%PDF-1.7').toString('base64') })
+      await service.waitForIdle(5000)
+      expect(service.getDocument(id).rawText).toBe('ready')
+      expect(remote).toHaveBeenCalledTimes(1)
+      expect(local).toHaveBeenCalledTimes(2)
+    } finally { remote.mockRestore(); local.mockRestore() }
+  })
+
   it('retries a saturated local queue beyond the parse retry count and aborts backoff', async () => {
     const service = await mountService()
     const state = service as unknown as { withProcessorRetry(work: () => Promise<string>, signal: AbortSignal, doc: string): Promise<string> }

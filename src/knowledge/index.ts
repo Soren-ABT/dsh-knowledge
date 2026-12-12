@@ -5557,6 +5557,7 @@ export class KnowledgeService extends Service {
       const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(grant?.authorize, async () => {
         await grant?.authorize(budget.signal)
         return processDocumentFile({ ...file, config, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
+          retryFallback: parse => this.withProcessorRetry(parse, budget.signal, input.documentId),
           onProgress: progress => { this.processingProgress.set(input.documentId, progress) } })
       }), budget.signal)
       await this.processingGate.wait(input.baseId, signal)

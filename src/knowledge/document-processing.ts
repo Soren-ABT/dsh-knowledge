@@ -53,6 +53,8 @@ export interface ProcessFileInput {
   readonly artifacts: ArtifactRepository
   readonly signal?: AbortSignal
   readonly gate?: ProcessingGate
+  /** Reapply admission/backoff only to local work after a remote failure. */
+  readonly retryFallback?: (parse: () => Promise<string>) => Promise<string>
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
@@ -139,7 +141,8 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       progress({ stage: 'parsing' })
       try {
         const parse = (signal?: AbortSignal) => parseDocumentBuffer(bytes, input.fileName, input.mimeType, signal)
-        const text = input.gate === undefined ? await parse(input.signal) : await input.gate.parse(baseId, input.signal, parse)
+        const local = () => input.gate === undefined ? parse(input.signal) : input.gate.parse(baseId, input.signal, parse)
+        const text = remoteFailure !== undefined && input.retryFallback ? await input.retryFallback(local) : await local()
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {
