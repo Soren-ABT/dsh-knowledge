@@ -67,8 +67,8 @@ The assistant can call `knowledge_search` with `depth` set to `deep`.
 The plugin starts with up to four phrasings in total, including the original.
 It then searches within up to two promising documents and checks access again.
 A passage that ranks well in several searches rises in the combined results.
-The assistant gets at most four passages per document, so a deep search can
-still miss details. The chat model writes the answer from the evidence it sees.
+A deep search returns up to 20 passages by default, with at most four per
+document. It can still miss details. The chat model writes the answer from the evidence it sees.
 
 Each deep search follows a fixed sequence. It does not decide which claims
 still need proof or investigate until every question has an answer. For a

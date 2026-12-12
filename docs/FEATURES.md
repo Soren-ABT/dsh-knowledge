@@ -2086,7 +2086,7 @@ the user-text extraction, so an injection cannot trigger another retrieval.
 |---|---|
 | Search query length | 2,000 characters |
 | Extra query variants in the tool | 3 |
-| Search topK | Service clamp 1 to 50 |
+| Search topK | 1 to 50, rounded down. Light search uses the configured default. Deep search defaults to 20 with at most four passages per document. |
 | Document page limit | 20 default, 50 maximum |
 | Context before/after | 10 maximum each |
 | Context token budget | 128 to 4,096, default 1,600 |

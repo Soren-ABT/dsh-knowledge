@@ -35,7 +35,7 @@ export function registerSearchTool(ctx: Context): void {
       keywords: { type: 'array', items: { type: 'string' }, description: 'A few extra keywords/phrases added as query variants.' },
       baseId: { type: 'string', description: 'Optional knowledge base id to restrict the search to.' },
       baseIds: { type: 'array', items: { type: 'string' }, description: 'Search a subset of enabled bases. Use either baseId or baseIds. An empty list matches nothing.' },
-      topK: { type: 'number', description: 'Optional number of results (default from config).' },
+      topK: { type: 'number', description: 'Result limit from 1 to 50. Light search uses the configured default. Deep search defaults to 20, with up to four passages per document.' },
       mode: { type: 'string', enum: ['auto', 'hybrid', 'vector', 'lexical'], description: 'Optional search mode.' },
       docIds: { type: 'array', items: { type: 'string' }, description: 'Optional document ids to restrict the search to.' },
       excludeDocIds: { type: 'array', items: { type: 'string' }, description: 'Optional exact document ids to exclude before candidate limits and TopK. Exclusion takes precedence over docIds; an empty array has no effect.' },

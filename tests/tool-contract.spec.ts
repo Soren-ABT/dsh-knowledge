@@ -274,6 +274,9 @@ describe('model-facing knowledge tool contracts', () => {
     expect(many.hits.length).toBeGreaterThan(1)
     expect(spy.mock.calls[0]?.[1].topK).toBe(50)
     expect((await knowledge.deepResearch({ ...request, topK: 1.5 })).hits).toHaveLength(1)
+    spy.mockClear()
+    await knowledge.deepResearch(request)
+    expect(spy.mock.calls[0]?.[1].topK).toBe(20)
   })
 
   it('drops first-round evidence and follow-up notes after its publication changes', async () => {
