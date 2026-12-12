@@ -14,7 +14,6 @@ export interface StrictIdentifier {
 }
 
 const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|然后|继续|呢)|第\s*[一二三四五六七八九十百千万\d]+\s*步|\b(?:that|this|it|those|these|above|previous|next|continue|then)\b/i
-const IDENTIFIER_TOKEN_CHAR = /[\p{L}\p{N}_.:/-]/u
 // Han and kana often touch a code without whitespace. Keep letters in
 // alphabetic words and all adjacent digits inside the same identifier.
 const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}))[\p{L}\p{N}_]/u
@@ -76,16 +75,7 @@ function containsBaseName(text: string, name: string): boolean {
   const needle = name.trim().toLowerCase()
   if (needle.length === 0) return false
   if (/[^\x00-\x7f]/.test(needle)) return haystack.includes(needle)
-  let index = haystack.indexOf(needle)
-  while (index >= 0) {
-    const before = index > 0 ? haystack[index - 1] : undefined
-    const afterIndex = index + needle.length
-    const after = afterIndex < haystack.length ? haystack[afterIndex] : undefined
-    if ((before === undefined || !IDENTIFIER_TOKEN_CHAR.test(before))
-      && (after === undefined || !IDENTIFIER_TOKEN_CHAR.test(after))) return true
-    index = haystack.indexOf(needle, index + 1)
-  }
-  return false
+  return containsStrictIdentifier(text, { value: needle, kind: 'compound' })
 }
 
 /** Strict identifiers are the only non-language signal allowed to trigger an
@@ -315,8 +305,7 @@ export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) 
   // Repetitive filler (好的好的好的, 哈哈哈哈哈) has no retrieval intent even
   // though its cross-boundary bigrams would pass the CJK-signal check above.
   const runs = currentQuery.match(/[\u4e00-\u9fff]+/g) ?? []
-  const fillerOnly = runs.length > 0 && runs.every(run => isRepetitiveRun(run))
-  if ((gateTopicSignal.length === 0 || (!hasCjkSignal && !hasWordSignal)) && identifiers.length === 0) return undefined
-  if (fillerOnly) return undefined
+  const repetitiveHan = runs.length > 0 && runs.every(isRepetitiveRun)
+  if (!hasWordSignal && identifiers.length === 0 && (!hasCjkSignal || repetitiveHan)) return undefined
   return { topicSignal, identifiers }
 }

@@ -446,6 +446,12 @@ describe('autoRetrieveBackground', () => {
     expect(agent.injected).toHaveLength(0)
   })
 
+  it.each(['哈哈哈哈 explain annual leave policy', '哈哈哈哈 E-1234'])('keeps independent intent alongside repetitive filler in %s', async query => {
+    const search = vi.fn(async () => ({ query, mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
+    await autoRetrieveBackground(stubKnowledge({ search }) as never, stubAgent() as never, query)
+    expect(search).toHaveBeenCalledOnce()
+  })
+
   it('uses a 6–32 digit value as a strict identifier and injects only an exact match', async () => {
     const agent = stubAgent()
     let searches = 0
@@ -776,7 +782,9 @@ describe('autoRetrieveBackground', () => {
         searches += 1
         return { query: 'q', mode: 'lexical', total: 0, reranked: false, elapsedMs: 0, hits: [] }
       }
-      await autoRetrieveBackground(knowledge as never, stubAgent() as never, '查看 PRIVATE 里的报销流程')
+      for (const query of ['查看 PRIVATE 里的报销流程', '查看PRIVATE里的报销流程', 'Private: explain annual leave', 'Find annual leave in private.']) {
+        await autoRetrieveBackground(knowledge as never, stubAgent() as never, query)
+      }
       expect(searches).toBe(0)
     }
   })
@@ -842,7 +850,7 @@ describe('autoRetrieveBackground', () => {
     expect(searched[0].baseIds).toEqual(['b1'])
   })
 
-  it('prefers the longest matching enabled base name', async () => {
+  it.each(['查看 docs-private 的年假申请', '查看docs-private的年假申请', 'Docs-private: explain annual leave', 'Find annual leave in docs-private.'])('prefers the longest matching enabled base name in %s', async query => {
     const searched: Array<Record<string, unknown>> = []
     const knowledge = stubKnowledge({
       baseCount: 2,
@@ -852,7 +860,7 @@ describe('autoRetrieveBackground', () => {
         return { query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [hit('年假申请内容', 0.6, 'doc', undefined, 'b1')] }
       },
     })
-    await autoRetrieveBackground(knowledge as never, stubAgent() as never, '查看 docs-private 的年假申请')
+    await autoRetrieveBackground(knowledge as never, stubAgent() as never, query)
     expect(searched[0].baseId).toBe('b1')
   })
 
