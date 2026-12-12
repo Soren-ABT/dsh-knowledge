@@ -4317,7 +4317,8 @@ export class KnowledgeService extends Service {
    * next document is still being parsed; the whole-document commit path stays
    * per-document and atomic. Each file's failure is captured here and never
    * aborts its siblings, and cancellation is checked before a new file starts
-   * (files already in flight are allowed to finish and commit, as before).
+   * (running files may finish, but cancellation while paused also stops
+   * work parked at the processing gate).
    */
   private async runDirectoryImport(jobId: string, files: readonly string[], options: { resumed?: boolean } = {}): Promise<void> {
     const job = this.jobs.get(jobId)

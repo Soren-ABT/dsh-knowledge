@@ -359,8 +359,8 @@ Flat directory job (`importDirectory` via `POST /bases/:id/import-directory`):
 - Scans supported files recursively and returns `{ jobId, total }`
   immediately.
 - Processes files with `importConcurrency` workers (default 2, clamp 1 to 8).
-- Cancellation is checked before claiming the next file; files already in
-  flight finish and commit.
+- Cancelling stops new files. Running files can finish unless processing
+  is paused. See [Cancellation](#210-cancellation) for details.
 - Skips a complete tracked file after verifying its source digest against the stored original. A changed or incomplete document goes through indexing again.
 - Counts a duplicate-content error as skipped rather than failed.
 - Records per-file errors in file order, up to the 50 shown in the pipeline
@@ -621,8 +621,11 @@ restart releases any workers it already opened.
 - Deleting a base first marks its unfinished jobs cancelled, aborts every
   active processing and indexing controller, removes per-document progress,
   then takes the per-base directory lock and deletes rows.
-- Cancelling a directory import or reindex job sets a flag. The worker loop
-  checks it before claiming the next unit; in-flight files finish and commit.
+- Cancelling a directory import or reindex job stops workers from claiming
+  new files. Running files can normally finish. Cancelling while paused
+  also stops work waiting at the pause gate. Resuming processing will
+  leave that job cancelled. An atomic commit already underway can finish,
+  and previously committed files remain available.
 - `POST /documents/:id/cancel` aborts the parse controller and the indexing
   controller. For queued uploads it removes the pending task and saves the
   cancellation before responding, even during a pause. For active work the
