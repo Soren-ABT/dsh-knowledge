@@ -1214,6 +1214,33 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('rejects a schedule edit during a paused scan without applying it on resume', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir, fakeDomain())
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    try {
+      const path = join(dir, 'schedule-edit')
+      await mkdir(path)
+      const base = await service.createBase({ name: 'scheduled' })
+      const root = await service.importDirectoryTree(base.id, path)
+      const internal = service as unknown as { withDirectorySyncLock(id: string, fn: () => Promise<void>): Promise<void> }
+      const scan = internal.withDirectorySyncLock(base.id, () => hold)
+      await service.pauseAllProcessing()
+      await expect(service.setDirectorySyncInterval(root.sourceId, 15)).rejects.toThrow(/folder operation/)
+      release()
+      await scan
+      await service.resumeAllProcessing()
+      expect(service.getDocument(root.sourceId).syncIntervalMinutes ?? 0).toBe(0)
+      await service.setDirectorySyncInterval(root.sourceId, 5)
+      expect(service.getDocument(root.sourceId).syncIntervalMinutes).toBe(5)
+    } finally {
+      release()
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('drops a scheduled scan disabled while processing was paused, even after re-enabling', async () => {
     const dir = await tempDir()
     const service = await mount(dir, fakeDomain())

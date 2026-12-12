@@ -6294,6 +6294,11 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const source = store.getDocument(sourceId)
     if (source === undefined) throw new NotFoundError('directory source not found')
+    // A paused scan can hold this queue indefinitely. A schedule edit must
+    // either take the lock immediately or fail before the HTTP caller leaves.
+    if (this.directorySyncChains.has(source.baseId)) {
+      throw new ConflictError('A folder operation is in progress. Finish or resume it before changing the schedule.')
+    }
     return this.withDirectorySyncLock(source.baseId, async () => {
       const current = store.getDocument(sourceId)
       if (current === undefined) throw new NotFoundError('directory source no longer exists')
