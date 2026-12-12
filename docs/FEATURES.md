@@ -2677,16 +2677,17 @@ checkpoints using per-item savepoints and stores vectors once as FP32 blobs.
 
 Idle lanes pull the next batch from the shared queue, so the fastest device
 completes the most work and slower lanes only add capacity. Results resolve in
-caller order. Interactive requests explicitly select query priority and prefer an idle NPU. Bulk is the default, including when a batch contains one passage. Each worker compiles the model once and
-stays hot. Tokenization truncates at 512 tokens; pooling is last-token; vectors
-are L2 normalized.
+caller order. Interactive requests explicitly select query priority and prefer an idle NPU. Bulk is the default, including when a batch contains one passage. A worker reuses its compiled model until it is released.
+Tokenization truncates at 512 tokens. The worker pools the last token and
+normalizes the output vector to unit length.
 
-Lanes start lazily on the first embed request. Each lane is qualified with one
-short text; an unavailable or failed lane is logged and disabled while the
-others continue. When a CPU lane is present, the GPU.0, GPU.1 and NPU lanes are
-then calibrated: one fixed passage is embedded by the CPU reference and by
-each accelerator, and cosine below 0.99 disables that lane. Calibration is
-cached for the pool lifetime and reported as `calibrated`/`cosine`. For
+Workers start on demand and qualify with a short text. Unavailable workers
+are disabled while the others continue. The pool caches a CPU reference
+vector for a fixed passage when available. Calibration compares each
+accelerator’s vector with that reference. Cosine below 0.99 disables the
+lane. The `calibrated` and `cosine` fields describe the current worker.
+Releasing a worker clears its qualification and calibration. Expect some
+startup delay when it resumes and repeats those checks. For
 a CUDA layout without a CPU lane, a temporary CPU worker embeds only the
 fixed calibration passage and exits before the pool starts document work. A lane that fails later is marked dead, its worker killed, and
 its in-flight texts are requeued to another live lane once. If every lane is
