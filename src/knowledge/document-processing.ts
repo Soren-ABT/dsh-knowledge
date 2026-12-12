@@ -103,11 +103,11 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const submissionFingerprint = hash(JSON.stringify(extractionOptions(config)))
   const prior = !input.retrySubmission && saved?.sourceHash === sourceHash ? saved : undefined
   const accepted = remote && prior?.progress.jobId && (prior.state === 'running' || prior.errorCode === 'result_not_saved') ? prior : undefined
-  if (remote && prior && (prior.errorCode === 'job_lost' || prior.errorCode === 'submission_unknown')) {
+  if (prior && (prior.errorCode === 'job_lost' || prior.errorCode === 'submission_unknown')) {
     throw Object.assign(new Error(processorErrorMessage({ code: prior.errorCode })), { code: prior.errorCode })
   }
-  if (remote && ((prior?.errorCode === 'result_not_saved' && !accepted)
-    || (accepted && accepted.fingerprint !== fingerprint && accepted.submissionFingerprint !== submissionFingerprint))) {
+  if ((prior?.errorCode === 'result_not_saved' && !accepted)
+    || (accepted && accepted.fingerprint !== fingerprint && accepted.submissionFingerprint !== submissionFingerprint)) {
     throw Object.assign(new Error('Check the existing MinerU job or restore its original settings before explicitly reparsing.'), { code: 'result_not_saved' })
   }
   const matching = accepted ?? (input.resume && prior?.fingerprint === fingerprint ? prior : undefined)
