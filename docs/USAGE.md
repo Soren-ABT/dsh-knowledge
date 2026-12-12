@@ -790,7 +790,7 @@ The following rules apply.
 - a same-name replacement reserves only the additional charge against the old row's marker. A rejected upload leaves the old file, chunks and charge intact. Successful replacement issues a new document ID. Conflict detection without content consumes no quota.
 - the batch pre-check runs before anything is added; a queued upload's actual-bytes rejection happens in the background and removes the placeholder and notifies the uploader.
 
-URL imports, administrator file uploads and SharePoint sync are exempt from the ceiling. Their stored bytes still contribute to usage. Recovery preserves the original quota decision. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
+URL imports, administrator file uploads, administrator document rebuilds and SharePoint sync are exempt from the ceiling. Reparsing a larger live file as an administrator can put its payer over the limit. Importing the path again checks the limit. Their stored bytes still contribute to usage. Recovery preserves the original quota decision. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 
 ### 4.10 Private and shared bases
 

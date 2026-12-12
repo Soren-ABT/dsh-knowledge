@@ -550,10 +550,13 @@ Embedding:
 - Provider `none` produces lexical-only chunks.
 - Provider `local` runs in the child worker; provider `openai` uses an
   OpenAI-compatible embeddings endpoint; provider `ollama` uses `/api/embed`.
-- Local batches are capped at 8. Remote batches use `embeddingBatchSize`
-  (default 32). A provider batch-size rejection halves the slice and retries;
-  repeated out-of-memory halves the local batch and remembers the smaller size
-  for that model.
+- The single local worker takes up to eight passages. On memory pressure
+  it retries with smaller batches and remembers the reduced limit per model.
+  The accelerator pool dispatches up to 128 passages across workers. Native
+  CUDA defaults to 32 per worker and takes at most eight while sharing with
+  resident OCR. See [worker scheduling](SCHEDULER.md) for device limits.
+- Remote batches use `embeddingBatchSize` (default 32). A provider batch-size
+  rejection halves the slice and retries.
 - A local embed batch is ordered by estimated token length within the document
   to reduce padding, then mapped back to original chunk indexes.
 - All vectors in a batch must have one width, and that width must match the
@@ -977,11 +980,10 @@ single profile.
 | `auto` | Yes | When the provider is not `none` and the query vector is available | Hybrid when both lanes succeed, vector when only vector succeeds, lexical otherwise. |
 
 The vector lane needs an embedding provider other than `none` and a query
-vector of the same width as stored vectors. For `local`, an embedding failure
-throws a classified error instead of degrading: the message says either the
-model files are present but the runtime failed, or the model is unavailable and
-should be downloaded or the provider switched. For remote providers, an
-embedding failure logs a warning and degrades to lexical.
+vector of the same width as stored vectors. Local and remote query embedding
+failures are logged. Auto and hybrid searches can still return word matches
+with an `embedding_unavailable` warning. A local log entry distinguishes a
+missing model from a runtime failure. Cancellation stops the search.
 
 A requested `vector` search is the exception to fallback: it does not run the
 lexical lane, so a failed query embedding or vector lane returns no hits. The
@@ -1634,6 +1636,9 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
   lacks `settings` and owns the base. Server-side path imports charge actual
   storage to the importing account even with `settings`. Only operators
   without `settings` require a path estimate before work starts.
+  A separate administrator reparse of an existing document can refresh
+  its live file and increase the payer’s usage beyond the limit. The service
+  still records the new size. Reimporting the path enforces the limit.
   The pre-checks run under the per-user quota lock. The batch estimate covers the decoded upload bytes plus
   extracted text, its chunks (`estimated chunks * (1024 * 4 + 256)`) and a
   512-byte document row per file. Because `chunkSize` is a token budget, chunks
@@ -2689,7 +2694,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | Managed OCR platform | The installer is Linux x86-64 only. Legacy discovery expects `venv/bin/python`, so it is Unix-shaped. |
 | Tool source path | Trusted local use can include tracked paths. AD tool output omits them. |
 | Notifications | Background import and reindex jobs notify the initiator, including after restart. Jobs without an initiator use the base owner, then `public`. Trusted local sessions use `public`. AD users only read their own notices. |
-| Quotas | For callers without `settings`, fast pre-checks reject oversized batches and path imports under the per-user quota lock. Administrators skip these estimates and still pay actual path charges. Administrator uploads and URL imports are exempt from the ceiling. Path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with HTTP 413 `storage_quota_exceeded` on synchronous rejection or a job failure and notification for an accepted background upload. Rejected generations are cleaned up (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing a charged file updates the same account for its new size. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
+| Quotas | For callers without `settings`, fast pre-checks reject oversized batches and path imports under the per-user quota lock. Administrators skip these estimates and still pay actual path charges. Administrator uploads and URL imports are exempt from the ceiling. Path pre-scans charge only new/changed files, 512 bytes per new directory, and a per-file chunk ceiling. Actual storage is enforced before every document commit using a shared per-account ledger seeded from `usageOverview(importedBy)`: raw bytes + source chars + chunks × (1024 × 4 + 256) + the 512-byte row, with HTTP 413 `storage_quota_exceeded` on synchronous rejection or a job failure and notification for an accepted background upload. Rejected generations are cleaned up (this catches compressed DOCX/PDF whose extracted text is much larger than the file). Deletes and replacements credit the recorded charge or the opening balance actually counted for an older row. An administrator replacing or reparsing a charged file updates the same account for its new size even if it exceeds the ceiling. Path-imported rows record `importedBy` and are charged to the importer even in an unowned base; readers do not receive it. SharePoint/OneDrive syncs are explicitly exempt because the drive is administrator-configured and the delta size is known only during the sync; the admin usage panel states this scope. |
 | OCR page limits | The adapter verifies that all required pages are present and complete. Each worker response is capped at 64 MiB and each request has a 15-minute deadline. The page numbers in the published text refer to the original PDF. |
 | `getDocument` payload | With no `rawTextLimit`, the full `rawText` is returned; the 5M cap applies only when a limit is passed. |
 | MMR request flag | `mmr: true` alone has no effect unless `mmrDiversity > 0`. |
