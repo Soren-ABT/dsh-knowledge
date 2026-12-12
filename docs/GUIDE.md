@@ -949,8 +949,11 @@ Pipeline (`src/tool-knowledge/auto-retrieve.ts`):
    candidates; the local cross-encoder is deliberately not loaded on this path.
 6. Filter: remove already-injected chunks, omitted chunks, hits with no shared
    keyword, and hits missing any strict identifier.
-7. Apply score gates: lexical minimum 0.12 (strong 0.24+; weak needs a 1.2×
-   lead), rerank minimum 0.3, group floor 0.6× top; allocate per-base seats.
+7. Require the lexical leader to score at least 0.12 and, below 0.24, at
+   least 1.2 times the runner-up if present. Other hits need 60% of that
+   leader’s score. For example, a leader at 0.15 admits a second hit at
+   0.10. Reranked results use a separate minimum of 0.3 per hit. Apply
+   the per-base seat limits.
 8. Choose evidence count adaptively: 1 when the top score is >2× the runner-up;
    up to 6 when more than three hits are within 10% of the top; otherwise 3.
    A throttled same-topic follow-up caps at 1.

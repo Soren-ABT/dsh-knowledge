@@ -1104,7 +1104,9 @@ allows neighbors across heading boundaries.
   passes at most three.
 - The search engine normalizes, trims, deduplicates case-insensitively, and
   caps the total variant list at four (primary plus three).
-- Each variant retrieves up to `min(50, max(topK * 2, 12))` hits.
+- When combining rankings, each variant retrieves up to
+  `min(50, max(topK * 2, 12))` hits per encoder group. A passage belongs
+  to one group, so other groups do not affect its maximum possible score.
 - The variant rankings are fused with unweighted RRF at `k = 60`, normalized
   by `variantCount / (k + 1)`, then the reranker runs once on the fused list.
 - A reranked fused list is thresholded; an unreranked fused list is not.
@@ -1160,17 +1162,20 @@ Retrieval:
   It excludes these before selecting the 12 candidates. Text cut entirely
   from the message remains eligible on a later turn.
 - Hits must share a query keyword and contain every strict identifier.
-- If a rerank model is configured globally or by an opted-in base and is
-  remote, it re-scores the candidates within the remaining budget. Local
-  rerank is skipped because loading the model on every user message is too
-  expensive.
+- Automatic reranking requires at least two candidates, active processing,
+  time remaining and a remote model. A named base uses its effective settings.
+  Cross-base retrieval uses the global model when set. Otherwise every
+  participating base must agree on the model, endpoint and API key. A missing
+  model or disagreement skips reranking. Local models are skipped here to
+  avoid loading a model on every message.
 - Adaptive count: 1 for a single hit; 1 when the second score is below half
   the top; up to 6 when more than three hits are within 90 percent of the top;
   otherwise 3 (capped by available hits).
 - Per-base seat cap: `autoRetrieveWeight` (0 to 5, default 3), applied after
-  relevance floors. Lexical floor is 0.12; rerank floor is 0.3. For lexical,
-  a weak top hit must lead the runner-up by 1.2x unless the top score is at
-  least 0.24, and the group floor is 60 percent of the top score.
+  relevance checks. The leading lexical score must reach 0.12. Below 0.24
+  it must also be at least 1.2 times the runner-up, if present. Other hits
+  need 60 percent of the leading score, which can be below 0.12. After
+  reranking, each hit needs a score of 0.3 instead of the lexical checks.
 - Rendered evidence is capped at 180 tokens per hit and 640 tokens in total.
 
 The injected message is a user-role message with source `dsh-knowledge` and a
