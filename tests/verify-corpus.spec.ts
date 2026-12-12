@@ -81,6 +81,9 @@ it('checks the complete index snapshot in the selected profile and rejects empty
     return JSON.parse(result.stdout)
   }
   expect(run(0)).toMatchObject({ chunks: 1, chunksWithVectors: 1 })
+  db.exec(`INSERT INTO document VALUES ('folder', 'test', '{"sourceType":"directory","chunkCount":7}')`)
+  expect(run(1)).toMatchObject({ wrongChunkCounts: 1 })
+  db.exec("DELETE FROM document WHERE id='folder'")
   expect(run(1, 'unknown')).toMatchObject({ documents: 0 })
   db.exec("UPDATE document SET payload=json_set(payload, '$.incomplete', 1)")
   expect(run(1)).toMatchObject({ unfinishedDocuments: 1 })

@@ -20,7 +20,7 @@ try {
     SELECT count(*) AS documents,
       count(*) FILTER (WHERE leaf) AS contentDocuments,
       count(*) FILTER (WHERE leaf AND total = 0) AS chunklessDocuments,
-      count(*) FILTER (WHERE total IS NOT declared AND (leaf OR total > 0)) AS wrongChunkCounts,
+      count(*) FILTER (WHERE total IS NOT declared AND (leaf OR total > 0 OR declared IS NOT NULL)) AS wrongChunkCounts,
       count(*) FILTER (WHERE incomplete OR failed) AS unfinishedDocuments
     FROM (
       SELECT json_extract(payload, '$.sourceType') IS NOT 'directory' AS leaf,

@@ -77,12 +77,14 @@ chunks without vectors, and 5,120 documents still awaiting rebuild.
 curl -s -b <cookies> http://127.0.0.1:3095/knowledge/bases/<id>/stats
 ```
 
-`chunkCount` is the stored passages. `chunklessDocumentCount` counts non-directory
-documents with no passages; the Knowledge panel shows `Index incomplete` with a
-`Rebuild missing chunks` button when it is above zero. `POST
-/knowledge/bases/<id>/reindex {"damagedOnly":true}` rebuilds only those
-documents, so a partial rebuild resumes after a restart instead of starting
-over.
+`chunkCount` counts stored passages. `chunklessDocumentCount` counts all
+non-directory documents with no passages. The panel uses the separate
+`embedding.repairable` count for **Index incomplete** and **Rebuild missing
+chunks**. A damaged-only reindex (`POST /knowledge/bases/<id>/reindex` with
+`{"damagedOnly":true}`) targets interrupted work, including replacements with
+old passages still available, and older chunkless records with surviving text.
+A completed empty file needs no repair. Inspect terminal failures, correct
+their cause and retry those documents explicitly.
 
 ## Storage identity and incomplete restores
 
