@@ -150,6 +150,7 @@ import type {
   DirectorySyncItem,
   DirectoryScanProgress,
   DirectoryScanSnapshot,
+  IndexingPhase,
   DirectorySyncResult,
   DirectorySyncRun,
   EmbeddingProvider,
@@ -455,10 +456,21 @@ interface DirectorySyncBudget {
   capReached: boolean
 }
 
+type IndexingStatus = {
+  docId: string
+  baseId: string
+  title: string
+  phase: IndexingPhase
+  progress: number
+} & (
+  | { status: 'running' | 'completed'; processingProgress?: ProcessingProgress }
+  | { status: 'failed'; error: { code: string; message: string } }
+)
+
 interface IndexingFailure {
   readonly baseId: string
   readonly title: string
-  readonly phase: 'parsing' | 'embedding'
+  readonly phase: IndexingPhase
   readonly code: string
   readonly message: string
   readonly expireAt: number
@@ -573,14 +585,14 @@ export class KnowledgeService extends Service {
   /** Startup recovery may still be listing records when the first HTTP
    * import starts. Never adopt a live job as a crashed one on this boot. */
   private newJobsDuringRecovery: Set<string> | undefined = new Set()
-  private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
+  private readonly indexing = new Map<string, { baseId: string; title: string; phase: IndexingPhase; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
    * list keeps showing the final percentage until the poll observes the
    * terminal status instead of blanking mid-frame. Purely a display aid —
    * every guard still consults {@link indexing}, never this map.
    */
-  private readonly progressLinger = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; expireAt: number }>()
+  private readonly progressLinger = new Map<string, { baseId: string; title: string; phase: IndexingPhase; progress: number; expireAt: number }>()
   private readonly indexingFailures = new Map<string, IndexingFailure>()
   // Cherry Studio parity: per-base worker pool (Cherry's knowledge jobs run at
   // defaultConcurrency 5 on a per-base queue). Rows are created up front and
@@ -4196,7 +4208,8 @@ export class KnowledgeService extends Service {
       scanning: {
         total: job?.total ?? documentCount,
         unit: job ? (job.recursiveTree ? 'items' : 'files') : 'documents',
-        done: job ? !job.suspended && !job.partial && (!job.recursiveTree || (job.done && !job.cancelled)) : documentCount > 0,
+        done: !active.some(task => task.stage === 'scanning')
+          && (job ? !job.suspended && !job.partial && (!job.recursiveTree || (job.done && !job.cancelled)) : documentCount > 0),
       },
       import: job && importEntry ? jobSummary(job, importEntry[0]) : null,
       reindex: reindexJob && reindexEntry ? jobSummary(reindexJob, reindexEntry[0]) : null,
@@ -6443,7 +6456,7 @@ export class KnowledgeService extends Service {
     }
     const slots = this.reindexSlots.getStore() ?? new Capacity(clampInt(this.getConfigFor(root.baseId).importConcurrency, 1, 8, 2))
     const budget: DirectorySyncBudget = { slots, files: 0, pendingFiles: 0, capReached: false }
-    this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0 })
+    this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'scanning', total: 0, progress: 0 })
     try {
       const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource)
       items.push({
@@ -7699,15 +7712,9 @@ export class KnowledgeService extends Service {
   }
 
   /** Live progress plus recent terminal failures for client-side recovery. */
-  indexingStatus(): Array<
-    | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'running' | 'completed'; processingProgress?: ProcessingProgress }
-    | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'failed'; error: { code: string; message: string } }
-  > {
+  indexingStatus(): IndexingStatus[] {
     this.expireIndexingHistory()
-    const out: Array<
-      | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'running' | 'completed'; processingProgress?: ProcessingProgress }
-      | { docId: string; baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; status: 'failed'; error: { code: string; message: string } }
-    > = []
+    const out: IndexingStatus[] = []
     for (const [docId, entry] of this.indexing) {
       out.push({ docId, status: 'running', baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress,
         ...(this.processingProgress.has(docId) ? { processingProgress: this.processingProgress.get(docId)! } : {}),

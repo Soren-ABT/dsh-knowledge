@@ -393,6 +393,8 @@ export interface DeleteImpact {
   readonly requiresRecursive: boolean
 }
 
+export type IndexingPhase = 'scanning' | 'parsing' | 'embedding'
+
 /** One imported document inside a knowledge base. */
 export interface KnowledgeDocument {
   readonly processing?: DocumentProcessingInfo
@@ -777,7 +779,7 @@ export interface DocumentSummary {
   /** 0–100 embedding progress while `status === 'processing'`. */
   readonly indexingProgress?: number
   /** Current processing phase when `status === 'processing'`. */
-  readonly indexingPhase?: 'parsing' | 'embedding'
+  readonly indexingPhase?: IndexingPhase
   readonly createdAt: number
   readonly updatedAt?: number
 }

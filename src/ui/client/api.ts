@@ -10,7 +10,7 @@ import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsse
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { ReaderKnowledgeConfig } from '../../knowledge/http.js'
 export type KnowledgeConfigView = KnowledgeConfig | ReaderKnowledgeConfig
-import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
+import type { AddFilesResult, DefaultImportResult, DirectoryScanProgress, DirectoryScanSnapshot, IndexingPhase } from '../../knowledge/types.js'
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
@@ -289,7 +289,7 @@ export interface DocumentSummary {
   errorCode?: 'interrupted' | 'dimension_mismatch' | 'parse_failed' | 'embedding_provider'
   status?: 'pending' | 'processing' | 'completed' | 'failed'
   indexingProgress?: number
-  indexingPhase?: 'parsing' | 'embedding'
+  indexingPhase?: IndexingPhase
   processing?: DocumentProcessingInfo
   processingProgress?: ProcessingProgress
   createdAt: number
@@ -1131,7 +1131,7 @@ export class KnowledgeApi {
     docId: string
     baseId: string
     title: string
-    phase: 'parsing' | 'embedding'
+    phase: IndexingPhase
     progress: number
     status?: 'running' | 'completed' | 'failed'
     processingProgress?: ProcessingProgress

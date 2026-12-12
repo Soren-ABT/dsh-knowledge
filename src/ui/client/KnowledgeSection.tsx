@@ -2247,7 +2247,7 @@ function KnowledgeWorkspace(props: {
                                     // source-backed folder) — Cherry's directory preparing.
                                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: C.accent }}>
                                       <span className="kb-spinner" style={{ ...style.spinner, width: 10, height: 10, borderWidth: 2 }} />
-                                      {doc.indexingPhase === 'parsing' || optimisticProcessing.has(doc.id) ? t('statusParsing') : t('statusProcessing')}
+                                      {t('directoryScanRunning')}
                                     </span>
                                   ) : (
                                     // Cherry's directory completed → ready badge (dsh used a

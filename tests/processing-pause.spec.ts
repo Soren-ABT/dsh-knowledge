@@ -214,6 +214,28 @@ describe('processing pause (service)', () => {
     } finally { await service.resumeAllProcessing() }
   })
 
+  it('reports a directory walk separately from document extraction', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'scan' })
+    const dir = await mkdtemp(join(tmpdir(), 'kb-scan-phase-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(join(dir, 'item.txt'), 'unchanged')
+    const source = (await service.importFromPath(base.id, dir)).sourceId!
+    const sync = service as unknown as { syncDirectoryNode(input: unknown): Promise<void> }
+    const walk = sync.syncDirectoryNode.bind(sync)
+    let snapshot: Awaited<ReturnType<typeof service.pipelineSnapshot>> | undefined
+    const spy = vi.spyOn(sync, 'syncDirectoryNode').mockImplementationOnce(async input => {
+      snapshot = await service.pipelineSnapshot(base.id)
+      return walk(input)
+    })
+    try {
+      service.startDirectoryRescan(source)
+      await vi.waitFor(() => expect(service.getDirectoryRescan(source).active).toBeUndefined())
+      expect(snapshot).toMatchObject({ scanning: { done: false }, active: [{ documentId: source, stage: 'scanning' }] })
+      expect(await service.pipelineSnapshot(base.id)).toMatchObject({ scanning: { done: true }, active: [] })
+    } finally { spy.mockRestore() }
+  })
+
   it('distinguishes published vectors, repairable rows and failures from completed empty results', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'progress' })
