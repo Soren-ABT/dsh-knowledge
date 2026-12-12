@@ -787,7 +787,7 @@ ETA uses completed outcomes per second, excluding time spent paused.
 total. The ETA is absent for a paused, finished or cancelled job and before
 the first outcome. `failed` is the full count and `errors` samples up to 50.
 
-The header shows **Running** or **Paused** and offers the administrator
+The header shows processing status and offers the administrator
 **Pause all** or **Resume all**. While a poll is pending the panel skips
 the next two-second tick. A base switch cancels the previous request.
 A response started before a confirmed control action cannot overwrite it.
@@ -826,9 +826,7 @@ Document list status:
 
 ### 2.14 Global processing pause
 
-The pipeline header shows **Running**, **Stopping…**, **Stop failed**,
-**Paused** or **Resuming…**. The corresponding `phase` values are `running`,
-`draining`, `stop_failed`, `released` and `resuming`. A true `paused` flag closes
+For `phase: running` the header says **Enabled** unless the panel sees an active job, document or worker queue, in which case it says **Running**. Neither label guarantees vector coverage. The remaining labels are **Stopping…**, **Stop failed**, **Paused** and **Resuming…** for `draining`, `stop_failed`, `released` and `resuming`. A true `paused` flag closes
 admission. Only `released` confirms shutdown. **Retry stop** repeats the pause
 without reopening admission after a failure. A settings administrator
 can pause every base from that header, including when no base is selected.

@@ -19,6 +19,8 @@
 
 ### Reading and search
 
+- Show **Enabled** in the pipeline header when processing is allowed and the panel has no work to display. **Running** indicates observed activity.
+
 - Reject explicitly partial extraction in corpus and index checks, even when stored vectors are complete.
 - Use the panel language for citation controls and respect accented library names in chat.
 - Validate all evaluation questions and expected titles before searching. Show the actual search mode for each question and stop forced comparisons on fallback.

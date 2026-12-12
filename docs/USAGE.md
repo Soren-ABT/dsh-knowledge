@@ -447,9 +447,10 @@ Graph resolves the site and default drive before the base row is written. Press 
 
 ### 2.6 Read the pipeline panel
 
-The pipeline header shows **Running** or **Paused** for the whole profile.
+The header shows **Enabled** when processing is allowed and the panel sees no active work. **Running** means there is work in progress or in the queue. A settings administrator can see activity across the profile. A reader sees activity available for the selected base. **Paused** applies to the whole profile.
+The vector count shows how much content has embeddings. An enabled pipeline can serve keyword searches with embeddings turned off.
 Administrators can [pause or resume](#412-pause-all-processing) from there.
-The panel polls every two seconds, with only one request outstanding.
+The panel polls every two seconds, with one request at a time per endpoint.
 
 | Bar | What it means |
 | --- | --- |

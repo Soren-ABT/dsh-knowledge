@@ -40,6 +40,20 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it.each([[0, 'Enabled'], [1, 'Running']])('shows observed activity separately from permission to run (%i documents)', async (documents, label) => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value: {
+      paused: false, phase: 'running', active: { documents, imports: 0, reindexes: 0 },
+    } }) })
+    window.eval(fixture)
+    try {
+      window.renderPipeline(true, '')
+      await vi.waitFor(() => expect(window.document.querySelector('[role=status]')?.textContent).toBe(label))
+      expect(window.document.body.textContent).toContain('Pause all')
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it.each([
     [undefined, undefined, 'idle', false],
     ['embedding', 50, 'idle', false],

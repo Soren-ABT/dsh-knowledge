@@ -145,7 +145,11 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
   if (!processing && !base.value && !global.failed && !base.failed) return null
   const phase = snapshot.processing?.phase ?? (snapshot.processing?.paused ? 'released' : 'running')
   const transition = phase === 'draining' || phase === 'resuming'
-  const label = { running: t('pipelineRunning'), draining: t('pipelineStopping'), stop_failed: t('pipelineStopFailed'), released: t('pipelinePaused'), resuming: t('pipelineResuming') }[phase]
+  const counts = processing?.active
+  const active = (counts && (counts.imports || counts.reindexes || counts.documents))
+    || processing?.embedding?.lanes?.some(lane => lane.pending > 0)
+    || (!base.failed && (snapshot.active.length || [snapshot.import, snapshot.reindex].some(job => job && !job.done && !job.suspended)))
+  const label = { running: t(active ? 'pipelineRunning' : 'pipelineEnabled'), draining: t('pipelineStopping'), stop_failed: t('pipelineStopFailed'), released: t('pipelinePaused'), resuming: t('pipelineResuming') }[phase]
   const action = phase === 'released' ? 'resume' : 'pause'
   const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
   for (const lane of snapshot.processing?.embedding?.lanes ?? []) {

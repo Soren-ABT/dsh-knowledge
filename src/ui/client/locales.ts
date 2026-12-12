@@ -48,7 +48,7 @@ export type KnowledgeKey =
   | 'viewerSettings'
   | 'viewerPaused'
   | 'viewerSetupFailed'
-  | 'pipelineTitle' | 'pipelineRunning' | 'pipelineStopping'
+  | 'pipelineTitle' | 'pipelineEnabled' | 'pipelineRunning' | 'pipelineStopping'
   | 'pipelineStopFailed' | 'pipelinePaused' | 'pipelineResuming'
   | 'pipelineCancelPending' | 'pipelineCancelled' | 'pipelinePausedDetail' | 'pipelineRecovering'
   | 'pipelineDiscovering' | 'pipelineFiles' | 'pipelineFile'
@@ -603,6 +603,7 @@ export const zh: Record<KnowledgeKey, string> = {
   viewerPaused: '处理已暂停，请恢复处理后重试。',
   viewerSetupFailed: '无法启动设置，请重试。',
   pipelineTitle: '处理进度',
+  pipelineEnabled: '已启用',
   pipelineRunning: '运行中',
   pipelineStopping: '正在停止…',
   pipelineStopFailed: '停止失败',
@@ -1255,6 +1256,7 @@ export const en: Record<KnowledgeKey, string> = {
   viewerPaused: 'Processing is paused. Resume processing and try again.',
   viewerSetupFailed: 'Could not start setup. Please retry.',
   pipelineTitle: 'Pipeline',
+  pipelineEnabled: 'Enabled',
   pipelineRunning: 'Running',
   pipelineStopping: 'Stopping…',
   pipelineStopFailed: 'Stop failed',
