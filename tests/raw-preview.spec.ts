@@ -249,25 +249,26 @@ describe('raw file MIME (issue #85)', () => {
     expect(await service.openRawDownload(id)).toBeUndefined()
   })
 
-  it('reconstructs a missing text original from the stored source', async () => {
+  it.each(['md', 'mdx', 'log'])('downloads and reparses a missing .%s original when its bytes match', async extension => {
     const service = await mountService()
     const base = await service.createBase({ name: 'text originals' })
     const { id } = await service.addFileDocument({
       baseId: base.id,
-      fileName: 'notes.md',
-      mimeType: 'text/markdown',
+      fileName: 'notes.' + extension,
+      mimeType: extension === 'log' ? 'text/plain' : 'text/markdown',
       contentBase64: Buffer.from('# Notes\n\nRestored text.').toString('base64'),
     })
     await service.waitForIdle()
-    const store = (service as unknown as {
-      store: { getDocument(id: string): { rawFilePath?: string } | undefined; raw: { delete(path: string): Promise<void> } }
-    }).store
-    const path = store.getDocument(id)?.rawFilePath
-    expect(path).toBeDefined()
-    await store.raw.delete(path!)
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const path = store.getDocument(id)!.rawFilePath!
+    await store.raw!.delete(path)
     const raw = await service.getRawFile(id)
-    expect(raw?.mimeType).toBe('text/markdown; charset=utf-8')
-    expect(Buffer.from(raw!.bytes).toString()).toContain('Restored text.')
+    if (extension === 'md') expect(raw?.mimeType).toBe('text/markdown; charset=utf-8')
+    expect(Buffer.from(raw!.bytes).toString()).toBe('# Notes\n\nRestored text.')
+    await service.reindexDocument(id, { mode: 'reparse' })
+    const restored = store.getDocument(id)!.rawFilePath!
+    expect(restored).not.toBe(path)
+    expect(Buffer.from((await store.raw!.read(restored))!)).toEqual(Buffer.from(raw!.bytes))
   })
 
   it('withholds changed original bytes and leaves no restored base after a digest mismatch', async () => {
@@ -294,6 +295,7 @@ describe('raw file MIME (issue #85)', () => {
       await service.waitForIdle()
       await store.raw!.delete(store.getDocument(id)!.rawFilePath!)
       expect(await service.getRawFile(id)).toBeUndefined()
+      await expect(service.reindexDocument(id, { mode: 'reparse' })).rejects.toThrow()
       expect((await service.getCitationText(id, {})).text).toContain(fileName.endsWith('.html') ? 'Verified content.' : 'Verified encoding.')
       expect(await service.getRawFile(id)).toBeUndefined()
     }

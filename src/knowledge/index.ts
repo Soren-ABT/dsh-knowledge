@@ -5929,17 +5929,14 @@ export class KnowledgeService extends Service {
   }
 
   /**
-   * The raw copy is the stable rebuild source, but an older plugin sharing the
-   * same storage directory could delete it while the document text survived in
-   * SQLite. Restore text-based originals (Markdown, text, CSV, JSON, HTML) from
-   * the stored text so citations can open the original again. Binary originals
-   * such as PDFs cannot be reconstructed this way and stay missing.
+   * Downloads and reparsing require the same proof of the original bytes.
+   * Extracted text can replace a missing copy only if its UTF-8 encoding
+   * exactly matches the captured digest, regardless of the file extension.
    */
   private async restoreRawFromText(document: KnowledgeDocument, signal: AbortSignal): Promise<KnowledgeDocument> {
     const store = this.requireStore(), raw = store.raw
     if (!raw || document.sourceType !== 'file' || !document.rawFilePath || document.rawText === undefined) return document
     const extension = extname(document.rawFilePath).toLowerCase()
-    if (!['.md', '.markdown', '.txt', '.csv', '.json', '.html', '.htm'].includes(extension)) return document
     let written: string | undefined
     try {
       if (await raw.size(document.rawFilePath) !== null) return document

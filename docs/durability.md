@@ -166,8 +166,9 @@ Raw files normally live beside the chunk store in `knowledge-raw`. Preserve
 the raw directory, database, domain settings and artifacts together before a
 migration. Reindex alone cannot recover lost original bytes.
 
-For eligible text formats, the plugin can reproduce a missing original only
-when UTF-8 encoding of the stored text matches the recorded original digest.
+Download and **Reparse** can recover a missing text original, including
+`.mdx` and `.log`, only when the UTF-8 bytes of the stored text match the
+recorded digest of the original.
 A successful fallback uses the source MIME type. Transformed HTML, legacy
 files without a digest, PDFs and Office originals can require re-import even
 if their extracted text is still searchable.
