@@ -38,10 +38,27 @@ export class CitationCatalog {
     const findings = new Map<string, Set<number>>()
     const bodyStart = kind === 'knowledge_read_document' ? content.indexOf('\n') + 1 : 0
     const bodyEnd = bodyStart || kind === 'knowledge_get_document' ? content.lastIndexOf('\n\nCite each passage with its supplied link.\n') : -1
+    // Support older results consisting solely of links. Within a document,
+    // accept only the tool's trailer or a matching source frame. A copied
+    // citation in the evidence body does not establish another retrieval.
+    const linksOnly = !content.replace(link, '').trim()
     for (const match of content.matchAll(link)) {
       const label = match[1]!, href = match[2]!, offset = match.index!
       const target = parseOriginalSourceUrl(href, this.origin)
       if (!target?.chunkId || (bodyEnd >= 0 && offset < bodyEnd)) continue
+      const prefix = content.slice(Math.max(0, offset - 100), offset)
+      if (!linksOnly) {
+        if (kind === 'knowledge_research') {
+          if (!/(?:^|\n)(?:\[S[1-9]\d{0,5}\]|Retrieved:) $/.test(prefix)) continue
+        } else if (bodyEnd >= 0) {
+          if (!/(?:^|\n)\[chunk \d+(?:; span=\d+-\d+(?:; offset=\d+)?)?\] $/.test(prefix)) continue
+        } else {
+          const start = content.lastIndexOf('[source: ', offset)
+          const end = content.indexOf(']', start)
+          if (start < 0 || end < start || end >= offset ||
+              !content.slice(start, end).includes('; docId=' + target.documentId + '; chunkId=' + target.chunkId + ';')) continue
+        }
+      }
       let index = this.sources.findIndex(item => item.href === href)
       if (index < 0) {
         index = this.sources.length
@@ -206,6 +223,12 @@ export class CitationCatalog {
         !/https?:\/\//i.test(line) && (/\[[KS]\d+\]/i.test(line) ||
         this.sources.some(s => line.includes(s.label.replace(/, p\. \d+$/, ''))))) return ''
     if (this.hasBody && /^\s*(?:#{1,6} )?(?:\*\*)?(?:(?:direct |final )?answer in (?:one )?bold(?: sentence)?|answer \(bold\))(?=[:*\s])/i.test(line)) return ''
+    // A heading or a new claim terminates the model's source list. A
+    // handle at the start of a bullet can be followed by substantive text.
+    if (this.bibliography && line.trim() && !/^\s*(?:[-+*]|\d+[.)])?\s*\[/.test(line) &&
+        !/^\s*(?:\(?Note: )?(?:The )?(?:user-provided |request[- ]time |current )?(?:timestamp|time zone)\b/i.test(line) &&
+        !/^\s*---+\s*$/.test(line)) this.bibliography = false
+    if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[[SK]\d+\]\s+[\p{L}\p{N}]/iu.test(line)) this.bibliography = false
     if (this.bibliography && /^\s*(?:[-+*]|\d+[.)])?\s*\[/.test(line) &&
         (/\[[SK]\d+\]/i.test(line) || this.sources.some(source => line.includes(source.label.replace(/, p\. \d+$/, ''))))) {
       // The interface owns bibliographies. Keep substantive unquoted notes
@@ -223,10 +246,12 @@ export class CitationCatalog {
 
     // Preserve native Markdown links. Narrow a supplied KB link only if
     // the adjacent quote has one verified location in the returned evidence.
+    let previousLink = 0
     line = line.replace(link, (full, label, href, at: number) => {
+      const before = line.slice(previousLink, at)
+      previousLink = at + full.length
       const source = this.sources.find(item => item.href === href)
       if (!source || line.slice(0, at).split('`').length % 2 === 0) return full
-      const before = line.slice(0, at)
       const hit = preciseSource([...this.sources, ...this.crops], source, before, line.slice(at + full.length))
       if (/^[SK]\d+$/i.test(label)) {
         this.used.set(hit.href, hit)
@@ -312,7 +337,10 @@ export class CitationCatalog {
         const tail = line.slice(pos + label.length).replace(/^,?\s*p\.\s*\d+/, '')
         const after = tail.replace(/^\s*\[K(\d+)\]/i, (full, number) =>
           this.sources[Number(number) - 1] === source ? '' : full)
-        const hit = preciseSource([...this.sources, ...this.crops], source, before, after)
+        // A filename introducing a series of explicit references is prose.
+        // Let the handles anchor each quote unless the label is adjacent.
+        if (explicit.has(source) && tail === after) return label
+        const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, before, after)
         if (needsQuote && (hit === source || !hit.quoted)) return label
         inline.add(source)
         this.used.set(hit.href, hit)
@@ -337,7 +365,8 @@ export class CitationCatalog {
       const segment = line.slice(previous, at)
       const before = !previous && precedingQuote && !segment.trim() ? '"' + precedingQuote + '"' : segment
       previous = at + full.length
-      if (!source || inline.has(source)) return ''
+      if (!source) return ''
+      if (inline.has(source) && /\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\)\s*$/.test(segment)) return ''
       const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, before, line.slice(previous))
       this.used.set(hit.href, hit)
       return markdown(hit)

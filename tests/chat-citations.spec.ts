@@ -223,6 +223,38 @@ describe('shared chat citations', () => {
     expect(streamed.split('\n\n')[0]).toBe('**' + link(0) + '** Signed May 10.\n' + link(1) + ' Wait three days.\nMay 16 ' + link(2) + '.')
   })
 
+  it('does not add Markdown links copied into retrieved document text to the evidence list', async () => {
+    const row = '[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Handover.txt]\nSee ' + link(1) + '\nsource: ' + link(0)
+    const note = '"Note" (0-120 of 120):\nSee ' + link(1) + '\n\n[complete]'
+    for (const [kind, body] of [['knowledge_search', row], ['knowledge_read_document', note + '\n\nCite each passage with its supplied link.\n[chunk 0] ' + link(0)]] as const) {
+      const { streamed } = await run([question, ...read(2, kind, body)], 'Signed [K1].')
+      expect(streamed).toContain('Signed ' + link(0))
+      expect(streamed).not.toContain(link(1))
+    }
+    const plain = await run([question, ...read(2, 'knowledge_read_document', note)], 'Signed.')
+    expect(plain.streamed).toBe('Signed.')
+  })
+
+  it('confines a quote to the following native citation on a multi-link line', async () => {
+    const fact = 'A unique passage on page one.'
+    const pages = [fact, 'A different passage on page two.']
+    const urls = pages.map((_, i) => originalSourceUrl(origin, 'doc-0', i, 'passage-' + i, 'rev')!)
+    const evidence = pages.map((text, i) => '[source: demo; docId=doc-0; chunkId=passage-' + i + '; chunkIndex=' + i
+      + '; title=Notice.pdf] ' + text + ' [Notice.pdf, p. ' + (i + 1) + '](' + urls[i] + ')').join('\n')
+    const draft = '"' + fact + '" [page one](' + urls[0] + ') and [page two](' + urls[1] + ')'
+    const { streamed } = await run([question, ...read(0, 'knowledge_search', evidence)], draft, pages)
+    expect(streamed).toContain('excerpt=0-' + fact.length + '#page=1)')
+    expect(streamed).toContain('[page two](' + urls[1] + ')')
+  })
+
+  it('keeps later exceptions and their evidence after a model bibliography', async () => {
+    const turns = [question, ...read(2, 'knowledge_research', '[S1] ' + link(0))]
+    for (const heading of ['## Exceptions\n', '']) {
+      const { streamed } = await run(turns, 'Signed.\nSources:\n- [S1]\n\n' + heading + '- [S1] Approval is still required.')
+      expect(streamed).toContain(heading + '- ' + link(0) + ' Approval is still required.')
+    }
+  })
+
   it('selects the adjacent verified quote when one research handle represents two ranges', async () => {
     const phrases = ['The handover was signed on Monday.', 'The clearance arrives on Friday.']
     const body = phrases.join(' Extra details. ')
@@ -237,6 +269,9 @@ describe('shared chat citations', () => {
       const { streamed } = await run([question, ...read(1, 'knowledge_research', report)], reply, passages, passages ? 'combined' : 'split')
       expect(streamed.split('\n\n')[0]).toBe(phrases.map((p, i) => '"' + p + '" ' + rows[i]!.url).join('\n') + '\nTiming ' + link(0) + '.')
     }
+    const named = await run([question, ...read(1, 'knowledge_research', report)],
+      'Handover.txt says “' + phrases[0] + '” [S1] and “' + phrases[1] + '” [S1].', [body])
+    expect(named.streamed).toContain('“' + phrases[0] + '” ' + rows[0]!.url + ' and “' + phrases[1] + '” ' + rows[1]!.url)
     const separate = await run([question, ...read(1, 'knowledge_research', rows[0]!.content),
       ...read(2, 'knowledge_research', rows[1]!.content)], 'Timing [S1].')
     expect(separate.streamed.split('\n')[0]).toBe('Timing [S1].')
