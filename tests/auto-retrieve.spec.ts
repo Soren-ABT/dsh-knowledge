@@ -198,7 +198,7 @@ describe('autoRetrieveBackground', () => {
     expect(scopes).toEqual([['b1', 'b2'], ['b2']])
   })
 
-  it('injects only the first message in first mode', async () => {
+  it('adds sources only once per agent in first mode', async () => {
     const search = async (): Promise<SearchResult> => ({
       query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
       hits: [hit('报销流程和发票要求', 0.95)],
