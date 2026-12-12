@@ -1158,6 +1158,12 @@ describe('local-path import source tracking', () => {
       expect(decode(await raw.read(current.rawFilePath!))).toBe(markdown)
       expect(await raw.listAll()).toEqual([current.rawFilePath])
       expect(service.listChunks(imported.id).some(chunk => chunk.text.includes('f(y)'))).toBe(true)
+      markdown = '# Third revision\n\nUpdated again — café.'
+      await service.refreshUrlDocument(imported.id)
+      expect(decode((await service.getRawFile(imported.id))!.bytes)).toBe(markdown)
+      await service.reindexDocument(imported.id)
+      expect(decode((await service.getRawFile(imported.id))!.bytes)).toBe(markdown)
+      expect(store.getDocument(imported.id)?.rawText).toBe(markdown)
     } finally {
       vi.unstubAllGlobals()
       await closeStore(service)

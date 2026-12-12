@@ -73,8 +73,11 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   const previous = input.resume ? await artifacts.getJob(baseId, documentId) : undefined
   const matching = previous?.sourceHash === sourceHash && previous.fingerprint === fingerprint ? previous : undefined
   if (matching?.state === 'completed' && matching.artifact !== undefined) {
-    const parsed = await artifacts.load(baseId, documentId, matching.artifact)
-    return { text: parsed.text, parsed, processing: { ...matching.artifact, reused: true } }
+    const parsed = await artifacts.load(baseId, documentId, matching.artifact).catch(() => undefined)
+    if (parsed?.sourceHash === sourceHash && parsed.optionsFingerprint === fingerprint &&
+      matching.artifact.sourceHash === sourceHash && matching.artifact.optionsFingerprint === fingerprint) {
+      return { text: parsed.text, parsed, processing: { ...matching.artifact, reused: true } }
+    }
   }
   if (matching?.errorCode === 'submission_unknown') throw Object.assign(new Error('previous submission outcome is unknown; explicitly reparse to retry'), { code: 'submission_unknown' })
   if (matching !== undefined && (matching.startupAttempts ?? 0) >= 3) {

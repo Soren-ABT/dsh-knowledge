@@ -350,6 +350,53 @@ describe('directory import resume', () => {
     }
   })
 
+  it('finishes a staged URL refresh after restart without refetching the page', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'URL recovery' })
+    let text = 'old snapshot'
+    const fetchMock = vi.fn(async () => new Response(text, { headers: { 'content-type': 'text/plain' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const doc = await first.service.addUrlDocument({ baseId: base.id, url: 'https://example.com/note.md' })
+      const { MetadataWriteError } = await import('../src/knowledge/metadata-write.js')
+      vi.spyOn(first.service as unknown as { buildChunks(): Promise<unknown> }, 'buildChunks')
+        .mockRejectedValueOnce(new MetadataWriteError(new Error('interrupted')))
+      text = 'changed snapshot'
+      await expect(first.service.refreshUrlDocument(doc.id)).rejects.toThrow(/interrupted/)
+      await first.fiber.dispose()
+      const second = await mountService()
+      const restored = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+      await waitFor(() => restored.getDocument(doc.id)?.incomplete !== true)
+      expect(second.service.getDocument(doc.id).rawText).toBe(text)
+      expect(Buffer.from((await second.service.getRawFile(doc.id))!.bytes).toString()).toBe(text)
+      expect(second.service.listChunks(doc.id)[0].text).toContain(text)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.each(['missing', 'stale'])('reparses an interrupted upload when its saved artifact is %s', async mode => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await first.service.createBase({ name: 'upload recovery' })
+    const { id } = await first.service.addFileDocument({ baseId, fileName: 'demo.txt', contentBase64: Buffer.from('recover this').toString('base64') })
+    await waitFor(() => first.service.listChunks(id).length > 0)
+    const internal = first.service as unknown as { store: import('../src/knowledge/store.js').Store
+      artifacts: { deleteDocument(base: string, id: string): Promise<void> } }
+    const doc = internal.store.getDocument(id)!
+    await internal.store.putDocument({ ...doc, incomplete: true })
+    await internal.store.stageDocumentGeneration(doc, [])
+    if (mode === 'missing') await internal.artifacts.deleteDocument(baseId, id)
+    await first.fiber.dispose()
+    const second = await mountService(mode === 'stale' ? { mineruTier: 'advanced' } : {})
+    const restored = (second.service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await waitFor(() => restored.getDocument(id)?.incomplete !== true)
+    const recovered = restored.getDocument(id)!
+    expect(recovered.embeddingError).toBeUndefined()
+    expect(recovered.processing?.revision).not.toBe(doc.processing!.revision)
+    expect(recovered.rawText).toContain('recover this')
+  })
+
   it.each(['empty', 'failed', 'legacy'] as const)('keeps the published %s source after an interrupted retry', async state => {
     const first = await mountService()
     await waitForBootResumePass()

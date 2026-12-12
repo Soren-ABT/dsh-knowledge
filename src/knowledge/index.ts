@@ -23,7 +23,7 @@ import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemant
 import type { ChunkPiece } from './chunk.js'
 import { chunkParsedDocument } from './structured-chunk.js'
 import { ArtifactRepository } from './artifacts.js'
-import { processDocumentFile, processorErrorCode, processorErrorMessage, type ProcessedFile } from './document-processing.js'
+import { processDocumentFile, processorFingerprint, processorErrorCode, processorErrorMessage, type ProcessedFile } from './document-processing.js'
 import { probeMineruLocal } from './mineru-local.js'
 import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
@@ -1801,20 +1801,35 @@ export class KnowledgeService extends Service {
       const staged = store.getStagedDocument(id)
       const candidate = staged ?? doc
       const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? store.getBase(doc.baseId)?.config?.ownerId)
-      if (!staged?.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
+      if (!staged && !doc.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined)) {
         // Text-only rows have no staged parser output. Keep the normal
         // compare-and-swap marker and reconstruction path for these rows.
         await this.processingGate.wait(doc.baseId)
         controller.signal.throwIfAborted()
         this.indexing.delete(id)
         reserved = false
-        await this.reindexDocument(id, { mode: doc.processing ? 'rechunk' : undefined, quota })
+        await this.reindexDocument(id, { quota })
         return
       }
       let processed: ProcessedFile | undefined
-      if (candidate.processing) {
-        const parsed = await this.artifacts.load(doc.baseId, id, candidate.processing)
-        processed = { text: parsed.text, parsed, processing: candidate.processing }
+      if (candidate.sourceType === 'url') {
+        if (candidate.url !== doc.url || !candidate.rawText || (store.raw &&
+          await this.savedSourceDigest(candidate) !== sha256(candidate.rawText))) {
+          throw new Error('invalid_staged_url_snapshot')
+        }
+      } else if (candidate.processing) {
+        const info = candidate.processing
+        const expected = candidate.sourceHash ?? info.sourceHash
+        if (store.raw && await this.savedSourceDigest(candidate) !== expected) throw new Error('invalid_staged_source_digest')
+        if (info.sourceHash === expected && info.optionsFingerprint === processorFingerprint(this.getConfigFor(doc.baseId))) {
+          const parsed = await this.artifacts.load(doc.baseId, id, info).catch(() => undefined)
+          if (parsed?.optionsFingerprint === info.optionsFingerprint) processed = { text: parsed.text, parsed, processing: info }
+        }
+        if (!processed) {
+          processed = await this.withStoredSource(doc.baseId, candidate.rawFilePath, undefined, controller.signal,
+            bytes => this.extractDocumentText({ baseId: doc.baseId, documentId: id, fileName: candidate.fileName ?? candidate.title,
+              mimeType: candidate.mimeType, bytes, resume: true, signal: controller.signal }), expected)
+        }
       } else if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
         const size = await store.raw?.size(doc.rawFilePath)
         if (!size) {
@@ -1935,7 +1950,7 @@ export class KnowledgeService extends Service {
     const { incomplete: _incomplete, reindexPrior: _prior, processingAccountId: _actor, embeddingError: _error, errorCode: _code, ...rest } = current
     const title = current.title === previous.title ? candidate.title : current.title
     const rawFilePath = candidate.rawFilePath ?? current.rawFilePath
-    const sourceHash = processing?.sourceHash ?? candidate.sourceHash ?? current.sourceHash
+    const sourceHash = candidate.sourceType === 'url' ? sha256(text) : processing?.sourceHash ?? candidate.sourceHash ?? current.sourceHash
     const urlCheckedAt = current.urlCheckedAt === previous.urlCheckedAt ? candidate.urlCheckedAt ?? current.urlCheckedAt : current.urlCheckedAt
     const next: KnowledgeDocument = {
       ...rest, title, rawFilePath, sourceHash, urlCheckedAt, processing, rawText: text,
@@ -1958,8 +1973,10 @@ export class KnowledgeService extends Service {
     }
     try {
       controller.signal.throwIfAborted()
-      await this.withProcessingPublication(baseId, controller.signal, () => undefined, () =>
-        this.publishGeneration(store, next, result.chunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() }))
+      await this.withProcessingPublication(baseId, controller.signal, () => undefined, () => {
+        if (candidate.sourceType === 'url') this.assertUniqueContent(baseId, next.contentHash!, id)
+        return this.publishGeneration(store, next, result.chunks, { expectedUpdatedAt: current.updatedAt, validate: () => controller.signal.throwIfAborted() })
+      })
     } catch (error) {
       if (quota && delta > 0 && !(error as { published?: boolean })?.published) await this.creditStorageQuota(quota, delta)
       throw error
@@ -4918,7 +4935,7 @@ export class KnowledgeService extends Service {
       const active = signal ? AbortSignal.any([taskSignal, signal]) : taskSignal
       const extracted = await fetchUrlDocument(request.url, active)
       const document = await this.ingestDocument({
-        documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url,
+        documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url, sourceHash: sha256(extracted.text),
         title: request.title?.trim() || extracted.title || request.url,
         urlTitleOverride: Boolean(request.title?.trim()),
         parentDirectoryId: request.parentDirectoryId, text: extracted.text,
@@ -5376,7 +5393,7 @@ export class KnowledgeService extends Service {
       generationStarted = true
       const candidate: KnowledgeDocument = { ...current, ...provenance, rawText: rebuilt.text,
         ...(rebuilt.replacementPath !== undefined ? { sourcePath: rebuilt.replacementPath, fileName: basename(rebuilt.replacementPath), mimeType: undefined } : {}),
-        sourceHash: rebuilt.processed?.processing.sourceHash ?? current.sourceHash,
+        sourceHash: current.sourceType === 'url' ? sha256(rebuilt.text) : rebuilt.processed?.processing.sourceHash ?? current.sourceHash,
         ...(rebuilt.fileSize !== undefined ? { fileSize: rebuilt.fileSize, fileMtime: rebuilt.fileMtime } : {}),
         ...(rebuilt.title !== undefined ? { title: rebuilt.title } : {}),
         ...(rebuilt.urlCheckedAt !== undefined ? { urlCheckedAt: rebuilt.urlCheckedAt } : {}),
@@ -5394,7 +5411,7 @@ export class KnowledgeService extends Service {
       // the raw file changed (for example `verifyFiles` was just enabled), the
       // live row still carries the pre-rebuild hash; refresh it from the
       // artifact so a later rescan does not treat the file as unchanged.
-      const sourceHash = rebuilt.processed?.processing.sourceHash ?? current.sourceHash ?? contentHash
+      const sourceHash = candidate.sourceHash ?? contentHash
       const next: KnowledgeDocument = {
         ...rest,
         sourceHash,
@@ -5595,6 +5612,11 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (this.sourceActor.getStore() && (!document.sourcePath || document.sourceType !== 'file')) {
       throw new AuthError(403, 'forbidden', 'A named file is required to reprocess this source')
+    }
+    // A URL snapshot already contains the extracted UTF-8 markup. Sending
+    // that through a file parser a second time can change its text and hash.
+    if (document.sourceType === 'url' && document.rawText !== undefined) {
+      return { text: document.rawText }
     }
     const sourceFailures: string[] = []
     let failedLiveSourceHash: string | undefined
