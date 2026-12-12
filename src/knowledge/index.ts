@@ -473,6 +473,10 @@ function checkLayout(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConf
   if (!enabled) throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
 }
 
+function hasEncoder(config: KnowledgeConfig): boolean {
+  return config.embeddingProvider === 'local' || (config.embeddingProvider !== 'none' && config.embeddingModel.trim() !== '')
+}
+
 function needsDownload(model: LocalModelSummary): boolean {
   return model.status !== 'ready' && model.status !== 'downloading' && model.status !== 'validating'
 }
@@ -1673,6 +1677,11 @@ export class KnowledgeService extends Service {
       return false
     }
     const config = this.getConfigFor(record.baseId)
+    // A write-ahead plan may have survived a crash before its settings did.
+    if (record.plan?.mode === 'backfill' && !hasEncoder(config)) {
+      await this.forgetResumeJob(record.jobId)
+      return false
+    }
     if (!config.resumeInterruptedOnStartup) {
       this.ctx.logger.info(`knowledge: skipping interrupted import resume for ${record.path}: auto-resume is disabled for this base (record retained)`)
       return false
@@ -2281,13 +2290,12 @@ export class KnowledgeService extends Service {
     if (checking && this.indexing.size) throw new ConflictError('Indexing started while checking the embedding workers')
     const releaseOcr = previous.ocrInstallDir !== proposed.ocrInstallDir ? await beginOvisChange() : undefined
     try {
-      await store.setConfigOverrides(overrides)
-      this.applyModelSettings(this.getConfig())
+      await this.saveWithBackfill(backfill, () => store.setConfigOverrides(overrides), async () => {
+        this.applyModelSettings(this.getConfig())
+        if (changing && !this.processingGate.paused) await this.bindAcceleration(prepared)
+      })
+      return this.getConfig()
     } finally { releaseOcr?.() }
-    const resolved = this.getConfig()
-    if (changing && !this.processingGate.paused) await this.bindAcceleration(prepared)
-    for (const baseId of backfill) await this.scheduleBackfill(baseId)
-    return resolved
   }
 
   private applyModelSettings(resolved: KnowledgeConfig): void {
@@ -2301,12 +2309,12 @@ export class KnowledgeService extends Service {
 
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
   private checkEmbeddingModelChange(base: KnowledgeBase, before: KnowledgeConfig, after: KnowledgeConfig): boolean {
-    if (before.embeddingProvider === 'none' && after.embeddingProvider === 'none') return false
+    if (!hasEncoder(before) && !hasEncoder(after)) return false
     if (before.embeddingProvider === after.embeddingProvider && before.embeddingModel === after.embeddingModel
       && (before.embeddingProvider === 'local' || encoderEndpoint(before) === encoderEndpoint(after))) return false
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
-    if (before.embeddingProvider !== 'none' && (before.embeddingProvider === 'local' || before.embeddingModel.trim() !== '')) {
+    if (hasEncoder(before)) {
       throw new Error(`知识库「${base.name}」切换嵌入模型会使已有向量全部失效——请使用「重建知识库」以新模型重建（Cherry Studio 语义）`)
     }
     this.assertProcessingActive()
@@ -2750,8 +2758,8 @@ export class KnowledgeService extends Service {
     checkLayout(prospective, patch)
     const checking = !!patch && prospective.embeddingProvider === 'local' && runtimeSettings(prospective) !== runtimeSettings(before)
     const identity = checking ? await this.prepareEncoder(prospective, false) : undefined
-    let backfill = false
-    const next = await store.patchBase(id, current => {
+    const backfill = !!patch && this.checkEmbeddingModelChange(store.getBase(id)!, before, prospective)
+    const save = () => store.patchBase(id, current => {
       let config = patch && mergeBaseConfig(current.config, patch)
       if (config && patch && 'sharepoint' in patch) {
         const proposed = config.sharepoint
@@ -2781,7 +2789,9 @@ export class KnowledgeService extends Service {
       }
       if (patch) {
         const effective = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), updated.config)
-        backfill = this.checkEmbeddingModelChange(current, this.getConfigFor(id), effective)
+        if (this.checkEmbeddingModelChange(current, this.getConfigFor(id), effective) !== backfill) {
+          throw new ConflictError('The base changed during model selection. Retry the change.')
+        }
         if (checking) {
           if (runtimeSettings(effective) !== runtimeSettings(prospective) || [...this.indexing.values()].some(job => job.baseId === id)) {
             throw new ConflictError('Wait for outstanding changes to finish before switching the encoder')
@@ -2791,11 +2801,13 @@ export class KnowledgeService extends Service {
       }
       return updated
     })
-    if (!next) throw new NotFoundError('knowledge base not found')
-    if (policyBefore !== accessPolicy(next)) this.endDelegatedWork(id)
-    if (patch) this.access.clear()
-    if (backfill) await this.scheduleBackfill(id)
-    return next
+    return this.saveWithBackfill(backfill ? [id] : [], async () => {
+      const next = await save()
+      if (!next) throw new NotFoundError('knowledge base not found')
+      if (policyBefore !== accessPolicy(next)) this.endDelegatedWork(id)
+      if (patch) this.access.clear()
+      return next
+    })
   }
 
   /** Record chunks the model marked irrelevant; future searches skip them. */
@@ -6769,15 +6781,36 @@ export class KnowledgeService extends Service {
     return { jobId, total: roots.length, documentTotal: documents.length }
   }
 
-  /** Backfill the stored leaves. Rescanning an unchanged directory cannot
-   * repair its lexical-only rows, and an offline mount must not block them. */
-  private async scheduleBackfill(baseId: string): Promise<void> {
-    const roots = documentHeaders(this.requireStore(), baseId).filter(doc => doc.sourceType !== 'directory').map(doc => doc.id)
-    const plan: ReindexPlan = { roots, mode: 'backfill' }
-    const jobId = crypto.randomUUID()
-    const startedAt = Date.now()
-    await this.persistReindex(jobId, baseId, plan, startedAt, 0)
-    this.runBackground('in-place embedding backfill', this.launchReindex(baseId, plan, { jobId, startedAt, attempts: 0 }))
+  /** Stage every affected base before committing settings. A pre-commit
+   * crash leaves a lexical base, so startup discards its unused intent. A
+   * post-commit crash has the complete set of recoverable leaf plans. */
+  private async saveWithBackfill<T>(baseIds: readonly string[], save: () => Promise<T>, activate?: () => Promise<void>): Promise<T> {
+    const store = this.requireStore()
+    const generation = store.headerGeneration?.()
+    const staged: Array<{ baseId: string; jobId: string; startedAt: number; attempts: number; plan: ReindexPlan }> = []
+    let value: T
+    try {
+      for (const baseId of baseIds) {
+        // Rescanning an unchanged or offline directory cannot repair lexical rows.
+        const roots = documentHeaders(store, baseId).filter(doc => doc.sourceType !== 'directory').map(doc => doc.id)
+        const plan: ReindexPlan = { roots, mode: 'backfill' }
+        const job = { baseId, plan, jobId: crypto.randomUUID(), startedAt: Date.now(), attempts: 0 }
+        staged.push(job)
+        await this.persistReindex(job.jobId, baseId, plan, job.startedAt, 0)
+      }
+      if (staged.length && (this.indexing.size || store.headerGeneration?.() !== generation)) {
+        throw new ConflictError('Documents changed while preparing embedding jobs. Retry the settings change.')
+      }
+      value = await save()
+    } catch (error) {
+      if (store.raw) for (const job of staged) await this.forgetResumeJob(job.jobId)
+      throw error
+    }
+    await activate?.()
+    for (const job of staged) {
+      this.runBackground('in-place embedding backfill', this.launchReindex(job.baseId, job.plan, job))
+    }
+    return value
   }
 
   private async persistReindex(jobId: string, baseId: string, plan: ReindexPlan, startedAt: number, attempts: number, importedBy?: string): Promise<void> {

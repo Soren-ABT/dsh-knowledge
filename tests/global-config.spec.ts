@@ -119,6 +119,27 @@ describe('global embedding configuration', () => {
     expect(service.listDocuments(disabled.id)[0]?.id).toBe(documents[2]!.id)
   })
 
+  it.each(['global', 'base'])('keeps %s settings retryable if a backfill record cannot be saved', async scope => {
+    const { service, store } = await mount()
+    const bases = await Promise.all(['first', 'second'].map(name => service.createBase({ name })))
+    for (const base of bases) await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
+    await service.waitForIdle()
+    const { resumeStore } = service as unknown as { resumeStore: import('../src/knowledge/import-resume.js').DirectoryImportResumeStore }
+    const remember = resumeStore.remember.bind(resumeStore)
+    const spy = vi.spyOn(resumeStore, 'remember')
+    if (scope === 'global') spy.mockImplementationOnce(remember)
+    spy.mockRejectedValueOnce(new Error('disk full'))
+    const apply = () => scope === 'global' ? service.setConfig(EMBEDDING) : service.renameBase(bases[0]!.id, { config: EMBEDDING })
+    await expect(apply()).rejects.toThrow('Could not save')
+    expect(await resumeStore.list()).toEqual([])
+    for (const base of bases) expect(service.getConfigFor(base.id).embeddingProvider).toBe('none')
+    await apply()
+    await service.waitForIdle()
+    for (const base of bases.slice(0, scope === 'global' ? 2 : 1)) {
+      expect(store.listChunks(base.id)[0]?.embedding).toEqual([1, 0])
+    }
+  })
+
   it('validates every affected base before saving or starting any backfill', async () => {
     const { service, store } = await mount()
     const ready = await service.createBase({ name: 'backfillable' })
