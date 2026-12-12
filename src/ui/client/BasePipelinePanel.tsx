@@ -60,25 +60,17 @@ const Line = ({ label, detail, value, color }: { label: string; detail: string; 
   </div>
 )
 
-/** Live scan → import → embed → OCR pipeline bars for the selected base. */
-export function BasePipelinePanel({ baseId, canManage = false, compact = false, onPauseChange, onReindexChange }: { baseId: string; onReindexChange?: () => void; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
-  const [snapshot, setSnapshot] = useState<PipelineSnapshot | null>(null)
+/** Each endpoint owns its request and timeout. A slow file-access check
+ * must never delay the global control or invalidate its acknowledgement. */
+function useSnapshot<T>(endpoint: string | null) {
+  const [value, setValue] = useState<T | null>(null)
   const [failed, setFailed] = useState(false)
-  const [rebuilding, setRebuilding] = useState(false)
-  const [pausing, setPausing] = useState(false)
-  const [processingError, setProcessingError] = useState<string | null>(null)
-  // A poll that started earlier can finish after a newer one; only the newest
-  // response may publish. A request is never aborted by the interval: aborting
-  // every tick kept a slow host from ever finishing a snapshot and made the
-  // panel flicker/blank. Only unmount or a base change aborts, plus a 10-second
-  // request timeout that frees the slot for the next tick. The previous request
-  // stays in flight, so a tick that finds one simply skips.
   const requestSequence = useRef(0)
-
+  const retry = useRef<() => void>(() => {})
   useEffect(() => {
-    setSnapshot(null)
+    setValue(null)
     setFailed(false)
-    setProcessingError(null)
+    if (!endpoint) return
     let cancelled = false
     let inFlight = false
     let controller: AbortController | undefined
@@ -90,39 +82,44 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       controller = request
       const timeout = window.setTimeout(() => request.abort(), 10_000)
       try {
-        const endpoint = baseId === '' ? '/knowledge/processing' : `/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}`
-        const response = await fetch(endpoint, {
-          credentials: 'same-origin',
-          signal: request.signal,
-        })
+        const response = await fetch(endpoint, { credentials: 'same-origin', signal: request.signal })
         checkSession(response)
-        const envelope = await response.json() as { ok: boolean; value?: PipelineSnapshot }
+        const envelope = await response.json() as { ok: boolean; value?: T }
         if (cancelled || sequence !== requestSequence.current) return
         if (envelope.ok && envelope.value) {
-          setSnapshot(baseId !== '' ? envelope.value : {
-            processing: envelope.value as unknown as ProcessingSnapshot,
-            scanning: { total: 0, done: false }, import: null, reindex: null, active: [],
-            embedding: { documents: 0, chunks: 0, vectors: 0, embedded: false, chunkless: 0, repairable: 0 },
-          })
+          setValue(envelope.value)
           setFailed(false)
-        }
-        else setFailed(true)
+        } else setFailed(true)
       } catch {
-        // An abort from unmount/base change is expected; a timeout abort keeps
-        // the last good snapshot and retries on the next tick. Only a real
-        // request failure is surfaced.
-        if (!cancelled && sequence === requestSequence.current && !request.signal.aborted) setFailed(true)
+        if (!cancelled && sequence === requestSequence.current) setFailed(true)
       } finally {
         window.clearTimeout(timeout)
         if (controller === request) controller = undefined
         inFlight = false
       }
     }
+    retry.current = () => { void load() }
     void load()
     const timer = setInterval(() => { void load() }, 2000)
     return () => { cancelled = true; controller?.abort(); clearInterval(timer) }
-  }, [baseId])
+  }, [endpoint])
+  return { value, setValue, failed, retry: () => retry.current(), invalidate: () => { requestSequence.current++ } }
+}
 
+const emptyPipeline: PipelineSnapshot = {
+  scanning: { total: 0, done: false }, import: null, reindex: null, active: [],
+  embedding: { documents: 0, chunks: 0, vectors: 0, embedded: false, chunkless: 0, repairable: 0 },
+}
+
+/** Live scan → import → embed → OCR pipeline bars for the selected base. */
+export function BasePipelinePanel({ baseId, canManage = false, compact = false, onPauseChange, onReindexChange }: { baseId: string; onReindexChange?: () => void; compact?: boolean; canManage?: boolean; onPauseChange?: (paused: boolean) => void }): JSX.Element | null {
+  const [rebuilding, setRebuilding] = useState(false)
+  const [pausing, setPausing] = useState(false)
+  const [processingError, setProcessingError] = useState<string | null>(null)
+  const global = useSnapshot<ProcessingSnapshot>(canManage ? '/knowledge/processing' : null)
+  const base = useSnapshot<PipelineSnapshot>(baseId ? `/knowledge/pipeline?baseId=${encodeURIComponent(baseId)}` : null)
+  const processing = canManage ? global.value ?? base.value?.processing : base.value?.processing
+  const snapshot = { ...(base.value ?? emptyPipeline), processing }
   const paused = snapshot?.processing?.paused
   useEffect(() => {
     if (paused !== undefined) onPauseChange?.(paused)
@@ -130,15 +127,15 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
 
   const lastReindex = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!snapshot) return
-    const job = snapshot.reindex
+    if (!base.value) return
+    const job = base.value.reindex
     const key = job ? `${job.jobId ?? job.startedAt}:${job.done}` : ''
     const previous = lastReindex.current
     lastReindex.current = key
     if (previous !== key && (previous !== undefined || (job && !job.done))) onReindexChange?.()
-  }, [snapshot, onReindexChange])
+  }, [base.value, onReindexChange])
 
-  if (failed || snapshot === null) return null
+  if (!processing && !base.value && !global.failed && !base.failed) return null
   const phase = snapshot.processing?.phase ?? (snapshot.processing?.paused ? 'released' : 'running')
   const transition = phase === 'draining' || phase === 'resuming'
   const label = { running: 'Running', draining: 'Stopping…', stop_failed: 'Stop failed', released: 'Paused', resuming: 'Resuming…' }[phase]
@@ -198,12 +195,11 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
         return
       }
       // A poll begun before this action cannot overwrite the confirmed state.
-      requestSequence.current++
-      setSnapshot(previous => previous === null ? previous : {
-        ...previous,
-        processing: previous.processing === undefined
-          ? previous.processing
-          : { ...previous.processing, phase: action === 'pause' ? 'released' : 'running', paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined },
+      global.invalidate()
+      base.invalidate()
+      global.setValue({
+        ...processing, phase: action === 'pause' ? 'released' : 'running',
+        paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined,
       })
     } catch (error) {
       setProcessingError(error instanceof Error ? error.message : String(error))
@@ -270,6 +266,12 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
           </div>
         )}
       </div>
+      {canManage && global.failed && <div role="alert">
+        Processing status unavailable. The last known state may be out of date. <button onClick={global.retry}>Retry status</button>
+      </div>}
+      {base.failed && <div role="alert">
+        Base progress unavailable. <button onClick={base.retry}>Retry progress</button>
+      </div>}
       {snapshot.processing?.paused && (
         <div style={{ color: '#92400e', marginBottom: 8, fontSize: 12 }}>
           {phase === 'stop_failed' ? 'New work is blocked. Some workers may still be running.'
@@ -300,7 +302,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
           ))}
         </div>
       )}
-      {!compact && baseId !== '' && <>
+      {!compact && base.value && !base.failed && <>
       <Line label="Scanning folders" detail={`${snapshot.scanning.total} files${job?.done ? ' · done' : ''}`} value={scanningPct} color="#6366f1" />
       <Line label="Importing documents" detail={job === null ? 'idle' : progressDetail(job)} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (

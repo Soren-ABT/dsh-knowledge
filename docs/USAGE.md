@@ -863,7 +863,9 @@ Standalone CPU embeddings include the ONNX model and tokenizer fingerprints. An 
 
 ### 4.12 Pause all processing
 
-Use **Pause all** in the pipeline header to free the machine. The amber **Paused**
+Use **Pause all** in the pipeline header to free the machine. Administrators
+can control processing even when base progress is slow. If a status request
+fails, use **Retry status** for the global state or **Retry progress** for the base. The amber **Paused**
 badge applies across every base. **Stopping…** means workers or writes
 are still finishing. If you see **Stop failed**, choose **Retry stop** and wait
 for **Paused** before assuming the hardware is free.

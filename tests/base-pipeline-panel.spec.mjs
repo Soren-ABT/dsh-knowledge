@@ -42,13 +42,14 @@ describe('BasePipelinePanel polling', () => {
   it('waits for worker release and retries a failed stop without resuming', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page
-    let tick, phase = 'draining'
-    window.setInterval = cb => { tick = cb; return 1 }
+    const ticks = []
+    let phase = 'draining'
+    window.setInterval = cb => ticks.push(cb)
     const posts = []
     window.fetch = async (url, init) => {
       const processing = { paused: true, phase }
       if (init.method === 'POST') posts.push(url)
-      return { ok: true, json: async () => ({ ok: true, value: init.method === 'POST' ? { paused: true } : { ...snapshot(4), processing } }) }
+      return { ok: true, json: async () => ({ ok: true, value: init.method === 'POST' ? { paused: true } : url.endsWith('/processing') ? processing : { ...snapshot(4), processing } }) }
     }
     window.eval(fixture)
     try {
@@ -57,11 +58,31 @@ describe('BasePipelinePanel polling', () => {
       await vi.waitFor(() => expect(doc.body.textContent).toContain('Stopping…'))
       expect(doc.querySelector('button').disabled).toBe(true)
       phase = 'stop_failed'
-      tick()
+      ticks.forEach(tick => tick())
       await vi.waitFor(() => expect(doc.body.textContent).toContain('Retry stop'))
       doc.querySelector('button').click()
       await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
       expect(posts).toEqual(['/knowledge/processing/pause'])
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
+  it('keeps global controls usable while the selected base is blocked or fails', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    let rejectBase
+    window.fetch = async url => {
+      if (url.includes('/pipeline')) return new Promise((_, reject) => { rejectBase = reject })
+      return { ok: true, json: async () => ({ ok: true, value: { paused: url.endsWith('/pause') } }) }
+    }
+    window.eval(fixture)
+    try {
+      window.renderPipeline(true)
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Pause all'))
+      rejectBase(new Error('offline'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Retry progress'))
+      doc.querySelector('button').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
     } finally { window.unmountPipeline(); window.close() }
   })
 
@@ -130,7 +151,7 @@ describe('BasePipelinePanel polling', () => {
     window.renderPipeline(true)
     try {
       await vi.waitFor(() => expect(window.document.body.textContent).toContain('Rebuild missing chunks'))
-      window.document.querySelector('button').click()
+      Array.from(window.document.querySelectorAll('button')).find(button => button.textContent.includes('Rebuild missing chunks')).click()
       await vi.waitFor(() => expect(window.onReindexChange).toHaveBeenCalledTimes(1))
       value = { ...snapshot(1), reindex: { jobId: 'job', done: true, failed: 0, errors: [] } }
       tick()
@@ -150,6 +171,7 @@ describe('BasePipelinePanel polling', () => {
     const state = (count, paused) => ({ ...snapshot(count), processing: { paused, embedding: { lanes: [] } } })
     page.window.fetch = async url => {
       if (url.endsWith('/pause')) return response({ paused: true })
+      if (url.endsWith('/processing')) return response({ paused: false })
       if (++calls === 2) return new Promise(resolve => { release = () => resolve(response(state(99, false))) })
       return response(state(calls, calls > 2))
     }
