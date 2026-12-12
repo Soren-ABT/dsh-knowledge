@@ -830,7 +830,10 @@ export class KnowledgeService extends Service {
    *  stay available while paused; this describes what is stopped. */
   get processingSignal(): AbortSignal { return this.processingGate.signal }
 
+  private processingPhase: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming' = 'running'
+
   processingStatus(): {
+    phase: KnowledgeService['processingPhase']
     paused: boolean
     pausedAt?: number
     active: { imports: number; reindexes: number; documents: number }
@@ -840,6 +843,7 @@ export class KnowledgeService extends Service {
     const jobs = [...this.jobs.values()]
     return {
       paused: this.processingGate.paused,
+      phase: this.processingPhase,
       ...(this.processingGate.pausedAt !== undefined ? { pausedAt: this.processingGate.pausedAt } : {}),
       waitingForSignIn: { jobs: this.waitingForSignIn.size, documents: this.deferredDocuments.size },
       active: {
@@ -860,10 +864,19 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private released = false
-
   private async releaseProcessing(): Promise<boolean> {
-    this.released = false
+    this.processingPhase = 'draining'
+    try {
+      const disposed = await this.drainProcessing()
+      this.processingPhase = 'released'
+      return disposed
+    } catch (error) {
+      this.processingPhase = 'stop_failed'
+      throw error
+    }
+  }
+
+  private async drainProcessing(): Promise<boolean> {
     for (const { model, jobId } of this.activeOllamaPulls()) this.cancelOllamaPull(model, jobId)
     // Admission is already closed. A transaction validating its stored vectors
     // must finish before its encoder is retired.
@@ -875,7 +888,6 @@ export class KnowledgeService extends Service {
       Promise.allSettled([...this.pullTasks]), this.processingGate.drainParsers(), this.store?.drainCheckpoint?.(),
     ] as const)
     for (const result of results) if (result.status === 'rejected') throw result.reason
-    this.released = true
     return results[0].status === 'fulfilled' && results[0].value
   }
 
@@ -883,7 +895,7 @@ export class KnowledgeService extends Service {
   pauseAllProcessing() {
     return this.processingGate.change(async () => {
       if (!this.processingGate.paused) this.processingGate.pause()
-      const disposedEmbedder = this.released ? false : await this.releaseProcessing()
+      const disposedEmbedder = this.processingPhase === 'released' ? false : await this.releaseProcessing()
       this.ctx.logger.info('knowledge: processing paused and inference workers released')
       return { paused: true, disposedEmbedder }
     })
@@ -893,8 +905,8 @@ export class KnowledgeService extends Service {
     return this.processingGate.change(async () => {
       if (this.processingGate.paused) {
         this.shutdown.signal.throwIfAborted()
-        if (!this.released) await this.releaseProcessing()
-        this.released = false
+        if (this.processingPhase !== 'released') await this.releaseProcessing()
+        this.processingPhase = 'resuming'
         try {
           await this.mineruDeployment.resume()
           this.shutdown.signal.throwIfAborted()
@@ -909,6 +921,7 @@ export class KnowledgeService extends Service {
         for (const job of this.jobs.values()) {
           if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.attemptStartedAt ?? job.startedAt, since))
         }
+        this.processingPhase = 'running'
         this.processingGate.resume()
         this.ctx.logger.info('knowledge: processing resumed')
       }
@@ -4102,7 +4115,7 @@ export class KnowledgeService extends Service {
       .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress ?? 0 }))
     return {
       baseId,
-      processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused },
+      processing: privileged ? this.processingStatus() : { paused: this.processingGate.paused, phase: this.processingPhase },
       scanning: { total: job?.total ?? documentCount, done: job !== undefined || documentCount > 0 },
       import: job && importEntry ? jobSummary(job, importEntry[0]) : null,
       reindex: reindexJob && reindexEntry ? jobSummary(reindexJob, reindexEntry[0]) : null,

@@ -864,7 +864,10 @@ Standalone CPU embeddings include the ONNX model and tokenizer fingerprints. An 
 ### 4.12 Pause all processing
 
 Use **Pause all** in the pipeline header to free the machine. The amber **Paused**
-badge applies across every base. Running imports, OCR, embedding and reindex
+badge applies across every base. **Stopping…** means workers or writes
+are still finishing. If you see **Stop failed**, choose **Retry stop** and wait
+for **Paused** before assuming the hardware is free.
+Running imports, OCR, embedding and reindex
 jobs keep their progress. Inference workers shut down. An in-progress database
 write can finish. Existing documents and lexical search remain available.
 The service rejects new processing requests with HTTP 409 and

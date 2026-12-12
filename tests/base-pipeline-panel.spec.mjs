@@ -39,6 +39,32 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it('waits for worker release and retries a failed stop without resuming', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+    const { window } = page
+    let tick, phase = 'draining'
+    window.setInterval = cb => { tick = cb; return 1 }
+    const posts = []
+    window.fetch = async (url, init) => {
+      const processing = { paused: true, phase }
+      if (init.method === 'POST') posts.push(url)
+      return { ok: true, json: async () => ({ ok: true, value: init.method === 'POST' ? { paused: true } : { ...snapshot(4), processing } }) }
+    }
+    window.eval(fixture)
+    try {
+      window.renderPipeline(true)
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Stopping…'))
+      expect(doc.querySelector('button').disabled).toBe(true)
+      phase = 'stop_failed'
+      tick()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Retry stop'))
+      doc.querySelector('button').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Resume all'))
+      expect(posts).toEqual(['/knowledge/processing/pause'])
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('keeps one pause observer while reading a document', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page

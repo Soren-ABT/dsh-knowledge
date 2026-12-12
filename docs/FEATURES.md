@@ -756,7 +756,11 @@ Document list status:
 
 ### 2.14 Global processing pause
 
-The pipeline header shows **Running** or **Paused**. A settings administrator
+The pipeline header shows **Running**, **Stopping…**, **Stop failed**,
+**Paused** or **Resuming…**. The corresponding `phase` values are `running`,
+`draining`, `stop_failed`, `released` and `resuming`. A true `paused` flag closes
+admission. Only `released` confirms shutdown. **Retry stop** repeats the pause
+without reopening admission after a failure. A settings administrator
 can pause every base from that header, including when no base is selected.
 Readers see the state on bases they can read. Controls reflect the server's
 acknowledged state.

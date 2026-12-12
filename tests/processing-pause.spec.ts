@@ -603,6 +603,7 @@ describe('processing pause (service)', () => {
     const pause = service.pauseAllProcessing().then(() => { paused = true })
     await new Promise(resolve => setImmediate(resolve))
     expect(paused).toBe(false)
+    expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'draining' })
     stopped.resolve()
     await pause
     expect(attempts).toBe(1)
@@ -621,8 +622,9 @@ describe('processing pause (service)', () => {
     const stop = vi.spyOn(state.mineruDeployment, 'pause')
     const restart = vi.spyOn(state.mineruDeployment, 'resume')
     await expect(service.pauseAllProcessing()).rejects.toThrow('shutdown failed')
-    expect(service.processingStatus().paused).toBe(true)
+    expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'stop_failed' })
     await service.pauseAllProcessing()
+    expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'released' })
     expect(dispose).toHaveBeenCalledTimes(2)
     vi.spyOn(state, 'configureLocalEmbedding').mockRejectedValueOnce(new Error('load failed'))
     await expect(service.resumeAllProcessing()).rejects.toThrow('load failed')

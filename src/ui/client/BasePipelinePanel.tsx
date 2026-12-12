@@ -4,6 +4,7 @@ import type { JSX } from 'react'
 
 interface ProcessingSnapshot {
   paused: boolean
+  phase?: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming'
   pausedAt?: number
   waitingForSignIn?: { jobs: number; documents: number }
   active?: { imports: number; reindexes: number; documents: number }
@@ -138,6 +139,10 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
   }, [snapshot, onReindexChange])
 
   if (failed || snapshot === null) return null
+  const phase = snapshot.processing?.phase ?? (snapshot.processing?.paused ? 'released' : 'running')
+  const transition = phase === 'draining' || phase === 'resuming'
+  const label = { running: 'Running', draining: 'Stopping…', stop_failed: 'Stop failed', released: 'Paused', resuming: 'Resuming…' }[phase]
+  const action = phase === 'released' ? 'resume' : 'pause'
   const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
   for (const lane of snapshot.processing?.embedding?.lanes ?? []) {
     const name = lane.backend === 'cuda' ? lane.device + ' CUDA' : lane.device
@@ -198,7 +203,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
         ...previous,
         processing: previous.processing === undefined
           ? previous.processing
-          : { ...previous.processing, paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined },
+          : { ...previous.processing, phase: action === 'pause' ? 'released' : 'running', paused: envelope.value?.paused ?? action === 'pause', pausedAt: action === 'pause' ? Date.now() : undefined },
       })
     } catch (error) {
       setProcessingError(error instanceof Error ? error.message : String(error))
@@ -236,7 +241,7 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span
               role="status"
-              title={snapshot.processing.paused ? 'All bases are paused. Reading and lexical search remain available.' : 'Processing is running.'}
+              title={label}
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600,
                 color: snapshot.processing.paused ? '#92400e' : '#047857',
@@ -246,20 +251,20 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
               }}
             >
               <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: snapshot.processing.paused ? '#f59e0b' : '#10b981' }} />
-              {snapshot.processing.paused ? 'Paused' : 'Running'}
+              {label}
             </span>
             {canManage && (
               <button
                 type="button"
-                disabled={pausing}
-                onClick={() => { void setProcessing(snapshot.processing?.paused === true ? 'resume' : 'pause') }}
+                disabled={pausing || transition}
+                onClick={() => { void setProcessing(action) }}
                 style={{
                   padding: '2px 8px', fontSize: 11, fontWeight: 600, borderRadius: 6,
                   border: '1px solid #d1d5db', background: '#fff', color: '#374151',
                   cursor: pausing ? 'default' : 'pointer',
                 }}
               >
-                {pausing ? 'Working…' : snapshot.processing.paused ? 'Resume all' : 'Pause all'}
+                {pausing || transition ? 'Working…' : phase === 'stop_failed' ? 'Retry stop' : phase === 'released' ? 'Resume all' : 'Pause all'}
               </button>
             )}
           </div>
@@ -267,7 +272,10 @@ export function BasePipelinePanel({ baseId, canManage = false, compact = false, 
       </div>
       {snapshot.processing?.paused && (
         <div style={{ color: '#92400e', marginBottom: 8, fontSize: 12 }}>
-          Processing is paused across all bases. Imports, OCR, embedding and reindexing will continue when resumed.
+          {phase === 'stop_failed' ? 'New work is blocked. Some workers may still be running.'
+            : phase === 'draining' ? 'Waiting for writes and workers to finish across all bases.'
+            : phase === 'resuming' ? 'Restarting workers before admitting new work.'
+            : 'Processing is paused across all bases. Imports, OCR, embedding and reindexing will continue when resumed.'}
           {' '}Reading and lexical search are available.
         </div>
       )}
