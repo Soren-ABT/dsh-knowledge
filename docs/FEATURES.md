@@ -2575,7 +2575,7 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 | `localWorkerIdleTimeoutMs` | Local embedding worker and local rerank worker idle release | 60,000 ms | Applied live to both timers. |
 | `localRerankTimeoutMs` | One local rerank operation including queue wait | 60,000 ms | Next request. |
 | `documentProcessingTimeoutMs` | One document processor run including queue wait | 1,800,000 ms | Next document. |
-| `importConcurrency` | Directory import and reindex workers per base, effective range 1–8 | 2 | Next job. |
+| `importConcurrency` | Directory import and reindex workers per base, effective range 1–8. The global value also limits shared parsers. | 2 | Next job for worker counts. The parser limit changes on save, allowing active files to finish. |
 | `embeddingBatchSize` | Dispatch size. The pooled local provider caps requests at 128, with separate device batch limits. | 32 | Next batch. |
 
 ---

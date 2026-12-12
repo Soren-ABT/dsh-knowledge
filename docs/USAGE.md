@@ -1235,7 +1235,7 @@ verified coverage, vector comparisons, scanned pages and peak memory.
 Documents per minute depend on document length and content. Compare
 chunks per minute and count incomplete or failed rows before extrapolating.
 
-`importConcurrency` (durable 1 through 64, runtime clamp 1 through 8; default 2) controls how many documents one directory import parses, chunks, and embeds at once. A stored value above 8 is accepted so a legacy store opens and is clamped to 8. It overlaps independent documents; it does not make a single embedding provider faster. Each document still commits atomically.
+`importConcurrency` (durable 1 through 64, runtime clamp 1 through 8; default 2) controls how many documents one directory import parses, chunks, and embeds at once. A stored value above 8 is accepted so a legacy store opens and is clamped to 8. It overlaps independent documents; it does not make a single embedding provider faster. The global value also limits concurrent parsers across all bases. Saving a larger value opens parser slots immediately. When you lower it, active parsers finish before the queue admits more work. Each directory job takes its own worker count from the base override or global value when it starts. Each document still commits atomically.
 
 ### 7.6 Backup and restore
 

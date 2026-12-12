@@ -654,7 +654,7 @@ export class KnowledgeService extends Service {
     (config, signal) => this.prepareEncoder(config, false, signal),
   )
   private artifacts = new ArtifactRepository()
-  private processingQueue = new ProcessingQueue()
+  private readonly processingQueue = new ProcessingQueue()
   private readonly processingProgress = new Map<string, ProcessingProgress>()
   private readonly processingControllers = new Map<string, AbortController>()
   private readonly processingGate = new ProcessingGate(this.shutdown.signal, this.deletingBases)
@@ -1225,7 +1225,6 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeLocalModelWorker), 'knowledge: dispose local model worker')
     const resolved = this.getConfig()
     this.applyModelSettings(resolved)
-    this.processingQueue = new ProcessingQueue(Math.min(8, resolved.importConcurrency ?? 2))
     if (store) {
       try { await this.configureLocalEmbedding() } catch (error) {
         this.ctx.logger.warn(`knowledge: accelerator inventory unavailable, local CPU fallback enabled: ${error instanceof Error ? error.message : String(error)}`)
@@ -2201,6 +2200,7 @@ export class KnowledgeService extends Service {
   }
 
   private applyModelSettings(resolved: KnowledgeConfig): void {
+    this.processingQueue.resize(clampInt(resolved.importConcurrency ?? 2, 1, 8, 2))
     setConfiguredOcr3Root(resolved.ocrInstallDir)
     setHfEndpoint(resolved.hfEndpoint)
     setLocalModelCacheDir(resolved.localModelCacheDir)

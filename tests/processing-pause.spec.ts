@@ -546,6 +546,27 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
+  it('resizes the shared parser queue without dropping waiters or preempting active files', async () => {
+    const service = await mountService({ importConcurrency: 1 })
+    const { processingQueue } = service as unknown as { processingQueue: import('../src/knowledge/processing-queue.js').ProcessingQueue }
+    const signal = new AbortController().signal
+    const gates = [latch(), latch(), latch()]
+    const order: number[] = []
+    const tasks = gates.map((gate, i) => processingQueue.run(async () => { order.push(i); await gate.promise }, signal))
+    try {
+      expect(order).toEqual([0])
+      await service.setConfig({ importConcurrency: 2 })
+      expect(order).toEqual([0, 1])
+      await service.setConfig({ importConcurrency: 1 })
+      gates[0].resolve()
+      await tasks[0]
+      expect(order).toEqual([0, 1])
+      gates[1].resolve()
+      await tasks[1]
+      expect(order).toEqual([0, 1, 2])
+    } finally { gates.forEach(g => g.resolve()); await Promise.all(tasks) }
+  })
+
   it('retries local OCR saturation after remote failure without submitting twice', async () => {
     const service = await mountService({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
     const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru').mockRejectedValue(new Error('unavailable'))

@@ -3,7 +3,20 @@
 export class ProcessingQueue {
   private running = 0
   private readonly waiting: Array<() => void> = []
-  constructor(private readonly concurrency = 2, private readonly limit = 16) {}
+  constructor(private concurrency = 2, private readonly limit = 16) {}
+
+  /** In-flight parsers keep their slots. A reduction drains naturally and
+   * an increase immediately admits waiting owners in arrival order. */
+  resize(concurrency: number): void {
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError('Invalid parser concurrency')
+    this.concurrency = concurrency
+    this.drain()
+  }
+
+  private drain(): void {
+    while (this.running < this.concurrency && this.waiting.length) this.waiting.shift()!()
+  }
+
   async run<T>(task: () => Promise<T>, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted()
     if (this.running >= this.concurrency) {
@@ -21,6 +34,6 @@ export class ProcessingQueue {
       })
     } else this.running++
     try { signal.throwIfAborted(); return await task() }
-    finally { this.running--; this.waiting.shift()?.() }
+    finally { this.running--; this.drain() }
   }
 }
